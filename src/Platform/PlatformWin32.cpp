@@ -279,4 +279,13 @@ std::tm* localtime_port(const std::time_t* t, std::tm* out)
     if (!t || !out) return nullptr;
     return localtime_s(out, t) == 0 ? out : nullptr;
 }
+
+// ---------- 物理内存总量 ----------
+std::uint64_t physical_memory_bytes()
+{
+    MEMORYSTATUSEX status{};
+    status.dwLength = sizeof(status);
+    if (GlobalMemoryStatusEx(&status)) return static_cast<std::uint64_t>(status.ullTotalPhys);
+    return 0;
+}
 } // namespace plat

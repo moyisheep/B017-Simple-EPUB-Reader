@@ -1,5 +1,6 @@
 #include "TxtBook.h"
 #include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
+#include "../Platform/CachePolicy.h"
 #include "TextUtil.h"
 #include "OnDemand.h"
 #include "WordCount.h"
@@ -48,7 +49,6 @@ namespace {
     constexpr size_t TXT_CHUNK_TARGET = 128 * 1024;    // 每块目标原始字节（软上限）
     constexpr size_t TXT_CHUNK_MIN = 512;              // 章节切分的最小块（防印刷版目录碎块）
     constexpr size_t TXT_CHUNK_HARD_CAP = 512 * 1024;  // 无换行超长行的强制切分上限
-    constexpr size_t TXT_CACHE_BYTES = 16ull * 1024 * 1024;
     constexpr size_t TXT_CACHE_ENTRIES = 12;
     constexpr size_t TXT_MAX_CHAPTERS = 20000;         // 目录条数上限
     constexpr size_t TXT_MIN_CHAPTERS = 5;             // 长文件的条数兜底（见 chapter_toc_trusted）
@@ -650,8 +650,8 @@ struct TextBook::Impl {
     // load() 成功置位；clear() 复位（未 load 实例 format_info 返回空）。
     bool loaded = false;
     // 渲染后 HTML 有界 LRU（#cN → 完整文档），章节惰性解析。
-    bookutil::BoundedLruCache<std::string, std::string> html_cache{
-        TXT_CACHE_BYTES, TXT_CACHE_ENTRIES};
+    mem::BoundedLruCache<std::string, std::string> html_cache{
+        "txt-html", mem::policy::kTxtHtml, TXT_CACHE_ENTRIES};
 
     void clear() {
         book_path.clear();
@@ -1085,8 +1085,9 @@ std::string TextBook::get_string(const std::string& path) {
 // 两点收益：① 不把每章 HTML 塞进 12 条的阅读用 LRU（全书扫几千章时会把
 // 正文缓存整片挤掉）；② 少一次转义 + 拼接。
 // 输出必须与 booktext::from_html(get_string(...)) 逐字节一致（test_book_plain_text
-// 锁死）：逐行取非空行文本，行与行之间等价于一个空白（原 HTML 是 "</p>\n<p>"），
-// 空白折叠为单空格，末尾保留 get_string 口径下的那一个空格。
+// 锁死）：get_string 把每个非空行包成 "<p>行</p>\n"，而 from_html 把 <p> 边界折成
+// 一个段落分隔 '\n'，所以这里逐非空行输出、行间用一个 '\n' 连接、段内空白折叠、
+// 首尾不留空格。
 std::string TextBook::get_plain_text(int spine) {
     std::lock_guard<std::mutex> lk(impl->mtx);
     const int idx = spine + 1;   // spine 下标 0 对应 "#c1"
@@ -1105,23 +1106,29 @@ std::string TextBook::get_plain_text(int spine) {
     const std::string utf8 = decode_range(raw, impl->enc);
     std::string plain;
     plain.reserve(utf8.size());
-    bool last_space = true;
     size_t start = 0;
     while (start < utf8.size()) {
         size_t e = utf8.find('\n', start);
         if (e == std::string::npos) e = utf8.size();
         size_t e2 = e;
         if (e2 > start && utf8[e2 - 1] == '\r') --e2;
+        std::string line;
+        line.reserve(e2 - start);
+        bool last_space = true;
         for (size_t i = start; i < e2; ++i) {
             const char c = utf8[i];
             if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
-                if (!last_space) { plain += ' '; last_space = true; }
+                if (!last_space) { line += ' '; last_space = true; }
             } else {
-                plain += c;
+                line += c;
                 last_space = false;
             }
         }
-        if (!last_space) { plain += ' '; last_space = true; }
+        while (!line.empty() && line.back() == ' ') line.pop_back();
+        if (!line.empty()) {
+            if (!plain.empty()) plain += '\n';
+            plain += line;
+        }
         start = e + 1;
     }
     return plain;

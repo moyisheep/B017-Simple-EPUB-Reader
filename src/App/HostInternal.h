@@ -137,7 +137,8 @@ struct FindHit;
 } // namespace ui_portable（临时关闭——子头文件各自带 namespace 包裹）
 
 // ---- A1 子头文件（类型定义从原 2280 行聚合头拆出） ----
-#include "HostTypes.h"           // ChapterTextIndex / ContStreamDoc / UnitRasterState / TabState
+#include "HostTypes.h"                          // ChapterTextIndex / ContStreamDoc / UnitRasterState / TabState
+#include "../Render/VerticalMapping.h"           // vertical::Metrics / vertical::Hit（竖排几何缓存与命中）
 #include "PrelayoutTypes.h"      // PlContext / PrepConfig / PrelaidDoc / PlPool + prelayout 函数声明
 #include "PortableContainer.h"   // PortableContainer 类（litehtml 容器实现）
 #include "HostWidgets.h"         // BookDropTarget / BookChapterSource / FbsSession / FindHitList / PaletteList
@@ -236,6 +237,11 @@ sel::Point doc_point_from_client(const wxMouseEvent& e);
 // F6 流式双栏连续：线性映射无法表达两列错位切片，这两个入口按行/列换算；
 // 其他模式与 client_to_doc/doc_to_client 等价。
 sel::Point doc_point_at_client(float cx, float cy);
+// 竖排命中：客户区 → (列, 字形, 源字节偏移)。几何来自绘制时缓存的 layout
+//（vertical::hit_test，与绘制同一份字形表）。非竖排模式或几何未就绪返回 false。
+bool vertical_hit_client(float cx, float cy, vertical::Hit& out);
+// 竖排选区起点/扩展：以命中字形的源字节偏移写入 textSel（与复制/查找同一坐标）。
+void vertical_selection_drag(float cx, float cy, bool begin_new);
 sel::Point doc_point_to_client(float dx, float dy);
 void clear_selection();
 void esc_clear_selection();

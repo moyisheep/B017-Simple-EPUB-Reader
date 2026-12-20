@@ -20,6 +20,7 @@
 #include <fontconfig/fontconfig.h>
 
 #include "../Platform/Platform.h"   // plat::fs_path_from_utf8（UTF-8 路径）
+#include "../Platform/MemoryBudget.h"   // 字形缓存向预算申报占用（只申报，不淘汰）
 
 namespace render {
 namespace sdl_detail {
@@ -744,6 +745,8 @@ struct GlyphKeyHash {
 // 命中/未命中累计（多处线程都会走到，用原子累加；取走即清零）。
 std::atomic<long long> g_glyph_lookups{0};
 std::atomic<long long> g_glyph_misses{0};
+// 字形位图字节数：只用于向统一内存预算**申报**占用（见 GlyphBudgetBridge）。
+std::atomic<std::size_t> g_glyph_bytes{0};
 // 字形缓存只增不删：get_glyph 返回指向缓存元素的裸指针供调用方在锁外读取位图；
 // 淘汰（erase）会使已返回的指针悬垂（UAF），且旧版 LRU list 查找为 O(n)。
 // 字形集合有限（单书数千），稳定缓存的内存增长可接受；若需限额，必须改为
@@ -794,12 +797,58 @@ struct GlyphCache {
             cg.valid = true;
         }
         auto res = map.emplace(key, std::move(cg));
+        if (res.second) {
+            g_glyph_bytes.fetch_add(res.first->second.bitmap.size() + sizeof(CachedGlyph) + 64,
+                                    std::memory_order_relaxed);
+        }
         return &res.first->second;
     }
 };
 
+// 字形缓存向统一内存预算**申报占用**，但不参与淘汰 —— 这是有意的账上缺口，
+// 必须在 SR_MEM_TRACE 里可见，否则等于在预算表上挖洞还不记账：
+//   * get_glyph 把指向缓存元素的裸指针交给调用方在锁外读取，任何 erase 都会让
+//     已发出的指针悬垂（UAF），所以本缓存"只增不删"（见上方 GlyphCache 注释）；
+//   * 因此它在长会话里是**可观测但不受控**的增长：统计行给出真实字节数，
+//     预算不会（也不能）通过淘汰它来回收内存。
+// 若要真正限额，先把它改成 shared_ptr 返回值或稳定块分配器，再回来接 cache_trim。
+class GlyphBudgetBridge final : public mem::BudgetClient {
+public:
+    GlyphBudgetBridge() { mem::MemoryBudget::instance().add_client(this); }
+    ~GlyphBudgetBridge() override { mem::MemoryBudget::instance().remove_client(this); }
+    const char* cache_name() const override { return "sdl-glyph"; }
+    std::size_t cache_bytes() const override {
+        return g_glyph_bytes.load(std::memory_order_relaxed);
+    }
+    std::size_t cache_cap() const override { return 0; }     // 0 = 无上限（有意）
+    std::size_t cache_floor() const override { return 0; }   // 无保障额：它不需要保护
+    std::uint64_t cache_last_use() const override { return 0; }
+    std::size_t cache_trim(std::size_t) override { return 0; }   // 不可淘汰（UAF）
+    mem::CacheSnapshot cache_stats() const override {
+        mem::CacheSnapshot s;
+        s.name = cache_name();
+        s.bytes = cache_bytes();
+        s.cap = 0;
+        s.floor = 0;
+        const std::uint64_t lookups =
+            static_cast<std::uint64_t>(g_glyph_lookups.load(std::memory_order_relaxed));
+        const std::uint64_t misses =
+            static_cast<std::uint64_t>(g_glyph_misses.load(std::memory_order_relaxed));
+        s.hits = lookups > misses ? lookups - misses : 0;
+        s.misses = misses;
+        s.evicts = 0;
+        return s;
+    }
+};
+
+GlyphBudgetBridge& glyph_budget() {
+    static GlyphBudgetBridge bridge;   // 首次调用即注册
+    return bridge;
+}
+
 GlyphCache& glyph_cache() {
     static GlyphCache cache;
+    (void)glyph_budget();   // 首次取字形缓存时把字形占用登记到预算
     return cache;
 }
 

@@ -1,5 +1,6 @@
 #include "CbrBook.h"
 #include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
+#include "../Platform/CachePolicy.h"
 #include "ComicInfo.h"
 #include "RarUnpack.h"
 #include "TextUtil.h"
@@ -125,8 +126,9 @@ struct CBRBook::Impl {
     LoadErrorKind error_kind = LoadErrorKind::None;
 
     // 已解压页缓存（LRU）
-    std::map<size_t, std::vector<uint8_t>> page_cache;
-    size_t cache_bytes = 0;
+    // 解压页缓存：字节预算 + 真 LRU（原实现按"页号最小"近似淘汰，往回跳页会误伤）
+    mem::BoundedLruCache<std::size_t, std::shared_ptr<std::vector<std::uint8_t>>> page_cache{
+        "cbr-page", mem::policy::kCbrPage, 256};
 
     // solid 链检查点：保留当前链的 RarUnpacker 窗口状态与"已解到第几条"，
     // 顺序翻页时只解新增条目（旧实现每页从链首重解，O(n²)）。
@@ -176,7 +178,6 @@ struct CBRBook::Impl {
         page_truncated = false;
         comic_info = BookComicInfo();
         page_cache.clear();
-        cache_bytes = 0;
         run.unpacker.reset();
         run.active = false;
         run.next_k = 0;
@@ -387,24 +388,12 @@ struct CBRBook::Impl {
         return !entries.empty();
     }
 
-    // 插入页缓存（有界，按页号近似 LRU 淘汰）；protect 页本次不被淘汰。
-    void cache_insert(size_t page, std::vector<uint8_t>&& raw, size_t protect) {
-        if (raw.empty() || raw.size() >= CBR_PAGE_CACHE) return;   // 超大页不入库
-        auto it = page_cache.find(page);
-        if (it != page_cache.end()) {
-            cache_bytes -= it->second.size();
-            it->second = std::move(raw);
-        } else {
-            it = page_cache.emplace(page, std::move(raw)).first;
-        }
-        cache_bytes += it->second.size();
-        while (cache_bytes > CBR_PAGE_CACHE && page_cache.size() > 1) {
-            auto victim = page_cache.begin();
-            if (victim->first == protect) ++victim;
-            if (victim == page_cache.end()) break;
-            cache_bytes -= victim->second.size();
-            page_cache.erase(victim);
-        }
+    // 插入页缓存（有界；LRU 淘汰与字节记账在 mem::BoundedLruCache 内部）。
+    // 单页已达/超过整页上限时不入库：保留"下次重解"的旧语义，也不让一页顶穿预算。
+    void cache_insert(size_t page, std::vector<uint8_t>&& raw) {
+        const std::size_t bytes = raw.size();
+        if (bytes == 0 || bytes >= CBR_PAGE_CACHE) return;
+        page_cache.put(page, std::make_shared<std::vector<uint8_t>>(std::move(raw)), bytes);
     }
 
     // ---------- 条目解压（含 solid 顺序链推进） ----------
@@ -500,8 +489,7 @@ struct CBRBook::Impl {
             // 否则丢弃。缓存预算见 CBR_PAGE_CACHE（256MB）。
             if (k != idx) {
                 const int pg = (k < entry_page.size()) ? entry_page[k] : -1;
-                if (pg >= 0) cache_insert(static_cast<size_t>(pg), std::move(sink),
-                                          static_cast<size_t>(pg));
+                if (pg >= 0) cache_insert(static_cast<size_t>(pg), std::move(sink));
             }
         }
         if (cbr_dbg_enabled())
@@ -515,23 +503,21 @@ struct CBRBook::Impl {
 
     // ---------- 页读取（带 LRU 缓存） ----------
     std::vector<uint8_t> get_page(size_t page) {
-        auto it = page_cache.find(page);
-        if (it != page_cache.end()) return it->second;
+        std::shared_ptr<std::vector<uint8_t>> hit;
+        if (page_cache.get(page, hit) && hit) return *hit;
         if (page >= page_idx.size()) return {};
 
         std::vector<uint8_t> raw = decode_entry(page_idx[page]);
         if (raw.empty()) return {};
 
-        // 单页已达/超过整页缓存上限：入库即被逐出、返回空（旧行为），故不缓存直接返回；
-        // 下次访问重新解压（畸形超大页不占缓存、也不返回空白）。
+        // 单页已达/超过整页缓存上限：不缓存直接返回，下次访问重新解压
+        // （畸形超大页不占缓存、也不返回空白）。
         if (raw.size() >= CBR_PAGE_CACHE) return raw;
 
-        // 淘汰最久未用（按页号最小近似）：但绝不淘汰本次刚插入的页——否则往回跳到
-        // 更小页号且缓存已满时，会把请求页自己逐出，随后 find 落空返回空白页。
-        cache_insert(page, std::move(raw), page);
-        it = page_cache.find(page);
-        if (it == page_cache.end()) return {};
-        return it->second;
+        const std::size_t bytes = raw.size();
+        auto keep = std::make_shared<std::vector<uint8_t>>(std::move(raw));
+        page_cache.put(page, keep, bytes);
+        return *keep;   // 用本地句柄返回，不依赖缓存里是否还在（刚插入即被淘汰也不会空白）
     }
 };
 

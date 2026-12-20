@@ -1,5 +1,6 @@
 #include "PdfBook.h"
 #include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
+#include "../Platform/CachePolicy.h"
 #include "TextUtil.h"
 #include "OnDemand.h"
 #include "../Platform/Platform.h"
@@ -82,9 +83,7 @@ constexpr int     PDF_MAX_TOC_DEPTH    = 64;                        // 书签嵌
 constexpr double  PDF_RENDER_SCALE     = 2.0;                       // 默认渲染倍率（72dpi → 144dpi）
 constexpr int     PDF_RENDER_MAX_DIM   = 1600;                      // 输出 PNG 最大边长（同 DjVu）
 constexpr double  PDF_RENDER_MAX_PIXELS = 40.0e6;                   // 单页像素上限
-constexpr size_t  PDF_IMG_CACHE_BYTES  = 96ull * 1024 * 1024;       // 页面 PNG 缓存字节上限
 constexpr size_t  PDF_IMG_CACHE_COUNT  = 12;                        // 页面 PNG 缓存条目上限
-constexpr size_t  PDF_TEXT_CACHE_BYTES = 64ull * 1024 * 1024;       // 页文本缓存字节上限
 
 // FPDF_RenderPageBitmap 渲染标志：渲染注释/链接边框（fpdfview.h FPDF_ANNOT）
 constexpr int PDF_RENDER_FLAGS = 0x01;
@@ -601,12 +600,12 @@ struct PDFBook::Impl {
     int bookmark_count = 0;   // 真实书签条数（package.toc 含无书签兜底项）
     int bookmark_depth = 0;   // 最大书签嵌套深度
 
-    // 页面 PNG 缓存（LRU，front = 最新）
-    std::list<std::pair<int, std::vector<uint8_t>>> img_lru;
-    size_t img_bytes = 0;
-    // 页文本缓存（总量超限整体清空——文本小、重建便宜）
-    std::unordered_map<int, std::string> text_cache;
-    size_t text_bytes = 0;
+    // 页面 PNG 缓存（字节预算 + LRU，上限随全局内存预算缩放）
+    mem::BoundedLruCache<int, std::shared_ptr<std::vector<uint8_t>>> img_cache{
+        "pdf-image", mem::policy::kPdfImage, PDF_IMG_CACHE_COUNT};
+    // 页文本缓存（原实现超限整体清空，把刚用过的页也一起丢了；改真 LRU）
+    mem::BoundedLruCache<int, std::string> text_cache{
+        "pdf-text", mem::policy::kPdfText, 1024};
 
     // 并发契约（同 EPUBBook::m_zipMtx）：pdfium 文档句柄与两类 LRU 缓存可变，
     // UI/worker 并发访问同一实例时全程持锁；load 复用 clear()，故用递归锁。
@@ -779,8 +778,8 @@ struct PDFBook::Impl {
     std::string page_text(int page0) {
         const PdfiumApi& api = pdfium_api();
         if (!api.ok || !doc || !api.has_text) return {};
-        const auto hit = text_cache.find(page0);
-        if (hit != text_cache.end()) return hit->second;
+        std::string cached;
+        if (text_cache.get(page0, cached)) return cached;
 
         std::string out;
         FPDF_PAGE page = api.LoadPage(doc, page0);
@@ -802,12 +801,7 @@ struct PDFBook::Impl {
         }
         api.ClosePage(page);
 
-        text_bytes += out.size();
-        text_cache[page0] = out;
-        if (text_bytes > PDF_TEXT_CACHE_BYTES) {   // 超限整体清空
-            text_cache.clear();
-            text_bytes = 0;
-        }
+        text_cache.put(page0, out, out.size());
         return out;
     }
 };
@@ -998,13 +992,9 @@ std::vector<uint8_t> PDFBook::get_binary(std::string base_url, std::string url) 
         if (idx1 < 1 || idx1 > impl->page_count) return {};
         const int idx = static_cast<int>(idx1 - 1);
 
-        // 缓存命中 → 提到队首
-        for (auto it = impl->img_lru.begin(); it != impl->img_lru.end(); ++it) {
-            if (it->first == idx) {
-                impl->img_lru.splice(impl->img_lru.begin(), impl->img_lru, it);
-                return it->second;
-            }
-        }
+        // 缓存命中（get() 内部已提到队首）
+        std::shared_ptr<std::vector<uint8_t>> cached;
+        if (impl->img_cache.get(idx, cached) && cached) return *cached;
 
         int w = 0, h = 0;
         std::vector<uint8_t> bgra;
@@ -1016,15 +1006,8 @@ std::vector<uint8_t> PDFBook::get_binary(std::string base_url, std::string url) 
         std::vector<uint8_t> png;
         if (!png_encode(w, h, bgra.data(), png)) return {};
 
-        // 入缓存（LRU 淘汰；单页超上限时至少保留最新一页）
-        impl->img_bytes += png.size();
-        impl->img_lru.emplace_front(idx, png);
-        while (impl->img_lru.size() > 1 &&
-               (impl->img_bytes > PDF_IMG_CACHE_BYTES ||
-                impl->img_lru.size() > PDF_IMG_CACHE_COUNT)) {
-            impl->img_bytes -= impl->img_lru.back().second.size();
-            impl->img_lru.pop_back();
-        }
+        // 入缓存（LTU 淘汰由缓存负责；单页超上限时至少保留最新一页）
+        impl->img_cache.put(idx, std::make_shared<std::vector<uint8_t>>(png), png.size());
         return png;
     }
 
@@ -1177,8 +1160,6 @@ void PDFBook::clear() {
     impl->package = OCFPackage();
     impl->bookmark_count = 0;
     impl->bookmark_depth = 0;
-    impl->img_lru.clear();
-    impl->img_bytes = 0;
+    impl->img_cache.clear();
     impl->text_cache.clear();
-    impl->text_bytes = 0;
 }

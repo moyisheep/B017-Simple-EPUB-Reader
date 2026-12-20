@@ -29,7 +29,8 @@ set(SR_PARSER_TESTS
     test_txt_book           # TXT 编码检测/段落切分/章节探测/分块不变量/坏输入
     test_markdown_book      # Markdown GFM 元素与未闭合标记
     test_book_position      # SIMP-30 位置模型：结构版本迁移 ≤1 段 / 失败落章首留痕
-    test_book_plain_text    # SIMP-30 统一文本通道：逐章等价比对 + 命中数对照
+    test_book_plain_text    # SIMP-30 统一文本通道：逐章等价比对 + 命中数对照 + 差异清单
+    test_plain_text         # booktext::from_html 单测：段落/注音剔除/引号内 '>'/实体/边界
 )
 
 foreach(_t IN LISTS SR_PARSER_TESTS)
@@ -53,6 +54,41 @@ foreach(_t IN LISTS SR_PARSER_TESTS)
         sr_register_sanitizer_tests(${_t})
     endif()
 endforeach()
+
+# ---------------------------------------------------------------------------
+# SIMP-26：统一内存预算 + 有界 LRU 语义（预算启用 / 关闭两种口径各一条用例）。
+# 额度压到 1MB：断言的是记账与淘汰语义，真实分配只有几百 KB。
+# ---------------------------------------------------------------------------
+add_executable(test_memory_budget tests/unit/test_memory_budget.cpp)
+target_link_libraries(test_memory_budget PRIVATE core)
+target_compile_features(test_memory_budget PRIVATE cxx_std_17)
+target_include_directories(test_memory_budget PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform)
+add_test(NAME memory_budget COMMAND test_memory_budget --on)
+set_tests_properties(memory_budget PROPERTIES ENVIRONMENT "SR_MEM_BUDGET_MB=1")
+add_test(NAME memory_budget_off COMMAND test_memory_budget --disabled)
+set_tests_properties(memory_budget_off PROPERTIES ENVIRONMENT "SR_MEM_BUDGET_MB=0")
+
+# 超订安全性（SIMP-26）：图片类五个客户 + 其余九类同时活着，总量被推过额度。
+add_executable(test_image_oversubscribe tests/unit/test_image_oversubscribe.cpp)
+target_link_libraries(test_image_oversubscribe PRIVATE core)
+target_compile_features(test_image_oversubscribe PRIVATE cxx_std_17)
+target_include_directories(test_image_oversubscribe PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/Platform)
+add_test(NAME memory_oversubscribe COMMAND test_image_oversubscribe --pages)
+set_tests_properties(memory_oversubscribe PROPERTIES ENVIRONMENT "SR_MEM_BUDGET_MB=256")
+add_test(NAME memory_oversubscribe_degraded COMMAND test_image_oversubscribe --degraded)
+set_tests_properties(memory_oversubscribe_degraded PROPERTIES ENVIRONMENT "SR_MEM_BUDGET_MB=64")
+add_test(NAME memory_oversubscribe_oversized COMMAND test_image_oversubscribe --oversized)
+set_tests_properties(memory_oversubscribe_oversized PROPERTIES ENVIRONMENT "SR_MEM_BUDGET_MB=64")
+
+# keep_last=false 的前提验证（图片类）：淘汰后重取必须重新解码出逐字节相同的位图。
+add_executable(test_image_redecode tests/unit/test_image_redecode.cpp)
+target_link_libraries(test_image_redecode PRIVATE core render)
+target_compile_features(test_image_redecode PRIVATE cxx_std_17)
+target_include_directories(test_image_redecode PRIVATE ${CMAKE_SOURCE_DIR}/src/Platform)
+add_test(NAME memory_image_redecode COMMAND test_image_redecode)
+set_tests_properties(memory_image_redecode PROPERTIES ENVIRONMENT "SR_MEM_BUDGET_MB=4")
 
 # ---------------------------------------------------------------------------
 # SIMP-14 Q1：1:1 矩阵渲染回归（Direct vs WithMatrix 逐像素比对 + 分带拼接）。

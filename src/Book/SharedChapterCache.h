@@ -5,16 +5,19 @@
 // 上限全局生效，多书并存时按最近使用淘汰。
 
 #include "OnDemand.h"
+#include "../Platform/CachePolicy.h"
 #include <memory>
 #include <string>
 #include <vector>
 
 namespace bookutil {
 
-inline BoundedLruCache<std::string, std::shared_ptr<std::vector<uint8_t>>>&
+inline mem::BoundedLruCache<std::string, std::shared_ptr<std::vector<uint8_t>>>&
 sharedChapterCache() {
-    static BoundedLruCache<std::string, std::shared_ptr<std::vector<uint8_t>>> cache(
-        48ull * 1024 * 1024, 512);
+    // 上限：预算关闭时保持改前的 48MB/512 条；预算开启时按额度 10% 浮动，
+    // 最低保障 6%（多书并存时不会被 EPUB 条目缓存挤空）。
+    static mem::BoundedLruCache<std::string, std::shared_ptr<std::vector<uint8_t>>> cache(
+        "shared-chapter", mem::policy::kSharedChapter, 512);
     return cache;
 }
 

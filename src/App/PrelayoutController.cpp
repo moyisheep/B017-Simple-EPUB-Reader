@@ -540,32 +540,32 @@ void prelayout_refresh_context() {
 }
 
 // 提交一章预排版：HTML 预处理仍在 UI（Math/SVG），createFromString+render 在 worker。
-void prelayout_submit_spine(int spine, bool jump) {
-    if (!g_host.active->book) return;
+bool prelayout_submit_spine(int spine, bool jump) {
+    if (!g_host.active->book) return false;
     const bool cont = continuous_active() && continuous_handoff_eligible();
     // 阶段 12：分页文本书同样预排版 ±1 邻居（命中零排版翻章）。
-    if (!cont && !paged_text_prefetch_active()) return;
+    if (!cont && !paged_text_prefetch_active()) return false;
     const auto& sv = g_host.active->book->get_spine();
     const int n = static_cast<int>(sv.size());
-    if (spine < 0 || spine >= n) return;
+    if (spine < 0 || spine >= n) return false;
     prelayout_refresh_context();
-    if (!g_plCtx) return;
+    if (!g_plCtx) return false;
     const uint64_t key = g_plCtx->key;
     if (cont) {
         // P1b 连续流式：已在视口窗口池里的章不重复排版。
-        if (stream_scroll_active() && g_host.active->contStream.count(spine)) return;
+        if (stream_scroll_active() && g_host.active->contStream.count(spine)) return false;
         // 已在页带槽位（worker 或既有缓存）则不重复排版。
         if (spine == g_host.active->cur_spine + 1 && g_host.active->contNextDoc &&
-            g_host.active->contNextSpine == spine) return;
+            g_host.active->contNextSpine == spine) return false;
         if (spine == g_host.active->cur_spine - 1 && g_host.active->contPrevDoc &&
-            g_host.active->contPrevSpine == spine) return;
+            g_host.active->contPrevSpine == spine) return false;
     }
     auto cached = g_prelaidDocs.find(spine);
-    if (cached != g_prelaidDocs.end() && cached->second && cached->second->key == key) return;
+    if (cached != g_prelaidDocs.end() && cached->second && cached->second->key == key) return false;
     auto req = g_prelaidRequested.find(spine);
     if (req != g_prelaidRequested.end() && req->second == key) {
         const auto at = s_reqSubmitMs.find(spine);
-        if (at != s_reqSubmitMs.end() && pl_now_ms() - at->second < kPlStaleMs) return;
+        if (at != s_reqSubmitMs.end() && pl_now_ms() - at->second < kPlStaleMs) return false;
         g_prelaidRequested.erase(req);   // 在途结果已丢失：重新提交，避免永久卡住
     }
 
@@ -576,6 +576,7 @@ void prelayout_submit_spine(int spine, bool jump) {
         g_plCtx, spine, sv[static_cast<size_t>(spine)].href,
         prep_config_for_book(g_host.active->book.get()),
         build_user_css(false), jump ? PlPurpose::Jump : PlPurpose::Prefetch);
+    return true;
 }
 
 // 当前章（开书首章 / 字号版宽变化）走 worker：UI 只取原始 HTML、构建配置快照与
@@ -916,6 +917,26 @@ void prelayout_on_ready(std::shared_ptr<PrelaidDoc> res) {
         g_prelaidRequested.erase(req);
         s_reqSubmitMs.erase(spine);
     }
+    // 远端跳转（Jump）的结果不可用时必须在这里收尾：跳转先把 doc 置空、等 worker 文档，
+    // 若结果被静默丢弃（排版键已变 / 建档失败），g_plJumpPending 会永久为真——没有任何
+    // 路径会再排版，整帧空白就停在屏上（实测症状：doc_h≈1、nonwhite=0，同二进制复跑正常）。
+    // 兜底：清在途 + 走同步排版，宁可多一次整章排版，也不留白屏。
+    if (res->purpose == PlPurpose::Jump && spine == g_plJumpSpine) {
+        // SR_FORCE_STALE_JUMP=1 把「结果已过期」这条路强制走一遍（兜底分支的可达性验证）。
+        static const bool forceStale = std::getenv("SR_FORCE_STALE_JUMP") != nullptr;
+        if (res->doc && g_plCtx && res->key == g_plCtx->key && !forceStale) {
+            (void)prelayout_adopt_main(std::move(res), static_cast<float>(g_plJumpLocal));
+            return;
+        }
+        g_plJumpPending = false;
+        g_plJumpSpine = -1;
+        obs::crumb("pljump", "drop stale jump result spine=" + std::to_string(spine) +
+                                 " doc=" + (res->doc ? "1" : "0") +
+                                 " key=" + ((g_plCtx && res->key == g_plCtx->key) ? "same"
+                                                                                  : "changed"));
+        render_current_chapter();
+        return;
+    }
     if (!res->doc) return;
     if (res->purpose == PlPurpose::Current) {
         if (g_plCurrentPending && spine == g_plCurrentSpine) {
@@ -931,10 +952,6 @@ void prelayout_on_ready(std::shared_ptr<PrelaidDoc> res) {
         return;
     }
     if (!g_plCtx || res->key != g_plCtx->key) return;
-    if (g_plJumpPending && spine == g_plJumpSpine) {
-        (void)prelayout_adopt_main(std::move(res), static_cast<float>(g_plJumpLocal));
-        return;
-    }
     if (continuous_active() && continuous_handoff_eligible() &&
         (spine == g_host.active->cur_spine + 1 || spine == g_host.active->cur_spine - 1 ||
          // P1b 连续流式：窗口半径内的章都装进视口窗口池（视口可跨多章）。

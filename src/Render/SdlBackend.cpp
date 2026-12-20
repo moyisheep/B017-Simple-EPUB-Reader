@@ -1317,7 +1317,11 @@ void SdlRenderTarget::draw_box_shadow(const litehtml::position& box,
     pixels_dirty_ = true;
 }
 
-void SdlRenderTarget::clear_device_caches() { image_cache_.clear(); }
+void SdlRenderTarget::clear_device_caches()
+{
+    image_cache_.clear();
+    image_pin_.reset();
+}
 
 const std::vector<std::uint8_t>& SdlRenderTarget::rgba()
 {
@@ -1351,21 +1355,24 @@ bool SdlRenderTarget::snapshot_png(const std::string& utf8_path) { return save_p
 
 const SdlDecodedImage* SdlRenderTarget::get_image(const std::string& url)
 {
-    auto it = image_cache_.find(url);
-    if (it != image_cache_.end()) return &it->second;
-    if (!image_provider_) return nullptr;
-    auto bytes = image_provider_(url);
-    if (bytes.empty()) return nullptr;
-    int w = 0, h = 0, comp = 0;
-    unsigned char* px = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()),
-                                              &w, &h, &comp, 4);
-    if (!px || w <= 0 || h <= 0) { if (px) stbi_image_free(px); return nullptr; }
-    SdlDecodedImage img;
-    img.width = w; img.height = h;
-    img.rgba.assign(px, px + static_cast<size_t>(w) * h * 4);
-    stbi_image_free(px);
-    auto res = image_cache_.emplace(url, std::move(img));
-    return &res.first->second;
+    std::shared_ptr<DecodedImage> img;
+    if (!image_cache_.get(url, img) || !img) {
+        if (!image_provider_) return nullptr;
+        auto bytes = image_provider_(url);
+        if (bytes.empty()) return nullptr;
+        int w = 0, h = 0, comp = 0;
+        unsigned char* px = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()),
+                                                  &w, &h, &comp, 4);
+        if (!px || w <= 0 || h <= 0) { if (px) stbi_image_free(px); return nullptr; }
+        img = std::make_shared<DecodedImage>();
+        img->width = w;
+        img->height = h;
+        img->rgba.assign(px, px + static_cast<size_t>(w) * h * 4);
+        stbi_image_free(px);
+        image_cache_.put(url, img, img->rgba.size() + sizeof(DecodedImage));
+    }
+    image_pin_ = img;
+    return img.get();
 }
 
 std::unique_ptr<SdlRenderTarget> create_sdl_target(int width_px, int height_px)

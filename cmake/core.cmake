@@ -108,7 +108,8 @@ set(SR_RECORDER_TARGET recorder)
 # ---------------------------------------------------------------------------
 # 平台后端按目标平台择一编译：platform_win32.cpp 内含 #error 硬拒绝非 Windows，
 # 不能再无条件加入。两侧均整文件条件编译隔离，UTF 转换共用纯标准实现。
-set(PLATFORM_SOURCES src/Platform/Utf.cpp)
+set(PLATFORM_SOURCES src/Platform/Utf.cpp
+                     src/Platform/MemoryBudget.cpp)
 if(WIN32)
     list(APPEND PLATFORM_SOURCES src/Platform/PlatformWin32.cpp
                                  src/Platform/DynamicLibWin32.cpp

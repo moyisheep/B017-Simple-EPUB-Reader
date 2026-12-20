@@ -165,7 +165,7 @@ int main(int argc, char** argv) {
     // ---------------- G9 连续标点压缩 ----------------
     {
         const float fs = 10.0f, stepY = fs * 1.0f;
-        auto L = reading::layout_vertical(U"甲乙。。。", 1000.0f, fs, 1.0f, 6.0f, 300.0f);
+        auto L = reading::layout_vertical_geometry(U"甲乙。。。", 1000.0f, fs, 1.0f, 6.0f, 300.0f);
         check(L.columns.size() == 1, "G9 repeated punctuation stays in one tall column");
         const auto& gl = L.columns[0].glyphs;
         check(gl.size() == 5, "G9 glyph count = 5");
@@ -189,7 +189,7 @@ int main(int argc, char** argv) {
         const float hangPx = fs * 0.35f;
 
         // 列首闭合标点：悬挂向上（hang=1，dy<0）。
-        auto head = reading::layout_vertical(U"。甲乙丙", 1000.0f, fs, 1.0f, 6.0f, 300.0f);
+        auto head = reading::layout_vertical_geometry(U"。甲乙丙", 1000.0f, fs, 1.0f, 6.0f, 300.0f);
         check(!head.columns.empty(), "G8 head layout has column");
         const auto& f = head.columns[0].glyphs.front();
         check(f.cp == U'。', "G8 head glyph is closing period");
@@ -197,14 +197,14 @@ int main(int argc, char** argv) {
         check(f.dy < -hangPx * 0.5f, "G8 head closing protrudes above top edge");
 
         // 列尾开括号：悬挂向下（hang=2，dy>0）。
-        auto tail = reading::layout_vertical(U"甲乙丙（", 1000.0f, fs, 1.0f, 6.0f, 300.0f);
+        auto tail = reading::layout_vertical_geometry(U"甲乙丙（", 1000.0f, fs, 1.0f, 6.0f, 300.0f);
         const auto& b = tail.columns[0].glyphs.back();
         check(b.cp == U'（', "G8 tail glyph is opening bracket");
         check(b.hang == 2, "G8 opening at column tail marked hang=2");
         check(b.dy > hangPx * 0.5f, "G8 tail opening protrudes below bottom edge");
 
         // 普通字形不带悬挂。
-        auto plain = reading::layout_vertical(U"甲乙丙丁", 1000.0f, fs, 1.0f, 6.0f, 300.0f);
+        auto plain = reading::layout_vertical_geometry(U"甲乙丙丁", 1000.0f, fs, 1.0f, 6.0f, 300.0f);
         bool noHang = true;
         for (const auto& col : plain.columns)
             for (const auto& g : col.glyphs)
@@ -216,7 +216,7 @@ int main(int argc, char** argv) {
     {
         const float fs = 20.0f;
         FakeMetrics fake;
-        auto L = reading::layout_vertical(U"甲乙。", 1000.0f, fs, 1.0f, 6.0f, 300.0f,
+        auto L = reading::layout_vertical_geometry(U"甲乙。", 1000.0f, fs, 1.0f, 6.0f, 300.0f,
                                            true, &fake);
         const reading::VerticalGlyph* p = find_glyph(L, U'。');
         check(p != nullptr, "G10① punctuation glyph located");
@@ -232,7 +232,7 @@ int main(int argc, char** argv) {
         }
 
         // 无回调回退：标点 0.10em 居中，普通字形偏移 0。
-        auto F = reading::layout_vertical(U"甲。", 1000.0f, fs, 1.0f, 6.0f, 300.0f);
+        auto F = reading::layout_vertical_geometry(U"甲。", 1000.0f, fs, 1.0f, 6.0f, 300.0f);
         const reading::VerticalGlyph* jia = find_glyph(F, U'甲');
         const reading::VerticalGlyph* ju = find_glyph(F, U'。');
         check(jia && ju, "G10① fallback glyphs located");
@@ -253,7 +253,7 @@ int main(int argc, char** argv) {
         check(hf != 0, "G10① skia font for bounds metrics created");
         if (hf != 0) {
             FreeTypeBoundsMetrics prov(hf);
-            auto B = reading::layout_vertical(U"甲乙。", 1000.0f, 20.0f, 1.0f, 6.0f, 300.0f,
+            auto B = reading::layout_vertical_geometry(U"甲乙。", 1000.0f, 20.0f, 1.0f, 6.0f, 300.0f,
                                                 true, &prov);
             const reading::VerticalGlyph* p = find_glyph(B, U'。');
             check(p != nullptr, "G10① bounds-metric punctuation located");
@@ -278,7 +278,7 @@ int main(int argc, char** argv) {
             "「天地玄黄，宇宙洪荒。」日月盈昃，辰宿列张……寒来暑往，秋收冬藏。";
         std::u32string text = reading::decode_utf8(utf8);
         const float W = 420.0f, H = 620.0f, fs = 24.0f;
-        auto layout = reading::layout_vertical(text, 300.0f, fs, 1.8f, 14.0f, W - 10.0f);
+        auto layout = reading::layout_vertical_geometry(text, 300.0f, fs, 1.8f, 14.0f, W - 10.0f);
         check(layout.columns.size() >= 2, "PNG sample flows into multiple columns");
 
         auto metrics = render::create_sdl_metrics();

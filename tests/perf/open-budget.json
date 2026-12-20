@@ -9,6 +9,7 @@
   "min_nonwhite_fraction": 0.01,
   "min_ink_width_fraction": 0.5,
   "min_ink_height_fraction": 0.3,
+  "vh_fallback": 700,
   "targets": [
     {
       "name": "long-txt-100k",

@@ -21,6 +21,7 @@
 #include <vector>
 #include <algorithm>
 
+#include "../Platform/BoundedLruCache.h"
 #include "../Platform/Platform.h"
 
 namespace bookutil {
@@ -90,72 +91,8 @@ private:
 };
 
 
-// ---------------------------------------------------------------------------
-// 有界 LRU 缓存（线程安全；按字节预算 + 条目数双上限）。
-// 用于归档格式（CBZ/CBR/EPUB 等）按需解压后的条目驻留，避免换入换出间峰值内存。
-// V 需可拷贝（建议 std::shared_ptr<std::vector<uint8_t>> 零拷贝共享）。
-// ---------------------------------------------------------------------------
-template <class K, class V>
-class BoundedLruCache {
-public:
-    BoundedLruCache(size_t max_bytes, size_t max_entries = 4096)
-        : max_bytes_(max_bytes), max_entries_(max_entries) {}
-
-    bool get(const K& key, V& out) {
-        std::lock_guard<std::mutex> lk(mu_);
-        auto it = map_.find(key);
-        if (it == map_.end()) return false;
-        lru_.splice(lru_.begin(), lru_, it->second.lru);   // 命中移到队首
-        out = it->second.value;
-        return true;
-    }
-
-    void put(const K& key, V value, size_t bytes) {
-        std::lock_guard<std::mutex> lk(mu_);
-        auto old = map_.find(key);
-        if (old != map_.end()) {
-            bytes_ -= old->second.bytes;
-            lru_.erase(old->second.lru);
-            map_.erase(old);
-        }
-        // 单条本身超过字节预算：不入库（调用方仍可把该条直接返回给上层），
-        // 避免一条超大条目把整个缓存预算击穿。
-        if (bytes > max_bytes_) return;
-        while (!lru_.empty() &&
-               (bytes_ + bytes > max_bytes_ || map_.size() >= max_entries_)) {
-            auto vit = map_.find(lru_.back());
-            bytes_ -= vit->second.bytes;
-            map_.erase(vit);
-            lru_.pop_back();
-        }
-        auto lit = lru_.insert(lru_.begin(), key);
-        map_.emplace(key, Entry{std::move(value), lit, bytes});
-        bytes_ += bytes;
-    }
-
-    void clear() {
-        std::lock_guard<std::mutex> lk(mu_);
-        map_.clear();
-        lru_.clear();
-        bytes_ = 0;
-    }
-
-    size_t bytes() const { std::lock_guard<std::mutex> lk(mu_); return bytes_; }
-    size_t size() const  { std::lock_guard<std::mutex> lk(mu_); return map_.size(); }
-
-private:
-    struct Entry {
-        V value;
-        typename std::list<K>::iterator lru;
-        size_t bytes;
-    };
-    mutable std::mutex mu_;
-    std::list<K> lru_;                       // 队首 = 最近使用
-    std::unordered_map<K, Entry> map_;
-    size_t max_bytes_;
-    size_t max_entries_;
-    size_t bytes_ = 0;
-};
+// 有界 LRU 缓存已上移到 platform 层（mem::BoundedLruCache）：Book / Render / App
+// 三类消费方共用同一份实现与同一个内存预算，见 ../Platform/BoundedLruCache.h。
 
 // ---------------------------------------------------------------------------
 // 跨条目累计解压闸门（F5 调和口径）。

@@ -20,3 +20,28 @@ target_include_directories(epub_corpus_open PRIVATE
 )
 add_test(NAME epub_corpus_open COMMAND epub_corpus_open)
 set_tests_properties(epub_corpus_open PROPERTIES SKIP_RETURN_CODE 2)
+
+# SIMP-26：内存预算实测取证（RSS 基线/峰值、连读十本、跳读命中率）。
+# 同样是语料级工具，默认不参与常规 ctest；手动：
+#   memory_bench --scenario single|ten|scroll --corpus <语料目录>
+add_executable(memory_bench tests/unit/test_memory_bench.cpp)
+target_link_libraries(memory_bench PRIVATE core)
+target_compile_features(memory_bench PRIVATE cxx_std_17)
+target_include_directories(memory_bench PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
+)
+add_test(NAME memory_bench COMMAND memory_bench --scenario single)
+set_tests_properties(memory_bench PROPERTIES SKIP_RETURN_CODE 2)
+
+# SIMP-26：解码图缓存按字节上界的取证探针（直接驱动 IRenderTarget::get_image，
+# 注入内存里现生成的大图；改前/改后用 SR_MEM_BUDGET_MB=0 对照）。
+#   image_cache_probe [N] [width] [height]      默认 8 张 2000×3000（每张 24MB RGBA）
+add_executable(image_cache_probe tests/unit/test_image_cache_probe.cpp)
+target_link_libraries(image_cache_probe PRIVATE core render)
+target_compile_features(image_cache_probe PRIVATE cxx_std_17)
+target_include_directories(image_cache_probe PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
+)
+add_test(NAME image_cache_probe COMMAND image_cache_probe 8 2000 3000)

@@ -587,6 +587,16 @@ namespace litehtml
     {
         element::ptr  newTag;
         document::ptr this_doc = shared_from_this();
+        // <svg:svg> / <svg:image>（EPUB2 封面常见写法）：gumbo 不认带命名空间前缀的
+        // 标签，走 original_tag 回退把整串传进来，按前缀匹配会落到普通块元素，
+        // 内层 <svg:image> 也不被当替换元素 —— 实测盒高塌成 0、首屏整幅纯白。
+        // 统一剥掉 "svg:" 前缀再分类，与无前缀写法同口径。
+        std::string plain_tag(tag_name ? tag_name : "");
+        if(plain_tag.compare(0, 4, "svg:") == 0)
+        {
+            plain_tag.erase(0, 4);
+            tag_name = plain_tag.c_str();
+        }
         if(m_container)
         {
             newTag = m_container->create_element(tag_name, attributes, this_doc);

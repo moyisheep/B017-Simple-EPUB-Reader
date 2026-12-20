@@ -21,6 +21,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include "../Platform/CachePolicy.h"
+
 #include <litehtml/render_item.h>
 #include <litehtml/el_text.h>
 #include <stb_image.h>
@@ -31,6 +33,7 @@
 #include "../Book/CssCompat.h"
 #include "../Core/NightColor.h"
 #include "../Platform/DebugLog.h"
+#include "../Platform/MemoryBudget.h"
 #include "../Core/Lang.h"
 #include "../Core/Theme.h"
 #include "../Engine/MathLayout.h"
@@ -58,8 +61,11 @@ bool night_remap_on();
 class PortableContainer final : public render::LitehtmlContainerBase {
 public:
     PortableContainer(render::IMetrics* m, render::IRenderTarget* rt, int w, int h)
-        : m_(m), rt_(rt), w_(w), h_(h) {}
+        : m_(m), rt_(rt), w_(w), h_(h) {
+        mem::MemoryBudget::instance().add_client(&img_budget_);
+    }
     ~PortableContainer() override {
+        mem::MemoryBudget::instance().remove_client(&img_budget_);
         if (pf_) pf_->alive.store(false, std::memory_order_relaxed);
     }
 
@@ -214,15 +220,30 @@ public:
     };
 
     // 缓存双重上限：条目数（头信息条目很便宜，可多留）+ RGBA 总字节（防大图常驻）。
+    // 字节上限随全局内存预算缩放：预算开启取额度 8%，关闭时回到改前 192MB。
+    // 一律按**字节**计——按条目数计，一张 4K 图就能顶掉几十张小图。
     static constexpr std::size_t IMG_CACHE_MAX = 256;
-    static constexpr std::size_t IMG_CACHE_BYTES_MAX = 192ull << 20;   // 192MB
+    static constexpr std::size_t IMG_CACHE_LEGACY_BYTES =
+        mem::policy::kPortableImage.legacy_bytes;   // 关闭预算时 192MB（改前行为）
+    // 额度 20%：这是漫画/画册的**实际绘制路径**，一倍扫描页 22.9MB，20% 的 256MB
+    // 额度（51MB）留得住两页 + ±1 预取；降到 64MB 降级额度时只剩 12.8MB，
+    // 行为退化为"每翻一页重解一次"，慢但不崩（见报告 §降级）。
+    static constexpr double IMG_CAP_SHARE = mem::policy::kPortableImage.cap_share;
+    static constexpr double IMG_FLOOR_SHARE = mem::policy::kPortableImage.floor_share;
+    std::size_t img_cap_bytes() const {
+        const mem::MemoryBudget& b = mem::MemoryBudget::instance();
+        if (!b.enabled()) return IMG_CACHE_LEGACY_BYTES;
+        return static_cast<std::size_t>(double(b.limit()) * IMG_CAP_SHARE);
+    }
     static constexpr int IMG_RETRY_MAX = 2;   // 取图失败重试预算（防每帧重试打 zip）
     std::size_t img_bytes_ = 0;
     std::unordered_map<std::string, int> img_fail_;
     void img_touch(const std::string& key) {
         auto it = img_cache_.find(key);
-        if (it != img_cache_.end())
-            img_order_.splice(img_order_.end(), img_order_, it->second.lru_it);
+        if (it == img_cache_.end()) return;
+        img_last_use_ = mem::MemoryBudget::instance().tick();
+        ++img_hits_;
+        img_order_.splice(img_order_.end(), img_order_, it->second.lru_it);
     }
     // 写入/覆盖一条并置为最近使用；img_bytes_ 记账统一在此做。
     void img_put(const std::string& key, DecodedImg img) {
@@ -236,20 +257,59 @@ public:
             img_order_.push_back(key);
             img.lru_it = std::prev(img_order_.end());
             img_cache_.emplace(key, std::move(img));
+            ++img_misses_;
         }
         img_bytes_ += img_cache_.find(key)->second.rgba.size();
     }
     void img_evict() {
+        const std::size_t cap = img_cap_bytes();
         while (!img_order_.empty() &&
-               (img_order_.size() > IMG_CACHE_MAX || img_bytes_ > IMG_CACHE_BYTES_MAX)) {
+               (img_order_.size() > IMG_CACHE_MAX || img_bytes_ > cap)) {
             auto it = img_cache_.find(img_order_.front());
             img_order_.pop_front();
             if (it != img_cache_.end()) {
                 img_bytes_ -= it->second.rgba.size();
                 img_cache_.erase(it);
+                ++img_evicts_;
             }
         }
+        // 自限之后再主动申报一次：本容器不接受跨线程淘汰（cache_trim 恒返回 0），
+        // 若只在别人插入时才被预算看见，纯绘制路径（连翻漫画/画册）就能绕过全局额度。
+        // 此处不持任何缓存锁，note_insert 也不会回调本容器以外的淘汰 → 无锁嵌套。
+        mem::MemoryBudget::instance().note_insert();
     }
+
+    // 图片缓存向全局内存预算**申报占用**，但不接受跨线程淘汰：
+    // 本容器只在 UI 线程使用，绘制路径直接持有 map 元素里的 RGBA 地址，
+    // 别的线程替它淘汰会造成悬垂指针。收缩由自有上限（随预算缩放）负责，
+    // 因此 cache_trim 恒返回 0 —— 预算会转而淘汰其他缓存。
+    class ImageBudgetBridge final : public mem::BudgetClient {
+    public:
+        explicit ImageBudgetBridge(PortableContainer* owner) : owner_(owner) {}
+        const char* cache_name() const override { return "portable-img"; }
+        std::size_t cache_bytes() const override { return owner_->img_bytes_; }
+        std::size_t cache_cap() const override { return owner_->img_cap_bytes(); }
+        std::size_t cache_floor() const override {
+            const mem::MemoryBudget& b = mem::MemoryBudget::instance();
+            return b.enabled()
+                       ? static_cast<std::size_t>(double(b.limit()) * IMG_FLOOR_SHARE) : 0;
+        }
+        std::uint64_t cache_last_use() const override { return owner_->img_last_use_; }
+        std::size_t cache_trim(std::size_t) override { return 0; }
+        mem::CacheSnapshot cache_stats() const override {
+            mem::CacheSnapshot s;
+            s.name = cache_name();
+            s.bytes = cache_bytes();
+            s.cap = cache_cap();
+            s.floor = cache_floor();
+            s.hits = owner_->img_hits_;
+            s.misses = owner_->img_misses_;
+            s.evicts = owner_->img_evicts_;
+            return s;
+        }
+    private:
+        PortableContainer* owner_;
+    };
     bool fetch_image_bytes(const std::string& src, const char* baseurl,
                            std::vector<std::uint8_t>& bin) {
         const std::string base = (baseurl && *baseurl) ? baseurl : resource_base();
@@ -1090,6 +1150,12 @@ private:
     std::function<void()> hover_leave_sink_;
     std::unordered_map<std::string, DecodedImg> img_cache_;
     std::list<std::string> img_order_;   // LRU 顺序：front 最久未用
+    // 预算申报与统计（命中/未命中计数供 SR_MEM_TRACE 展示）
+    ImageBudgetBridge img_budget_{this};
+    std::uint64_t img_last_use_ = 0;
+    std::uint64_t img_hits_ = 0;
+    std::uint64_t img_misses_ = 0;
+    std::uint64_t img_evicts_ = 0;
     int w_, h_;
     int layout_w_ = 0;
     // A5-6：待登记内嵌字体——字节保留走内存通道（add_private_font_memory），

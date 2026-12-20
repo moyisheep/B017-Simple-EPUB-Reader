@@ -22,12 +22,42 @@ struct Point {
 // doc->draw(0, offset_x_doc, -scroll_y + offset_y_doc)，故：
 //   屏幕X = zoom * (docX + offset_x)
 //   屏幕Y = zoom * (docY - scroll_y + offset_y)
+//
+// 主轴（axis）决定「滚动量落在哪根轴」：
+//   横排（Horizontal）：文字沿 +x 推进，滚动 = docY - scroll_y（上式）
+//   竖排（Vertical）  ：列沿 -x 排布、字沿 +y 推进，滚动 = docX - scroll_x：
+//       屏幕X = zoom * (docX - scroll_x + offset_x)
+//       屏幕Y = zoom * (docY + offset_y)
+//
+// 这些字段**刻意不给默认值**：新增字段后所有聚合初始化点必须显式补全，漏改一处
+// 就编译失败。历史上「offset 是文档单位却当屏幕像素用」（SIMP-19 §C1）正是默认值
+// 掩盖漏改的产物——别再给它们加 `= 0.0f`。
+enum class Axis { Horizontal, Vertical };
+
 struct ViewMapping {
-    float zoom = 1.0f;
-    float offset_x = 0.0f;   // 版心水平居中偏移（文档单位，已除 zoom）
-    float scroll_y = 0.0f;   // 滚动量（文档单位）
-    float offset_y = 0.0f;   // 单页垂直居中偏移（文档单位，已除 zoom）；其余模式恒 0
+    // 只有具名构造能建映射（不是聚合体）：聚合初始化「少给几个字段」时会静默
+    // 把值塞进相邻字段（实测过 4 个 float 初始化 6 字段 → axis 落到 Horizontal），
+    // 那正是本类缺陷的来源。限制成具名入口后，漏填/错位在编译期就没有写法。
+    ViewMapping(float zoom_value, float offset_x_value, float scroll_x_value,
+                float scroll_y_value, float offset_y_value, Axis axis_value)
+        : zoom(zoom_value), offset_x(offset_x_value), scroll_x(scroll_x_value),
+          scroll_y(scroll_y_value), offset_y(offset_y_value), axis(axis_value) {}
+
+    float zoom;              // 缩放（>0；≤0.05 时换算按 1 兜底）
+    float offset_x;          // 版心水平偏移（文档单位，已除 zoom）
+    float scroll_x;          // 竖排列轴滚动量（文档单位）；横排恒 0
+    float scroll_y;          // 横排行轴滚动量（文档单位）；竖排恒 0
+    float offset_y;          // 单页/竖排垂直偏移（文档单位，已除 zoom）
+    Axis axis;               // 主轴：滚动量作用在哪根轴上
 };
+
+// 具名构造：5 个 float 的位置参数极易写错轴，而错轴是静默错误（编译器不报）。
+inline ViewMapping horizontal_mapping(float zoom, float offset_x, float scroll_y, float offset_y) {
+    return ViewMapping{ zoom, offset_x, 0.0f, scroll_y, offset_y, Axis::Horizontal };
+}
+inline ViewMapping vertical_mapping(float zoom, float offset_x, float scroll_x, float offset_y) {
+    return ViewMapping{ zoom, offset_x, scroll_x, 0.0f, offset_y, Axis::Vertical };
+}
 
 // 客户区逻辑像素 → 文档坐标。zoom ≤ 0 时按 1 兜底，避免除零。
 // C1：offset 是文档单位，必须先除 zoom 再减；纵向补 offset_y_doc。

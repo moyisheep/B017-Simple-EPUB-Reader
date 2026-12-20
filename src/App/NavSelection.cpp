@@ -23,8 +23,15 @@ namespace ui_portable {
 // C1/C2：宿主视图换算唯一来源——on_paint 的 draw 变换、选区 overlay、鼠标命中共用。
 sel::ViewMapping current_view_mapping()
 {
-    return sel::ViewMapping{ g_host.active->zoom, g_host.active->offset_x_doc,
-                             g_host.active->scroll_y, g_host.active->offset_y_doc };
+    // 竖排：滚动量在列轴（verticalScrollX），横排：在行轴（scroll_y）。
+    // 两条具名构造把「滚动量落在哪根轴」写死在调用点，避免位置参数写错。
+    if (reading_vertical_active()) {
+        return sel::vertical_mapping(g_host.active->zoom, g_host.active->offset_x_doc,
+                                     g_host.active->verticalScrollX,
+                                     g_host.active->offset_y_doc);
+    }
+    return sel::horizontal_mapping(g_host.active->zoom, g_host.active->offset_x_doc,
+                                   g_host.active->scroll_y, g_host.active->offset_y_doc);
 }
 
 sel::Point doc_point_at_client(float cx, float cy)
@@ -35,6 +42,34 @@ sel::Point doc_point_at_client(float cx, float cy)
 sel::Point doc_point_to_client(float dx, float dy)
 {
     return sel::doc_to_client(dx, dy, current_view_mapping());
+}
+
+// 竖排命中：客户区 → 文档坐标（列轴映射）→ 缓存的字形表。
+// 反例守卫：映射不是竖排轴时直接返回 false，绝不「按横排口径硬算」——
+// 错轴静默命中是本队坐标类缺陷的典型形态。
+bool vertical_hit_client(float cx, float cy, vertical::Hit& out)
+{
+    if (!g_host.active || !g_host.active->verticalLayoutValid) return false;
+    if (g_host.active->verticalLayout.columns.empty()) return false;
+    const sel::ViewMapping vm = current_view_mapping();
+    if (vm.axis != sel::Axis::Vertical) return false;
+    const sel::Point p = sel::client_to_doc(cx, cy, vm);
+    // 绘制时字形整体下移了页边距 margin，命中要在 layout 坐标系里比较。
+    out = vertical::hit_test(g_host.active->verticalLayout, g_host.active->verticalMetrics,
+                             p.x, p.y - g_host.active->verticalMargin);
+    return out.found;
+}
+
+// 竖排选区：anchor 为按下点字节偏移，拖动时按终点偏移扩展（与复制/查找同一坐标）。
+void vertical_selection_drag(float cx, float cy, bool begin_new)
+{
+    vertical::Hit hit;
+    if (!vertical_hit_client(cx, cy, hit)) return;
+    const std::uint32_t off = static_cast<std::uint32_t>(hit.source_offset);
+    if (begin_new) g_host.active->verticalSelAnchor = off;
+    g_host.active->textSel.set(g_host.active->verticalSelAnchor, off);
+    g_host.active->textSel.dragging = true;
+    g_host.active->selHitTextValid = false;   // 选区变了，高亮矩形缓存失效
 }
 
 // P1：基帧失效。滚动/翻页/缩放/主题/文档变化/模式切换等钩子调用。
@@ -339,12 +374,32 @@ bool selection_cache_key_current()
 }
 } // namespace
 
-namespace { void build_text_rects(std::vector<sel::Rect>& out); }
+namespace {
+void build_text_rects(std::vector<sel::Rect>& out);
+void build_vertical_rects(std::vector<sel::Rect>& out);
+}
 
 const std::vector<sel::Rect>& selection_hit_rects()
 {
     // 字符级路径：矩形只依赖 (begin, end) 与几何，滚动 / zoom 都不改变文档坐标，
     // 故缓存键只需 begin/end/doc。
+    // 竖排：高亮矩形来自竖排布局（列宽 × 字形区间），不走横排 ChapterTextIndex。
+    if (reading_vertical_active() && g_host.active->textSel.valid &&
+        g_host.active->verticalLayoutValid) {
+        const sel::TextRange& tr = g_host.active->textSel;
+        if (g_host.active->selHitTextValid && g_host.active->selHitTextBegin == tr.begin &&
+            g_host.active->selHitTextEnd == tr.end && g_host.active->selHitVertical) {
+            return g_host.active->selHitRects;
+        }
+        build_vertical_rects(g_host.active->selHitRects);
+        g_host.active->selHitTextBegin = tr.begin;
+        g_host.active->selHitTextEnd = tr.end;
+        g_host.active->selHitTextValid = true;
+        g_host.active->selHitVertical = true;
+        g_host.active->selHitClientSpace = false;
+        return g_host.active->selHitRects;
+    }
+    g_host.active->selHitVertical = false;
     if (text_selection_active()) {
         const sel::TextRange& tr = g_host.active->textSel;
         if (g_host.active->selHitTextValid && g_host.active->selHitDoc == g_host.active->textIndex.doc &&
@@ -836,6 +891,33 @@ void selection_set_from_points(float ax, float ay, float fx, float fy)
 // v7：装配逻辑按「字节区间」参数化——搜索命中的正文高亮复用同一份实现
 //（同一套矩形、同一套坐标），只是区间来源从选区换成命中。
 namespace {
+// 竖排选区矩形：按 layout 的字形表逐字取盒（列宽 × 该字纵向占位），
+// 与绘制同一份几何 —— 不做第二套行/列估算。
+void build_vertical_rects(std::vector<sel::Rect>& out)
+{
+    out.clear();
+    const reading::VerticalLayout& layout = g_host.active->verticalLayout;
+    const vertical::Metrics& m = g_host.active->verticalMetrics;
+    const sel::TextRange& tr = g_host.active->textSel;
+    if (!tr.valid || tr.begin >= tr.end) return;
+    const float margin = g_host.active->verticalMargin;
+    for (int c = 0; c < static_cast<int>(layout.columns.size()); ++c) {
+        const reading::VerticalColumn& col = layout.columns[static_cast<std::size_t>(c)];
+        const float left = vertical::column_left(m, c);
+        for (const reading::VerticalGlyph& g : col.glyphs) {
+            const std::uint32_t off = static_cast<std::uint32_t>(g.source_offset);
+            if (off < tr.begin || off >= tr.end) continue;
+            const float adv = std::max(0.01f, g.advance_em * m.step_y());
+            sel::Rect r;
+            r.x = left;
+            r.y = g.y + g.dy + margin;
+            r.w = m.column_width();
+            r.h = adv;
+            out.push_back(r);
+        }
+    }
+}
+
 void build_range_rects(std::uint32_t b, std::uint32_t e, std::vector<sel::Rect>& out)
 {
     const ChapterTextIndex& ix = g_host.active->textIndex;

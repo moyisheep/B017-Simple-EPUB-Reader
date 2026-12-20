@@ -11,6 +11,8 @@
 #pragma once
 
 #include "RenderInterfaces.h"
+#include "../Platform/BoundedLruCache.h"
+#include "../Platform/CachePolicy.h"
 
 #include <functional>
 #include <memory>
@@ -101,7 +103,7 @@ public:
     using ImageProvider = render::ImageProvider;
     void set_image_provider(ImageProvider provider) override { image_provider_ = std::move(provider); }
     const DecodedImage* get_image(const std::string& url) override;
-    void clear_image_cache() override { image_cache_.clear(); }
+    void clear_image_cache() override { image_cache_.clear(); image_pin_.reset(); }
 
 private:
     struct Impl;
@@ -127,7 +129,15 @@ private:
     mutable std::uint64_t pixel_sync_count_ = 0;
 
     ImageProvider image_provider_;
-    std::unordered_map<std::string, DecodedImage> image_cache_;
+    // 解码图缓存：按字节计入全局内存预算（原来是无界 unordered_map，
+    // 连翻 100 页 2000×3000 扫描件理论增长 2.4GB）。
+    // 额度取 mem::policy::kSdlImage（18%：一张 2000×3000 扫描页解码后 22.9MB，
+    // 46MB 留得住两页）；图片类五个客户合计超订的理由与证据见 CachePolicy.h。
+    mem::BoundedLruCache<std::string, std::shared_ptr<DecodedImage>> image_cache_{
+        "sdl-image", mem::policy::kSdlImage, 256};
+    // 上一张交出去的图：get_image 返回裸指针，靠它续命到下一次取图，
+    // 即使该条刚被预算淘汰也不会悬垂。
+    std::shared_ptr<DecodedImage> image_pin_;
 };
 
 // 诊断/测试探针：按 draw_text 的同一份步进口径，返回该文本在 raster_scale 下的

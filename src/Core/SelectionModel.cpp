@@ -11,10 +11,16 @@ Point client_to_doc(float cx, float cy, const ViewMapping& m)
 {
     const float zoom = m.zoom > 0.05f ? m.zoom : 1.0f;
     Point p;
-    // C1：offset_x/offset_y/scroll_y 均为文档单位（已除 zoom），先除 zoom 再减。
+    // C1：offset/scroll 均为文档单位（已除 zoom），先除 zoom 再加减。
     // 旧式 (cx - offset_x)/zoom 把文档单位的 offset 当屏幕像素减，zoom≠1 时选区整体漂移。
-    p.x = cx / zoom - m.offset_x;
-    p.y = cy / zoom + m.scroll_y - m.offset_y;
+    // 竖排把滚动量换到 x 轴（列轴），y 轴只保留 offset_y——这是竖排与横排唯一的差别。
+    if (m.axis == Axis::Vertical) {
+        p.x = cx / zoom + m.scroll_x - m.offset_x;
+        p.y = cy / zoom - m.offset_y;
+    } else {
+        p.x = cx / zoom - m.offset_x;
+        p.y = cy / zoom + m.scroll_y - m.offset_y;
+    }
     return p;
 }
 
@@ -22,8 +28,13 @@ Point doc_to_client(float dx, float dy, const ViewMapping& m)
 {
     const float zoom = m.zoom > 0.05f ? m.zoom : 1.0f;
     Point p;
-    p.x = (dx + m.offset_x) * zoom;
-    p.y = (dy - m.scroll_y + m.offset_y) * zoom;
+    if (m.axis == Axis::Vertical) {
+        p.x = (dx - m.scroll_x + m.offset_x) * zoom;
+        p.y = (dy + m.offset_y) * zoom;
+    } else {
+        p.x = (dx + m.offset_x) * zoom;
+        p.y = (dy - m.scroll_y + m.offset_y) * zoom;
+    }
     return p;
 }
 

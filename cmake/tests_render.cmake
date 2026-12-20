@@ -378,6 +378,23 @@ target_compile_definitions(test_vertical_punct PRIVATE SR_RENDER_BACKEND_SDL=1)
 target_link_libraries(test_vertical_punct PRIVATE core render platform)
 target_compile_features(test_vertical_punct PRIVATE cxx_std_17)
 add_test(NAME vertical_punct COMMAND test_vertical_punct)
+# 竖排命中/列几何（single source = 缓存的 layout 字形表）+ 源字节偏移：
+# 「第 3 列第 5 个字」这类端到端断言就在这里。
+add_executable(test_vertical_mapping
+    tests/unit/test_vertical_mapping.cpp
+)
+target_include_directories(test_vertical_mapping PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+    ${STB_INCLUDE_DIR}
+    ${SR_TOMLPP_INCLUDE_DIR}
+)
+target_compile_definitions(test_vertical_mapping PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(test_vertical_mapping PRIVATE core render platform)
+target_compile_features(test_vertical_mapping PRIVATE cxx_std_17)
+add_test(NAME vertical_mapping COMMAND test_vertical_mapping)
+
 
 find_package(Threads REQUIRED)
 add_executable(test_platform_timer

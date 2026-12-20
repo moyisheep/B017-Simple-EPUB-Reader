@@ -3164,6 +3164,18 @@ wxWindow* create_host(wxWindow* parent) {
         }
         autoscroll_note_interaction();   // F8：鼠标按下交互临时暂停
         if (g_host.canvas) g_host.canvas->SetFocus();
+        // 竖排：命中走竖排列布局（绘制的同一份字形表），anchor 写源字节偏移；
+        // 不再调用 litehtml 的 on_lbutton_down —— 那份横排文档在竖排下不可见，
+        // 让它决定命中就是「看得见摸不着」的老病。
+        if (reading_vertical_active()) {
+            vertical_selection_drag(static_cast<float>(e.GetX()),
+                                    static_cast<float>(e.GetY()), true);
+            g_host.active->selArmed = false;
+            g_host.active->selDragging = true;
+            if (g_host.canvas) g_host.canvas->Refresh(false);
+            e.Skip();
+            return;
+        }
         g_host.active->selArmed = true;
         g_host.active->selDragging = false;
         g_host.active->selDownClient = sel::Point{ static_cast<float>(e.GetX()),
@@ -3197,6 +3209,14 @@ wxWindow* create_host(wxWindow* parent) {
                     g_host.active->textSel.dragging = false;
                     g_host.active->selection.end();
                 }
+            } else if (reading_vertical_active()) {
+                // 竖排拖选：按当前点命中的源字节偏移扩展区间（无 4px 起点阈值：
+                // 列方向命中本身就是粗粒度的，多余阈值只会让选区起不来）。
+                vertical_selection_drag(static_cast<float>(e.GetX()),
+                                        static_cast<float>(e.GetY()), false);
+                refresh_selection_region();
+                e.Skip();
+                return;
             } else if (g_host.active->selArmed || g_host.active->selDragging) {
                 if (!g_host.active->selDragging) {
                     const float dx = static_cast<float>(e.GetX()) - g_host.active->selDownClient.x;
@@ -3279,6 +3299,15 @@ wxWindow* create_host(wxWindow* parent) {
             homePress = home::kActNone;
             if (id != home::kActNone && id == pressed) home::activate(id);
             else if (g_host.canvas) g_host.canvas->Refresh(false);
+            return;
+        }
+        // 竖排：抬起到此为止，保留选区供复制/高亮；不调用横排的 on_lbutton_up。
+        if (reading_vertical_active()) {
+            g_host.active->selArmed = false;
+            g_host.active->selDragging = false;
+            g_host.active->textSel.dragging = false;
+            if (g_host.canvas) g_host.canvas->Refresh(false);
+            e.Skip();
             return;
         }
         // 点击翻页的判定素材必须在清选区/导航之前抓：拖动过、本来就有选区、
@@ -4480,7 +4509,10 @@ static void jump_to_global_impl(double g, bool refining) {
         g_host.active->cur_spine = target;
         g_host.active->verticalScrollX = 0.0f;
         g_host.active->scroll_y = static_cast<float>(std::clamp(static_cast<double>(local), 0.0, targetH));
-        g_host.active->doc_h = static_cast<float>(std::max(1.0, targetH));
+        // 中间态：目标单元的实测高度未知（新书/未测章为单位 0）时，doc_h 必须是
+        // **明确的未就绪值 0**。旧实现取 max(1.0, 0) = 1，于是「高度稳定 = 就绪」这类
+        // 判据会把白屏当成合法版面（实测：首帧整帧纯白时 doc_h 恰好 = 1、nonwhite=0）。
+        g_host.active->doc_h = static_cast<float>(targetH > 0.0 ? targetH : 0.0);
         g_host.active->chapterPlain.clear();
         g_host.active->doc.reset();
         g_host.active->cacheBook = nullptr;
@@ -4498,7 +4530,16 @@ static void jump_to_global_impl(double g, bool refining) {
             g_plJumpLocal = local;
             invalidate_base_frame();
             invalidate_hover_cache();
-            prelayout_submit_spine(target, true);
+            // 提交可能被直接跳过（目标章已在视口窗口池/页带槽位/已有缓存）：那时既不会
+            // 有 worker 回投，也没有第二个路径会排版，pending 就永久为真、整屏空白。
+            // 实测样本：What Is Mathematics 跳 80% 命中此形态（doc_h 有值、pending=1、像素全白）。
+            if (!prelayout_submit_spine(target, true)) {
+                g_plJumpPending = false;
+                g_plJumpSpine = -1;
+                obs::crumb("pljump", "submit no-op spine=" + std::to_string(target) +
+                                         " scroll=" + std::to_string(static_cast<int>(local)));
+                render_current_chapter();
+            }
             sync_nav();
             if (g_host.canvas) g_host.canvas->Refresh(false);
         } else {
@@ -5228,9 +5269,13 @@ void zoom_perf_stats(int& calls, long long& totalUs, long long& maxUs) {
 }
 
 #if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
-// 滚动条悬浮浮层探针：sr_test_sbar_hover.txt 第一行是滚动条客户区 y，第二行可选是浮层
-// PNG 的输出路径；结果写 sr_test_sbar_hover_dump.txt（y=.. text=..）。浮层是独立 popup
-// 窗口，整窗截图不含它，所以由探针自己把浮层像素另存一张。
+// 滚动条悬浮浮层探针：sr_test_sbar_hover.txt 的内容是 **同一行**、空格分隔的两个字段——
+//   <滚动条客户区 y> [浮层 PNG 输出路径]
+// 即 in >> y 之后紧跟 getline 读路径，不是「第一行 y、第二行路径」。写成两行时 y 仍能读对，
+// 但路径会被读成空串，浮层 PNG **静默不产出**（不报错、不留日志），现象是「探针跑完了但
+// 没有图」，极易被误判成截图失败。路径缺省即不出图，属预期行为。
+// 结果写 sr_test_sbar_hover_dump.txt（y=.. text=..）。浮层是独立 popup 窗口，整窗截图
+// 不含它，所以由探针自己把浮层像素另存一张。
 static void poll_scrollbar_probe()
 {
     const std::string dir = settings_dir();

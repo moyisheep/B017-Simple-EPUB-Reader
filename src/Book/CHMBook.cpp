@@ -1,5 +1,6 @@
 #include "CHMBook.h"
 #include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
+#include "../Platform/CachePolicy.h"
 #include "TextUtil.h"
 #include "OnDemand.h"
 #include "WordCount.h"
@@ -530,8 +531,6 @@ namespace {
     // CHM 均可打开；主题/资源经 read_entry 惰性解压，帧与主题缓存有界（见下）。
     constexpr uint64_t CHM_MAX_ENTRY = 128ull * 1024 * 1024;    // 单条目解压上限 128MB
     constexpr uint32_t CHM_MAX_ENTRIES = 200000;
-    constexpr size_t CHM_CACHE_BYTES = 48ull * 1024 * 1024;     // 解压帧缓存上限
-    constexpr size_t CHM_TOPIC_CACHE = 48ull * 1024 * 1024;     // 改写后主题缓存上限
 
     uint32_t rd32LE(const uint8_t* p) {
         return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
@@ -757,15 +756,18 @@ struct CHMBook::Impl {
     std::vector<uint64_t> block_offsets;
     chmlzx::LzxDecoder lzx;
     int last_block = -1;
-    std::map<uint32_t, std::vector<uint8_t>> block_cache;
-    size_t cache_bytes = 0;
+    // 解压帧缓存（跨 reset 组的中间帧也在此）：按字节预算 + 真 LRU 淘汰，
+    // 上限随全局内存预算缩放（原实现按"最小页号"淘汰，往回翻/跳读会反复重解）。
+    mem::BoundedLruCache<std::uint32_t, std::shared_ptr<std::vector<std::uint8_t>>> block_cache{
+        "chm-frame", mem::policy::kChmFrame, 4096};
 
     // 页面
     std::vector<uint32_t> topic_entry;         // spine 序 → entries 下标
     std::vector<std::string> topic_labels;     // hhc 提供的标题（可空）
     std::unordered_map<std::string, uint32_t> topic_by_key; // lower(path) → spine 序
-    std::map<size_t, std::string> html_cache;  // 已改写主题 HTML
-    size_t html_cache_bytes = 0;
+    // 已改写主题 HTML 缓存（原实现按主题序号最小淘汰，非 LRU）
+    mem::BoundedLruCache<std::size_t, std::string> html_cache{
+        "chm-topic", mem::policy::kChmTopic, 2048};
     // SIMP-15：.hhk 关键字索引（#STRINGS/#TOPICS/#KL），解析期一次成型。
     std::vector<BookIndexEntry> keyword_index;
     // 字数惰性统计（首次 get_total_words 计算后缓存）
@@ -807,12 +809,10 @@ struct CHMBook::Impl {
         lzx.clear();
         last_block = -1;
         block_cache.clear();
-        cache_bytes = 0;
         topic_entry.clear();
         topic_labels.clear();
         topic_by_key.clear();
         html_cache.clear();
-        html_cache_bytes = 0;
         keyword_index.clear();
         total_words = 0;
         words_computed = false;
@@ -1075,9 +1075,11 @@ struct CHMBook::Impl {
     }
 
     // ---------- 压缩段读取 ----------
-    bool get_frame(uint32_t n, const std::vector<uint8_t>*& out) {
-        auto it = block_cache.find(n);
-        if (it != block_cache.end()) { out = &it->second; return true; }
+    // out 用共享所有权：帧返回后可能被本类 LRU 或全局预算淘汰，
+    // 给裸指针/引用会让调用方读到已释放内存。
+    bool get_frame(uint32_t n, std::shared_ptr<const std::vector<uint8_t>>& out) {
+        std::shared_ptr<std::vector<uint8_t>> hit;
+        if (block_cache.get(n, hit) && hit) { out = hit; return true; }
 
         if (!compressed_ok || n >= block_offsets.size()) return false;
 
@@ -1091,9 +1093,6 @@ struct CHMBook::Impl {
             last_block = -1;
         }
         for (uint32_t i = from; i <= n; ++i) {
-            auto ins = block_cache.emplace(i, std::vector<uint8_t>());
-            std::vector<uint8_t>& dst = ins.first->second;
-            dst.resize(static_cast<size_t>(frame_len));
             const uint64_t cstart = block_offsets[i];
             const uint64_t cend = (i + 1 < block_offsets.size())
                 ? block_offsets[i + 1] : content_len;
@@ -1108,24 +1107,13 @@ struct CHMBook::Impl {
             if (srcLen < 2) return false;
             padded.push_back(0);
             padded.push_back(0);
-            const uint8_t* src = padded.data();
-            if (!lzx.decompress(src,
-                                srcLen,
-                                dst.data(), dst.size()))
+            auto dst = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(frame_len));
+            if (!lzx.decompress(padded.data(), srcLen, dst->data(), dst->size()))
                 return false;
             last_block = static_cast<int>(i);
-            cache_bytes += dst.size();
-            out = &ins.first->second;
-            // 只有最后一帧才可能是请求帧；中间帧缓存供后续顺序读取复用
-            if (i == n) break;
-        }
-
-        // 缓存淘汰：优先丢弃索引最小的帧（保留当前请求帧，避免悬空指针）
-        while (cache_bytes > CHM_CACHE_BYTES && !block_cache.empty() &&
-               block_cache.begin()->first < n) {
-            auto victim = block_cache.begin();
-            cache_bytes -= victim->second.size();
-            block_cache.erase(victim);
+            // 中间帧也入缓存供后续顺序读取复用；LRU 淘汰由缓存自己负责。
+            block_cache.put(i, dst, dst->size());
+            if (i == n) out = dst;
         }
         return true;
     }
@@ -1140,7 +1128,7 @@ struct CHMBook::Impl {
         while (pos < start + length) {
             const uint32_t n = static_cast<uint32_t>(pos / frame_len);
             const uint64_t off_in_frame = pos % frame_len;
-            const std::vector<uint8_t>* frame = nullptr;
+            std::shared_ptr<const std::vector<uint8_t>> frame;
             if (!get_frame(n, frame)) return false;
             uint64_t take = frame_len - off_in_frame;
             if (take > start + length - pos) take = start + length - pos;
@@ -1746,8 +1734,8 @@ std::string CHMBook::get_string(const std::string& path) {
     if (topic_idx == 0xFFFFFFFFu) return {};
 
     // 缓存命中
-    auto cit = impl->html_cache.find(topic_idx);
-    if (cit != impl->html_cache.end()) return cit->second;
+    std::string cached;
+    if (impl->html_cache.get(topic_idx, cached)) return cached;
 
     std::vector<uint8_t> raw;
     if (!impl->read_entry(impl->topic_entry[topic_idx], raw)) return {};
@@ -1755,18 +1743,7 @@ std::string CHMBook::get_string(const std::string& path) {
     if (html.empty()) return {};
     html = impl->rewrite_html(html, impl->entries[impl->topic_entry[topic_idx]].lower);
 
-    // 覆盖已有条目时先扣掉旧值，否则字节计数只增不减
-    auto prev = impl->html_cache.find(topic_idx);
-    if (prev != impl->html_cache.end()) impl->html_cache_bytes -= prev->second.size();
-    impl->html_cache[topic_idx] = html;
-    impl->html_cache_bytes += html.size();
-    while (impl->html_cache_bytes > CHM_TOPIC_CACHE && !impl->html_cache.empty()) {
-        auto victim = impl->html_cache.begin();
-        // 淘汰必须同步扣减字节数：漏减会让 while 把整张缓存清空，且计数永远停在
-        // 超限，此后每次取主题都 miss（重复 LZX 解压 + 编码转换 + rewrite_html）。
-        impl->html_cache_bytes -= victim->second.size();
-        impl->html_cache.erase(victim);
-    }
+    impl->html_cache.put(topic_idx, html, html.size());
     return html;
 }
 
