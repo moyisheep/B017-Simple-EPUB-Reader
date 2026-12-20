@@ -200,11 +200,22 @@ void case_corpus(const fs::path& data_dir)
             continue;
         }
         const std::string tag = ext;
-        const Totals t = compare_channels(*book, tag, "the", 3);
-        if (t.chapters == 0) {
+        if (book->get_spine().empty()) {
             std::printf("  [SKIP] %s：样书没有章节\n", ext);
             continue;
         }
+        // 查询词从书里自取（首章中段的 8 字节）：保证命中数 > 0，
+        // 否则 old==new 会退化成 0==0 的空断言。
+        const std::string probe = book->get_plain_text(0);
+        const std::string query =
+            probe.size() > 64 ? probe.substr(probe.size() / 2, 8) : std::string();
+        if (query.empty()) {
+            std::printf("  [SKIP] %s：首章没有足够文本取自取查询词\n", ext);
+            continue;
+        }
+        const Totals t = compare_channels(*book, tag, query, 3);
+        check(t.chapters > 0, tag + " 实际比对了章节（非空断言）");
+        check(t.new_hits > 0, tag + " 自取查询词确实命中（非空断言）");
         check(book->supports_text_search(), tag + " 文本类格式声明可搜索");
     }
 }
