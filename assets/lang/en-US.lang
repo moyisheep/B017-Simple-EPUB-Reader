@@ -227,8 +227,6 @@ theme.dark|Dark
 theme.green|Green
 theme.contrast|Contrast
 menu.view.theme|&Theme
-bookmark.add|Add Bookmark
-bookmark.jump|Go to:
 menu.bookmarks|Bookmarks
 menu.autoscroll|Auto Scroll
 menu.autoscroll_faster|Faster
@@ -245,9 +243,6 @@ home.title|Simple Reader
 home.subtitle|Lightweight local e-book reader
 home.section.time|Total reading time
 home.section.guide|How to start reading
-home.guide.menu|Open from menu - Use the top menu bar: File → Open, choose an EPUB file
-home.guide.drag|Drag & drop - Drop an EPUB file onto this window to open it
-home.guide.assoc|Double-click - After associating EPUB files with this app, double-click a file
 home.section.books|Books
 home.hint|Double-click the blank area to open a file
 home.section.continue|Continue reading
@@ -478,12 +473,6 @@ ui.link.copied|Copied %d characters
 ui.toc.djvu.page_index|No embedded outline; items below are a page index
 ui.toc.chm.index|Index (%d entries from the CHM keyword table)
 
-# ---------- v2: bookmark manager ----------
-bookmark.manager|Bookmark Manager…
-bookmark.empty|No bookmarks yet; press F2 to add one
-bookmark.jump_btn|&Jump
-bookmark.delete|&Delete
-bookmark.deleted|Bookmark deleted
 
 # ---------- v2: image preview dialog ----------
 image.title|Image Preview
@@ -622,18 +611,6 @@ bookfmt.rtl|Right-to-left reading
 bookfmt.gfm|GFM Markdown dialect
 
 # ---------- 硬编码清理批次：tr_or 兜底文案入表（两语对称） ----------
-assoc.close|Close
-assoc.copied|Script copied to clipboard
-assoc.copy|Copy Script
-assoc.entry|File Association…
-assoc.exe|SimpleReader.exe path
-assoc.exe_pick|Choose executable
-assoc.not_registered|No HKCU association for .epub was found (the app only reads the registry).
-assoc.registered|Current .epub association: 
-assoc.save_as|Save As
-assoc.save_ps1|Save PowerShell Script
-assoc.save_reg|Save .reg File
-assoc.title|File Association
 dlg.prefs.tooltip_ctrl|Hold Ctrl to show hover tooltips
 dlg.prefs.hover_preview|Hover preview (Ctrl+hover shows popup)
 dlg.prefs.smooth_scroll|Smooth scrolling (wheel easing)
@@ -678,10 +655,6 @@ theme.mode|Theme mode
 theme.mode.custom|Custom colors
 theme.mode.manual|Manual preset
 theme.mode.system|Follow system light/dark
-assoc.ps1.title|SimpleReader file association script (F12)
-assoc.ps1.hint|Writes HKCU only (no admin required); run it in PowerShell:
-assoc.ps1.done|SimpleReader file associations registered
-assoc.ps1.restart|If Explorer does not refresh immediately, restart Explorer or sign in again.
 
 # ---------- HTML settings page (standalone window) ----------
 dlg.prefs.advanced|Advanced settings

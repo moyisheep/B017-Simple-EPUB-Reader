@@ -188,16 +188,4 @@ std::string base()
     return kBuiltinBase;
 }
 
-std::string page(const std::string& name)
-{
-    // 只允许 [a-z0-9_-]：页面名来自代码常量，仍按文件名边界收紧。
-    for (char c : name) {
-        const unsigned char u = static_cast<unsigned char>(c);
-        if (!(std::isalnum(u) || c == '_' || c == '-')) return {};
-    }
-    std::string loaded;
-    if (read_utf8_file(ui_dir_file(name + ".css"), loaded)) return loaded;
-    return {};
-}
-
 } // namespace ui_css

@@ -225,8 +225,6 @@ theme.dark|夜间
 theme.green|护眼
 theme.contrast|高对比
 menu.view.theme|主题
-bookmark.add|添加书签
-bookmark.jump|跳转：
 menu.bookmarks|书签
 menu.autoscroll|自动滚屏
 menu.autoscroll_faster|滚屏加速
@@ -243,9 +241,6 @@ home.title|Simple Reader
 home.subtitle|轻量本地图书阅读器
 home.section.time|总阅读时长
 home.section.guide|如何开始阅读
-home.guide.menu|菜单栏打开 - 使用顶部菜单栏：文件 → 打开，选择 EPUB 文件
-home.guide.drag|拖放打开 - 将 EPUB 文件直接拖放到此窗口即可打开
-home.guide.assoc|双击打开 - 将 EPUB 文件关联到本程序后，直接双击文件打开
 home.section.books|收藏书目
 home.hint|双击主页空白处即可打开文件
 home.section.continue|继续阅读
@@ -478,12 +473,6 @@ ui.link.copied|已复制 %d 字
 ui.toc.djvu.page_index|本书无内置目录，以下为页面索引
 ui.toc.chm.index|索引（%d 项，来自 CHM 关键字表）
 
-# ---------- v2：书签管理 ----------
-bookmark.manager|书签管理…
-bookmark.empty|暂无书签，按 F2 添加
-bookmark.jump_btn|跳转(&J)
-bookmark.delete|删除(&D)
-bookmark.deleted|已删除书签
 
 # ---------- v2：图片预览窗 ----------
 image.title|图片预览
@@ -620,18 +609,6 @@ bookfmt.rtl|右开阅读方向
 bookfmt.gfm|GFM Markdown 方言
 
 # ---------- 硬编码清理批次：tr_or 兜底文案入表（两语对称） ----------
-assoc.close|关闭
-assoc.copied|脚本已复制到剪贴板
-assoc.copy|复制脚本
-assoc.entry|文件关联…
-assoc.exe|SimpleReader.exe 路径
-assoc.exe_pick|选择可执行文件
-assoc.not_registered|当前未检测到 .epub 的 HKCU 关联（应用仅只读查询，不会写注册表）。
-assoc.registered|当前 .epub 关联：
-assoc.save_as|另存为
-assoc.save_ps1|保存 PowerShell 脚本
-assoc.save_reg|保存 .reg 文件
-assoc.title|文件关联
 dlg.prefs.tooltip_ctrl|悬浮提示需按住 Ctrl 键（悬停时显示）
 dlg.prefs.hover_preview|悬停预览（Ctrl+悬停显示浮层内容）
 dlg.prefs.smooth_scroll|平滑滚动（滚轮缓动，大文档更顺滑）
@@ -676,10 +653,6 @@ theme.mode|主题模式
 theme.mode.custom|自定义颜色
 theme.mode.manual|手动预设
 theme.mode.system|跟随系统深浅色
-assoc.ps1.title|SimpleReader 文件关联注册脚本（F12）
-assoc.ps1.hint|仅写入当前用户 HKCU（免管理员）；请在 PowerShell 中运行：
-assoc.ps1.done|SimpleReader 文件关联已注册
-assoc.ps1.restart|若资源管理器未立即生效，请重启资源管理器或重新登录。
 
 # ---------- HTML 设置页（独立窗口）----------
 dlg.prefs.advanced|高级设置
