@@ -1113,8 +1113,6 @@ bool paint_vertical_reading(int w, int h) {
     g_host.active->verticalScrollX = std::clamp(g_host.active->verticalScrollX, 0.0f, maxX);
 
     // 几何落库：命中 / 选区 / 查找都用这一份，不另建列网格（同一度量单一来源）。
-    g_host.active->verticalMetrics = vertical::Metrics{ fs, g_cfg.line_height, 14.0f,
-                                                        static_cast<float>(w) - margin, 0.0f };
     g_host.active->verticalMargin = margin;
     g_host.active->verticalLayout = std::move(layout);
     g_host.active->verticalLayoutValid = true;

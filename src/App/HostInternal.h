@@ -138,7 +138,7 @@ struct FindHit;
 
 // ---- A1 子头文件（类型定义从原 2280 行聚合头拆出） ----
 #include "HostTypes.h"                          // ChapterTextIndex / ContStreamDoc / UnitRasterState / TabState
-#include "../Render/VerticalMapping.h"           // vertical::Metrics / vertical::Hit（竖排几何缓存与命中）
+#include "../Render/VerticalMapping.h"           // vertical::Hit（竖排命中，几何只读 verticalLayout）
 #include "PrelayoutTypes.h"      // PlContext / PrepConfig / PrelaidDoc / PlPool + prelayout 函数声明
 #include "PortableContainer.h"   // PortableContainer 类（litehtml 容器实现）
 #include "HostWidgets.h"         // BookDropTarget / BookChapterSource / FbsSession / FindHitList / PaletteList

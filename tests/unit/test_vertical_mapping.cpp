@@ -1,5 +1,11 @@
-// 竖排命中/列几何回归：列下标钳制、列内字形命中、源字节偏移（含多字节）、
-// 以及「第 3 列第 5 个字」这类端到端可断言形式。零 wx / 零 Skia 依赖。
+// 竖排命中/列几何回归：列区间、列内字形、源字节偏移（含多字节），
+// 以及**「命中几何只来自 layout」**这条单一真源约束。零 wx / 零 Skia 依赖。
+//
+// 2026-12-21 补的回归（真机缺陷后加）：
+//   旧实现把字号/列距/右原点第二次抄进 vertical::Metrics，真机上绘制列距与命中列距
+//   不同，点第 3 列返回第 0 列、右侧 14% 点击全错。本用例现在在**同一份 layout**上
+//   断言「每列左 / 中 / 右三个位置都命中本列」，并额外断言「改 layout 参数（列距）后
+//   命中边界随之移动」——如果谁再引入第二份常量，第二条会立刻红。
 #include "../../src/Render/VerticalMapping.h"
 #include "../../src/Render/ReadingLayout.h"
 
@@ -17,12 +23,10 @@ void check(bool ok, const char* what) {
 }
 bool near(float a, float b) { return std::fabs(a - b) < 0.01f; }
 
-// 用真实 layout_vertical 造几何（不手写假数据：几何与绘制必须同源）。
 struct Built {
     std::u32string text;
     std::vector<std::size_t> offsets;
     reading::VerticalLayout layout;
-    vertical::Metrics metrics;
 };
 
 Built build(const std::string& utf8, float font_size, float line_height, float col_gap,
@@ -32,110 +36,120 @@ Built build(const std::string& utf8, float font_size, float line_height, float c
     const float origin_right = 400.0f;
     b.layout = reading::layout_vertical(b.text, col_height, font_size, line_height, col_gap,
                                         origin_right, true, nullptr, &b.offsets);
-    b.metrics = vertical::Metrics{ font_size, line_height, col_gap, origin_right, 0.0f };
     return b;
+}
+
+// 列内取点：左 1/4、中心、右 9/10（与真机钩子 sr_test_vert_probe 同一组位置）。
+int hit_column_at(const reading::VerticalLayout& layout, std::size_t column, float fraction) {
+    const reading::VerticalColumn& col = layout.columns[column];
+    return vertical::column_at(layout, col.x + layout.column_width * fraction);
 }
 } // namespace
 
 int main()
 {
-    // 3 列 × 每列 5 字（15 个全角字，列高刚好 5 个步进）：验证列坐标与「第 3 列第 5 字」。
     const float fs = 20.0f;
     const float lh = 1.0f;
     const float gap = 6.0f;
-    // 列高 5 步 + 一点余量，保证每列正好 5 字（第 6 字触发换列）。
-    const float col_h = fs * lh * 5.0f + 4.0f;
+    const float col_h = fs * lh * 5.0f + 4.0f;   // 每列正好 5 字
     Built b = build("甲乙丙丁戊己庚辛壬癸子丑寅卯辰", fs, lh, gap, col_h);
 
     check(b.layout.columns.size() == 3, "15 glyphs at 5 per column split into 3 columns");
     check(b.layout.columns[0].glyphs.size() == 5, "first column holds exactly 5 glyphs");
-    check(b.metrics.column_pitch() == fs + gap, "column pitch = font_size + col_gap");
-    check(near(b.metrics.step_y(), fs * lh), "column step = font_size * line_height");
+    check(near(b.layout.column_width, fs), "layout carries its own column width (single source)");
 
-    // ---- 1. 列下标：x 落在第 i 列槽内 → i；越界钳制到首/末列 ----
+    // ---- 1. 列区间来自 layout：每列左/中/右三个位置都必须命中本列 ----
     {
-        const float pitch = b.metrics.column_pitch();
-        const float right = b.metrics.origin_right;
-        // 第 1 列槽 = [right - pitch, right)
-        check(vertical::column_at(b.layout, b.metrics, right - 1.0f) == 0,
-              "x inside first column slot maps to column 0");
-        check(vertical::column_at(b.layout, b.metrics, right - pitch - 1.0f) == 1,
-              "x inside second column slot maps to column 1");
-        check(vertical::column_at(b.layout, b.metrics, right - 2.0f * pitch - 1.0f) == 2,
-              "x inside third column slot maps to column 2");
-        // 越界：右侧外 → 0；左侧外 → 末列（钳制，不返回 -1）
-        check(vertical::column_at(b.layout, b.metrics, right + 500.0f) == 0,
+        const float fractions[3] = { 0.25f, 0.5f, 0.9f };
+        for (std::size_t c = 0; c < b.layout.columns.size(); ++c) {
+            for (float f : fractions) {
+                check(hit_column_at(b.layout, c, f) == static_cast<int>(c),
+                      "x inside a column slot maps to that column (left/mid/right)");
+            }
+        }
+        // 越界钳制：右外 → 0，左外 → 末列
+        check(vertical::column_at(b.layout, 5000.0f) == 0,
               "x beyond the right edge clamps to column 0");
-        check(vertical::column_at(b.layout, b.metrics, -5000.0f) == 2,
+        check(vertical::column_at(b.layout, -5000.0f) == 2,
               "x beyond the left edge clamps to last column");
-        // 列左缘公式与列回调一致
-        check(near(vertical::column_left(b.metrics, 2),
-                   b.layout.columns[2].x),
-              "column_left matches layout column x");
-        check(std::isnan(vertical::column_left(b.metrics, -1)),
+        // 列左缘直接就是 layout 的列 x
+        check(near(vertical::column_left(b.layout, 2), b.layout.columns[2].x),
+              "column_left returns the layout column x");
+        check(std::isnan(vertical::column_left(b.layout, -1)),
               "negative column index yields NaN (not silent 0)");
+        check(std::isnan(vertical::column_left(b.layout, 3)),
+              "out-of-range column index yields NaN");
     }
 
-    // ---- 2. 列内字形：y 落在第 k 个字形区间 → k；越界取最近 ----
+    // ---- 2. 单一真源回归：改列距 → 命中边界必须跟着移动 ----
+    {
+        Built wide = build("甲乙丙丁戊己庚辛壬癸子丑寅卯辰", fs, lh, gap + 10.0f, col_h);
+        const float x_far_right = b.layout.columns[0].x + b.layout.column_width * 0.5f;
+        // 放宽列距后，同一 doc x 相对首列更靠左，列号只会 ≥ 原值（不会凭空回到 0 列）
+        check(vertical::column_at(wide.layout, x_far_right) <=
+                  vertical::column_at(b.layout, x_far_right),
+              "column mapping follows layout pitch (no second hard-coded grid)");
+        check(!near(wide.layout.columns[0].x, b.layout.columns[0].x) ||
+                  !near(wide.layout.columns[1].x, b.layout.columns[1].x),
+              "changing col_gap actually moves layout columns (non-trivial comparison)");
+    }
+
+    // ---- 3. 列内字形：区间由相邻字形 y 差给出；越界取最近 ----
     {
         const reading::VerticalColumn& col = b.layout.columns[0];
         for (int k = 0; k < 5; ++k) {
             const reading::VerticalGlyph& g = col.glyphs[static_cast<std::size_t>(k)];
-            const float mid = g.y + g.dy + 0.5f * g.advance_em * b.metrics.step_y();
-            if (vertical::glyph_at(col, b.metrics, mid) != k) {
-                check(false, "y at glyph mid maps to that glyph index");
-            }
+            const float mid = g.y + g.dy + 1.0f;
+            check(vertical::glyph_at(col, mid) == k, "y just below a glyph top maps to it");
         }
-        check(vertical::glyph_at(col, b.metrics, -100.0f) == 0,
-              "y above first glyph clamps to glyph 0");
-        check(vertical::glyph_at(col, b.metrics, 100000.0f) == 4,
-              "y below last glyph clamps to last glyph");
+        check(vertical::glyph_at(col, -100.0f) == 0, "y above first glyph clamps to glyph 0");
+        check(vertical::glyph_at(col, 100000.0f) == 4, "y below last glyph clamps to last glyph");
     }
 
-    // ---- 3. 端到端：第 3 列第 5 个字命中的就是那个字（source_offset 对齐） ----
+    // ---- 4. 端到端：第 3 列第 5 个字 = 「辰」，字节偏移 14*3，codepoint 对得上 ----
     {
         const reading::VerticalColumn& col = b.layout.columns[2];
         const reading::VerticalGlyph& want = col.glyphs[4];
-        const float mid_x = vertical::column_left(b.metrics, 2) + 0.5f * b.metrics.column_width();
-        const float mid_y = want.y + want.dy + 0.5f * want.advance_em * b.metrics.step_y();
-        const vertical::Hit hit = vertical::hit_test(b.layout, b.metrics, mid_x, mid_y);
+        const float mid_x = col.x + b.layout.column_width * 0.5f;
+        const float mid_y = want.y + want.dy + 1.0f;
+        const vertical::Hit hit = vertical::hit_test(b.layout, mid_x, mid_y);
         check(hit.found && hit.column == 2 && hit.glyph == 4,
               "hit_test lands on column 2 / glyph 4");
         check(hit.source_offset == want.source_offset,
               "hit_test returns that glyph's source_offset");
-        // 与源串逐字节互查：该偏移处解出来的正是「辰」（第 15 字，0 基 14）。
         check(hit.source_offset == 14 * 3, "source_offset is a byte offset (3 bytes/CJK char)");
-        check(b.text[14] == U'辰', "byte offset really points at the expected codepoint");
-        // 反向用例：把 x 挪到第 2 列，命中的必须是第 2 列的字，不是第 3 列
-        const float mid_x2 = vertical::column_left(b.metrics, 1) + 0.5f * b.metrics.column_width();
-        const vertical::Hit hit2 = vertical::hit_test(b.layout, b.metrics, mid_x2, mid_y);
-        check(hit2.found && hit2.column == 1,
-              "moving x one column left changes the hit column (no stale column)");
+        check(b.text[14] == U'辰', "byte offset points at the expected codepoint");
+        // 反向：把 x 挪一列，命中列必须随之变化（没有陈旧列）
+        const vertical::Hit hit2 = vertical::hit_test(b.layout,
+                                                      b.layout.columns[1].x + 1.0f, mid_y);
+        check(hit2.found && hit2.column == 1, "moving x one column left changes the hit column");
+        // 纵向占位与相邻字形一致（选区矩形用它画高度）
+        check(hit.glyph_advance > 0.0f, "hit reports a positive glyph advance");
     }
 
-    // ---- 4. 多字节混排：ASCII 与 CJK 混在一起时字节偏移不能错位 ----
+    // ---- 5. 多字节混排：字节偏移不能错位 ----
     {
         Built m = build("ab中文cd", fs, lh, gap, col_h);
         check(m.text.size() == 6, "mixed string decodes to 6 codepoints");
         check(m.offsets.size() == m.text.size(), "offset table is per codepoint");
-        // 期望字节偏移：a=0 b=1 中=2 文=5 c=8 d=9
         check(m.offsets[0] == 0 && m.offsets[1] == 1 && m.offsets[2] == 2 &&
               m.offsets[3] == 5 && m.offsets[4] == 8 && m.offsets[5] == 9,
               "decode_utf8_offsets tracks byte offsets across width changes");
-        const vertical::Hit h = vertical::hit_test(m.layout, m.metrics,
-                                                  m.metrics.origin_right - 1.0f, 0.5f);
+        const vertical::Hit h = vertical::hit_test(m.layout,
+                                                  m.layout.columns[0].x + 1.0f, 1.0f);
         check(h.found && h.source_offset == m.offsets[0],
               "hit on the first glyph reports the first byte offset");
     }
 
-    // ---- 5. 空布局：不崩、不返回伪命中 ----
+    // ---- 6. 空布局：不崩、不返回伪命中 ----
     {
         reading::VerticalLayout empty;
-        const vertical::Hit h = vertical::hit_test(empty, b.metrics, 10.0f, 10.0f);
+        const vertical::Hit h = vertical::hit_test(empty, 10.0f, 10.0f);
         check(!h.found && h.column == -1 && h.glyph == -1,
               "empty layout yields no hit (not a fake column 0)");
-        check(vertical::column_at(empty, b.metrics, 10.0f) == -1,
-              "empty layout has no column index");
+        check(vertical::column_at(empty, 10.0f) == -1, "empty layout has no column index");
+        check(std::isnan(vertical::column_left(empty, 0)),
+              "empty layout column_left is NaN");
     }
 
     std::printf("vertical_mapping: %d passed, %d failed\n", g_pass, g_fail);

@@ -180,6 +180,9 @@ struct VerticalLayout {
     std::vector<VerticalColumn> columns;  // 阅读顺序：index 0 = 最右列
     float width = 0.0f;                   // 内容总宽（含列间距）
     float height = 0.0f;                  // 列高
+    // 单列槽宽（全角 em）。命中/选区/查找一律读这里，不要再自己按字号算一遍——
+    // 「绘制用一份、命中用另一份」正是竖排点击整体错列的根因。
+    float column_width = 0.0f;
 };
 
 // 解码 UTF-8 为码点序列（非法字节按 U+FFFD 替换，不抛异常）。

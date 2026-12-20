@@ -1323,6 +1323,56 @@ static void poll_test_hooks_body()
         }
     }
     {
+        // 竖排几何自检（真机钩子）：把 layout 里每一列的若干横向位置映射回客户区，
+        // 再喂回**真实命中入口** vertical_hit_client，断言「第 i 列的点必须命中第 i 列」。
+        // 绘制与命中消费同一份 VerticalLayout 时逐列为真；一旦有人再引入第二份列几何，
+        // 这里立刻出现 MISMATCH（旧实现真机表现：绘制列距 37.4 px、命中列距约 30 px，
+        // 右侧 14% 点击全落到第 0 列，而单测因为两边共用一份 Metrics 全绿）。
+        // 文件：sr_test_vert_probe.txt（内容任意）→ sr_test_vert_probe_dump.txt
+        if (std::filesystem::exists(dir + "sr_test_vert_probe.txt")) {
+            std::filesystem::remove(dir + "sr_test_vert_probe.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_vert_probe_dump.txt", std::ios::trunc);
+            const reading::VerticalLayout& layout = g_host.active->verticalLayout;
+            const sel::ViewMapping vm = current_view_mapping();
+            const float margin = g_host.active->verticalMargin;
+            int checks = 0;
+            int bad = 0;
+            if (rf) {
+                rf << "axis=" << (vm.axis == sel::Axis::Vertical ? "vertical" : "horizontal")
+                   << " columns=" << layout.columns.size()
+                   << " colw=" << layout.column_width
+                   << " margin=" << margin
+                   << " vw=" << g_host.active->verticalContentW << "\n";
+                for (std::size_t i = 0; i < layout.columns.size(); ++i) {
+                    const reading::VerticalColumn& col = layout.columns[i];
+                    if (col.glyphs.empty()) continue;
+                    const float gy = col.glyphs[0].y + col.glyphs[0].dy + 1.0f;
+                    // 列内三个横向位置：左 1/4、中心、右 3/4，都必须落在本列
+                    const float xs[3] = { col.x + layout.column_width * 0.25f,
+                                          col.x + layout.column_width * 0.5f,
+                                          col.x + layout.column_width * 0.9f };
+                    for (int k = 0; k < 3; ++k) {
+                        const sel::Point cp = doc_point_to_client(xs[k], gy + margin);
+                        vertical::Hit hit;
+                        const bool found = vertical_hit_client(cp.x, cp.y, hit);
+                        ++checks;
+                        const bool ok = found && hit.column == static_cast<int>(i);
+                        if (!ok) ++bad;
+                        if (k == 1 || !ok) {
+                            rf << "col" << i << " at" << k << " docx=" << xs[k]
+                               << " client=(" << cp.x << "," << cp.y << ")"
+                               << " hit=" << (found ? hit.column : -1)
+                               << " glyph=" << (found ? hit.glyph : -1)
+                               << (ok ? " ok" : " MISMATCH") << "\n";
+                        }
+                    }
+                }
+                rf << "summary checks=" << checks << " bad=" << bad
+                   << (bad == 0 ? " ALLCOL-OK" : " COL-MISMATCH") << "\n";
+            }
+        }
+    }
+    {
         // 单击取证：合成真实 wx 鼠标事件（down → up），走与用户完全相同的绑定链路
         //（含 4px 拖动阈值、选区清除、链接命中、页族书点击翻页判定）。
         // 文件格式：x y（客户区像素）

@@ -18,7 +18,7 @@
 #include "../Render/RenderInterfaces.h"   // render::IMetrics
 #include "../Render/SdlBackend.h"         // render::SdlRenderTarget（target 已抽象为 IRenderTarget）
 #include "../Core/SelectionModel.h"       // sel::Range, TextRange, Point, Rect, PageTextLine
-#include "../Render/VerticalMapping.h"    // vertical::Metrics（竖排几何缓存）
+#include "../Render/VerticalMapping.h"    // vertical::Hit（竖排命中）
 #include "NotifyPayload.h"                // notify::LoadFailureInfo（错误页结构化字段）
 #include "../Render/ReadingLayout.h"      // reading::AutoScrollController, ReadingViewPrefs
 #include "ScrollMetrics.h"                // scrollmetrics::BookMetrics
@@ -325,7 +325,6 @@ struct TabState {
     // 竖排几何缓存：绘制时落库，命中/选区读**同一份**（单一真源）。
     // verticalLayoutValid=false 表示当前没有可用的竖排几何（非竖排模式/尚未绘制）。
     reading::VerticalLayout verticalLayout;
-    vertical::Metrics verticalMetrics{ 0.0f, 1.0f, 0.0f, 0.0f, 0.0f };
     float verticalMargin = 0.0f;   // 绘制时叠加到字形上的页边距（文档 px）
     bool verticalLayoutValid = false;
     // 竖排选区锚点：TextRange::set 会把 begin/end 规范化成升序，方向会被吃掉，

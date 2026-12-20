@@ -55,8 +55,8 @@ bool vertical_hit_client(float cx, float cy, vertical::Hit& out)
     if (vm.axis != sel::Axis::Vertical) return false;
     const sel::Point p = sel::client_to_doc(cx, cy, vm);
     // 绘制时字形整体下移了页边距 margin，命中要在 layout 坐标系里比较。
-    out = vertical::hit_test(g_host.active->verticalLayout, g_host.active->verticalMetrics,
-                             p.x, p.y - g_host.active->verticalMargin);
+    out = vertical::hit_test(g_host.active->verticalLayout, p.x,
+                             p.y - g_host.active->verticalMargin);
     return out.found;
 }
 
@@ -897,21 +897,29 @@ void build_vertical_rects(std::vector<sel::Rect>& out)
 {
     out.clear();
     const reading::VerticalLayout& layout = g_host.active->verticalLayout;
-    const vertical::Metrics& m = g_host.active->verticalMetrics;
     const sel::TextRange& tr = g_host.active->textSel;
     if (!tr.valid || tr.begin >= tr.end) return;
     const float margin = g_host.active->verticalMargin;
     for (int c = 0; c < static_cast<int>(layout.columns.size()); ++c) {
         const reading::VerticalColumn& col = layout.columns[static_cast<std::size_t>(c)];
-        const float left = vertical::column_left(m, c);
-        for (const reading::VerticalGlyph& g : col.glyphs) {
+        const float left = col.x;
+        for (std::size_t k = 0; k < col.glyphs.size(); ++k) {
+            const reading::VerticalGlyph& g = col.glyphs[k];
             const std::uint32_t off = static_cast<std::uint32_t>(g.source_offset);
             if (off < tr.begin || off >= tr.end) continue;
-            const float adv = std::max(0.01f, g.advance_em * m.step_y());
+            // 纵向占位与命中同一口径：相邻字形的 (y+dy) 差；末字形退回上一格。
+            float adv = 0.01f;
+            if (k + 1 < col.glyphs.size()) {
+                adv = std::max(0.01f, (col.glyphs[k + 1].y + col.glyphs[k + 1].dy) -
+                                          (g.y + g.dy));
+            } else if (k > 0) {
+                adv = std::max(0.01f, (g.y + g.dy) -
+                                          (col.glyphs[k - 1].y + col.glyphs[k - 1].dy));
+            }
             sel::Rect r;
             r.x = left;
             r.y = g.y + g.dy + margin;
-            r.w = m.column_width();
+            r.w = layout.column_width;
             r.h = adv;
             out.push_back(r);
         }

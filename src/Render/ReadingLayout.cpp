@@ -529,6 +529,7 @@ VerticalLayout layout_vertical(const std::u32string& text,
             vc.glyphs.push_back(std::move(g));
         }
     }
+    out.column_width = colW;
     out.width = static_cast<float>(cols.size()) * colW +
                 static_cast<float>(cols.size() - 1) * col_gap;
     out.height = maxBottom;
