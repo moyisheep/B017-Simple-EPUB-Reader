@@ -155,14 +155,10 @@ if(SIMPLEADER_BUILD_WX)
         )
         target_compile_features(app_wx PRIVATE cxx_std_17)
 
-        # 预编译头 PCH：wxWidgets + 常用 STL，首次构建 +5s，后续增量 -15%
-        # HostInternal.h 不放入 PCH（路径复杂，且变更频率低）
+        # 预编译头 PCH：内容见 src/Pch/AppPch.h 的注释（wx 兼容层 + STL +
+        # App 层高频第三方）。App 自有头不进 PCH（按天改，留在 TU 里让 PCH 更稳）。
         target_precompile_headers(app_wx PRIVATE
-            <wx/wxprec.h>
-            <vector>
-            <string>
-            <memory>
-            <functional>
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/Pch/AppPch.h"
         )
 
         target_compile_definitions(app_wx PRIVATE SR_RENDER_BACKEND_SDL=1)
@@ -269,14 +265,10 @@ if(SIMPLEADER_BUILD_WX)
         )
         target_compile_features(app_wx PRIVATE cxx_std_17)
 
-        # 预编译头 PCH：wxWidgets + 常用 STL，首次构建 +5s，后续增量 -15%
-        # HostInternal.h 不放入 PCH（路径复杂，且变更频率低）
+        # 预编译头 PCH：内容见 src/Pch/AppPch.h 的注释（wx 兼容层 + STL +
+        # App 层高频第三方）。App 自有头不进 PCH（按天改，留在 TU 里让 PCH 更稳）。
         target_precompile_headers(app_wx PRIVATE
-            <wx/wxprec.h>
-            <vector>
-            <string>
-            <memory>
-            <functional>
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/Pch/AppPch.h"
         )
 
         target_compile_definitions(app_wx PRIVATE SR_RENDER_BACKEND_SDL=1)
