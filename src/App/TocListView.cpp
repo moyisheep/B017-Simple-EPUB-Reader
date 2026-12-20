@@ -756,8 +756,11 @@ std::string TocListView::VerifyRowHitTest(bool collapseToVolume)
     const int selRow = m_sel >= 0 ? toc_model::row_of_node(m_rows, m_sel) : -1;
     const bool selVisible = selRow >= m_top && selRow < end;
     out += " hit_pass=" + std::to_string(pass) + " hit_fail=" + std::to_string(fail) +
-           " sel_row=" + std::to_string(selRow) + " sel_visible=" + (selVisible ? "1" : "0") +
-           ((fail == 0 && (m_sel < 0 || selVisible)) ? " PASS" : " FAIL");
+           " sel_row=" + std::to_string(selRow) + " sel_visible=" + (selVisible ? "1" : "0");
+    // 空断言闸：一行都没验到时不许 PASS。实测踩过——钩子在开书前就被消费，
+    // rows=0 也会输出 `hit_pass=0 hit_fail=0 PASS`，看起来绿实际上是「什么都没测」。
+    if (pass == 0) out += " FAIL(empty:no_rows_checked)";
+    else out += (fail == 0 && (m_sel < 0 || selVisible)) ? " PASS" : " FAIL";
     return out;
 }
 
