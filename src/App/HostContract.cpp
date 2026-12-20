@@ -43,6 +43,7 @@
 #include "FootnotePopup.h"             // 脚注浮层展示
 #include "PgMath.h"          // 分页设计 B：翻页整页 ±1 步进（pgmath::page_step）
 #include "../Render/SdlBackend.h"    // SR_PAINT_STATS：DrawProfile（后端无关，RenderInterfaces.h）
+#include "../Render/SdlFont.h"       // has_usable_font：字体全不可用时的降级判定
 
 namespace ui_portable {
 
@@ -2628,6 +2629,31 @@ wxWindow* create_host(wxWindow* parent) {
     // 配置应用/修复主题（见 WxMainPortable）；此处二次读盘会把内存里的已应用状态
     // 覆盖回文件旧值（自定义模式缺色修复被抹掉、主题 token 与 g_cfg.theme_id
     // 脱节），偏好设置“确定”随后就会在无关设置上连带换肤。
+
+    // 字体全不可用（fontconfig 配置损坏 / 字体目录被清空 / 字体文件全被占用）：
+    // 这种状态下连标题都画不出字形，正常界面会退化成**整窗全白**，用户看到的是
+    // 「双击没反应」。这里提前返回一个纯色面板：颜色与白/黑都不同，能区分「活着但坏」
+    // 与「卡死」，诊断落到日志里供报障时贴出。
+    if (!render::sdl_detail::has_usable_font()) {
+        plat::debug_log("[font] no usable font (latin + cjk both missing) -> degraded solid window");
+        // 纯色面板必须自绘且被 sizer 撑满：兼容层按子窗矩形合成，矩形为 0 时
+        // paint_one 直接 return，SetBackgroundColour 也不会铺底，结果仍是白窗（两次实测）。
+        const wxColour fill(0x1E, 0x2A, 0x3A);   // 深靛：与白/黑都能一眼区分
+        auto* degraded = new wxPanel(parent, wxID_ANY);
+        degraded->SetBackgroundStyle(wxBG_STYLE_PAINT);
+        degraded->SetBackgroundColour(fill);
+        degraded->Bind(wxEVT_PAINT, [degraded, fill](wxPaintEvent&) {
+            const wxSize sz = degraded->GetClientSize();
+            wxPaintDC dc(degraded);
+            dc.SetBrush(wxBrush(fill));
+            dc.SetPen(wxPen(fill, 1));
+            dc.DrawRectangle(0, 0, sz.GetWidth(), sz.GetHeight());
+        });
+        auto* frameSizer = new wxBoxSizer(wxVERTICAL);
+        frameSizer->Add(degraded, 1, wxEXPAND);
+        parent->SetSizer(frameSizer);
+        return degraded;
+    }
 
     // P5.2：统一数据根——首启把旧默认位置（文档\SimpleReader\data）的记录库
     // 一次性安全复制到统一根（含 [storage] data_dir 自定义目录；不覆盖已有
