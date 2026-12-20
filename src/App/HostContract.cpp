@@ -4530,7 +4530,16 @@ static void jump_to_global_impl(double g, bool refining) {
             g_plJumpLocal = local;
             invalidate_base_frame();
             invalidate_hover_cache();
-            prelayout_submit_spine(target, true);
+            // 提交可能被直接跳过（目标章已在视口窗口池/页带槽位/已有缓存）：那时既不会
+            // 有 worker 回投，也没有第二个路径会排版，pending 就永久为真、整屏空白。
+            // 实测样本：What Is Mathematics 跳 80% 命中此形态（doc_h 有值、pending=1、像素全白）。
+            if (!prelayout_submit_spine(target, true)) {
+                g_plJumpPending = false;
+                g_plJumpSpine = -1;
+                obs::crumb("pljump", "submit no-op spine=" + std::to_string(target) +
+                                         " scroll=" + std::to_string(static_cast<int>(local)));
+                render_current_chapter();
+            }
             sync_nav();
             if (g_host.canvas) g_host.canvas->Refresh(false);
         } else {

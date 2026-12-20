@@ -143,7 +143,9 @@ std::string build_user_css(bool body_margin_zero);
 void prelayout_trim_caches();
 void prelayout_clear_unadopted();
 void prelayout_refresh_context();
-void prelayout_submit_spine(int spine, bool jump);
+// 返回 true = 真的登记了 worker 请求；false = 已有缓存/槽位/未满足预排版条件而直接返回。
+// 远端跳转必须看这个返回值：调用方先置 pending 再提交，提交被跳过就再没有任何路径会排版。
+bool prelayout_submit_spine(int spine, bool jump);
 void request_current_chapter_worker();
 bool prelayout_adopt_current(std::shared_ptr<PrelaidDoc> res);
 void prelayout_prepare_container(PrelaidDoc& d);
