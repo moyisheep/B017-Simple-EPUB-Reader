@@ -28,7 +28,8 @@ public:
     bool FrameShown() const;
     bool FrameExists() const { return m_frame != nullptr; }
     const wxString& Text() const { return m_text; }
-    int TextWidth() const { return m_textW; }
+    int TextWidth() const { return m_textW; }        // 墨迹宽（见 MeasureInkWidth）
+    int TextAdvanceW() const { return m_textAdv; }   // 排版推进宽（GetTextExtent）
     int FrameClientW() const { return m_frame ? m_frame->GetClientSize().x : 0; }
     int RequestedW() const { return m_reqW; }
     int PadPx() const;
@@ -36,12 +37,17 @@ public:
 
 private:
     void Ensure(wxWindow* owner);
+    // 墨迹宽：按排版推进宽先测一次，再把文字画到离屏位图上取最右墨迹列。
+    // 全角标点（。，！）》…）的字身比推进会短半个字，用推进会留下「拖尾空白」，
+    // 而这一行的口径是「文字结束后 8px 收口」，所以宽度必须按墨迹算。
+    int MeasureInkWidth(const wxString& text, const wxFont& font, int* advOut);
 
     wxFrame* m_frame = nullptr;
     wxString m_text;
     wxFont m_font;
     wxColour m_bg, m_border, m_ink;
     int m_textW = 0;
+    int m_textAdv = 0;
     int m_minW = 0;
     int m_reqW = 0;
     int m_h = 0;

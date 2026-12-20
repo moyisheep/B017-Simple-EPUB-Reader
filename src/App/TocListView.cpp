@@ -477,12 +477,6 @@ bool TocListView::SaveHoverProbe(const std::string& path, std::string* diag)
     // 判据 1：宽度 = 文字实测宽 + 左右各 8px；下限是栏内行宽。两条分支都必须能走到：
     //   文字驱动（文字+16 > 行宽）→ 右缘只差 8~9px，不许拖尾；
     //   行宽驱动（短标题）→ band 恰好等于行宽，右缘到文字的距离是栏自身留白。
-    const int floorW = std::max(8, panel.x - PadX());
-    const int gap = (at.x + sr.width) - (textX + textW);
-    const bool textDriven = textW + padLeft * 2 > floorW;
-    const bool gapOk = textDriven ? (gap >= 8 && gap <= 9) : (sr.width == floorW && gap >= 8);
-    // 判据 2：band 的实测宽度必须等于请求宽（否则合成图画的不是真覆盖窗）。
-    const bool sizeOk = m_tip.RequestedW() == sr.width && m_tip.FrameClientW() == sr.width;
 
     // 判据 3：覆盖区内除 band 自身文字外不得有残留墨迹（发丝线内缩 2px 排除）。
     const wxImage img = bmp.ConvertToImage();
@@ -494,6 +488,7 @@ bool TocListView::SaveHoverProbe(const std::string& path, std::string* diag)
     const int bgB = col(tk.window_bg).Blue();
     int stray = 0;
     int textInk = 0;
+    int inkRightDev = -1;   // band 内最右墨迹的**设备**列（发丝线内缩后），判「文字结束后 8px」用
     const int scanX0 = static_cast<int>(std::lround((at.x + 2) * scale));
     const int scanX1 = static_cast<int>(std::lround((at.x + sr.width - 2) * scale));
     const int scanY0 = static_cast<int>(std::lround((at.y + 2) * scale));
@@ -510,16 +505,30 @@ bool TocListView::SaveHoverProbe(const std::string& path, std::string* diag)
                                std::abs(static_cast<int>(p[1]) - bgG) > 24 ||
                                std::abs(static_cast<int>(p[2]) - bgB) > 24;
             if (!offBg) continue;
+            if (x > inkRightDev) inkRightDev = x;
             if (x >= inkX0 && x < inkX1 && y >= inkY0 && y < inkY1) ++textInk;
             else ++stray;
         }
     }
 
+    // 判据 1（墨迹口径）：宽度 = 文字墨迹宽 + 左右各 8px；下限是栏内行宽。两条分支都必须能走到：
+    //   文字驱动（墨迹+16 > 行宽）→ 右缘差值必须 8~9px，不许拖尾；
+    //   行宽驱动（短标题）→ band 恰好等于行宽，右缘到墨迹的距离是栏自身留白。
+    // 用墨迹而不是排版推进：全角标点的字身比推进窄半个字，按推进会漏掉那段空白。
+    const int floorW = std::max(8, panel.x - PadX());
+    const int inkRightDip = inkRightDev >= 0 ? static_cast<int>(std::lround(inkRightDev / scale)) : (textX + textW - 1);
+    const int gap = (at.x + sr.width) - (inkRightDip + 1);
+    const bool textDriven = m_tip.TextWidth() + padLeft * 2 > floorW;
+    const bool gapOk = textDriven ? (gap >= 8 && gap <= 9) : (sr.width == floorW && gap >= 8);
+    // 判据 2：band 的实测宽度必须等于请求宽（否则合成图画的不是真覆盖窗）。
+    const bool sizeOk = m_tip.RequestedW() == sr.width && m_tip.FrameClientW() == sr.width;
+
     if (diag) {
         *diag = std::string("gap=") + std::to_string(gap) + (gapOk ? " PASS" : " FAIL") +
                 " branch=" + (textDriven ? "text" : "floor") + " band=" +
                 std::to_string(sr.width) + "x" + std::to_string(sr.height) + " floor_w=" +
-                std::to_string(floorW) + " text_w=" + std::to_string(textW) + " char_h=" +
+                std::to_string(floorW) + " text_adv=" + std::to_string(m_tip.TextAdvanceW()) +
+                " text_ink_w=" + std::to_string(textW) + " char_h=" +
                 std::to_string(charH) + " req_w=" + std::to_string(m_tip.RequestedW()) +
                 " frame_cw=" + std::to_string(m_tip.FrameClientW()) + " size=" +
                 (sizeOk ? "ok" : "MISMATCH") + " scale=" + std::to_string(scale) +

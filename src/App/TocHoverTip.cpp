@@ -54,6 +54,49 @@ wxRect TocHoverTip::ScreenRect() const { return m_frame ? m_frame->GetScreenRect
 
 int TocHoverTip::PadPx() const { return kPadX; }
 
+// 墨迹宽：先用排版推进宽估一块画布，把文字画上去，再取最右的墨迹列。
+// 只在 Show 时算一次（每次 hover 一次，不在绘制路径上），换来宽度口径与视觉一致。
+int TocHoverTip::MeasureInkWidth(const wxString& text, const wxFont& font, int* advOut)
+{
+    int adv = 0;
+    int lineH = 0;
+    {
+        wxScreenDC dc;
+        dc.SetFont(font);
+        const wxSize e = dc.GetTextExtent(text);
+        adv = e.x;
+        lineH = e.y;
+    }
+    if (advOut) *advOut = adv;
+    if (adv <= 0 || lineH <= 0) return adv;
+    const int w = adv + kPadX * 2;
+    const int h = lineH + 4;
+    wxBitmap bmp(w, h, 24);
+    {
+        wxMemoryDC mem(bmp);
+        mem.SetBackground(wxBrush(wxColour(255, 255, 255)));
+        mem.Clear();
+        mem.SetFont(font);
+        mem.SetTextForeground(wxColour(0, 0, 0));
+        mem.DrawText(text, kPadX, 2);
+    }
+    const wxImage img = bmp.ConvertToImage();
+    const unsigned char* px = img.GetData();
+    if (!img.IsOk() || !px) return adv;
+    const int iw = img.GetWidth();
+    const int ih = img.GetHeight();
+    int inkRight = -1;
+    for (int x = iw - 1; x >= 0 && inkRight < 0; --x) {
+        for (int y = 0; y < ih; ++y) {
+            const unsigned char* p = px + (static_cast<size_t>(y) * static_cast<size_t>(iw) +
+                                           static_cast<size_t>(x)) * 3;
+            if (p[0] < 160 || p[1] < 160 || p[2] < 160) { inkRight = x; break; }
+        }
+    }
+    if (inkRight <= kPadX) return adv;   // 没墨迹（空串/全空白）：退回推进会
+    return inkRight - kPadX + 1;
+}
+
 bool TocHoverTip::FrameShown() const { return m_frame && m_frame->IsShown(); }
 
 void TocHoverTip::Show(wxWindow* owner, const wxString& text, const wxFont& font, const wxColour& bg,
@@ -69,9 +112,7 @@ void TocHoverTip::Show(wxWindow* owner, const wxString& text, const wxFont& font
     m_ink = ink;
     m_h = bandPx;
 
-    wxScreenDC dc;
-    dc.SetFont(font);
-    m_textW = dc.GetTextExtent(text).x;
+    m_textW = MeasureInkWidth(text, font, &m_textAdv);
     // 宽度 = 完整标题实测宽 + 左右各 8px；下限是目录栏行宽（短标题也不许比行短），上限不设。
     m_minW = minWidth;
     const int w = std::max(std::max(8, m_textW + kPadX * 2), minWidth);
