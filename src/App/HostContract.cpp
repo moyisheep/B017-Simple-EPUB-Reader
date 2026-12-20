@@ -1723,14 +1723,17 @@ bool unit_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, floa
     // 无选区时基帧即落屏内容，displayFrame 走懒镜像（省一次整帧 memcpy）。
     const bool hasSel = selection_fast_path_ok() && (text_selection_active() ||
         (a->selection.valid && !a->selection.empty()));
+    // v7：搜索命中高亮走同一条混合通道（只换颜色/区间），因此它也需要这份镜像帧。
+    const bool hasHit = find_hit_highlight_active();
     ++a->displayFrameSeq;
-    if (hasSel) {
+    if (hasSel || hasHit) {
         if (!a->displayFrame.Ok() || a->displayFrame.GetWidth() != w_phys ||
             a->displayFrame.GetHeight() != h_phys)
             a->displayFrame.Create(w_phys, h_phys);
         if (unsigned char* df = a->displayFrame.GetData()) {
             std::memcpy(df, bf, rowBytes * static_cast<std::size_t>(h_phys));
-            blend_selection_highlight(a->displayFrame, dsf);
+            if (hasSel) blend_selection_highlight(a->displayFrame, dsf);
+            if (hasHit) blend_find_hit_highlight(a->displayFrame, dsf);
         }
         a->displayMirrorStale = false;
         present_display_frame(dc, a);
@@ -1780,14 +1783,16 @@ static bool band_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phy
     // 无选区时只落基帧，displayFrame 懒镜像（省每帧一次整帧拷贝）。
     const bool hasSel = selection_fast_path_ok() && (text_selection_active() ||
         (a->selection.valid && !a->selection.empty()));
+    const bool hasHit = find_hit_highlight_active();   // v7：命中高亮同一通道
     ++a->displayFrameSeq;
-    if (hasSel) {
+    if (hasSel || hasHit) {
         if (!a->displayFrame.Ok() || a->displayFrame.GetWidth() != w_phys ||
             a->displayFrame.GetHeight() != h_phys)
             a->displayFrame.Create(w_phys, h_phys);
         if (unsigned char* df = a->displayFrame.GetData()) {
             std::memcpy(df, bf, bytes);
-            blend_selection_highlight(a->displayFrame, dsf);
+            if (hasSel) blend_selection_highlight(a->displayFrame, dsf);
+            if (hasHit) blend_find_hit_highlight(a->displayFrame, dsf);
         }
         a->displayMirrorStale = false;
         present_display_frame(dc, a);
@@ -1944,10 +1949,13 @@ static bool stream_strip_try_present(wxDC& dc, int w, int h, int w_phys, int h_p
     // 留在表面上并被下一帧继续平移，表现为同一段文字叠好几层（鬼影）。
     // 代价是每帧一次整帧交掉落屏（走 direct_present_rgb 快速通道），
     // 比表面平移多约 1–2ms，但换来「结构上不可能有鬼影」。
-    if (hasSel) {
-        // 有选区时需要高亮叠加后的帧：先补镜像，再叠加高亮后按常规落屏。
+    const bool hasHit = find_hit_highlight_active();   // v7：命中高亮同一通道
+    if (hasSel || hasHit) {
+        // 有选区/命中时需要高亮叠加后的帧：先补镜像，再叠加高亮后按常规落屏。
+        // 顺序：命中在下（浅）、选区在上（深），两者可同时存在。
         sync_display_frame(a);
-        blend_selection_highlight(a->displayFrame, dsf);
+        if (hasHit) blend_find_hit_highlight(a->displayFrame, dsf);
+        if (hasSel) blend_selection_highlight(a->displayFrame, dsf);
         present_display_frame(dc, a);
     } else {
         present_display_frame(dc, a, &a->baseFrame);
@@ -2056,6 +2064,8 @@ void on_paint(wxPaintEvent&) {
         if (unsigned char* dst = g_host.active->displayFrame.GetData()) {
             std::memcpy(dst, g_host.active->baseFrame.GetData(),
                         static_cast<std::size_t>(w_phys) * h_phys * 3);
+            if (find_hit_highlight_active())      // v7：拖拽帧上也保留命中高亮
+                blend_find_hit_highlight(g_host.active->displayFrame, dsf);
             blend_selection_highlight(g_host.active->displayFrame, dsf);
             ++g_host.active->displayFrameSeq;
             present_display_frame(dc, g_host.active);
@@ -2155,15 +2165,17 @@ void on_paint(wxPaintEvent&) {
         (g_host.active->selection.valid && !g_host.active->selection.empty()));
     const wxImage& clean = g_host.active->baseFrameValid ? g_host.active->baseFrame
                                                         : g_host.paintImage;
+    const bool hasHit = find_hit_highlight_active();   // v7：命中高亮同一通道
     ++g_host.active->displayFrameSeq;
-    if (hasSel) {
+    if (hasSel || hasHit) {
         if (!g_host.active->displayFrame.Ok() ||
             g_host.active->displayFrame.GetWidth() != w_phys ||
             g_host.active->displayFrame.GetHeight() != h_phys)
             g_host.active->displayFrame.Create(w_phys, h_phys);
         if (unsigned char* dst = g_host.active->displayFrame.GetData()) {
             std::memcpy(dst, clean.GetData(), static_cast<std::size_t>(w_phys) * h_phys * 3);
-            blend_selection_highlight(g_host.active->displayFrame, dsf);
+            if (hasHit) blend_find_hit_highlight(g_host.active->displayFrame, dsf);
+            if (hasSel) blend_selection_highlight(g_host.active->displayFrame, dsf);
         }
         g_host.active->displayMirrorStale = false;
         present_display_frame(dc, g_host.active);

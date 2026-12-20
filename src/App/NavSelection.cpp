@@ -832,14 +832,14 @@ void selection_set_from_points(float ax, float ay, float fx, float fy)
 }
 
 // 字符级高亮矩形：只有首/末两个端点项需要项内测量，中间项整盒。
+// v7：装配逻辑按「字节区间」参数化——搜索命中的正文高亮复用同一份实现
+//（同一套矩形、同一套坐标），只是区间来源从选区换成命中。
 namespace {
-void build_text_rects(std::vector<sel::Rect>& out)
+void build_range_rects(std::uint32_t b, std::uint32_t e, std::vector<sel::Rect>& out)
 {
     const ChapterTextIndex& ix = g_host.active->textIndex;
-    const sel::TextRange& tr = g_host.active->textSel;
     out.clear();
-    if (ix.item_count() == 0 || tr.empty()) return;
-    const std::uint32_t b = tr.begin, e = tr.end;
+    if (ix.item_count() == 0 || b >= e) return;
     const std::size_t i0 = item_of_offset(ix, b);
     const std::size_t i1 = item_of_offset(ix, e > 0 ? e - 1 : 0);
     render::IMetrics* m = g_host.active->metrics.get();
@@ -877,7 +877,88 @@ void build_text_rects(std::vector<sel::Rect>& out)
         out.push_back(r);
     }
 }
+
+void build_text_rects(std::vector<sel::Rect>& out)
+{
+    const sel::TextRange& tr = g_host.active->textSel;
+    if (tr.empty()) { out.clear(); return; }
+    build_range_rects(tr.begin, tr.end, out);
+}
 } // namespace
+
+// ---- v7：搜索命中的正文高亮 ------------------------------------------------
+// 复用选区那条通道（同一份矩形装配 + 同一个混合函数），只换「区间来源」与颜色：
+//   · 区间来源 = 当前命中的 (spine, chapter_offset, hit_len)；
+//   · 颜色 = accent_soft（不做粗体：正文加粗会改行宽、破排版）。
+// 命中不在当前章（跨章、等待切章）或非文本页（PDF/DjVu/CBZ 位图页）时返回空，
+// 调用方什么都不画——宁可无高亮，也不在错的位置画一块。
+bool find_hit_range(std::uint32_t& begin, std::uint32_t& end)
+{
+    if (!g_host.active) return false;
+    if (g_host.fbsModeFull) {
+        const int sel = g_host.findHits ? g_host.findHits->GetSelection() : -1;
+        if (sel < 0 || sel >= static_cast<int>(g_host.fbsHits.size())) return false;
+        const fbs::Hit& h = g_host.fbsHits[static_cast<size_t>(sel)];
+        if (h.spine != g_host.active->cur_spine || h.hit_len == 0) return false;
+        begin = static_cast<std::uint32_t>(h.chapter_offset);
+        end = begin + static_cast<std::uint32_t>(h.hit_len);
+        return true;
+    }
+    const int sel = g_host.active->findSel;
+    if (sel < 0 || sel >= static_cast<int>(g_host.active->hitOffsets.size())) return false;
+    if (!g_host.findText) return false;
+    const std::string query = std::string(g_host.findText->GetValue().utf8_str());
+    if (query.empty()) return false;
+    begin = static_cast<std::uint32_t>(g_host.active->hitOffsets[static_cast<size_t>(sel)]);
+    end = begin + static_cast<std::uint32_t>(query.size());
+    return true;
+}
+
+bool find_hit_highlight_active()
+{
+    std::uint32_t b = 0, e = 0;
+    if (!find_hit_range(b, e)) return false;
+    ensure_text_index();
+    const ChapterTextIndex& ix = g_host.active->textIndex;
+    return ix.ready && ix.item_count() > 0 && ix.doc == g_host.active->doc.get();
+}
+
+void blend_find_hit_highlight(wxImage& frame, float dsf)
+{
+    if (!frame.Ok() || !frame.GetData()) return;
+    std::uint32_t b = 0, e = 0;
+    if (!find_hit_range(b, e)) return;
+    ensure_text_index();
+    const ChapterTextIndex& ix = g_host.active->textIndex;
+    if (!ix.ready || ix.item_count() == 0 || ix.doc != g_host.active->doc.get()) return;
+    std::vector<sel::Rect> rects;
+    build_range_rects(b, e, rects);
+    if (rects.empty()) return;
+
+    const theme::ThemeTokens& tk = theme::current();
+    const int sr = tk.accent_soft.r, sg = tk.accent_soft.g, sb = tk.accent_soft.b;
+    const int a = 88;   // 比选区（96）略淡：命中的是"提示"，选区是"选中的内容"
+    const sel::ViewMapping vm = current_view_mapping();
+    unsigned char* data = frame.GetData();
+    const int iw = frame.GetWidth(), ih = frame.GetHeight();
+    for (const sel::Rect& hit : rects) {
+        const sel::Point tl = sel::doc_to_client(hit.x, hit.y, vm);
+        int x0 = static_cast<int>(std::llround(tl.x * dsf));
+        int y0 = static_cast<int>(std::llround(tl.y * dsf));
+        int x1 = static_cast<int>(std::llround((tl.x + hit.w * vm.zoom) * dsf));
+        int y1 = static_cast<int>(std::llround((tl.y + hit.h * vm.zoom) * dsf));
+        x0 = std::max(0, std::min(iw, x0)); x1 = std::max(0, std::min(iw, x1));
+        y0 = std::max(0, std::min(ih, y0)); y1 = std::max(0, std::min(ih, y1));
+        for (int y = y0; y < y1; ++y) {
+            for (int x = x0; x < x1; ++x) {
+                unsigned char* px = data + (static_cast<size_t>(y) * iw + x) * 3;
+                px[0] = static_cast<unsigned char>((px[0] * (255 - a) + sr * a) / 255);
+                px[1] = static_cast<unsigned char>((px[1] * (255 - a) + sg * a) / 255);
+                px[2] = static_cast<unsigned char>((px[2] * (255 - a) + sb * a) / 255);
+            }
+        }
+    }
+}
 
 // C 批：DjVu 位图页划选接入。DjVu 页面以整页 PNG 位图呈现（litehtml DOM 无
 // 可命中的正文文本元素），选区文本不走渲染树，改为：当前页 TXT zone 行

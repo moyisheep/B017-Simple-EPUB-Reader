@@ -246,6 +246,11 @@ void apply_cursor(const std::string& cursor);
 const std::vector<sel::Rect>& selection_hit_rects();
 // P1：把基帧（无高亮）按当前选区缓存矩形叠加高亮到 wxImage（物理像素，alpha 混合）。
 void blend_selection_highlight(wxImage& frame, float dsf);
+// v7：搜索命中的正文高亮。走与选区同一条混合通道，只换颜色与区间来源：
+// find_hit_highlight_active() 判断当前是否有可画的命中（同章、文本索引就绪），
+// blend_find_hit_highlight() 把 accent_soft 叠到基帧上（不改排版、只改像素）。
+bool find_hit_highlight_active();
+void blend_find_hit_highlight(wxImage& frame, float dsf);
 // ---- 字符级文本选择（扁平章节索引，见 ChapterTextIndex）----
 // 惰性构建；document 对象变化（换章 / 改宽度）即重建，zoom 不触发。
 void ensure_text_index();
