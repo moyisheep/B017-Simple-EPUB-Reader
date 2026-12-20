@@ -57,6 +57,11 @@ std::string temp_dir();        // 临时目录（Win: GetTempPath）
 std::string exe_dir();         // 可执行文件所在目录（带尾部分隔符）
 std::string exe_path();        // 可执行文件完整路径（UTF-8）
 
+// ---------- 物理内存 ----------
+// 物理内存总量（字节）；查询失败返回 0。仅供 mem::MemoryBudget 推导缓存额度
+// 使用（见 MemoryBudget.h），不用于任何"按内存拒绝打开书籍"的判定。
+std::uint64_t physical_memory_bytes();
+
 // ---------- 文件系统 / 句柄边界（UTF-8 窄串入参，平台后端转原生宽/窄形式） ----------
 // UTF-8 路径 → 原生 fs::path（Win=宽路径构造，规避窄构造按 ANSI 解释；POSIX=字节透传）。
 std::filesystem::path fs_path_from_utf8(const std::string& utf8);

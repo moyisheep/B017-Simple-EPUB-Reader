@@ -86,7 +86,7 @@ static void zip_strip_fragment_query(std::string& url)
     if (q != std::string::npos) url = url.substr(0, q);
 }
 
-// LRU 资源缓存互斥锁（审计 B-02）：保护 m_cache / m_lru / m_cache_bytes /
+// 资源缓存与 zip 句柄互斥锁（审计 B-02）：保护 m_cache（内部另有自己的锁）/
 // m_current_html_path。只锁缓存表操作本身；zip 定位与解压等重活全部在锁外完成。
 // 多个 EPUBBook 实例并存时共用此锁，仅降低并发度、不影响正确性。
 static std::mutex s_lruMtx;
@@ -414,8 +414,6 @@ void EPUBBook::clear()
         mz_zip_reader_end(&zip);
         if (m_zip_file) { std::fclose(m_zip_file); m_zip_file = nullptr; }   // init_cfile 通道：FILE* 归本类管理
         m_cache.clear();
-        m_lru.clear();
-        m_cache_bytes = 0;
         m_gate.reset();
         m_total_words = 0;
         m_words_computed = false;
@@ -745,21 +743,17 @@ std::shared_ptr<const std::vector<uint8_t>> EPUBBook::read_zip(std::string file_
 // 调用方须已持有 m_zipMtx（miniz 的 locate/extract 有内部可变状态，
 // 缓存表同锁保护；load 全程持锁时经本函数避免重入死锁）。
 std::shared_ptr<const std::vector<uint8_t>> EPUBBook::read_zip_locked(const std::string& file_name) {
-    // 单条目解压上限 128MB，缓存总量上限 96MB（防御恶意构造的 zip 炸弹）
+    // 单条目解压上限 128MB（防御恶意构造的 zip 炸弹）；缓存总量上限见 m_cache
+    // 的预算描述（预算开启时随全局额度浮动）。
     constexpr size_t MAX_ENTRY_SIZE = 128ull * 1024 * 1024;
-    constexpr size_t MAX_CACHE_BYTES = 96ull * 1024 * 1024;
 
     if (file_name.empty()) return nullptr;
 
-    // LRU 命中：移到队首，返回缓存内指针（零拷贝）。
-    // shared_ptr 须持锁拷贝，防止条目被并发淘汰时读到悬垂节点；
-    // 返回后锁已释放，shared_ptr 延长数据生命周期，锁外使用安全。
+    // LRU 命中：返回缓存内 shared_ptr（零拷贝）。shared_ptr 延长数据生命周期，
+    // 返回后锁已释放，即使条目随后被预算淘汰，锁外使用依然安全。
     {
-        auto it = m_cache.find(file_name);
-        if (it != m_cache.end()) {
-            m_lru.splice(m_lru.begin(), m_lru, it->second.lru);
-            return it->second.data;
-        }
+        std::shared_ptr<std::vector<uint8_t>> hit;
+        if (m_cache.get(file_name, hit) && hit) return hit;
     }
 
     // 先检查声明的解压尺寸，再决定是否解压
@@ -824,21 +818,11 @@ std::shared_ptr<const std::vector<uint8_t>> EPUBBook::read_zip_locked(const std:
             }
         }
 
-        // LRU 淘汰与入表全程持锁；双检避免并发解压同一文件时重复入表、
-        // 导致 m_cache_bytes 虚增与 m_lru 迭代器失效
-        if (m_cache.find(file_name) == m_cache.end()) {
-            // LRU 淘汰：超出总量上限时从队尾（最久未使用）移除
-            while (m_cache_bytes + mf->size() > MAX_CACHE_BYTES && !m_lru.empty()) {
-                auto vit = m_cache.find(m_lru.back());
-                m_cache_bytes -= vit->second.data->size();
-                m_cache.erase(vit);
-                m_lru.pop_back();
-            }
-            if (mf->size() <= MAX_CACHE_BYTES) {
-                m_cache_bytes += mf->size();
-                m_lru.push_front(file_name);
-                m_cache.emplace(file_name, CacheEntry{ mf, m_lru.begin() });
-            }
+        // 入表：LRU 淘汰与字节记账由缓存自身负责（内部有锁）。
+        // 单条超过本类上限时不入库（与改前一致：防止一条巨条目长期占满预算）。
+        std::shared_ptr<std::vector<uint8_t>> existing;
+        if (mf->size() <= m_cache.cache_cap() && !m_cache.get(file_name, existing)) {
+            m_cache.put(file_name, mf, mf->size());
         }
         return mf;
     }

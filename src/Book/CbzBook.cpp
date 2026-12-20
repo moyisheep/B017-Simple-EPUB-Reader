@@ -91,8 +91,8 @@ struct CBZBook::Impl {
     // ComicInfo.xml（可选）：漫画元数据与「书里声明的阅读方向」
     BookComicInfo comic_info;
     // 按需加载：解压页有界 LRU 缓存（字节预算 + 条目数），F5 跨条目累计闸门。
-    bookutil::BoundedLruCache<std::string, std::shared_ptr<std::vector<uint8_t>>> page_cache{
-        CBZ_PAGE_CACHE_BYTES, CBZ_PAGE_CACHE_ENTRIES};
+    mem::BoundedLruCache<std::string, std::shared_ptr<std::vector<uint8_t>>> page_cache{
+        "cbz-page", { CBZ_PAGE_CACHE_BYTES, 0.12, 0.06 }, CBZ_PAGE_CACHE_ENTRIES};
     bookutil::ArchiveExtractGate gate;
 
     void clear() {

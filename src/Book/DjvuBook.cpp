@@ -1,5 +1,6 @@
 #include "DjvuBook.h"
 #include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
+#include "OnDemand.h"
 #include "WordCount.h"
 #include "TextUtil.h"
 #include <fstream>
@@ -302,8 +303,9 @@ struct DjVuBook::Internal {
         bool png = false;
         bool progressive = false;   // true = IW44 前 N 片预览，重取同页时补全
     };
-    std::map<int, PageImageEntry> img_cache;
-    size_t img_bytes = 0;
+    // 页面图像缓存：字节预算 + LRU（上限随全局内存预算缩放）
+    mem::BoundedLruCache<int, std::shared_ptr<PageImageEntry>> img_cache{
+        "djvu-image", { IMG_CACHE_MAX_BYTES, 0.08, 0.03 }, IMG_CACHE_MAX_COUNT};
     // 字数惰性统计（首次 get_total_words 计算后缓存）
     size_t total_words = 0;
     bool words_computed = false;
@@ -311,7 +313,6 @@ struct DjVuBook::Internal {
     // 并发契约（同 EPUBBook::m_zipMtx）：页缓存与解码组件状态可变，
     // UI/worker 并发访问同一实例时全程持锁；load 复用 clear()，故用递归锁。
     mutable std::recursive_mutex mtx;
-    std::vector<int> img_order;              // 旧 → 新
     // load() 成功置位；clear() 复位（未 load 实例 format_info 返回空）。
     bool loaded = false;
 
@@ -336,40 +337,20 @@ struct DjVuBook::Internal {
         navm_raw.clear();
         nav_entries.clear();
         img_cache.clear();
-        img_order.clear();
-        img_bytes = 0;
         total_words = 0;
         words_computed = false;
     }
 
-    void cache_touch(int idx, std::vector<uint8_t> data, bool png,
-                     bool progressive = false) {
-        auto it = img_cache.find(idx);
-        if (it != img_cache.end()) {
-            img_bytes -= it->second.data.size();
-            it->second.data = std::move(data);
-            it->second.png = png;
-            it->second.progressive = progressive;
-            img_bytes += it->second.data.size();
-            // 移到最新
-            auto oi = std::find(img_order.begin(), img_order.end(), idx);
-            if (oi != img_order.end()) img_order.erase(oi);
-            img_order.push_back(idx);
-        } else {
-            img_bytes += data.size();
-            img_cache.emplace(idx, PageImageEntry{ std::move(data), png, progressive });
-            img_order.push_back(idx);
-        }
-        while ((img_bytes > IMG_CACHE_MAX_BYTES && img_cache.size() > 1) ||
-               (img_cache.size() > IMG_CACHE_MAX_COUNT)) {
-            if (img_order.size() <= 1) break;
-            int victim = img_order.front();
-            img_order.erase(img_order.begin());
-            auto vit = img_cache.find(victim);
-            if (vit == img_cache.end()) continue;
-            img_bytes -= vit->second.data.size();
-            img_cache.erase(vit);
-        }
+    // 入页缓存并返回其句柄：即便刚插入就被跨缓存预算淘汰，调用方也拿得到内容。
+    std::shared_ptr<PageImageEntry> cache_touch(int idx, std::vector<uint8_t> data, bool png,
+                                                bool progressive = false) {
+        auto entry = std::make_shared<PageImageEntry>();
+        entry->data = std::move(data);
+        entry->png = png;
+        entry->progressive = progressive;
+        const std::size_t bytes = entry->data.size() + sizeof(PageImageEntry);
+        img_cache.put(idx, entry, bytes);
+        return entry;
     }
 };
 
@@ -1694,21 +1675,13 @@ std::vector<uint8_t> DjVuBook::get_binary(std::string base_url, std::string url)
         }
         int idx = static_cast<int>(page_num);
 
-        // 缓存命中
-        auto it = impl->img_cache.find(idx);
-        if (it != impl->img_cache.end()) {
-            // 刷新 LRU 顺序
-            auto oi = std::find(impl->img_order.begin(), impl->img_order.end(), idx);
-            if (oi != impl->img_order.end()) {
-                impl->img_order.erase(oi);
-                impl->img_order.push_back(idx);
-            }
-            // 渐进页重复请求：直接复用已缓存的预览图。
-            // 这里曾同步解全片补全；但预览图 (≤1200px) 已覆盖默认视口，
-            // 而补全会把翻页/重绘拖到数百毫秒~数秒（并阻塞在书锁上）。
-            // 保持预览、快速出图；不要再在 UI 绘制路径里同步重解整页。
-            return impl->img_cache[idx].data;
-        }
+        // 缓存命中（get() 内部已刷新 LRU 顺序）。
+        // 渐进页重复请求：直接复用已缓存的预览图。
+        // 这里曾同步解全片补全；但预览图 (≤1200px) 已覆盖默认视口，
+        // 而补全会把翻页/重绘拖到数百毫秒~数秒（并阻塞在书锁上）。
+        // 保持预览、快速出图；不要再在 UI 绘制路径里同步重解整页。
+        std::shared_ptr<Internal::PageImageEntry> hit;
+        if (impl->img_cache.get(idx, hit) && hit) return hit->data;
 
         // 解码整页图像；任何失败回退为占位图
         std::vector<uint8_t> result;
@@ -1759,8 +1732,8 @@ std::vector<uint8_t> DjVuBook::get_binary(std::string base_url, std::string url)
             result = render_placeholder_bmp(static_cast<size_t>(idx));
             is_png = false;
         }
-        impl->cache_touch(idx, std::move(result), is_png);
-        return impl->img_cache[idx].data;
+        auto entry = impl->cache_touch(idx, std::move(result), is_png);
+        return entry ? entry->data : std::vector<uint8_t>();
     }
     // DjVu 为自包含格式，不读取外部文件（避免任意路径读取）
     return {};

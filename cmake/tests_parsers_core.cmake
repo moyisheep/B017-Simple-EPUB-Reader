@@ -56,6 +56,20 @@ foreach(_t IN LISTS SR_PARSER_TESTS)
 endforeach()
 
 # ---------------------------------------------------------------------------
+# SIMP-26：统一内存预算 + 有界 LRU 语义（预算启用 / 关闭两种口径各一条用例）。
+# 额度压到 1MB：断言的是记账与淘汰语义，真实分配只有几百 KB。
+# ---------------------------------------------------------------------------
+add_executable(test_memory_budget tests/unit/test_memory_budget.cpp)
+target_link_libraries(test_memory_budget PRIVATE core)
+target_compile_features(test_memory_budget PRIVATE cxx_std_17)
+target_include_directories(test_memory_budget PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform)
+add_test(NAME memory_budget COMMAND test_memory_budget --on)
+set_tests_properties(memory_budget PROPERTIES ENVIRONMENT "SR_MEM_BUDGET_MB=1")
+add_test(NAME memory_budget_off COMMAND test_memory_budget --disabled)
+set_tests_properties(memory_budget_off PROPERTIES ENVIRONMENT "SR_MEM_BUDGET_MB=0")
+
+# ---------------------------------------------------------------------------
 # SIMP-14 Q1：1:1 矩阵渲染回归（Direct vs WithMatrix 逐像素比对 + 分带拼接）。
 # pdfium 是运行期 LoadLibraryW 加载的，必须把 DLL 拷到测试 exe 同级目录。
 # ---------------------------------------------------------------------------

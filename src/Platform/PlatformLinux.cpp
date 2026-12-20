@@ -19,6 +19,7 @@
 #include <vector>
 #include <iconv.h>
 #include <langinfo.h>
+#include <unistd.h>
 
 namespace fs = std::filesystem;
 
@@ -297,6 +298,15 @@ bool system_lang_is_zh()
     if (!loc || !*loc) loc = std::getenv("LANG");
     return loc && loc[0] &&
            ((loc[0] == 'z' || loc[0] == 'Z') && (loc[1] == 'h' || loc[1] == 'H'));
+}
+
+// ---------- 物理内存总量 ----------
+std::uint64_t physical_memory_bytes()
+{
+    const long pages = sysconf(_SC_PHYS_PAGES);
+    const long page_size = sysconf(_SC_PAGESIZE);
+    if (pages <= 0 || page_size <= 0) return 0;
+    return static_cast<std::uint64_t>(pages) * static_cast<std::uint64_t>(page_size);
 }
 
 // ---------- 线程安全 localtime ----------

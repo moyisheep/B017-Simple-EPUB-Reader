@@ -650,8 +650,8 @@ struct TextBook::Impl {
     // load() 成功置位；clear() 复位（未 load 实例 format_info 返回空）。
     bool loaded = false;
     // 渲染后 HTML 有界 LRU（#cN → 完整文档），章节惰性解析。
-    bookutil::BoundedLruCache<std::string, std::string> html_cache{
-        TXT_CACHE_BYTES, TXT_CACHE_ENTRIES};
+    mem::BoundedLruCache<std::string, std::string> html_cache{
+        "txt-html", { TXT_CACHE_BYTES, 0.06, 0.02 }, TXT_CACHE_ENTRIES};
 
     void clear() {
         book_path.clear();

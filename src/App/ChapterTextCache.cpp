@@ -14,10 +14,12 @@ struct Entry {
     std::shared_ptr<const std::string> text;
 };
 
-using Cache = bookutil::BoundedLruCache<std::string, std::shared_ptr<Entry>>;
+using Cache = mem::BoundedLruCache<std::string, std::shared_ptr<Entry>>;
 
 Cache& cache() {
-    static Cache c(32ull * 1024 * 1024, 4096);
+    // 滚动/搜索路径的一等公民：上限 8% 额度，最低保障 5%——预算吃紧时它最多
+    // 缩到 5%，不会被 EPUB 条目或漫画页缓存挤到 0（那会让滚动反复重算纯文本）。
+    static Cache c("chapter-text", { 32ull * 1024 * 1024, 0.08, 0.05 }, 4096);
     return c;
 }
 

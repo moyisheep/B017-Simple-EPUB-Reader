@@ -11,6 +11,7 @@
 
 #include "../Render/SdlBackend.h"
 #include "../Render/SdlMetrics.h"
+#include "../Platform/BoundedLruCache.h"
 
 #include <algorithm>
 #include <array>
@@ -139,16 +140,22 @@ public:
     }
 
     // ---- 图片：外部 provider 解码 → IRenderTarget::draw_image（无具体类型耦合）----
+    // 解码图按**字节**计预算（一张 2000×3000 页 = 24MB RGBA，按条目数计会让
+    // 一张 4K 图顶掉几十张小图）。image_pin_ 让返回的地址在下一张图取来之前
+    // 始终有效：即便本条刚被跨缓存预算淘汰，litehtml 也不会拿到悬垂指针。
     const DecodedImage* get_image(const std::string& url) {
-        auto it = image_cache_.find(url);
-        if (it == image_cache_.end() || !it->second.tried) {
-            DecodedImage decoded;
-            if (provider_ && *provider_ && !url.empty()) decoded = (*provider_)(url);
-            it = image_cache_.emplace(url, CacheEntry{ true, std::move(decoded) }).first;
+        std::shared_ptr<CacheEntry> entry;
+        if (!image_cache_.get(url, entry) || !entry) {
+            entry = std::make_shared<CacheEntry>();
+            entry->tried = true;
+            if (provider_ && *provider_ && !url.empty()) entry->image = (*provider_)(url);
+            const std::size_t bytes = entry->image.rgba.size() + sizeof(CacheEntry);
+            image_cache_.put(url, entry, bytes);
         }
-        if (it->second.image.width <= 0 || it->second.image.height <= 0 ||
-            it->second.image.rgba.empty()) return nullptr;
-        return &it->second.image;
+        image_pin_ = entry;
+        if (entry->image.width <= 0 || entry->image.height <= 0 ||
+            entry->image.rgba.empty()) return nullptr;
+        return &entry->image;
     }
     void load_image(const char* src, const char*, bool) override {
         if (src && *src) (void)get_image(src);
@@ -297,7 +304,9 @@ private:
     const HtmlDocumentView::TextInputHandler* text_;
     std::string* last_href_;
     std::string language_, culture_;
-    std::unordered_map<std::string, CacheEntry> image_cache_;
+    mem::BoundedLruCache<std::string, std::shared_ptr<CacheEntry>> image_cache_{
+        "html-image", { 0, 0.18, 0.06 }, 256};   // legacy_bytes=0：预算关闭时无静态上限（改前行为）
+    std::shared_ptr<CacheEntry> image_pin_;
     std::vector<TextRun>* runs_ = nullptr;   // 非空时记录本帧绘制串（文本选择用）
 };
 
