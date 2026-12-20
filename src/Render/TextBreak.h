@@ -26,6 +26,8 @@ bool is_closing_punct(std::uint32_t cp);
 bool is_opening_punct(std::uint32_t cp);
 // 中文/CJK 语段（含全角标点区）：逐字可断。
 bool is_cjk_char(std::uint32_t cp);
+// 汉字 ↔ 拉丁字母/数字 的相邻边界（中西文间距只在这种边界上加缝）。
+bool is_cjk_latin_boundary(std::uint32_t prev, std::uint32_t next);
 
 // 把一段 UTF-8 文本切成词元：on_word 收词元（不含空白），on_space 收空白字符本身。
 void split_text_kinsoku(const char* text, const std::function<void(const char*)>& on_word,

@@ -208,6 +208,9 @@ litehtml::uint_ptr SdlMetrics::create_font(const litehtml::font_description& des
     fm->super_shift = litehtml::pixel_t(sz / 3.0f);
     fm->draw_spaces = true;
     rec.ascent = ascent;
+    // 字距随字体记录走：litehtml 的 font_description 已按字号解析成绝对值（0 = normal）。
+    // 版式宽度（advance_css）与绘制步进都读这一份，天然同源。
+    rec.letter_spacing = descr.letter_spacing;
 
     rec.decoration_line = descr.decoration_line;
     rec.decoration_style = static_cast<int>(descr.decoration_style);

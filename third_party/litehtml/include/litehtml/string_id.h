@@ -84,6 +84,7 @@ namespace litehtml
         _padding_, _padding_top_, _padding_right_, _padding_bottom_, _padding_left_,
 
         _font_, _font_family_, _font_style_, _font_variant_, _font_weight_, _font_size_, _line_height_,
+        _letter_spacing_,
         _text_decoration_, _text_decoration_style_, _text_decoration_line_, _text_decoration_color_,
         _text_decoration_thickness_, _text_emphasis_, _text_emphasis_style_, _text_emphasis_color_,
         _text_emphasis_position_,

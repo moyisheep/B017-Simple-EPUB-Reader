@@ -645,6 +645,14 @@ namespace litehtml
                                            important);
             }
 
+        // normal | <length>  https://drafts.csswg.org/css-text/#propdef-letter-spacing
+        // 无百分比、负值合法（收紧字距），因此既不加 f_length_percentage，也不加 f_positive。
+        case _letter_spacing_:
+            {
+                constexpr auto normal_val = split_css_values<1>("normal");
+                return add_length_property(name, val, normal_val, f_length, important);
+            }
+
         // font-size = <absolute-size> | <relative-size> | <length-percentage [0,∞]>
         // https://developer.mozilla.org/en-US/docs/Web/CSS/font-size#formal_syntax
         case _font_size_:

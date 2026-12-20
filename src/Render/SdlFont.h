@@ -29,6 +29,8 @@ struct SdlFontRec {
     FT_Face base = nullptr;              // 主字面（不拥有；由字体库持有）
     std::vector<FT_Face> css_chain;      // base 之后的命中族（逐码点回退）
     float size = 16.0f;                  // px
+    // 字距（CSS px，来自 letter-spacing；0 = normal）。绘制与测量都从这一份取。
+    float letter_spacing = 0.0f;
     bool faux_bold = false;
     bool faux_italic = false;
     float ascent = 0.0f;
@@ -161,6 +163,14 @@ bool glyph_ink_metrics(FT_Face face, FT_UInt glyph, float px, float* height,
 // HarfBuzz shaping：返回字形 advance 总宽（px）。faux_bold/italic 由调用方处理。
 // 仅作对照基准，不得用于布局决策（布局口径见 linear_advance_css）。
 float shape_width(FT_Face face, const char* text, std::size_t n, float px);
+
+// 单个字形的**步进**（CSS px）：基础 advance + 字距 + 可选的「字形对」间隙。
+// 这是全仓唯一一处把三类增量相加的地方 —— 测量（advance_css，pair_gap=0）与绘制
+// （draw_text，pair_gap=中西文间隙）都调它，禁止在别处再写第二段加法。
+// 字距按 CSS 语义算进每个字符自己的推进量（含行内首字符与末字符）；
+// prev_cp == 0 只让「字形对间隙」不加（它不是首个字形之前的缝）。
+float glyph_step_css(FT_Face face, FT_UInt glyph, float css_px, float letter_spacing_css,
+                     std::uint32_t prev_cp, std::uint32_t cp, float pair_gap_css);
 
 // 唯一的逐字形步进口径：CSS px 下**未 hinting** 的线性 advance。
 // 测量的盒宽与绘制的笔位都必须乘这一份数（绘制侧再乘光栅缩放），否则在
