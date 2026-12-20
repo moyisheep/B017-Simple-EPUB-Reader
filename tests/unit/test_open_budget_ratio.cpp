@@ -24,7 +24,17 @@
 // 判定（Captain 2026-12-21 定）：一次调用最多 3 轮（attempt），**每轮独立判 PASS/FAIL**；
 // 某 target 3 轮里 2 轮通过 → 通过，2 轮失败 → 失败（3 轮只过 1 轮也判失败）。
 // 这是把单次采样的方差按重复采样处理（落图偶发没落上来、比值在阈值附近漂），
-// 不是放宽：每轮都打印、失败的每轮都带现场，且不存在 INVALID/ADVISORY 出口。
+// 不是放宽：每轮都打印、失败的每轮都带现场，且不存在「通过但不完整」的出口。
+//
+// 与「忙不忙」的关系（同一条规则的另一半，2026-12-21 补充）：
+//   * 开场 cpu_busy > start_gate_cpu_percent(85%) → 一行 CONTENDED-NOT-MEASURED 并退出，
+//     **退出码 1、不算绿**：没测就是没测，换窗口再来；
+//   * 跑中某轮 cpu_busy > void_cpu_percent(95%) → 该轮作废，**不计入「3 轮 2 过」的分母、
+//     也不判 FAIL**（没验到不等于不过）；
+//   * 因此「3 轮 2 过」只在每轮都开在 85% 以下的前提下有效；
+//   * 有效轮不足 2 轮时结论是 CONTENDED-NOT-MEASURED（同样退出码 1）。
+// 这样红与绿的含义才干净：FAIL = 机器不忙时它真的慢；CONTENDED-NOT-MEASURED = 没测。
+// 阈值放在 tests/perf/open-budget.json（start_gate_cpu_percent / void_cpu_percent）。
 //
 // 争用检测：每轮取**本轮** cpu_busy（不跨轮），超 contended_cpu_percent 时打印
 // ADVISORY-CONTENDED —— 只提示绝对值不可比（判据只看比值），不改变判定。
@@ -95,7 +105,9 @@ struct Config {
     std::string fixtures;
     int rounds = 3;
     double budgetMs = 2000.0;
-    double contendedCpu = 60.0;
+    double contendedCpu = 60.0;      // 只做 ADVISORY 提示
+    double startGateCpu = 85.0;      // 开场闸门：超过就不测（没测 ≠ 通过）
+    double voidCpu = 95.0;           // 跑中作废：超过本轮不计入分母
     double minNonWhite = 0.01;
     double minInkWidth = 0.5;
     double minInkHeight = 0.3;
@@ -375,6 +387,32 @@ double systemCpuBusy() {
     if (dAll == 0) return -1.0;
     return 100.0 * (1.0 - static_cast<double>(dIdle) / static_cast<double>(dAll));
 #else
+    return -1.0;
+#endif
+}
+
+// 窗口内平均 CPU 忙率（判「能不能测」用；systemCpuBusy 是「距上次调用」的增量，不适合开场闸门）。
+double cpuBusyOver(int ms) {
+#if defined(_WIN32)
+    auto toU64 = [](const FILETIME& t) {
+        ULARGE_INTEGER v;
+        v.LowPart = t.dwLowDateTime;
+        v.HighPart = t.dwHighDateTime;
+        return v.QuadPart;
+    };
+    FILETIME i0, k0, u0, i1, k1, u1;
+    if (!GetSystemTimes(&i0, &k0, &u0)) return -1.0;
+    int slept = 0;
+    while (slept < ms) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        slept += 50;
+    }
+    if (!GetSystemTimes(&i1, &k1, &u1)) return -1.0;
+    const ULONGLONG dAll = (toU64(k1) - toU64(k0)) + (toU64(u1) - toU64(u0));
+    if (dAll == 0) return -1.0;
+    return 100.0 * (1.0 - static_cast<double>(toU64(i1) - toU64(i0)) / static_cast<double>(dAll));
+#else
+    (void)ms;
     return -1.0;
 #endif
 }
@@ -848,6 +886,10 @@ int main(int argc, char** argv) {
     if (const Json* v = root.find("budget_ms")) cfg.budgetMs = v->number_or(2000.0);
     if (const Json* v = root.find("contended_cpu_percent"))
         cfg.contendedCpu = v->number_or(60.0);
+    if (const Json* v = root.find("start_gate_cpu_percent"))
+        cfg.startGateCpu = v->number_or(85.0);
+    if (const Json* v = root.find("void_cpu_percent"))
+        cfg.voidCpu = v->number_or(95.0);
     if (const Json* v = root.find("min_nonwhite_fraction"))
         cfg.minNonWhite = v->number_or(0.01);
     if (const Json* v = root.find("min_ink_width_fraction"))
@@ -967,6 +1009,21 @@ int main(int argc, char** argv) {
             .u8string()));
     std::error_code ec;
     fs::create_directories(workRoot, ec);
+    // 开场闸门（Captain 2026-12-21 定）：机器忙到 > start_gate_cpu_percent 就不开始。
+    // 「没测」必须与「测了并且慢」分开：这里退出码 1（**不算绿**），不是 SKIP。
+    {
+        const double pre = cpuBusyOver(400);
+        std::printf("OPEN-BUDGET | preflight | cpu_busy=%.1f%% | start_gate=%.0f%% | void_over=%.0f%%\n",
+                    pre, cfg.startGateCpu, cfg.voidCpu);
+        std::fflush(stdout);
+        if (pre > cfg.startGateCpu) {
+            std::printf("OPEN-BUDGET | verdict=CONTENDED-NOT-MEASURED | cpu_busy=%.1f%% > %.0f%% | "
+                        "机器太忙，这一轮不测；换个窗口再跑即可（不算通过）\n",
+                        pre, cfg.startGateCpu);
+            std::fflush(stdout);
+            return 1;
+        }
+    }
     // 并发探针自报：>1 说明另一个实例在同时 spawn/kill 同名 app_wx，本轮数值与钩子通道都不可信。
     const int selfInstances = countProcessesByName(fs::path(argv[0]).filename().u8string());
     if (selfInstances > 1) {
@@ -989,6 +1046,7 @@ int main(int argc, char** argv) {
         std::vector<Sample> targets;
         std::vector<bool> targetPass;
         bool controlOk = false;
+        bool voided = false;   // 本轮 CPU 忙率超过 void 阈值：不计入分母、不判 FAIL
         double busy = 0.0;
         double ctlReadyBudget = 0.0;
     };
@@ -1007,7 +1065,11 @@ int main(int argc, char** argv) {
         std::fflush(stdout);
     };
 
-    for (int attempt = 1; attempt <= cfg.rounds; ++attempt) {
+    // 作废轮不占「3 轮」的预算（它没验到任何东西），但总次数有上界，避免机器一直忙时无限重试。
+    int totalRuns = 0, countedRuns = 0;
+    const int maxRuns = cfg.rounds * 2;
+    while (countedRuns < cfg.rounds && totalRuns < maxRuns) {
+        const int attempt = ++totalRuns;
         AttemptRow row;
         row.control = measureOne(cfg, appAbs, workRoot, "control", control, attempt);
         row.controlOk = row.control.ok;
@@ -1080,17 +1142,25 @@ int main(int argc, char** argv) {
         for (const Sample& s : row.targets)
             if (s.cpuBusy > busy) busy = s.cpuBusy;
         row.busy = busy;
+        row.voided = busy > cfg.voidCpu;
         if (busy > cfg.contendedCpu)
             std::printf("OPEN-BUDGET | ADVISORY-CONTENDED | attempt=%d | cpu_busy=%.1f%% > %.0f%% | "
                         "本轮绝对值不可比，判据只看比值\n",
                         attempt, busy, cfg.contendedCpu);
+        if (row.voided)
+            std::printf("OPEN-BUDGET | attempt-void | attempt=%d | cpu_busy=%.1f%% > %.0f%% | "
+                        "本轮作废：不计入「3 轮 2 过」的分母，也不判 FAIL（没验到 \xe2\x89\xa0 不过）\n",
+                        attempt, busy, cfg.voidCpu);
         std::fflush(stdout);
         attempts.push_back(row);
+        if (row.voided) continue;   // 作废轮不进分母、也不占预算
+        ++countedRuns;
 
         bool anyFailed = false, allDecided = true;
         for (std::size_t ti = 0; ti < runnable.size(); ++ti) {
             int pass = 0, fail = 0;
             for (const AttemptRow& ar : attempts) {
+                if (ar.voided) continue;   // 作废轮不进分母
                 if (ti >= ar.targetPass.size()) continue;
                 if (ar.targetPass[ti]) ++pass; else ++fail;
             }
@@ -1115,6 +1185,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    int counted = countedRuns, voided = totalRuns - countedRuns;
     int failures = 0;
     for (std::size_t ti = 0; ti < runnable.size(); ++ti) {
         const Target& target = runnable[ti].first;
@@ -1122,6 +1193,7 @@ int main(int argc, char** argv) {
         std::string lastFail;
         std::vector<double> pngMs;
         for (const AttemptRow& ar : attempts) {
+            if (ar.voided) continue;
             if (ti >= ar.targetPass.size()) continue;
             if (ar.targetPass[ti]) {
                 ++pass;
@@ -1132,12 +1204,16 @@ int main(int argc, char** argv) {
                     lastFail = ar.targets[ti].problem;
             }
         }
+        // 有效轮不足 need_pass：没验到，不给绿灯也不给红灯。
         const bool okTarget = pass >= needed;
+        const bool notMeasured = counted < needed;
         std::printf("OPEN-BUDGET | verdict | target=%s | attempts=%d pass=%d fail=%d | need_pass=%d "
                     "| png_p50=%.1f ms | FINAL=%s%s%s\n",
                     target.name.c_str(), static_cast<int>(attempts.size()), pass, fail, needed,
-                    median(pngMs), okTarget ? "PASS" : "FAIL", okTarget ? "" : " | last_reason=",
-                    okTarget ? "" : lastFail.c_str());
+                    median(pngMs),
+                    notMeasured ? "NOT-MEASURED" : (okTarget ? "PASS" : "FAIL"),
+                    (okTarget || notMeasured) ? "" : " | last_reason=",
+                    (okTarget || notMeasured) ? "" : lastFail.c_str());
         if (!okTarget) ++failures;
     }
 
@@ -1150,8 +1226,12 @@ int main(int argc, char** argv) {
         std::printf("OPEN-BUDGET | ADVISORY-FRAME-CONTENT | sparse=%d transient_white=%d | two-stage blank rule passed (ink after page turn), not a failure\n",
                     sparse, transient);
     }
-    std::printf("OPEN-BUDGET | verdict=%s | failures=%d | attempts=%d\n",
-                failures ? "FAIL" : "PASS", failures, static_cast<int>(attempts.size()));
+    const bool measured = counted >= needed;
+    std::printf("OPEN-BUDGET | verdict=%s | failures=%d | attempts=%d counted=%d voided=%d "
+                "| need_pass=%d\n",
+                !measured ? "CONTENDED-NOT-MEASURED" : (failures ? "FAIL" : "PASS"), failures,
+                static_cast<int>(attempts.size()), counted, voided, needed);
     std::fflush(stdout);
-    return failures ? 1 : 0;
+    // 「没测」不许是绿：CONTENDED-NOT-MEASURED 与 FAIL 同为退出码 1，只有真测过且过才是 0。
+    return (failures || !measured) ? 1 : 0;
 }

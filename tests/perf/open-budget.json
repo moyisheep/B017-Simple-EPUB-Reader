@@ -1,6 +1,6 @@
 {
   "schema": "open-budget/2",
-  "note": "打开预算守护（SIMP-21 附录 C3.1b）。判据只落比值：目标书 / 同轮对照书。绝对值在这台 4 核共享机上受 CPU 争用支配（对照书自己 2.3-6.4 s），所以 budget_ms 只做上下文打印，不做判红。对照书与全部样本都由 tests/perf/gen_extremes.py 生成到构建树（ctest 步骤 open_budget_fixtures），不再依赖 data/ 语料目录 —— 早先那版用真书《PRINCIPLES OF GEOLOGY》当对照，而它的 spine[0] 是 Kobo 式空封面占位章（body 里只有一个空 div），首屏天然纯白，直接把守护判成 control-sample-broken。实测（3 轮，生成样本）：long-txt ratio_open 1.00 / ratio_ready 1.25；one-image 1.35 / 1.23；cover-placeholder 1.01 / 1.00。阈值按 1.6x/2.0x 留余量，只拦量级退化。",
+  "note": "打开预算守护（SIMP-21 附录 C3.1b）。判据只落比值：目标书 / 同轮对照书。绝对值在这台 4 核共享机上受 CPU 争用支配（对照书自己 2.3-6.4 s），所以 budget_ms 只做上下文打印，不做判红。对照书与全部样本都由 tests/perf/gen_extremes.py 生成到构建树（ctest 步骤 open_budget_fixtures），不再依赖 data/ 语料目录 —— 早先那版用真书《PRINCIPLES OF GEOLOGY》当对照，而它的 spine[0] 是 Kobo 式空封面占位章（body 里只有一个空 div），首屏天然纯白，直接把守护判成 control-sample-broken。实测（3 轮，生成样本）：long-txt ratio_open 1.00 / ratio_ready 1.25；one-image 1.35 / 1.23；cover-placeholder 1.01 / 1.00。阈值按 1.6x/2.0x 留余量，只拦量级退化。 2026-12-21 增：开场 cpu_busy>85% 直接 CONTENDED-NOT-MEASURED（退出码 1，不算绿）；跑中某轮>95% 该轮作废、不进「3 轮 2 过」分母，也不判 FAIL。阈值不放宽——48MP 解码是 CPU-bound，饱和机器上它慢就是用户真实感受。",
   "control": "control-sample.epub",
   "fixtures": "tests/fixtures/extremes",
   "rounds": 3,
@@ -28,5 +28,7 @@
       "max_open_ratio": 2.0,
       "max_ready_ratio": 2.0
     }
-  ]
+  ],
+  "start_gate_cpu_percent": 85,
+  "void_cpu_percent": 95
 }
