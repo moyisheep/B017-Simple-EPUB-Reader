@@ -154,13 +154,19 @@ public:
         }
         doc_ = litehtml::document::createFromString(doc_html.c_str(), container_.get());
         if (!doc_) return false;
-        height_used_ = doc_->render(static_cast<litehtml::pixel_t>(width_));
+        // render() 的返回值**不是章高**——它是根盒那次 render 的回传值（实测与行高、
+        // 段距都无关，恒等于一组固定数）。章高只认 document::height()。
+        doc_->render(static_cast<litehtml::pixel_t>(width_));
         return true;
     }
 
     Container& container() { return *container_; }
     int width() const { return width_; }
-    float content_height() const { return height_used_; }
+    // 章高（像素）。等价比较前先证明它在本用例里会变化（见 test_html_elements 的
+    // height_ruler_moves()）：取错来源时它会是个常量，让「两版一致」永远通过。
+    float content_height() const {
+        return doc_ ? static_cast<float>(doc_->height()) : 0.0f;
+    }
     const litehtml::document::ptr& doc() const { return doc_; }
 
     const litehtml::element* by_id(const std::string& id) const {
@@ -192,7 +198,7 @@ private:
     litehtml::document::ptr doc_;
     int width_ = 800;
     int height_ = 600;
-    float height_used_ = 0;
+
 };
 
 // 标准外壳：统一 body margin:0 + 明确字体，避免用例受宿主题影响。
