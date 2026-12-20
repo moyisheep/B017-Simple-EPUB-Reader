@@ -216,6 +216,12 @@ void clear_glyph_cache();
 struct GlyphCacheStats { long long lookups = 0; long long misses = 0; };
 GlyphCacheStats take_glyph_cache_stats();
 
+// 字形栅格化（FT_Load_Glyph + 位图拷贝）耗时与次数累计（取走即清零）。
+// 用途：把「某一帧的 paint 花在哪」拆到「栅格化」和「其余绘制」两段，
+// 首绘长帧归因必须先看这一项——非零才说明真的是首绘栅格化。
+struct GlyphRasterStats { double ms = 0.0; long long count = 0; };
+GlyphRasterStats take_glyph_raster_stats();
+
 // 字形缓存的占用/上界/淘汰次数快照。单一来源是缓存自身（BoundedLruCache），
 // 测试与 SR_MEM_TRACE 都读这一份，不另立计数。
 // 注意：本缓存 budgeted=false（不进总预算），因此 free 函数 mem 的

@@ -1,4 +1,4 @@
-// C1：从 HostContract.cpp 机械搬迁的测试钩子模块（纯搬迁，行为不变）。
+﻿// C1：从 HostContract.cpp 机械搬迁的测试钩子模块（纯搬迁，行为不变）。
 #include "HostInternal.h"
 #include "FlowPlan.h"
 #include "HostImageUtil.h"
@@ -10,6 +10,9 @@
 #include "SettingsWindow.h"
 #include "UiMenuBar.h"
 #include "../Engine/FootnoteNotes.h"
+#include "../Render/SdlBackend.h"   // render::run_text_bench：文本单价分解探针
+#include "../Render/SdlFont.h"      // take_glyph_raster_stats：首绘长帧的栅格化分段
+#include "PrelayoutTypes.h"        // g_prelaidRequested：在途预排版请求数（首绘归因）
 #include "DiagChannel.h"    // SIMP-31：命名空间化诊断通道（与文件钩子并行）
 #include "DiagCommands.h"
 
@@ -1861,6 +1864,15 @@ static void poll_test_hooks_body()
             frameMs.reserve(static_cast<size_t>(std::max(0, steps)));
             double sumScroll = 0.0, sumYield = 0.0;
             std::vector<std::pair<double, int>> worst;
+            // 逐帧落盘（长帧停顿专项）：汇总文件只留 p50/p95/max，归因需要每一帧的
+            // 顺序 + 当时状态。每帧 flush，被强杀也不丢。
+            std::ofstream ff(dir + "sr_test_scroll_frames_trace.txt", std::ios::trunc);
+            int prevSpine = g_host.active ? g_host.active->cur_spine : -1;
+            int prevUiL = ui_layout_count(), prevWkL = worker_layout_count();
+            // 首绘长帧归因：把每帧的 paint 再拆出「字形栅格化」这一段（其余 = paint - raster）。
+            // 计数器是进程级的、取走即清零，所以每帧先清空再读，得到的就是本帧增量；
+            // worker 线程的栅格化也算在内（它若与 UI 抢 CPU，正好是要看的信号）。
+            (void)render::sdl_detail::take_glyph_raster_stats();
             for (int i = 0; i < steps; ++i) {
                 const auto t = Clock::now();
                 scroll_by_impl(dy, true);   // 与平滑滚动 tick 同口径（light）
@@ -1875,6 +1887,31 @@ static void poll_test_hooks_body()
                 frameMs.push_back(fms);
                 if (fms > 16.7)
                     worst.emplace_back(fms, g_host.active ? g_host.active->cur_spine : -1);
+                const render::sdl_detail::GlyphRasterStats rasterStats =
+                    render::sdl_detail::take_glyph_raster_stats();
+                if (ff) {
+                    const int spine = g_host.active ? g_host.active->cur_spine : -1;
+                    const int uiL = ui_layout_count(), wkL = worker_layout_count();
+                    ff << "fr i=" << i
+                       << " ms=" << fms
+                       << " scroll_ms=" << std::chrono::duration<double, std::milli>(t1 - t).count()
+                       << " paint_ms=" << std::chrono::duration<double, std::milli>(t2 - t1).count()
+                       << " spine=" << spine
+                       << " spine_changed=" << ((spine != prevSpine) ? 1 : 0)
+                       << " uiL_d=" << (uiL - prevUiL)
+                       << " wkL_d=" << (wkL - prevWkL)
+                       << " pljump=" << (pl_jump_pending() ? 1 : 0)
+                       << " raster_ms=" << rasterStats.ms
+                       << " raster_n=" << rasterStats.count
+                       << " inflight=" << static_cast<int>(g_prelaidRequested.size())
+                       << " sh=" << g_host.active->scroll_y
+                       << " docH=" << g_host.active->doc_h
+                       << "\n";
+                    ff.flush();
+                    prevSpine = spine;
+                    prevUiL = uiL;
+                    prevWkL = wkL;
+                }
             }
             std::sort(worst.begin(), worst.end(), [](const auto& a, const auto& b) {
                 return a.first > b.first;

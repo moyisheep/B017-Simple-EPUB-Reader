@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <cstdlib>
@@ -823,21 +824,42 @@ std::atomic<long long> g_glyph_misses{0};
 // 「不能淘汰」的历史原因（erase 后锁外解引用即 UAF）。
 using GlyphCacheStore = mem::BoundedLruCache<GlyphKey, CachedGlyphPtr>;
 
+void glyph_cache_trace_arm();   // 定义在下方字形缓存一节的末尾
+
 GlyphCacheStore& glyph_cache()
 {
     // 有意泄漏：FontLibrary::release_all() 会回头调 clear_glyph_cache()，而静态对象的
     // 析构顺序与构造顺序相反——函数内 static 的缓存会先于 FontLibrary 析构，
     // 于是退出期那次清理落在已销毁的对象上（实测：TEST 全部 PASS 后在退出时 SIGSEGV）。
     // 与 mem::MemoryBudget 同样的处理：它必须比所有字面活得久。
-    static GlyphCacheStore* cache = new GlyphCacheStore("sdl-glyph", mem::policy::kGlyph);
+    static GlyphCacheStore* cache = [] {
+        GlyphCacheStore* c = new GlyphCacheStore("sdl-glyph", mem::policy::kGlyph);
+        glyph_cache_trace_arm();   // SR_MEM_TRACE=1 时登记退出期那一行
+        return c;
+    }();
     return *cache;
 }
 
 // 位图字节口径：只报位图（不混 advance map 之类的簿记开销），与 SR_MEM_TRACE 对齐。
 std::size_t glyph_bytes_of(const CachedGlyph& cg) { return cg.bitmap.capacity(); }
 
+std::atomic<long long> g_glyph_raster_us{0};
+std::atomic<long long> g_glyph_raster_n{0};
+
 CachedGlyphPtr rasterize(FT_Face face, FT_UInt glyph, float px)
 {
+    const auto t0 = std::chrono::steady_clock::now();
+    struct ScopedAdd {
+        std::atomic<long long>& us;
+        std::atomic<long long>& n;
+        std::chrono::steady_clock::time_point t0;
+        ~ScopedAdd() {
+            const auto d = std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - t0).count();
+            us.fetch_add(static_cast<long long>(d), std::memory_order_relaxed);
+            n.fetch_add(1, std::memory_order_relaxed);
+        }
+    } scoped{ g_glyph_raster_us, g_glyph_raster_n, t0 };
     auto cg = std::make_shared<CachedGlyph>();
     set_size(face, px);
     FT_Error gerr = FT_Load_Glyph(face, glyph, kGlyphLoadFlags);
@@ -878,6 +900,43 @@ void clear_glyph_cache_impl() { glyph_cache().clear(); }
 void clear_glyph_cache() { clear_glyph_cache_impl(); }
 
 mem::CacheSnapshot glyph_cache_snapshot() { return glyph_cache().cache_stats(); }
+
+GlyphRasterStats take_glyph_raster_stats()
+{
+    GlyphRasterStats s;
+    s.ms = static_cast<double>(g_glyph_raster_us.exchange(0, std::memory_order_relaxed)) / 1000.0;
+    s.count = g_glyph_raster_n.exchange(0, std::memory_order_relaxed);
+    return s;
+}
+
+namespace {
+// SR_MEM_TRACE=1 时的退出期一行：字形缓存**不挂在总预算表里**（budgeted=false，
+// 见 CachePolicy 的约定），所以 MemoryBudget 的 dump 里看不到它。它现在是最大一块
+// 不受总预算管的缓存，"看不见"等于没法判断它是否失控，因此单独打一行同格式的。
+// 缓存对象本身是故意泄漏的，退出期仍有效；FontLibrary 也可能在它之后才析构，
+// 那时缓存已被 release_all 清空，打印 0 也是真实值。
+void glyph_cache_trace_at_exit()
+{
+    const mem::CacheSnapshot s = glyph_cache().cache_stats();
+    std::fprintf(stderr, "[mem] glyph bytes=%.1fMB cap=%.1fMB evicts=%llu hits=%llu misses=%llu\n",
+                 double(s.bytes) / (1024.0 * 1024.0), double(s.cap) / (1024.0 * 1024.0),
+                 static_cast<unsigned long long>(s.evicts),
+                 static_cast<unsigned long long>(s.hits),
+                 static_cast<unsigned long long>(s.misses));
+    std::fflush(stderr);
+}
+
+void glyph_cache_trace_arm()
+{
+    static const bool armed = [] {
+        const char* v = std::getenv("SR_MEM_TRACE");
+        const bool on = v && *v && std::strcmp(v, "0") != 0;
+        if (on) std::atexit(&glyph_cache_trace_at_exit);
+        return on;
+    }();
+    (void)armed;
+}
+} // namespace
 
 GlyphCacheStats take_glyph_cache_stats()
 {
