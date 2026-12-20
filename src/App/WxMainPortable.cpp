@@ -499,6 +499,12 @@ public:
             frame->SetSize(g_cfg.win_x, g_cfg.win_y, g_cfg.win_w, g_cfg.win_h);
             if (g_cfg.win_maximized) frame->Maximize(true);
         }
+        // 全屏记忆：SDL 兼容层的 ShowFullScreen 目前是空桩（恒 false），
+        // 这里仍然尝试应用；被拒时留痕而不是静默忽略。
+        if (g_cfg.win_fullscreen && !frame->ShowFullScreen(true, 0)) {
+            obs::crumb("window", "fullscreen restore refused (backend stub)");
+            obs::log(1, "fullscreen restore refused: ShowFullScreen stub");
+        }
         uikit::ApplyAppIcon(frame);
         {
             const auto& tk = theme::current();
@@ -508,6 +514,7 @@ public:
         // 退出前：先按契约释放宿主引擎/目标/指标并停定时器，再回写窗口记忆与全局设置。
         frame->Bind(wxEVT_CLOSE_WINDOW, [this, frame](wxCloseEvent& e) {
             host::destroy_host();
+            g_cfg.win_fullscreen = frame->IsFullScreen();
             if (frame->IsMaximized()) {
                 g_cfg.save_window_rect(-1, -1, -1, -1, true);
             } else {

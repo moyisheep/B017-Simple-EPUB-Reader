@@ -274,6 +274,7 @@ namespace {
         window.insert_or_assign("w", s.win_w);
         window.insert_or_assign("h", s.win_h);
         window.insert_or_assign("maximized", s.win_maximized ? 1 : 0);
+        window.insert_or_assign("fullscreen", s.win_fullscreen ? 1 : 0);
         doc.insert_or_assign("window", std::move(window));
 
         toml::table theme;
@@ -414,6 +415,7 @@ namespace {
         s.win_w = window["w"].value_or<int>(-1);
         s.win_h = window["h"].value_or<int>(-1);
         s.win_maximized = window["maximized"].value_or<int>(0) != 0;
+        s.win_fullscreen = window["fullscreen"].value_or<int>(0) != 0;
 
         const auto theme = doc["theme"];
         s.theme_id = theme["theme_id"].value_or<int>(-1);

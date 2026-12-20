@@ -212,6 +212,9 @@ struct AppSettings {
     int win_w = -1;
     int win_h = -1;
     bool win_maximized = false;
+    // 全屏记忆。当前 SDL 兼容层的 ShowFullScreen 是空桩（恒返回 false），
+    // 记录它 + 尝试应用是为了将来后端实现后立即生效；被拒时留痕不静默。
+    bool win_fullscreen = false;
     void save_window_rect(int x, int y, int w, int h, bool maximized) {
         win_x = x; win_y = y; win_w = w; win_h = h; win_maximized = maximized;
     }
