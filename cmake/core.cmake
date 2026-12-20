@@ -98,6 +98,7 @@ target_include_directories(recorder
 target_link_libraries(recorder
     PUBLIC
         ${SR_SQLITE_TARGET}
+        core          # 迁移留痕用 obs::crumb（src/Core/Breadcrumbs.cpp 归 core 库）
 )
 target_compile_definitions(recorder PRIVATE _CRT_SECURE_NO_WARNINGS)
 target_compile_features(recorder PUBLIC cxx_std_17)
