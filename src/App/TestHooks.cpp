@@ -1397,6 +1397,19 @@ static void poll_test_hooks_body()
                    << " bad=" << fit_bad
                    << (pageCols == 0 ? " PAGE-EMPTY"
                                         : (fit_bad == 0 ? " PAGE-INSIDE" : " PAGE-OVERFLOW")) << "\n";
+                // 列格对齐自检：视口左缘必须落在两列之间的列间隙里，页内才没有半截列。
+                // 判据同样跨来源（量的是列格线相对视口边缘的位置，枚举用 layout 的列，但门限
+                // 来自 canvas 宽度，不经过 column_at）。对齐后该值应落在 [−1, 1]。
+                float leftmost_cell = -1.0e9f;
+                const float half_col = layout.column_width * 0.5f;
+                for (const auto& col : layout.columns) {
+                    const float cell_left = doc_point_to_client(col.x - half_col, 0.0f).x;
+                    if (cell_left <= 1.0f && cell_left > leftmost_cell) leftmost_cell = cell_left;
+                }
+                const bool aligned = leftmost_cell >= -1.0f && leftmost_cell <= 1.0f;
+                rf << "colalign pitch=" << pitch << " leftmost_cell_x=" << leftmost_cell
+                   << " scroll=" << g_host.active->verticalScrollX
+                   << (aligned ? " ALIGNED" : " COL-STADDLE") << "\n";
             }
         }
     }

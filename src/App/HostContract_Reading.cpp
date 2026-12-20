@@ -4,6 +4,8 @@
 #include "../Engine/MathLayout.h"    // srmath::rewrite_mathjax_scripts
 #include "../Render/SdlFont.h"          // G10①：sdl_detail::lookup_font / fallback_face_cp（FreeType）
 
+#include <cmath>   // 列轴滚动量对齐：std::fmod / std::floor / std::round
+
 namespace ui_portable {
 
 // ============================================================
@@ -1045,14 +1047,46 @@ float vertical_max_scroll(float content_w, float page_w) {
     return std::max(0.0f, content_w - page_w);
 }
 
+// 列距（相邻两列的步进）：直接从同一份 layout 量，不另存常量。
+// 列数 < 2 时没有可对齐的列格，返回 0（对齐退化为原值）。
+float vertical_pitch() {
+    const reading::VerticalLayout& layout = g_host.active->verticalLayout;
+    if (layout.columns.size() < 2) return 0.0f;
+    const float pitch = layout.columns[0].x - layout.columns[1].x;
+    return pitch > 0.5f ? pitch : 0.0f;
+}
+
+// 列轴滚动量归到列格上：让视口左缘正好落在两列之间的列间隙里。
+//
+// 页内可见宽（版心宽）除以列距通常不是整数倍关系：804 宽的窗口、600 宽版心、30 列距，
+// 版心右缘落在 client 702 处，而列格是从 686 起每 30 一格（686 = 702 − 版心内首列偏移），
+// 686 不是 30 的整数倍 → 每页最左缘总会露出 0–14 px 的残列，读起来像「糊了一条」。
+// 这里把滚动量对齐到「格线落在视口左缘」的位置：s ≡ −(首列 x − 列宽/2) (mod 列距)。
+// 只是对齐起点，不改可滚范围；到边界时向下取整（内容整体右移不到一列，末列仍完整可见）。
+float vertical_scroll_align(float raw) {
+    const float pitch = vertical_pitch();
+    if (!(pitch > 0.5f)) return raw;
+    const reading::VerticalLayout& layout = g_host.active->verticalLayout;
+    const float origin = layout.columns[0].x + g_host.active->offset_x_doc;  // scroll=0 时首列的客户区 x
+    float base = std::fmod(-(origin - layout.column_width * 0.5f), pitch);
+    if (base < 0.0f) base += pitch;
+    const float maxX = vertical_max_scroll(g_host.active->verticalContentW, vertical_page_width());
+    if (base > maxX) return std::clamp(raw, 0.0f, maxX);   // 内容不足一格：无可对齐量
+    float aligned = base + pitch * std::round((raw - base) / pitch);
+    if (aligned > maxX) aligned = base + pitch * std::floor((maxX - base) / pitch);
+    return std::clamp(aligned, 0.0f, maxX);
+}
+
 // 整页翻动：章内走一页版心宽；到章末/章首再衔接相邻 spine（与横排 page_delta 同语义）。
 // 只让列组滚动而不换章时，竖排会永远停在第一章（列尽头之后没有任何可达路径）。
 void vertical_page_turn(int delta) {
     if (delta == 0 || !g_host.active->book) return;
     const float pageW = vertical_page_width();
     const float maxX = vertical_max_scroll(g_host.active->verticalContentW, pageW);
-    const bool at_end = g_host.active->verticalScrollX >= maxX - 0.5f;
-    const bool at_start = g_host.active->verticalScrollX <= 0.5f;
+    // 首/末位置要用**对齐后**的值来判：列格对齐让页首落在 base（≠0）、末页落在 last（≤ maxX），
+    // 拿 0 / maxX 直接比会让首末页的翻页在「对齐后无位移」处空转、进不了相邻章。
+    const bool at_end = g_host.active->verticalScrollX >= vertical_scroll_align(maxX) - 0.5f;
+    const bool at_start = g_host.active->verticalScrollX <= vertical_scroll_align(0.0f) + 0.5f;
     if ((delta > 0 && !at_end) || (delta < 0 && !at_start)) {
         vertical_scroll_by(delta * pageW);
         return;
@@ -1077,7 +1111,8 @@ void vertical_scroll_by(float dx) {
     if (!g_host.canvas) return;
     invalidate_base_frame();   // P1：竖排横向滚动 → 基帧重建
     const float maxX = vertical_max_scroll(g_host.active->verticalContentW, vertical_page_width());
-    const float next = std::clamp(g_host.active->verticalScrollX + dx, 0.0f, maxX);
+    // 滚动量始终停在列格上（与绘制侧同一份对齐），否则页内最左缘会露出半截列。
+    const float next = vertical_scroll_align(std::clamp(g_host.active->verticalScrollX + dx, 0.0f, maxX));
     if (next == g_host.active->verticalScrollX) return;   // 边界：不重绘、不留无效失效
     g_host.active->verticalScrollX = next;
     g_host.canvas->Refresh(false);
@@ -1156,20 +1191,25 @@ bool paint_vertical_reading(int w, int h) {
     auto layout = reading::layout_vertical(text, colH, fs, g_cfg.line_height, 14.0f,
                                            pageW, true, &provider, &source_offsets);
     g_host.active->verticalContentW = layout.width;
-    // 滚动上限与 vertical_scroll_by 共用 vertical_max_scroll（单一来源）：
-    // 两处各写一份时，「滚到底」与「绘制允许的范围」必然错开一截。
-    const float maxX = vertical_max_scroll(layout.width, pageW);
-    if (g_host.active->verticalLandEnd) {   // 回退跨章：本章末页（列尾）
-        g_host.active->verticalScrollX = maxX;
-        g_host.active->verticalLandEnd = false;
-    }
-    g_host.active->verticalScrollX = std::clamp(g_host.active->verticalScrollX, 0.0f, maxX);
 
     // 几何落库：命中 / 选区 / 查找都用这一份，不另建列网格（同一度量单一来源）。
+    // 先把 layout 落库，再钳滚动量——vertical_scroll_align 要从这份 layout 量列距。
     g_host.active->verticalMargin = margin;
     g_host.active->verticalLayout = std::move(layout);
     g_host.active->verticalLayoutValid = true;
     const reading::VerticalLayout& cached = g_host.active->verticalLayout;
+
+    // 滚动上限与 vertical_scroll_by 共用 vertical_max_scroll（单一来源）：
+    // 两处各写一份时，「滚到底」与「绘制允许的范围」必然错开一截。
+    const float maxX = vertical_max_scroll(cached.width, pageW);
+    if (g_host.active->verticalLandEnd) {   // 回退跨章：本章末页（列尾）
+        g_host.active->verticalScrollX = maxX;
+        g_host.active->verticalLandEnd = false;
+    }
+    // 命中读的就是这里写回的滚动量（sel::ViewMapping 与绘制变换同源），
+    // 所以对齐只改这一个值，绘制与命中同步移动，不需要第二处。
+    g_host.active->verticalScrollX =
+        vertical_scroll_align(std::clamp(g_host.active->verticalScrollX, 0.0f, maxX));
 
     const auto& tok = theme::current();
     // text_primary 为 ColorRGBA8（a,r,g,b 序，值域 0-255）；web_color 为 r,g,b,a 序。
@@ -1185,6 +1225,17 @@ bool paint_vertical_reading(int w, int h) {
         zoom, zoom,
         -(g_host.active->verticalScrollX + g_host.active->offset_x_doc),
         -g_host.active->offset_y_doc);
+    // 版心硬裁剪（与横排 paint_flow_slices 同口径）：列的 doc 坐标铺满整章，
+    // 不裁的话左侧列会画进左右留白里（真机 2026-12-21：804 宽窗口里版心 600，
+    // 左侧留白 102 px 被下一列的 4 列字填满）。裁到版心 + 滚动量对齐到列格之后，
+    // 切口正好落在两列之间的列间隙，不会切出半截字。
+    // 裁剪矩形在**文档坐标**里表达（后端按当前变换换算），x 随滚动量平移，
+    // 屏幕上固定不动：client [offset, offset+pageW] ⇔ doc [−scroll, pageW−scroll]。
+    litehtml::border_radiuses noRadii;
+    litehtml::position contentClip{
+        -g_host.active->verticalScrollX, -10000.0f,
+        pageW, 20000.0f };   // y 不限制：列高由 layout 自己保证，纵向裁剪会在放大时啃掉悬挂标点
+    g_host.active->target->push_clip(contentClip, noRadii);
     for (const auto& col : cached.columns) {
         for (const auto& g : col.glyphs) {
             const std::string ch = e1_utf8_encode(g.cp);
@@ -1192,6 +1243,7 @@ bool paint_vertical_reading(int w, int h) {
             g_host.active->target->draw_text(g_host.active->verticalFont, ch.c_str(), ink, pos);
         }
     }
+    g_host.active->target->pop_clip();
     g_host.active->target->set_transform_scale(1.0f, 1.0f, 0.0f, 0.0f);
     return true;
 }
