@@ -901,6 +901,12 @@ void clear_glyph_cache() { clear_glyph_cache_impl(); }
 
 mem::CacheSnapshot glyph_cache_snapshot() { return glyph_cache().cache_stats(); }
 
+std::size_t face_registry_count()
+{
+    std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
+    return font_library().sources.size();
+}
+
 GlyphRasterStats take_glyph_raster_stats()
 {
     GlyphRasterStats s;

@@ -9,6 +9,8 @@
 #include <cstring>
 #include <cstdlib>
 #include <cctype>
+#include <atomic>
+#include <chrono>
 #include <deque>
 #include <functional>
 #include <iterator>
@@ -29,6 +31,7 @@
 #include <lunasvg.h>
 
 #include "../App/AppSettings.h"
+#include "FontDedup.h"          // fontdedup::same_font：包内字面去重判定（纯函数）
 #include "../Book/Book.h"
 #include "../Book/CssCompat.h"
 #include "../Core/NightColor.h"
@@ -63,6 +66,7 @@ public:
     PortableContainer(render::IMetrics* m, render::IRenderTarget* rt, int w, int h)
         : m_(m), rt_(rt), w_(w), h_(h) {
         mem::MemoryBudget::instance().add_client(&img_budget_);
+        ++global_container_count();
     }
     ~PortableContainer() override {
         mem::MemoryBudget::instance().remove_client(&img_budget_);
@@ -104,6 +108,13 @@ public:
         pending_alias_ = src.pending_alias_;
         pending_local_ = src.pending_local_;
         seen_font_urls_ = src.seen_font_urls_;
+        // 新容器有自己的后端私有字面表：`memory_ok` 是「**本容器**已登记」的标记，
+        // 原样继承会让 worker 跳过后端登记、族名解析落到系统回退字面上（版式会变）。
+        for (auto& pf : pending_fonts_) pf.memory_ok = false;
+        font_seen_.clear();          // 本容器的去重表重新建立
+        privateFontsDirty_ = true;   // 本容器后端还没有这些字面
+        syncedAliasEntries_ = 0;
+        syncedLocalEntries_ = 0;
         host_page_ = src.host_page_;
         anchor_sink_ = src.anchor_sink_;
         cursor_sink_ = src.cursor_sink_;
@@ -996,6 +1007,10 @@ public:
         pending_alias_.clear();
         pending_local_.clear();
         seen_font_urls_.clear();
+        // 去重表与「后端里还留着上一本私有字面」的标记必须一起重置：换书后同名同大小的
+        // 字面属于**新书**，不能因为键相同就被跳过（那会把上一本的字面当成本书的）。
+        font_seen_.clear();
+        privateFontsDirty_ = true;
     }
 
     // 开书后遍历 manifest 字体资源（EPUB/MOBI 通吃），字节留内存待登记；
@@ -1004,6 +1019,7 @@ public:
         if (!book_) return;
         const auto& items = book_->get_ocf_package().manifest;
         const std::string base = resource_base();
+        const auto t0 = std::chrono::steady_clock::now();
         for (const auto& it : items) {
             if (!looks_like_font(it.href)) continue;
             // EPUB 的 manifest href 已是包内绝对路径（OPF 解析期拼好），须按绝对路径
@@ -1011,8 +1027,10 @@ public:
             auto bin = book_->get_binary("", it.href);
             if (bin.empty()) bin = book_->get_binary(base, it.href);
             if (bin.empty()) continue;
-            add_pending_font(std::move(bin), it.href);
+            append_unique_font(std::move(bin), it.href);
         }
+        global_font_register_us() += static_cast<long long>(
+            std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
     }
 
 
@@ -1028,10 +1046,17 @@ public:
                 continue;
             }
             if (src.url.empty()) continue;
-            if (!seen_font_urls_.insert(src.url).second) continue;
+            if (seen_font_urls_.count(src.url) != 0) continue;
             auto bin = book_->get_binary(base, src.url);
             if (bin.empty()) continue;
-            const std::size_t idx = add_pending_font(std::move(bin), src.url);
+            // manifest 已登记过同一个字面（同名同大小）时不再重复登记，只补别名：
+            // 这一条正是「4505 次 → 十几次」的来源。
+            const std::size_t size = bin.size();
+            const std::size_t before = pending_fonts_.size();
+            append_unique_font(std::move(bin), src.url);
+            const std::size_t idx = pending_fonts_.size() != before
+                                        ? pending_fonts_.size() - 1
+                                        : find_pending_by_key(src.url, size);
             if (idx != static_cast<std::size_t>(-1))
                 pending_alias_[face.family].push_back(idx);
         }
@@ -1043,16 +1068,37 @@ public:
     // 把待登记私有字体/别名表同步进后端度量（换书先 clear，避免上一书字面串入）。
     void sync_private_fonts() {
         if (!m_) return;
-        m_->clear_private_fonts();
+        ++global_font_sync_calls();
+        // 本函数在开书窗口里会被调用上百次（CSS 每命中一处 @font-face 一次）。旧实现每次
+        // 都 clear_private_fonts() 再把全部待登记字面重解析一遍——实测
+        // add_private_font_memory 被调用 4505 次、合计约 1.65 s，真正首次解析只有 21 次。
+        // 现在：只有「有新字面 / 别名表变了 / local() 表变了 / 换过书」才动手，
+        // 且只登记还没登记过的字面（pf.memory_ok 即登记成功的标记）。
+        const std::size_t aliasEntries = count_alias_entries(pending_alias_);
+        const std::size_t localEntries = count_alias_entries(pending_local_);
+        if (dedup_enabled() && !privateFontsDirty_ && !any_font_pending() &&
+            aliasEntries == syncedAliasEntries_ && localEntries == syncedLocalEntries_)
+            return;
+        const auto tSync = std::chrono::steady_clock::now();
         // 书的 @font-face / 别名表一变，公式宽度口径就变了：公式排版缓存整体作废。
         srmath::clear_layout_cache();
         // 验收 A/B 口径：SR_NO_PRIVATE_FONTS=1 时跳过包内 @font-face/清单字体登记，
         // 仅留系统回退字面，用于同一二进制下"私有字体生效前后"对照。
         const bool skipPrivate = std::getenv("SR_NO_PRIVATE_FONTS") != nullptr;
+        // 只有换书（或关掉去重做旧口径对照）才需要清空后端私有字面。
+        const bool reloadAll = privateFontsDirty_ || !dedup_enabled();
+        if (reloadAll) {
+            m_->clear_private_fonts();
+            privateFontsDirty_ = false;
+            if (!dedup_enabled())
+                for (auto& pf : pending_fonts_) pf.memory_ok = false;   // 旧口径：全部重解析
+        }
+        int registeredNow = 0;
         if (!skipPrivate) {
             // A5-6：先走内存通道（字节不落盘直解析）；woff/woff2 先在内存解码为
             // sfnt（FreeType 表重建）再登记；解析失败给出明确提示。
             for (auto& pf : pending_fonts_) {
+                if (pf.memory_ok) continue;   // 已登记过：不重复解析
                 std::shared_ptr<const std::vector<std::uint8_t>> bytes = pf.bin;
                 if (bytes && srfont::is_container_font(bytes->data(), bytes->size())) {
                     std::vector<std::uint8_t> sfnt;
@@ -1067,9 +1113,11 @@ public:
                     }
                 }
                 pf.memory_ok = bytes && !bytes->empty() &&
-                    m_->add_private_font_memory(bytes->data(), bytes->size());
+                    (++global_font_add_calls(),
+                     m_->add_private_font_memory(bytes->data(), bytes->size()));
                 if (pf.memory_ok) {
                     pf.bin = std::move(bytes);   // 别名表按登记字节匹配
+                    ++registeredNow;
                     continue;
                 }
                 const bool woff2 = pf.href.size() >= 5 &&
@@ -1090,14 +1138,110 @@ public:
         // local() 系统族名表：不受 SR_NO_PRIVATE_FONTS 影响（不涉及包内资源）。
         m_->set_font_local_alias_map(&pending_local_);
         m_->reset_font_cache();
+        syncedAliasEntries_ = aliasEntries;
+        syncedLocalEntries_ = localEntries;
+        if (fontTraceEnabled()) {
+            plat::debug_log("[fonts] add_calls=" + std::to_string(global_font_add_calls().load()) +
+                            " registered_now=" + std::to_string(registeredNow) +
+                            " sync_calls=" + std::to_string(global_font_sync_calls().load()) +
+                            " pending=" + std::to_string(pending_fonts_.size()) +
+                            " dedup=" + (dedup_enabled() ? "1" : "0"));
+        }
+        global_font_sync_us() += static_cast<long long>(
+            std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - tSync).count());
     }
 
-    std::size_t add_pending_font(std::vector<std::uint8_t>&& bin, const std::string& href) {
-        if (!book_ || bin.empty()) return static_cast<std::size_t>(-1);
+    // 登记一个待加载字面；「同一个字面」只登记一次（判定口径见 FontDedup.h）。
+    // 返回 true 表示确实是新加的。
+    bool append_unique_font(std::vector<std::uint8_t>&& bin, const std::string& href) {
+        if (!book_ || bin.empty()) return false;
+        const std::size_t size = bin.size();
+        if (dedup_enabled()) {
+            for (const auto& e : font_seen_) {
+                if (fontdedup::same_font(e.href, e.size, href, size)) {
+                    seen_font_urls_.insert(href);
+                    return false;
+                }
+            }
+            font_seen_.push_back(FontSeen{ href, size });
+        }
+        seen_font_urls_.insert(href);
         auto bytes = std::make_shared<const std::vector<std::uint8_t>>(std::move(bin));
         pending_fonts_.push_back(PendingFont{ std::move(bytes), href, false });
-        return pending_fonts_.size() - 1;
+        return true;
     }
+
+    // 已登记的同一个字面下标（@font-face 引用 manifest 里已登记的字面时用）。
+    std::size_t find_pending_by_key(const std::string& href, std::size_t size) const {
+        for (std::size_t i = 0; i < pending_fonts_.size(); ++i)
+            if (fontdedup::same_font(pending_fonts_[i].href, size, href, size)) return i;
+        return static_cast<std::size_t>(-1);
+    }
+
+    // 进程级计数（UI 容器 + 各 worker 容器合计；验收断言读这个）。
+    static std::atomic<int>& global_font_add_calls() {
+        static std::atomic<int> v{ 0 };
+        return v;
+    }
+    static std::atomic<int>& global_font_sync_calls() {
+        static std::atomic<int> v{ 0 };
+        return v;
+    }
+    static std::atomic<long long>& global_font_register_us() {
+        static std::atomic<long long> v{ 0 };
+        return v;
+    }
+    static std::atomic<long long>& global_font_sync_us() {
+        static std::atomic<long long> v{ 0 };
+        return v;
+    }
+    // 进程内构造过的容器个数。字面登记是**每个容器一遍**（每份后端字体表各自需要），
+    // 所以「累计登记次数」的结构性下限 = 唯一字面数 × 容器个数，这个数用来核对它。
+    static std::atomic<int>& global_container_count() {
+        static std::atomic<int> v{ 0 };
+        return v;
+    }
+
+    // ---- 去重开关与观测（A/B 同源对照 + 验收断言用）----
+    // SR_FONT_DEDUP=0 → 回到旧口径：不去重 + 每次 sync 全量重登记。
+    static bool dedup_enabled() {
+        static const bool on = [] {
+            const char* v = std::getenv("SR_FONT_DEDUP");
+            return !(v && *v && std::string(v) == "0");
+        }();
+        return on;
+    }
+    static bool fontTraceEnabled() {
+        static const bool on = [] {
+            const char* v = std::getenv("SR_FONT_TRACE");
+            return v && *v && std::string(v) != "0";
+        }();
+        return on;
+    }
+    template <typename Map>
+    static std::size_t count_alias_entries(const Map& m) {
+        std::size_t n = 0;
+        for (const auto& e : m) n += e.second.size();
+        return n;
+    }
+    bool any_font_pending() const {
+        for (const auto& pf : pending_fonts_) if (!pf.memory_ok) return true;
+        return false;
+    }
+
+public:
+    // 验收口径：add_private_font_memory 的累计调用次数 / sync 累计次数 / 待登记字面数。
+    // 计数是**进程级**的：开书路径上 UI 容器与排版 worker 容器各有一份实例，
+    // 只数当前实例会把 worker 那边几百次重登记漏掉（实测 UI 容器 font_sync=0 而
+    // 真正干活的 worker 容器才是热路径），所以这里数全局。
+    int font_add_calls() const { return global_font_add_calls().load(); }
+    int font_sync_calls() const { return global_font_sync_calls().load(); }
+    std::size_t font_pending_count() const { return pending_fonts_.size(); }
+    int container_count() const { return global_container_count().load(); }
+    // 开书分段「注册」口径（进程级累计）：manifest 字面读入 / 后端登记实际工作量。
+    // UI 容器与各 worker 容器各登记一部分，只数当前实例会漏掉 worker 那侧。
+    double font_register_ms() const { return global_font_register_us().load() / 1000.0; }
+    double font_sync_ms() const { return global_font_sync_us().load() / 1000.0; }
 
     // B5：图片窗枚举章节已解码图片（只读视图；key = base|src）。
     const std::unordered_map<std::string, DecodedImg>& images() const { return img_cache_; }
@@ -1166,6 +1310,12 @@ private:
         std::string href;
         bool memory_ok = false;
     };
+    // 「这个来源已经见过」：名字键 + 字节数（同一本书内有效，换书时清空）。
+    struct FontSeen { std::string href; std::size_t size = 0; };
+    std::vector<FontSeen> font_seen_;
+    bool privateFontsDirty_ = true;        // 后端私有字面需要清空后重建（换书/首次）
+    std::size_t syncedAliasEntries_ = 0;   // 上次同步时的别名表条目数（变更判据）
+    std::size_t syncedLocalEntries_ = 0;   // 上次同步时的 local() 族名条目数
     std::vector<PendingFont> pending_fonts_;
     std::unordered_map<std::string, std::vector<std::size_t>> pending_alias_;   // family → 待加载字体索引
     std::unordered_map<std::string, std::vector<std::string>> pending_local_;   // family → local() 系统族名

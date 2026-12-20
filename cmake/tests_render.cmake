@@ -440,6 +440,12 @@ target_link_libraries(test_glyph_cache PRIVATE core render platform)
 target_compile_features(test_glyph_cache PRIVATE cxx_std_17)
 add_test(NAME glyph_cache COMMAND test_glyph_cache ${SR_TESTDATA_DIR})
 
+# 包内字面去重判定（纯函数）：同名同大小=同一字面；同名不同大小不得合并（反向用例）。
+add_executable(test_font_dedup tests/unit/test_font_dedup.cpp)
+target_include_directories(test_font_dedup PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/App)
+target_compile_features(test_font_dedup PRIVATE cxx_std_17)
+add_test(NAME font_dedup COMMAND test_font_dedup)
+
 # ---------------------------------------------------------------------------
 # SIMP-12 B 线：CSS 特性矩阵 / HTML 元素矩阵（litehtml 升级回归网）。
 # 均为「排版 → 按 id 读 placement」的几何断言；视觉组用 data/golden-css/<platform>/

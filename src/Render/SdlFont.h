@@ -222,6 +222,10 @@ GlyphCacheStats take_glyph_cache_stats();
 struct GlyphRasterStats { double ms = 0.0; long long count = 0; };
 GlyphRasterStats take_glyph_raster_stats();
 
+// 已登记的字面数（canonical 面个数）。用于验证「字面去重是否真的少建了面」：
+// 内嵌字体去重前后这个数应当基本不变或变小，变大说明去重把本同一个面拆成了两个。
+std::size_t face_registry_count();
+
 // 字形缓存的占用/上界/淘汰次数快照。单一来源是缓存自身（BoundedLruCache），
 // 测试与 SR_MEM_TRACE 都读这一份，不另立计数。
 // 注意：本缓存 budgeted=false（不进总预算），因此 free 函数 mem 的
