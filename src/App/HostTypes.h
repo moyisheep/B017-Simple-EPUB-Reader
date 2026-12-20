@@ -204,6 +204,10 @@ struct TabState {
     // 版心横向平移（文档 px）：固定宽度放不下时把 offset_x_doc 往负方向推，
     // 范围由 reading_offset_x_doc() 钳到 [-(layout_w - avail_w), 0]；0 = 从 0 点渲染。
     float pan_x_doc = 0.0f;
+    // 竖排列轴连续平移（文档 px，负 = 内容左移/看后一列）。与 verticalScrollX 的分工：
+    // verticalScrollX 只存**整页步进**的页原点（翻页后仍是整页整数倍），
+    // 平移残差放这里；两者之和是真正下发给绘制/命中的列轴偏移。
+    float verticalPanX = 0.0f;
 
     // 查找/选区
     std::vector<size_t> hitOffsets;

@@ -27,7 +27,7 @@ sel::ViewMapping current_view_mapping()
     // 两条具名构造把「滚动量落在哪根轴」写死在调用点，避免位置参数写错。
     if (reading_vertical_active()) {
         return sel::vertical_mapping(g_host.active->zoom, g_host.active->offset_x_doc,
-                                     g_host.active->verticalScrollX,
+                                     vertical_offset_x(),
                                      g_host.active->offset_y_doc);
     }
     return sel::horizontal_mapping(g_host.active->zoom, g_host.active->offset_x_doc,

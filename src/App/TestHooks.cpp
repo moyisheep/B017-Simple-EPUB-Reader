@@ -1406,7 +1406,7 @@ static void poll_test_hooks_body()
                 const float ink_w2 = static_cast<float>(g_cfg.font_size);
                 // 版心盒在文档坐标里是 [−scroll, pageW−scroll]（屏幕上固定），
                 // 不能用 doc 0 / pageW（那两者会随滚动一起漂，数字看着像几千）。
-                const float scroll_now = g_host.active->verticalScrollX;
+                const float scroll_now = vertical_offset_x();
                 const float box_l = doc_point_to_client(-scroll_now, 0.0f).x;
                 const float box_r = doc_point_to_client(page_w2 - scroll_now, 0.0f).x;
                 int visible_cols = 0;
@@ -1423,6 +1423,7 @@ static void poll_test_hooks_body()
                 rf << "colalign pitch=" << pitch2 << " pageCols=" << page_cols
                    << " pageW=" << page_w2 << " box=[" << box_l << "," << box_r << "]"
                    << " scroll=" << g_host.active->verticalScrollX
+                   << " pan=" << g_host.active->verticalPanX
                    << " visible_cols=" << visible_cols << " straddle=" << straddle
                    << (integral && straddle == 0 && visible_cols > 0 ? " ALIGNED" : " COL-STADDLE")
                    << "\n";
@@ -1774,6 +1775,7 @@ static void poll_test_hooks_body()
                   << " vertPage=" << (reading_vertical_active() ? vertical_page_index() + 1 : -1)
                   << " vertTotal=" << (reading_vertical_active() ? vertical_page_count() : -1)
                   << " vertScroll=" << g_host.active->verticalScrollX
+                  << " vertPan=" << g_host.active->verticalPanX
                   << " pgSpan=[" << [&] {
                          int a = 0, b = 0, t = 0;
                          if (!status_page_span(a, b, t)) return std::string("-");

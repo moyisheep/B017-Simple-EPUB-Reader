@@ -3111,7 +3111,7 @@ wxWindow* create_host(wxWindow* parent) {
         hide_tooltip();
         autoscroll_note_interaction();   // F8：滚轮交互临时暂停
         // Shift+滚轮：横向平移版心（仅版心宽 > 可用宽时有效；否则交给垂直滚动）。
-        if (e.ShiftDown() && pan_x_available() && !reading_vertical_active()) {
+        if (e.ShiftDown() && pan_x_available()) {
             const int rot = e.GetWheelRotation();
             int step = -static_cast<int>(static_cast<long long>(rot) * 80 / 120);
             if (rot == 0) step = 80;
@@ -4584,6 +4584,12 @@ static void jump_to_global_impl(double g, bool refining) {
 static bool pan_x_available() {
     TabState* a = g_host.active;
     if (!a || !a->container || a->homeActive) return false;
+    if (reading_vertical_active()) {
+        // 竖排：列轴方向一页装不下整章时才可平移（复用同一套手势/键位）。
+        const float page_w = static_cast<float>(vertical_page_columns(vertical_page_width())) *
+                             vertical_pitch();
+        return page_w > 0.5f && vertical_max_scroll(a->verticalContentW, page_w) > 0.5f;
+    }
     const float avail = viewport_w_doc();
     const float layoutW = static_cast<float>(a->container->layout_width());
     return layoutW > avail + 0.5f;
@@ -4593,6 +4599,7 @@ static bool pan_x_available() {
 void pan_x_by(float physPx) {
     TabState* a = g_host.active;
     if (!a || !a->container || physPx == 0.0f) return;
+    if (reading_vertical_active()) { vertical_pan_by(physPx); return; }   // 竖排：列轴平移
     const int layoutW = a->container->layout_width();
     const float avail = viewport_w_doc();
     const float slack = avail - static_cast<float>(layoutW);

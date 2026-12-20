@@ -331,6 +331,8 @@ void vertical_page_turn(int delta);  // F18：竖排整页翻动（章内一页�
 float vertical_pitch();              // F18：竖排列距（= 字号 + 列间距，与 layout_vertical 同口径）
 int vertical_page_columns(float page_w);  // F18：一页放得下的整列数（页宽必须是列距整数倍）
 int vertical_page_count();           // F18：竖排总页数（列数 ÷ 页列数，向上取整）
+float vertical_offset_x();           // F18：列轴合成偏移（页原点 + 连续平移），绘制/命中共用
+void vertical_pan_by(float phys_px);  // F18：列轴连续平移（物理 px，正 = 内容右移/看前一列）
 int vertical_page_index();           // F18：竖排当前页索引（0 基，页原点按页宽步进）
 float vertical_page_width();         // F18：竖排版心宽（一个「页」的可见列宽，列布局与翻页步长共用）
 float vertical_max_scroll(float content_w, float page_w);  // F18：列轴可滚上限（绘制与滚动共用）

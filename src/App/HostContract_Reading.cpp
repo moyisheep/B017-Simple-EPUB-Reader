@@ -1062,6 +1062,32 @@ int vertical_page_columns(float page_w) {
     return std::max(1, static_cast<int>(std::floor(page_w / pitch)));
 }
 
+// 列轴合成偏移 = 页原点（整页步进）+ 连续平移残差。绘制、命中、探针都从这里取，
+// 避免「绘制用一份、命中用另一份」。
+float vertical_offset_x() {
+    return g_host.active->verticalScrollX + g_host.active->verticalPanX;
+}
+
+// 列轴连续平移：只动 verticalPanX，页原点保持整页步进。
+// 平移是连续量（可以停在半列），翻页时由 vertical_scroll_by 把残差吸收掉，
+// 所以「平移后按 PgDn」仍然落在整列上。两端钳在 [0, maxX]：到顶/到底不露空白。
+void vertical_pan_by(float phys_px) {
+    if (!g_host.canvas || phys_px == 0.0f) return;
+    const float page_w = static_cast<float>(vertical_page_columns(vertical_page_width())) *
+                         vertical_pitch();
+    if (!(page_w > 0.5f)) return;
+    const float max_x = vertical_max_scroll(g_host.active->verticalContentW, page_w);
+    const float zoom = std::max(0.25f, g_host.active->zoom);
+    const float next = std::clamp(vertical_offset_x() + phys_px / zoom, 0.0f, max_x);
+    if (next == vertical_offset_x()) return;
+    // 归一化：页原点保持整页步进的整数倍，余量进平移残差（< 一页）。
+    const int pages = static_cast<int>(std::floor(next / page_w));
+    g_host.active->verticalScrollX = std::min(static_cast<float>(pages) * page_w, max_x);
+    g_host.active->verticalPanX = next - g_host.active->verticalScrollX;
+    invalidate_base_frame();
+    g_host.canvas->Refresh(false);
+}
+
 // 竖排总页数：一页 = pageCols 个整列，总页数 = 列数 / 页列数 向上取整。
 // 与绘制同源（列数来自同一份 layout，页列数来自 vertical_page_columns）。
 int vertical_page_count() {
@@ -1078,7 +1104,7 @@ int vertical_page_index() {
     const float page_w = static_cast<float>(vertical_page_columns(vertical_page_width())) *
                          vertical_pitch();
     if (!(page_w > 0.5f)) return 0;
-    const int index = static_cast<int>(std::lround(g_host.active->verticalScrollX / page_w));
+    const int index = static_cast<int>(std::lround(vertical_offset_x() / page_w));
     return std::clamp(index, 0, vertical_page_count() - 1);
 }
 
@@ -1089,8 +1115,8 @@ void vertical_page_turn(int delta) {
     const float pageW = static_cast<float>(vertical_page_columns(vertical_page_width())) *
                         vertical_pitch();
     const float maxX = vertical_max_scroll(g_host.active->verticalContentW, pageW);
-    const bool at_end = g_host.active->verticalScrollX >= maxX - 0.5f;
-    const bool at_start = g_host.active->verticalScrollX <= 0.5f;
+    const bool at_end = vertical_offset_x() >= maxX - 0.5f;
+    const bool at_start = vertical_offset_x() <= 0.5f;
     if ((delta > 0 && !at_end) || (delta < 0 && !at_start)) {
         vertical_scroll_by(delta * pageW);
         return;
@@ -1101,6 +1127,7 @@ void vertical_page_turn(int delta) {
     if (target == g_host.active->cur_spine) return;   // 全书首/末页：原地不动
     g_host.active->cur_spine = target;
     g_host.active->verticalScrollX = 0.0f;
+    g_host.active->verticalPanX = 0.0f;
     g_host.active->scroll_y = 0.0f;
     g_host.active->verticalLandEnd = delta < 0;       // 回退进上一章的末页
     g_host.active->verticalLayoutValid = false;       // 旧章几何作废，等本帧重排
@@ -1114,10 +1141,21 @@ void vertical_page_turn(int delta) {
 void vertical_scroll_by(float dx) {
     if (!g_host.canvas) return;
     invalidate_base_frame();   // P1：竖排横向滚动 → 基帧重建
-    const float maxX = vertical_max_scroll(g_host.active->verticalContentW, vertical_page_width());
-    const float next = std::clamp(g_host.active->verticalScrollX + dx, 0.0f, maxX);
-    if (next == g_host.active->verticalScrollX) return;   // 边界：不重绘、不留无效失效
+    const float page_w = static_cast<float>(vertical_page_columns(vertical_page_width())) *
+                         vertical_pitch();
+    const float maxX = vertical_max_scroll(g_host.active->verticalContentW, page_w);
+    const float before = vertical_offset_x();
+    // 从合成偏移起步：连续平移的残差在这里被吸收，页原点回到页宽整数倍，
+    // 所以「平移后按 PgDn」仍然整列进出（= Captain 口径：平移连续、翻页落整列）。
+    float next = std::clamp(before + dx, 0.0f, maxX);
+    if (page_w > 0.5f) {
+        const float snapped = (next >= maxX - 0.5f) ? maxX
+                                                    : std::floor(next / page_w + 0.5f) * page_w;
+        next = std::clamp(snapped, 0.0f, maxX);
+    }
+    if (next == before) return;   // 边界：不重绘、不留无效失效
     g_host.active->verticalScrollX = next;
+    g_host.active->verticalPanX = 0.0f;
     g_host.canvas->Refresh(false);
 }
 
@@ -1209,9 +1247,16 @@ bool paint_vertical_reading(int w, int h) {
     const float maxX = vertical_max_scroll(cached.width, pageW);
     if (g_host.active->verticalLandEnd) {   // 回退跨章：本章末页（列尾）
         g_host.active->verticalScrollX = maxX;
+        g_host.active->verticalPanX = 0.0f;
         g_host.active->verticalLandEnd = false;
     }
     g_host.active->verticalScrollX = std::clamp(g_host.active->verticalScrollX, 0.0f, maxX);
+    // 缩放/换章后内容宽变了，平移残差可能越界；按 [0, maxX] 统一钳一次，
+    // 绘制、裁剪、命中此后都只认 vertical_offset_x()（单一来源）。
+    g_host.active->verticalPanX =
+        std::clamp(g_host.active->verticalPanX, -g_host.active->verticalScrollX,
+                   maxX - g_host.active->verticalScrollX);
+    const float effX = vertical_offset_x();
 
     const auto& tok = theme::current();
     // text_primary 为 ColorRGBA8（a,r,g,b 序，值域 0-255）；web_color 为 r,g,b,a 序。
@@ -1225,7 +1270,7 @@ bool paint_vertical_reading(int w, int h) {
     const float zoom = std::max(0.05f, g_host.active->zoom);
     g_host.active->target->set_transform_scale(
         zoom, zoom,
-        -(g_host.active->verticalScrollX + g_host.active->offset_x_doc),
+        -(effX + g_host.active->offset_x_doc),
         -g_host.active->offset_y_doc);
     // 版心硬裁剪（与横排 paint_flow_slices 同口径）：列的 doc 坐标铺满整章，
     // 不裁的话左侧列会画进左右留白里（真机 2026-12-21：804 宽窗口里版心 600，
@@ -1235,15 +1280,15 @@ bool paint_vertical_reading(int w, int h) {
     // 屏幕上固定不动：client [offset, offset+pageW] ⇔ doc [−scroll, pageW−scroll]。
     litehtml::border_radiuses noRadii;
     litehtml::position contentClip{
-        -g_host.active->verticalScrollX, -10000.0f,
+        -effX, -10000.0f,
         pageW, 20000.0f };   // y 不限制：列高由 layout 自己保证，纵向裁剪会在放大时啃掉悬挂标点
     g_host.active->target->push_clip(contentClip, noRadii);
     // 只画落在版心内的列：draw_text 里有一条「负 text-indent 放宽左裁剪」的规则
     // （`if (srTextLeft < clip.x0) clip.x0 = srTextLeft`），它会让左边界裁剪对逐字形失效，
     // 所以列级过滤必须在自己这一层做。列格已按列距整数倍对齐（整列数一页），
     // 边界只会落在列间隙，跳过整列不丢字——其余列由滚动露出。
-    const float view_left_doc = -g_host.active->verticalScrollX;
-    const float view_right_doc = pageW - g_host.active->verticalScrollX;
+    const float view_left_doc = -effX;
+    const float view_right_doc = pageW - effX;
     for (const auto& col : cached.columns) {
         // 字形盒 = [col.x, col.x + fs]（draw_text 的 pos.x 是左缘、宽度 = 字号）。
         if (col.x + fs <= view_left_doc || col.x >= view_right_doc) continue;
