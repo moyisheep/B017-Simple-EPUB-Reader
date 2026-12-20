@@ -316,9 +316,11 @@ void record_flush_now()
     }
     snapshot_save_active();
     g_recorder->flush();   // 同步落盘：只在关窗/失焦/切书这类低频路径调用
-    // 留痕：探针要靠这行分辨「关窗回调没进来」和「进来了但写的是旧值」。
+    // 留痕：两个数取自不同来源（live 来自 TabState，held 来自记录器结构体），
+    // 探针再用外部 sqlite 读 Books.db 当第三条路，三者对不上才能定位是谁写旧了。
     obs::crumb("record", std::string("flush_now spine=") + std::to_string(g_host.active->cur_spine) +
-                             " offset=" + std::to_string(static_cast<int>(g_host.active->scroll_y)));
+                             " live=" + std::to_string(static_cast<int>(g_host.active->scroll_y)) +
+                             " held=" + std::to_string(g_recorder->m_book_record.lastOffset));
 }
 
 // ---- moved from wx_portable_host.cpp line 2359 ----
