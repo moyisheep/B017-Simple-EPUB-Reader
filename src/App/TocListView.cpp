@@ -133,7 +133,8 @@ void TocListView::SetFilterText(const std::string& query)
 
 void TocListView::FocusFilter()
 {
-    m_sink.Style(uikit::Col(theme::current().surface_sunken), uikit::Col(theme::current().surface_sunken),
+    // 承接器前景=背景=面板底色：只保留 1px 字符切片，字形与系统 caret 都不可见。
+    m_sink.Style(uikit::Col(theme::current().window_bg), uikit::Col(theme::current().window_bg),
                  uikit::Font(10.5));
     m_sink.SetInsertion(static_cast<long>(m_sink.Value().length()));
     m_sink.Focus();
@@ -202,14 +203,12 @@ void TocListView::DrawFilterBar(wxDC& dc)
     const theme::ThemeTokens& tk = theme::current();
     const wxRect r = FilterRect();
     const bool focus = FilterFocused();
-    const double radius = std::max(4, static_cast<int>(6 * DpiS()));
-    {
-        // 形状走 Canvas（抗锯齿），文字仍走 DC/ClearType——两次绘制之间必须
-        // 让 Canvas 先析构 flush，否则圆角块的 gc 缓冲会把文字盖掉。
+    // 常规定稿（Captain 2026-12-20）：底色同面板、**平时无边框、只有聚焦时才出
+    // 1px 边框**——目录是辅助，不抢正文焦点。
+    if (focus) {
+        const double radius = std::max(4, static_cast<int>(6 * DpiS()));
         uikit::Canvas cv(dc);
-        cv.Round(r, radius, uikit::Col(tk.surface_sunken));
-        cv.RoundStroke(r, radius, uikit::Col(focus ? tk.accent : tk.border),
-                       focus ? 1.4 : 1.0);
+        cv.RoundStroke(r, radius, uikit::Col(tk.rule_strong), 1.0);
     }
 
     const wxFont f = uikit::Font(10.5);
@@ -274,9 +273,12 @@ void TocListView::DrawFilterBar(wxDC& dc)
         dc.DrawText(count, r.GetRight() - countW + pad / 2, textY);
     }
 
-    // 过滤框与列表之间的发丝分隔线：过滤生效时用 accent 淡线提示「列表已被过滤」。
-    dc.SetPen(wxPen(uikit::Col(m_filter.empty() ? tk.border : tk.accent), 1));
-    dc.DrawLine(0, ListTop() - 1, GetClientSize().x, ListTop() - 1);
+    // 过滤生效时画一条 accent 发丝线，提示「这份列表是过滤后的」（不画边框，
+    // 平时完全无框——见上面定稿口径）。
+    if (!m_filter.empty()) {
+        dc.SetPen(wxPen(uikit::Col(tk.accent), 1));
+        dc.DrawLine(0, ListTop() - 1, GetClientSize().x, ListTop() - 1);
+    }
 }
 
 int TocListView::CaretShift(wxDC& dc, const wxRect& r) const

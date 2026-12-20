@@ -79,7 +79,9 @@ private:
     ColumnAxis Axis() const { return m_axis; }
     // 行区从过滤框下方开始：VisRows/RowAt/绘制原点/滚动条全部换到同一个内缩值，
     // 否则过滤框会压住第一行、滚动条拇指也会错位。
-    int FilterH() const { return std::max(28, static_cast<int>(36 * DpiS())); }
+    // 吸顶过滤框：32 DIP（Captain 2026-12-20 定稿），本面板内部预留这 32，
+    // 外部（目录布局）不要再重复留白。
+    int FilterH() const { return std::max(28, static_cast<int>(32 * DpiS())); }
     int ListTop() const { return FilterH(); }
     int FieldH() const { return std::max(20, static_cast<int>(24 * DpiS())); }
     wxRect FilterRect() const;
