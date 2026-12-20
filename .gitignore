@@ -92,7 +92,9 @@ LOCAL_APPDATA_FONTCONFIG_CACHE/
 setting.toml
 State.db
 
-# 打开预算守护的极端样本（tests/perf/gen_extremes.py 生成，不入库）
+# 打开预算守护的样本（含对照书）：由 ctest 步骤 open_budget_fixtures 调
+# tests/perf/gen_extremes.py 现生成到构建树 ${CMAKE_BINARY_DIR}/fixtures/extremes，
+# 不入库。手工生成到源码树时同样落在下面这个被忽略的目录里。
 tests/fixtures/extremes/
 
 # 开发脚本只留本地（发布流程用 .build/github-export/ 那份）

@@ -605,7 +605,11 @@ add_test(NAME ruby_layout COMMAND test_ruby_layout)
 # 判据只看**比值**（这台 4 核机 CPU 长期被 agent 占满，绝对值不可比）；阈值放
 # tests/perf/open-budget.json，代码里不写死。首屏图先断言非平凡（非白像素占比 +
 # 墨迹包围盒），避免「一条空页 + 漂亮毫秒数」混过 CI。
-# 缺 GUI 二进制或极端样本时退出码 2 → ctest 记 SKIP（不是失败）。
+#
+# 样本（含对照书）全部由 tests/perf/gen_extremes.py 生成到**构建树**，通过 ctest 的
+# FIXTURES_SETUP 步骤在跑用例前现生成：既不用把 1.3 MB 生成物塞进版本库，也不再有
+# 「夹具被 .gitignore 忽略 → 用例永远 SKIP」这种假绿。缺夹具现在是 FAIL（缺 GUI
+# 二进制仍然是 SKIP —— 那是环境，不是缺陷）。
 # ---------------------------------------------------------------------------
 add_executable(test_open_budget_ratio tests/unit/test_open_budget_ratio.cpp)
 target_include_directories(test_open_budget_ratio PRIVATE ${STB_INCLUDE_DIR})
@@ -615,9 +619,11 @@ target_link_libraries(test_open_budget_ratio PRIVATE core)
 target_compile_features(test_open_budget_ratio PRIVATE cxx_std_17)
 
 if(WIN32)
-    set(SR_OPEN_BUDGET_ENV
-        "SR_TESTDATA_DIR=${SR_TESTDATA_DIR}"
-        "SR_OPEN_BUDGET_FIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/extremes")
+    # 本文件比 tests_features.cmake 先 include，Python3_EXECUTABLE 那里才被找出来；
+    # 生成样本要它，所以自己找一次（find_package 幂等）。
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    set(SR_OPEN_BUDGET_FIXTURES_DIR "${CMAKE_BINARY_DIR}/fixtures/extremes")
+    set(SR_OPEN_BUDGET_ENV "SR_OPEN_BUDGET_FIXTURES=${SR_OPEN_BUDGET_FIXTURES_DIR}")
     if(TARGET app_wx)
         list(APPEND SR_OPEN_BUDGET_ENV "SR_OPEN_BUDGET_APP=$<TARGET_FILE:app_wx>")
     endif()
@@ -628,4 +634,16 @@ if(WIN32)
         LABELS perf
         SKIP_RETURN_CODE 2
         ENVIRONMENT "${SR_OPEN_BUDGET_ENV}")
+    if(Python3_EXECUTABLE)
+        add_test(NAME open_budget_fixtures
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/perf/gen_extremes.py
+                         --out ${SR_OPEN_BUDGET_FIXTURES_DIR})
+        set_tests_properties(open_budget_fixtures PROPERTIES
+            TIMEOUT 300
+            LABELS perf
+            FIXTURES_SETUP open_budget_samples)
+        set_tests_properties(open_budget_ratio PROPERTIES
+            FIXTURES_REQUIRED open_budget_samples)
+    endif()
 endif()

@@ -15,13 +15,23 @@
 // 非白像素占比 ≥ min_nonwhite_fraction、墨迹包围盒覆盖 ≥ min_ink_width/height_fraction。
 // 一条全白/全黑的截图配上漂亮的毫秒数是最容易混过 CI 的假绿。
 //
+// 首帧零墨不直接判缺陷（真书库里「空封面占位章 / 扉页 / 半书名页」都是合法内容）：
+// 先**翻一屏**再看，翻页后有墨 → advisory（首帧稀疏 / 首帧抖白）；翻页后仍零墨 → 判红。
+// 翻页本身必须被验证真的翻动了（轮询 spine / pgNo / scrollY），否则「白屏」与「没翻成」
+// 不可区分 —— 早先这版用纵向滚动一屏当翻页，而分页模式下 scroll_y 被钳在
+// [0, doc_h - 视口]，首屏文档比视口矮时位移恒为 0，两帧逐字节相同，于是把正常书判红。
+//
 // 争用检测：采样整个 case 期间的系统 CPU 占用，超 contended_cpu_percent 时打印
 // ADVISORY-CONTENDED —— **只降级不判失败**（比值本身抗争用），超阈值仍然 FAIL。
 //
+// 样本（含对照书）由 tests/perf/gen_extremes.py 生成；ctest 步骤 open_budget_fixtures
+// 负责生成到构建树，本用例用 FIXTURES_REQUIRED 依赖它。
+//
 // 用法：test_open_budget_ratio [--config <json>] [--rounds N] [--csv <out.csv>]
 // 环境：SR_OPEN_BUDGET_APP=<app_wx.exe>（缺省取配置里的 app 字段）
-//       SR_OPEN_BUDGET_CONFIG / SR_OPEN_BUDGET_FIXTURES / SR_TESTDATA_DIR 可覆盖路径
-// 退出码：0 通过（含 advisory）｜1 超阈值或首屏图平凡｜2 SKIP（缺二进制/样本）
+//       SR_OPEN_BUDGET_CONFIG / SR_OPEN_BUDGET_FIXTURES / SR_OPEN_BUDGET_OUT 可覆盖路径
+// 退出码：0 通过（含 advisory）｜1 任何缺陷（超阈值、首屏平凡、缺样本、路径风格不对）
+//         2 SKIP（仅缺 GUI 二进制 —— 那是环境不是缺陷）
 // CTest：注册为 open_budget_ratio（LABELS perf），SKIP_RETURN_CODE 2。
 // ============================================================
 #if defined(_WIN32)
@@ -75,7 +85,6 @@ struct Config {
     double minNonWhite = 0.01;
     double minInkWidth = 0.5;
     double minInkHeight = 0.3;
-    double vhFallback = 700.0;
     std::vector<Target> targets;
 };
 
@@ -94,7 +103,9 @@ struct Sample {
     bool ok = false;
     bool transientWhite = false;   // 首帧整帧纯白、翻页后有墨
     bool sparseFrame = false;      // 首帧稀疏（扉页 / 半书名页）
-    double afterNonWhite = -1.0;
+    double afterNonWhite = -1.0;   // 翻页后那帧的非白占比；-1 = 没走翻页分支
+    std::string turnNote;          // 翻页去向（spine/pgNo 变化），证明真的翻动了
+    std::string crumbsTail;        // 开书超时时附应用自己的 crumb 尾巴（失败要能自证）
     std::string problem;
     double cpuBusy = 0.0;
 };
@@ -295,6 +306,16 @@ bool waitFile(const fs::path& path, int timeoutMs) {
     return false;
 }
 
+std::string fileTail(const fs::path& path, size_t wantBytes) {
+    std::string text;
+    if (!readFile(path, text)) return std::string();
+    if (text.size() > wantBytes) text = text.substr(text.size() - wantBytes);
+    for (char& c : text)
+        if (c == '\r' || c == '\n') c = ';';
+    while (!text.empty() && text.back() == ';') text.pop_back();
+    return text;
+}
+
 std::string envOr(const char* name, const std::string& fallback) {
     const char* v = std::getenv(name);
     return (v && *v) ? std::string(v) : fallback;
@@ -331,9 +352,13 @@ double systemCpuBusy() {
 }
 
 struct Status {
+    bool valid = false;   // 真的读到并解析了 dump（读失败 vs 状态未变必须分得清）
     bool book = false;
     double docH = 0.0;
     double vhDoc = 0.0;
+    double scrollY = 0.0;
+    std::string spine = "-";
+    std::string pageNo = "-";
 };
 
 Status readStatus(const fs::path& dir) {
@@ -345,6 +370,7 @@ Status readStatus(const fs::path& dir) {
     if (!waitFile(dump, 3000)) return st;
     std::string text;
     if (!readFile(dump, text)) return st;
+    st.valid = !text.empty();
     std::istringstream iss(text);
     std::string tok;
     while (iss >> tok) {
@@ -355,6 +381,9 @@ Status readStatus(const fs::path& dir) {
         if (key == "book") st.book = (val == "1");
         else if (key == "doc_h") st.docH = std::atof(val.c_str());
         else if (key == "vhDoc") st.vhDoc = std::atof(val.c_str());
+        else if (key == "scrollY") st.scrollY = std::atof(val.c_str());
+        else if (key == "spine") st.spine = val;
+        else if (key == "pgNo") st.pageNo = val;
     }
     return st;
 }
@@ -506,6 +535,8 @@ Sample measureOne(const Config& cfg, const fs::path& exe, const fs::path& root,
     }
     s.openMs = ms(tOpen, Clock::now());
     if (!opened) {
+        // 失败要能自证：把应用自己写的 crumb 尾巴带上，省得下次还要去翻临时目录。
+        s.crumbsTail = fileTail(settings / "sr_test_crumbs.txt", 400);
         s.problem = "open-timeout";
         killApp(app);
         return s;
@@ -523,71 +554,105 @@ Sample measureOne(const Config& cfg, const fs::path& exe, const fs::path& root,
     }
     s.readyMs = ms(tOpen, Clock::now());
 
+    // 落一张帧：钩子写 <settings 父目录>/shots/<name>，ok=1 且能解码才算落成。
+    auto shoot = [&](const std::string& name, InkStats& out, std::string& why) {
+        const fs::path result = settings / "sr_test_reader_png_result.txt";
+        std::error_code sec;
+        fs::remove(result, sec);
+        writeFile(settings / "sr_test_reader_png.txt", name + "\n");
+        if (!waitFile(result, 60000)) {
+            why = "png-not-written";
+            return false;
+        }
+        std::string txt;
+        readFile(result, txt);
+        if (txt.find("ok=1") == std::string::npos) {
+            why = "png-result-not-ok";
+            return false;
+        }
+        out = analyseShot(caseDir / "shots" / name);
+        if (!out.loaded) {
+            why = "png-unreadable";
+            return false;
+        }
+        return true;
+    };
+
     const std::string shotName = "budget-" + tag + "-r" + std::to_string(round);
-    const fs::path shotResult = settings / "sr_test_reader_png_result.txt";
-    fs::remove(shotResult, ec);
+    InkStats ink;
+    std::string shotWhy;
     const auto tPng = Clock::now();
-    writeFile(settings / "sr_test_reader_png.txt", shotName + "\n");
-    s.pngOk = waitFile(shotResult, 60000);
+    const bool gotFirst = shoot(shotName, ink, shotWhy);
     s.pngMs = ms(tPng, Clock::now());
-    if (s.pngOk) {
-        std::string res;
-        readFile(shotResult, res);
-        if (res.find("ok=1") == std::string::npos) s.pngOk = false;
-    }
-    if (!s.pngOk) {
-        s.problem = "first-frame-png-not-written";
+    s.pngOk = gotFirst;
+    if (!gotFirst) {
+        s.problem = "first-frame-" + shotWhy;
     } else {
-        const InkStats ink = analyseShot(caseDir / "shots" / shotName);
         s.pngWidth = ink.width;
         s.pngHeight = ink.height;
-        if (!ink.loaded) {
-            s.pngOk = false;
-            s.problem = "first-frame-png-unreadable";
-        } else {
-            s.nonWhite = ink.nonWhite;
-            s.inkW = ink.bboxW;
-            s.inkH = ink.bboxH;
-            if (ink.bboxW < cfg.minInkWidth || ink.bboxH < cfg.minInkHeight)
-                s.problem = "first-frame-ink-too-small";
-            // 两段式白屏判据：只看一幅图会把「扉页 / 半书名页」误判成缺陷（真书库长跑里
-            // 4/8 的「白屏」就是这么来的）。所以首帧不够墨时**翻一屏再看**：
-            //   翻页后有墨 → 首帧稀疏或首帧抖白（记 sparse/transient 告警，不判失败）
-            //   翻页后仍为 0 → 真白屏（判失败）
-            if (ink.nonWhite < cfg.minNonWhite) {
-                const double vh = cfg.vhFallback;
-                char payload[64];
-                std::snprintf(payload, sizeof(payload), "1 %d", static_cast<int>(vh));
-                std::error_code scrollEc;
-                const fs::path scrollDone = settings / "sr_test_scroll_frames_done.txt";
-                fs::remove(scrollDone, scrollEc);
-                writeFile(settings / "sr_test_scroll_frames.txt", std::string(payload) + "\n");
-                const bool scrolled = waitFile(scrollDone, 60000);
-                std::string afterName = shotName + "-after";
-                const fs::path afterResult = settings / "sr_test_reader_png_result.txt";
-                fs::remove(afterResult, scrollEc);
-                writeFile(settings / "sr_test_reader_png.txt", afterName + "\n");
-                bool afterOk = waitFile(afterResult, 60000);
-                if (afterOk) {
-                    std::string txt;
-                    readFile(afterResult, txt);
-                    if (txt.find("ok=1") == std::string::npos) afterOk = false;
+        s.nonWhite = ink.nonWhite;
+        s.inkW = ink.bboxW;
+        s.inkH = ink.bboxH;
+        if (ink.bboxW < cfg.minInkWidth || ink.bboxH < cfg.minInkHeight)
+            s.problem = "first-frame-ink-too-small";
+        // 两段式白屏判据：只看一幅图会把「空封面占位章 / 扉页 / 半书名页」误判成缺陷
+        // （真书库长跑里 8 条「白屏」有 6 条是这类合法稀疏页）。所以首帧不够墨时
+        // **翻一屏再看**：
+        //   翻页后有墨 → 首帧稀疏或首帧抖白（advisory，不判失败）
+        //   翻页后仍零墨 → 真白屏（判失败）
+        // 「翻页」本身必须被验证真的翻动了：分页模式下 scroll_by_impl 把 scroll_y 钳在
+        // [0, doc_h - 视口]，首屏文档比视口矮时位移恒为 0，两帧会逐字节相同 —— 那样
+        // 「白屏」和「根本没翻成」不可区分（SIMP-21 实测：真书对照书就这么被误判成
+        // control-sample-broken）。这里改用 page_delta（与 PgDn 同一条链路）并轮询
+        // spine / pgNo / scrollY 确认位移，最多翻两屏（连着两个空页也算通过）。
+        if (ink.nonWhite < cfg.minNonWhite) {
+            Status before = st;
+            for (int i = 0; i < 50 && !before.valid; ++i) before = readStatus(settings);
+            bool turned = false;
+            double afterInk = -1.0;
+            for (int attempt = 0; attempt < 2; ++attempt) {
+                if (!writeFile(settings / "sr_test_page.txt", "1\n")) break;
+                bool moved = false;
+                Status cur;
+                const auto tTurn = Clock::now();
+                while (ms(tTurn, Clock::now()) < 15000.0) {
+                    cur = readStatus(settings);
+                    // 只认「读到了状态」的样本：读失败时字段全是占位符，会伪装成状态变化
+                    // （第一版就这么把「根本翻不动」判成了「翻过了」）。
+                    if (cur.valid && (cur.spine != before.spine || cur.pageNo != before.pageNo ||
+                                      std::fabs(cur.scrollY - before.scrollY) > 1.0)) {
+                        moved = true;
+                        break;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 }
-                double afterInk = -1.0;
-                if (afterOk) {
-                    const InkStats after = analyseShot(caseDir / "shots" / afterName);
-                    if (after.loaded) afterInk = after.nonWhite;
+                if (!moved) break;   // 翻不动：不再重试，下面按「翻页失败」定性
+                turned = true;
+                if (!s.turnNote.empty()) s.turnNote += " ; ";
+                s.turnNote += "spine " + before.spine + "->" + cur.spine + " pg" +
+                              before.pageNo + "->" + cur.pageNo;
+                before = cur;
+                std::this_thread::sleep_for(std::chrono::milliseconds(150));
+                InkStats after;
+                std::string afterWhy;
+                const std::string afterName =
+                    shotName + "-after" + std::to_string(attempt + 1);
+                if (!shoot(afterName, after, afterWhy)) {
+                    s.problem = "first-frame-blank-" + afterWhy;
+                    break;
                 }
-                s.afterNonWhite = afterInk;
-                if (!scrolled) {
-                    s.problem = "first-frame-blank-scroll-timeout";
-                } else if (afterInk < 0.0) {
-                    s.problem = "first-frame-blank-after-shot-missing";
+                afterInk = after.nonWhite;
+                if (afterInk > 0.0) break;
+            }
+            s.afterNonWhite = afterInk;
+            if (s.problem.empty() || s.problem == "first-frame-ink-too-small") {
+                if (!turned) {
+                    s.problem = "first-frame-blank-no-page-turn";
                 } else if (afterInk <= 0.0) {
                     s.problem = "first-frame-blank-after-turn";
                 } else if (ink.nonWhite <= 0.0) {
                     s.problem.clear();
-                    s.transientWhite = true;   // 首帧整帧白、翻页后有墨 = 首帧抖动
+                    s.transientWhite = true;   // 首帧整帧白、翻页后有墨 = 首帧抖白
                 } else {
                     s.problem.clear();
                     s.sparseFrame = true;      // 首帧稀疏（扉页）但非全白
@@ -650,7 +715,6 @@ int main(int argc, char** argv) {
         cfg.minInkWidth = v->number_or(0.5);
     if (const Json* v = root.find("min_ink_height_fraction"))
         cfg.minInkHeight = v->number_or(0.3);
-    if (const Json* v = root.find("vh_fallback")) cfg.vhFallback = v->number_or(700.0);
     if (const Json* v = root.find("control")) cfg.control = v->string_or("");
     if (const Json* v = root.find("fixtures")) cfg.fixtures = v->string_or("");
     if (roundsOverride > 0) cfg.rounds = roundsOverride;
@@ -686,16 +750,56 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    const fs::path testdata = fs::path(envOr("SR_TESTDATA_DIR", "data"));
-    const fs::path control = fs::path(cfg.control).is_absolute()
-                                 ? fs::path(cfg.control)
-                                 : (testdata / cfg.control);
-    if (!fs::exists(control)) {
-        std::printf("OPEN-BUDGET | verdict=SKIP | reason=control-missing | path=%s\n",
-                    control.u8string().c_str());
-        return 2;
+    // 路径风格闸门：应用只认 Windows 盘符路径。MSYS 风格的 /c/Users/... 会被它当成相对
+    // 路径，最终写到 C:\c\... —— 也就是工作区之外（队规 SIMP-31）。在 spawn / 开书之前
+    // 把这一关卡死，比事后去查「文件凭空出现在 C 盘根」便宜得多。
+    auto msys_like = [](const std::string& p) {
+        return p.size() >= 3 && p[0] == '/' &&
+               std::isalpha(static_cast<unsigned char>(p[1])) && (p[2] == '/' || p[2] == '\\');
+    };
+    auto is_abs = [](const std::string& p) {
+#if defined(_WIN32)
+        return p.size() >= 3 && std::isalpha(static_cast<unsigned char>(p[0])) && p[1] == ':' &&
+               (p[2] == '/' || p[2] == '\\');
+#else
+        return !p.empty() && p[0] == '/';
+#endif
+    };
+    auto path_guard = [&](const char* field, const std::string& value) {
+        if (!msys_like(value)) return true;
+        std::printf(
+            "OPEN-BUDGET | verdict=FAIL | reason=msys-style-path | field=%s | value=%s | "
+            "hint=用 cygpath -w 转成 C:\\... 形式\n",
+            field, value.c_str());
+        return false;
+    };
+    const std::string fixturesRaw = envOr("SR_OPEN_BUDGET_FIXTURES", cfg.fixtures);
+    const std::string controlRaw = cfg.control;
+    if (!path_guard("app", appPath) || !path_guard("fixtures", fixturesRaw) ||
+        !path_guard("control", controlRaw))
+        return 1;
+
+    const fs::path fixtures = fs::absolute(fs::path(fixturesRaw));
+    // 对照书按 fixtures 目录解析（缺省用配置里的相对名），不再依赖 data/ 语料目录：
+    // 守护用例必须能在任何一棵 checkout / worktree 里真跑。
+    const fs::path control = fs::path(controlRaw).is_absolute()
+                                 ? fs::path(controlRaw)
+                                 : (fixtures / controlRaw);
+    const fs::path appAbs = fs::absolute(fs::path(appPath));
+    for (const auto* pair : { &control, &fixtures, &appAbs }) {
+        if (is_abs(pair->u8string())) continue;
+        std::printf("OPEN-BUDGET | verdict=FAIL | reason=msys-style-path | value=%s\n",
+                    pair->u8string().c_str());
+        return 1;
     }
-    const fs::path fixtures = fs::path(envOr("SR_OPEN_BUDGET_FIXTURES", cfg.fixtures));
+    // 夹具缺失不再 SKIP：ctest 的 open_budget_fixtures 步骤负责现生成，缺了就是真红。
+    if (!fs::exists(control)) {
+        std::printf(
+            "OPEN-BUDGET | verdict=FAIL | reason=control-missing | path=%s | hint=python "
+            "tests/perf/gen_extremes.py --out %s\n",
+            control.u8string().c_str(), fixtures.u8string().c_str());
+        return 1;
+    }
     std::vector<std::pair<Target, fs::path>> runnable;
     for (const Target& t : cfg.targets) {
         const fs::path p = fixtures / t.file;
@@ -708,10 +812,10 @@ int main(int argc, char** argv) {
     }
     if (runnable.empty()) {
         std::printf(
-            "OPEN-BUDGET | verdict=SKIP | reason=no-fixtures | dir=%s | hint=python "
+            "OPEN-BUDGET | verdict=FAIL | reason=no-fixtures | dir=%s | hint=python "
             "tests/perf/gen_extremes.py --out %s\n",
             fixtures.u8string().c_str(), fixtures.u8string().c_str());
-        return 2;
+        return 1;
     }
 
     const fs::path workRoot =
@@ -722,33 +826,37 @@ int main(int argc, char** argv) {
 
     std::vector<Sample> all;
     std::vector<double> ctlOpen, ctlReady;
+    auto print_sample = [](const Sample& s) {
+        std::printf("OPEN-BUDGET | round=%d | tag=%s | open=%.1f ready=%.1f png=%.1f "
+                    "nonwhite=%.4f ink=%.2fx%.2f | after=%.4f | turn=%s | %s%s%s\n",
+                    s.round, s.tag.c_str(), s.openMs, s.readyMs, s.pngMs, s.nonWhite, s.inkW,
+                    s.inkH, s.afterNonWhite, s.turnNote.empty() ? "-" : s.turnNote.c_str(),
+                    s.ok ? "ok" : s.problem.c_str(),
+                    s.sparseFrame ? " (sparse-frame)" : "",
+                    s.transientWhite ? " (transient-white)" : "");
+        if (!s.crumbsTail.empty())
+            std::printf("OPEN-BUDGET | trace | round=%d | tag=%s | %s\n", s.round,
+                        s.tag.c_str(), s.crumbsTail.c_str());
+    };
     std::printf("OPEN-BUDGET | app=%s | control=%s | rounds=%d | fixtures=%s\n",
-                appPath.c_str(), control.u8string().c_str(), cfg.rounds,
+                appAbs.u8string().c_str(), control.u8string().c_str(), cfg.rounds,
                 fixtures.u8string().c_str());
     for (int round = 1; round <= cfg.rounds; ++round) {
-        Sample ctl = measureOne(cfg, fs::path(appPath), workRoot, "control", control, round);
-        std::printf("OPEN-BUDGET | round=%d | tag=control | open=%.1f ready=%.1f png=%.1f "
-                    "nonwhite=%.4f ink=%.2fx%.2f | %s%s%s\n",
-                    round, ctl.openMs, ctl.readyMs, ctl.pngMs, ctl.nonWhite, ctl.inkW, ctl.inkH,
-                    ctl.ok ? "ok" : ctl.problem.c_str(),
-                    ctl.sparseFrame ? " (sparse-frame)" : "",
-                    ctl.transientWhite ? " (transient-white)" : "");
+        Sample ctl = measureOne(cfg, appAbs, workRoot, "control", control, round);
+        print_sample(ctl);
         all.push_back(ctl);
         if (!ctl.ok) {
-            std::printf("OPEN-BUDGET | verdict=FAIL | reason=control-sample-broken | detail=%s\n",
-                        ctl.problem.c_str());
+            std::printf("OPEN-BUDGET | verdict=FAIL | reason=control-sample-broken | detail=%s"
+                        " | trace=%s\n",
+                        ctl.problem.c_str(),
+                        ctl.crumbsTail.empty() ? "-" : ctl.crumbsTail.c_str());
             return 1;
         }
         ctlOpen.push_back(ctl.openMs);
         ctlReady.push_back(ctl.readyMs);
         for (auto& [target, path] : runnable) {
-            Sample s = measureOne(cfg, fs::path(appPath), workRoot, target.name, path, round);
-            std::printf("OPEN-BUDGET | round=%d | tag=%s | open=%.1f ready=%.1f png=%.1f "
-                        "nonwhite=%.4f ink=%.2fx%.2f | %s%s%s\n",
-                        round, s.tag.c_str(), s.openMs, s.readyMs, s.pngMs, s.nonWhite, s.inkW,
-                        s.inkH, s.ok ? "ok" : s.problem.c_str(),
-                        s.sparseFrame ? " (sparse-frame)" : "",
-                        s.transientWhite ? " (transient-white)" : "");
+            Sample s = measureOne(cfg, appAbs, workRoot, target.name, path, round);
+            print_sample(s);
             all.push_back(s);
         }
     }
@@ -756,13 +864,14 @@ int main(int argc, char** argv) {
     if (!csvPath.empty()) {
         std::ofstream csv(csvPath, std::ios::binary | std::ios::trunc);
         if (csv) {
-            csv << "round,tag,open_ms,ready_ms,png_ms,nonwhite,ink_w,ink_h,png_w,png_h,cpu_busy,"
-                   "ok,problem\n";
+            csv << "round,tag,open_ms,ready_ms,png_ms,nonwhite,ink_w,ink_h,after_nonwhite,"
+                   "png_w,png_h,cpu_busy,ok,problem,turn\n";
             for (const Sample& s : all) {
                 csv << s.round << "," << s.tag << "," << s.openMs << "," << s.readyMs << ","
                     << s.pngMs << "," << s.nonWhite << "," << s.inkW << "," << s.inkH << ","
-                    << s.pngWidth << "," << s.pngHeight << "," << s.cpuBusy << ","
-                    << (s.ok ? 1 : 0) << "," << s.problem << "\n";
+                    << s.afterNonWhite << "," << s.pngWidth << "," << s.pngHeight << ","
+                    << s.cpuBusy << "," << (s.ok ? 1 : 0) << "," << s.problem << ","
+                    << s.turnNote << "\n";
             }
         }
     }
