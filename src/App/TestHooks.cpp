@@ -10,6 +10,8 @@
 #include "SettingsWindow.h"
 #include "UiMenuBar.h"
 #include "../Engine/FootnoteNotes.h"
+#include "DiagChannel.h"    // SIMP-31：命名空间化诊断通道（与文件钩子并行）
+#include "DiagCommands.h"
 
 #include <chrono>
 #include <cctype>
@@ -138,6 +140,49 @@ bool capture_find_bar_png(const std::string& out)
 
 // ---- moved from wx_portable_host.cpp line 5766 ----
 static void poll_test_hooks_body();
+
+namespace {
+// 诊断通道的一次性启动：注册命令 → 启动断言（重名直接 abort）→ 起命名管道。
+// 通道与文件钩子的两个开关相互独立：
+//   * 构建期 SIMPLEADER_ENABLE_TEST_HOOKS=OFF → 本文件这一段整体不存在（无入口、无字符串）；
+//   * 构建期 ON + 运行期 SR_ENABLE_TEST_HOOKS 未置 1 → 通道照样起，但每条命令都回
+//     「运行期开关没开」的可读错误，而不是像文件钩子那样静默什么都不发生。
+void diag_bootstrap()
+{
+    static bool done = false;
+    if (done) return;
+    done = true;
+    diag::register_app_commands();
+    // 自检口：故意重复注册一条已存在的命令，用来验证「重名在启动时断言失败」。
+    if (const char* dup = std::getenv("SR_DIAG_DUP_SELFTEST")) {
+        if (*dup && std::string(dup) != "0") {
+            diag::registry().add("state.dump",
+                                 [](const std::vector<std::string>&) {
+                                     return diag::Reply::success("duplicate");
+                                 },
+                                 __FILE__ ":" DIAG_STRINGIFY(__LINE__));
+        }
+    }
+    diag::registry().finalize("应用启动");
+    const char* v = std::getenv("SR_ENABLE_TEST_HOOKS");
+    const bool runtime = v && *v && std::string(v) != "0";
+    if (!runtime) {
+        diag::channel().set_gate(
+            "诊断通道已编译进本二进制，但运行期开关 SR_ENABLE_TEST_HOOKS 未置 1："
+            "设置该环境变量后重启进程");
+    }
+    const std::string pipe = diag::channel().start(diag::Channel::default_name());
+    if (pipe.empty()) {
+        std::fprintf(stderr, "[diag] 通道启动失败：命名管道未就绪\n");
+    } else {
+        std::fprintf(stderr, "[diag] 通道就绪 %s 命令数=%d%s\n", pipe.c_str(),
+                     static_cast<int>(diag::registry().names().size()),
+                     runtime ? "" : "（运行期开关关闭，命令一律回错误）");
+    }
+    std::fflush(stderr);
+}
+} // namespace
+
 void poll_test_hooks()
 {
     // 需显式环境变量开启，避免发布版进程被本机任意脚本经钩子文件驱动。
@@ -145,13 +190,16 @@ void poll_test_hooks()
         const char* v = std::getenv("SR_ENABLE_TEST_HOOKS");
         return v && *v && std::string(v) != "0";
     }();
-    if (!enabled) return;
     // 防重入：采帧钩子在 Yield 内会让定时器再次派发，嵌套执行会打乱被测状态
     // （另一个钩子文件被提前消费、状态文件与位图取自不同帧）。
     static bool in_poll = false;
     if (in_poll) return;
     in_poll = true;
     struct Reset { bool* p; ~Reset() { *p = false; } } reset{&in_poll};
+    // 通道先于开关判断执行：运行期开关关闭时它要能回可读错误（见 diag_bootstrap）。
+    diag_bootstrap();
+    diag::channel().pump(diag::registry());
+    if (!enabled) return;
     poll_test_hooks_body();
 }
 

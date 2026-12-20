@@ -6,6 +6,12 @@ find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
     add_test(NAME lang_keys
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/src/Tests/check_lang_keys.py)
+    # SIMP-31：分层依赖方向守护——下层不得包含上层头（platform -> core -> render ->
+    # appcore -> app_wx）。既有违规钉在 src/Tests/layer_deps_allow.txt，只许减少：
+    # 失效条目本身算失败，所以白名单条数不会自己长回来。
+    add_test(NAME layer_deps
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/src/Tests/check_layer_deps.py
+                     --root ${CMAKE_CURRENT_SOURCE_DIR})
 endif()
 
 # 约定：每个新中性模块配一个独立 test_* 可执行目标，直接编译对应 .cpp，

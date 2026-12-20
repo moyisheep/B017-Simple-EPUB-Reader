@@ -166,6 +166,11 @@ if(SIMPLEADER_BUILD_WX)
         target_compile_definitions(app_wx PRIVATE SR_RENDER_BACKEND_SDL=1)
         if(SIMPLEADER_ENABLE_TEST_HOOKS)
             target_compile_definitions(app_wx PRIVATE SR_ENABLE_TEST_HOOKS=1)
+            # SIMP-31：诊断命令通道只在打开测试钩子的构建里编译。生产构建既不编译
+            # 这两个 TU、也不链接它们的字符串——管道名与命令名在二进制里搜不到。
+            target_sources(app_wx PRIVATE
+                src/Platform/DiagChannel.cpp
+                src/App/DiagCommands.cpp)
         endif()
 
         target_link_libraries(app_wx
@@ -275,6 +280,11 @@ if(SIMPLEADER_BUILD_WX)
         target_compile_definitions(app_wx PRIVATE SR_RENDER_BACKEND_SDL=1)
         if(SIMPLEADER_ENABLE_TEST_HOOKS)
             target_compile_definitions(app_wx PRIVATE SR_ENABLE_TEST_HOOKS=1)
+            # SIMP-31：诊断命令通道只在打开测试钩子的构建里编译。生产构建既不编译
+            # 这两个 TU、也不链接它们的字符串——管道名与命令名在二进制里搜不到。
+            target_sources(app_wx PRIVATE
+                src/Platform/DiagChannel.cpp
+                src/App/DiagCommands.cpp)
         endif()
         target_link_libraries(app_wx PRIVATE lunasvg::lunasvg sdl_compat)
 
