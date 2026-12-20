@@ -108,7 +108,10 @@ static void test_mark_at()
     CHECK(marks.size() == 3);
     CHECK(scrollmarks::mark_at(marks, -5) == 0);
     CHECK(scrollmarks::mark_at(marks, 0) == 0);
-    CHECK(scrollmarks::mark_at(marks, 150) == 1);
+    // 150 落在「100 那条」与「200 那条」之间 → 属于**之上最近**的那条（下标 0，
+    // 即 spine 1 那一章），与 hover 提示「你当前在哪个章」同义。
+    CHECK(scrollmarks::mark_at(marks, 150) == 0);
+    CHECK(scrollmarks::mark_at(marks, 250) == 1);
     CHECK(scrollmarks::mark_at(marks, 10000) == static_cast<int>(marks.size()) - 1);
     CHECK(scrollmarks::mark_at({}, 10) == -1);
 }
