@@ -27,6 +27,11 @@ std::string report_text(const notify::LoadFailureInfo& failure, const std::strin
 // 用户可见的阶段名（本地化）；未知阶段返回空串。
 std::string stage_label(int stage);
 
+// 错误页上那一行文件路径：够短就整条显示；超长收敛成「最近一级目录 + 文件名」，
+// 还超就再砍父目录前缀（保留文件名，前缀用 "..." 表示省略）。max_len 是字节上界，
+// 页面按 52 定值（错误页契约 §11：单行、不折行、不撑破容器）。
+std::string shorten_path(const std::string& path, std::size_t max_len = 52);
+
 // 按列软换行（UTF-8 安全：不会切断多字节字符）。空串返回空串。
 std::string wrap_columns(const std::string& text, std::size_t columns);
 

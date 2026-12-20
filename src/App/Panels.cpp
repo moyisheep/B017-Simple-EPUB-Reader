@@ -15,6 +15,7 @@
 #include "StatsWindow.h"             // 统计页：全自绘界面（书目/章节拆分与排序）
 #include "UiKit.h"                   // 查找命中列表：统一字体与配色
 #include "ErrorReport.h"              // 错误页：结构化失败字段（错误码/阶段/文件/细节）
+#include "../Platform/DebugLog.h"     // 排障：错误页几何链路日志（SR_ERR_TRACE=1）
 #include <wx/app.h>                  // CallAfter（litehtml 事件栈外处理动作）
 #include <wx/frame.h>                // 设置页无头导出：临时承载窗
 #include <wx/sizer.h>                // 设置页无头导出：布局
@@ -608,14 +609,17 @@ ErrorCopy pick_error_copy(int errorKind)
     {
     case LoadErrorKind::NotFound:    return {"文件不存在", "文件不存在", "可能已被移动、重命名或删除。"};
     case LoadErrorKind::Unsupported: return {"格式不支持", "格式不支持", "无法读取该文件。"};
-    case LoadErrorKind::Corrupt:     return {"文件损坏", "文件已损坏", "第 3 章无法读取。"};
+    // 说明不含「第 N 章」：页族书（PDF/DjVu/CBZ/CBR）没有章的概念，且这只是
+    // 一处占位文案，不能冒充具体定位信息。
+    case LoadErrorKind::Corrupt:     return {"文件损坏", "文件已损坏", "文件中的部分内容无法读取。"};
     case LoadErrorKind::Encrypted:   return {"内容受保护", "内容受 DRM 保护", "无法解密该文件的内容。"};
     case LoadErrorKind::Io:          return {"读取失败", "读取失败", "文件正被其他程序占用。"};
     default:                         return {"加载失败", "文件加载失败", "无法读取该文件。"};
     }
 }
 
-std::string render_error_page(int errorKind, const std::string& bodyText)
+std::string render_error_page(int errorKind, const std::string& bodyText,
+                              const std::string& filePath)
 {
     const ErrorCopy copy = pick_error_copy(errorKind);
     // 正文优先用调用方给的具体说明；为空则退回类别说明。
@@ -625,8 +629,34 @@ std::string render_error_page(int errorKind, const std::string& bodyText)
     // 纵向定位：整组高 175（实测：标记 44 + 16 + 标签行盒 16 + 12 + 标题行盒 40 + 20 + 说明 27），
     // 纯留白居中后整体上移 24（§11.1 光学居中）。不用 vh/height:100%——本版 litehtml
     // 下百分比高度会按文档自身高度解析，算出远超视口的高度（实测画布 3.75 倍视口）。
-    const float viewport_h = viewport_h_doc();
-    const int pad_top = static_cast<int>(std::max(16.0f, (viewport_h - 175.0f) * 0.5f - 24.0f));
+    // 留白只用画布客户区的设备无关高度算：错误页会沿用上一本书的 zoom，
+    // 若经 viewport_h_doc()（= 画布高 / zoom）取视口高度，就形成「留白变大 →
+    // 文档变高 → 画布变高」的回环（实测错误页画布被撑到视口 4 倍、内容贴顶）。
+    float viewport_h = 600.0f;
+    if (g_host.canvas) {
+        // wx 的 GetClientSize() 已是设备无关像素，不能再除一次内容缩放比（实测
+        // 多除一次把 714 变成 571，留白少算 70，内容整体偏上）。
+        viewport_h = static_cast<float>(std::max(1, g_host.canvas->GetClientSize().y));
+    }
+    const float pad_top_raw = (viewport_h - 175.0f) * 0.5f - 24.0f;
+    // 排障（SR_ERR_TRACE=1）：错误页几何链路第三跳——宿主算出的视口与留白。
+    if (std::getenv("SR_ERR_TRACE") != nullptr) {
+        char tbuf[256];
+        std::snprintf(tbuf, sizeof(tbuf), "[errgeo] compose canvas_client=%dx%d scale=%.2f viewport_h=%.1f pad_top_raw=%.1f\n", g_host.canvas ? g_host.canvas->GetClientSize().x : -1, g_host.canvas ? g_host.canvas->GetClientSize().y : -1, g_host.canvas ? g_host.canvas->GetContentScaleFactor() : 0.0, viewport_h, pad_top_raw);
+        plat::debug_log(tbuf);
+    }
+    // 上限按视口四成取，任何异常尺寸下都不会把文档撑出视口量级。
+    const int pad_top = static_cast<int>(std::min(std::max(16.0f, pad_top_raw), viewport_h * 0.4f));
+    // 页面只留「标题 + 一句说明 + 文件路径 + 动作」四件（错误契约）；错误码、阶段、
+    // 解析器原文一律只进 sr://error/copy 的剪贴板载荷，不出现在页面上。
+    const std::string shownPath = errorreport::shorten_path(filePath);
+    const std::string labelFile = std::string(lang::tr_or("msg.err.label_file", "涉及文件"));
+    // 路径未知（没有结构化失败信息）时整行留空，不显示「涉及文件：」空标签。
+    const std::string pathRow =
+        shownPath.empty()
+            ? std::string()
+            : "<span class=\"k\">" + escape_html(labelFile) + "：</span>" +
+                  "<span class=\"v\">" + escape_html(shownPath) + "</span>";
     std::string html = ui_pages::render(ui_pages::load("error"), "{{eyebrow}}", {
         {"base_css", ui_css::base()},
         {"theme_vars", ui_css::theme_vars(theme::current())},
@@ -634,6 +664,8 @@ std::string render_error_page(int errorKind, const std::string& bodyText)
         {"eyebrow", escape_html(state)},
         {"title", escape_html(std::string(lang::tr_or("msg.err_title", copy.title)))},
         {"body", escape_html(desc)},
+        {"path_row", pathRow},
+        {"action_open", escape_html(std::string(lang::tr_or("msg.err.action_open", "打开其他文件")))},
     });
     if (html.empty()) return ui_pages::missing_page("error");
     return html;
@@ -645,13 +677,14 @@ std::string compose_error_html(int errorKind, const std::string& msg)
 {
     // msg 是技术细节（可能含错误码/路径）：按 §11 不进正文，只写日志。
     (void)msg;
-    return render_error_page(errorKind, std::string());
+    return render_error_page(errorKind, std::string(), std::string());
 }
 
 std::string compose_error_html(const notify::LoadFailureInfo& failure)
 {
-    // 结构化失败只用于决定「类别」与日志，页面本身仍只有四件元素（§11）。
-    return render_error_page(failure.kind, std::string());
+    // 结构化失败决定类别、文件路径与日志；页面上只用 file（路径行），
+    // 其余技术字段仍只进 sr://error/copy 的剪贴板载荷。
+    return render_error_page(failure.kind, std::string(), failure.file);
 }
 
 // P2-a（docs/epub-load-diagnosis-2026-12-03.md §5）：有书但当前章解包为空时

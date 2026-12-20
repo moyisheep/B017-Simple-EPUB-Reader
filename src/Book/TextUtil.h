@@ -19,6 +19,27 @@
 
 namespace bookutil {
 
+// 按几何关系推断相邻两个文本项之间的分隔符（'\0' = 直接相连）。
+// 用途：DjVu 隐藏文字层是逐词绝对定位的 span，源码里没有空白文本节点，
+// 按 DOM 顺序直接拼接会把整段粘成一串（复制丢空格、丢换行）。规则：
+//   · 下一项顶边比上一项底边低半个行高以上 → 换行；
+//   · 同一行、上一项右边缘与下一项左边缘之间有可见间隙 → 空格；
+//   · 上一字符已是空白，或两项紧贴 → 不加分隔。
+inline char item_separator(float prev_x, float prev_y, float prev_w, float prev_h,
+                           float x, float y, float /*w*/, float h,
+                           char last_char) {
+    if (last_char == '\0' || last_char == '\n' || last_char == ' ' ||
+        last_char == '\t')
+        return '\0';
+    const float row = prev_h > 0.0f ? prev_h : (h > 0.0f ? h : 0.0f);
+    if (row <= 0.0f) return '\0';
+    if (y > prev_y + row * 0.6f) return '\n';
+    if (y < prev_y - row * 0.6f) return '\0';
+    const float gap = x - (prev_x + prev_w);
+    if (gap > row * 0.25f) return ' ';
+    return '\0';
+}
+
 // UTF-16LE/BE → UTF-8（offset 为载荷起点）。
 // 码元拆装与代理项处理收敛在 plat::utf16_bytes_to_utf8（孤立代理 → U+FFFD），
 // Book 侧不接触平台宽字符类型。

@@ -149,6 +149,32 @@ std::string report_text(const notify::LoadFailureInfo& failure, const std::strin
     return out;
 }
 
+std::string shorten_path(const std::string& path, std::size_t max_len)
+{
+    if (path.empty() || max_len == 0) return std::string();
+    std::string p = path;
+    for (char& c : p) {
+        if (c == '\\') c = '/';
+    }
+    while (!p.empty() && p.back() == '/') p.pop_back();
+    if (p.size() <= max_len) return p;
+
+    const std::size_t last = p.rfind('/');
+    const std::string name = (last == std::string::npos) ? p : p.substr(last + 1);
+    std::string parent;
+    if (last != std::string::npos) {
+        const std::size_t prev = (last == 0) ? std::string::npos : p.rfind('/', last - 1);
+        parent = (prev == std::string::npos) ? p.substr(0, last) : p.substr(prev + 1, last - prev - 1);
+    }
+    // 「最近一级目录 + 文件名」先试一次。
+    const std::string tail = parent.empty() ? name : parent + "/" + name;
+    if (tail.size() + 3 <= max_len) return "..." + tail;
+    // 文件名自己就超了：只保留结尾，兜底返回可读的一行。
+    if (name.size() + 3 >= max_len) return "..." + name.substr(name.size() - (max_len - 3));
+    const std::size_t keep = max_len - 3 - 1 - name.size();   // "..." + 父目录尾 + "/" + 文件名
+    return "..." + parent.substr(parent.size() - keep) + "/" + name;
+}
+
 std::string wrap_columns(const std::string& text, std::size_t columns)
 {
     if (text.empty() || columns == 0) return text;

@@ -189,6 +189,35 @@ int main()
         CHECK(std::string(bookfail::default_code(0)).empty());
     }
 
+    // 5) shorten_path：错误页那一行路径。语义锁两件事——
+    //    ① 够短就整条照显（只归一分隔符，不改写调用方给的路径）；
+    //    ② 超长收敛成「最近一级目录 + 文件名」，且永不越过 52 字节上界。
+    {
+        CHECK(errorreport::shorten_path("sample.epub") == "sample.epub");
+        const std::string winPath = "C:\\books\\sample.epub";
+        CHECK(errorreport::shorten_path(winPath) == "C:/books/sample.epub");
+        CHECK(errorreport::shorten_path("") == "");
+
+        // 边界：正好 max_len 不截断，多 1 字节才收敛（锁「含等号」语义）
+        const std::string exactly(52, 'a');
+        CHECK(errorreport::shorten_path(exactly) == exactly);
+        CHECK(errorreport::shorten_path(std::string(53, 'a')).size() <= 52);
+
+        // 深目录 + 短文件名：省略号在最前，最近一级目录与文件名都保留
+        const std::string deep =
+            "C:/Users/somebody/Desktop/SimpleReader_AI/very/deep/nested/folder/books/sample.djvu";
+        const std::string shortDeep = errorreport::shorten_path(deep);
+        CHECK(shortDeep.size() <= 52);
+        CHECK(shortDeep.rfind("...", 0) == 0);
+        CHECK(contains(shortDeep, "books/sample.djvu"));
+
+        // 反向用例：文件名本身超长时仍 <= 52，且保留结尾（扩展名不丢）
+        const std::string longName = "C:/x/" + std::string(80, 'n') + ".djvu";
+        const std::string shortName = errorreport::shorten_path(longName);
+        CHECK(shortName.size() <= 52);
+        CHECK(shortName.size() > 5 && shortName.substr(shortName.size() - 5) == ".djvu");
+    }
+
     if (g_fail == 0) std::printf("test_error_report: OK\n");
     return g_fail ? 1 : 0;
 }

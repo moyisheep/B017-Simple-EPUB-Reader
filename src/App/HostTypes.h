@@ -165,6 +165,10 @@ struct TabState {
     float scroll_y = 0.0f;
     float doc_h = 0.0f;
     float zoom = 1.0f;
+    // 用户主动缩放标记：置位后 apply_single_page_fit 不再用 contain 适配覆盖 zoom
+    // （扫描书必须能放大）。换书/换标签各自新建 TabState 自然回落到 false，
+    // 双击复位（zoom_reset）也会清除它。
+    bool zoom_user = false;
 
     // 全书高度索引与虚拟滚动条
     scrollmetrics::BookMetrics bookMetrics;

@@ -4,6 +4,7 @@
 #include "HostImageUtil.h"
 #include "NavSelectionCount.h"
 #include "PgMath.h"
+#include "../Book/TextUtil.h"   // bookutil::item_separator（隐藏文字层分隔符推断）
 
 #include <wx/utils.h>   // wxGetKeyState：悬浮提示 Ctrl 门控（tooltip_ctrl_hover）
 #include <ctime>            // 复制报告的时间戳
@@ -660,6 +661,7 @@ void ensure_text_index()
     if (!root) return;
 
     const litehtml::element* prev_block = nullptr;
+    std::size_t prev_item = static_cast<std::size_t>(-1);
     float max_h = 0.0f;
     std::function<void(const std::shared_ptr<litehtml::render_item>&)> walk =
         [&](const std::shared_ptr<litehtml::render_item>& ri) {
@@ -702,6 +704,17 @@ void ensure_text_index()
                             if (prev_block) append_newline(ix.text);
                             prev_block = blk;
                         }
+                        // 隐藏文字层（DjVu）：同一块内也要按几何补空格/换行，
+                        // 否则复制出来的整段没有任何分隔。
+                        if (prev_item != static_cast<std::size_t>(-1)) {
+                            const char sep = bookutil::item_separator(
+                                ix.bx[prev_item], ix.by[prev_item],
+                                ix.bw[prev_item], ix.bh[prev_item],
+                                p.x.value(), p.y.value(), w, h,
+                                ix.text.empty() ? '\0' : ix.text.back());
+                            if (sep == '\n') append_newline(ix.text);
+                            else if (sep == ' ') ix.text.push_back(' ');
+                        }
                         ix.item_begin.push_back(static_cast<std::uint32_t>(ix.text.size()));
                         ix.item_kind.push_back(kind);
                         ix.text += item_text;
@@ -710,6 +723,7 @@ void ensure_text_index()
                         ix.bw.push_back(w);
                         ix.bh.push_back(h);
                         ix.item_font.push_back(item_font);
+                        prev_item = ix.item_kind.size() - 1;
                         max_h = std::max(max_h, h);
                     }
                 }
