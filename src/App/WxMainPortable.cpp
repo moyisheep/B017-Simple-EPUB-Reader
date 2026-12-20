@@ -517,6 +517,9 @@ public:
 
         // 退出前：先按契约释放宿主引擎/目标/指标并停定时器，再回写窗口记忆与全局设置。
         frame->Bind(wxEVT_CLOSE_WINDOW, [this, frame](wxCloseEvent& e) {
+            // 先取 live 位置落盘再拆宿主：destroy_host 之后已经没有可读的位置了，
+            // 之前只靠 1 Hz 记录器，实测关窗瞬间位置比库里快照晚约 10 px。
+            ui_portable::record_flush_now();
             host::destroy_host();
             g_cfg.win_fullscreen = frame->IsFullScreen();
             if (frame->IsMaximized()) {
@@ -531,6 +534,7 @@ public:
 
         // R4：前台/失焦与最小化状态转发宿主；失焦/最小化超 60s 暂停阅读计时。
         frame->Bind(wxEVT_ACTIVATE, [](wxActivateEvent& e) {
+            if (!e.GetActive()) ui_portable::record_flush_now();   // 失焦即落盘
             ui_portable::notify_foreground(e.GetActive());
             e.Skip();
         });

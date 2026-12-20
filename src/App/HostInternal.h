@@ -205,6 +205,10 @@ void set_status_text(const std::string& utf8);
 void snapshot_save_active();
 bool foreground_active();
 void update_anchor_record();
+// 把当前 live 位置写进记录并同步落盘：关窗/失焦/切书时调用。
+// 1 Hz 的 on_record_tick 会落后于真实滚动位置（实测 10.6 px），拿它的快照
+// 当验收判据等于自证正确。
+void record_flush_now();
 void apply_pending_anchor();
 // 函数模板：定义必须在头文件，供各模块 TU 实例化（原单 TU 内联于 host_state 段）。
 template <class F>

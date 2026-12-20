@@ -305,6 +305,18 @@ void update_anchor_record()
         ? static_cast<int>(g_host.active->book->structure_version()) : 0;
 }
 
+void record_flush_now()
+{
+    if (!g_host.active || !g_recorder) return;
+    if (g_host.active->book && g_recorder->m_book_record.id >= 0) {
+        g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;
+        g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.active->scroll_y);
+        update_anchor_record();
+    }
+    snapshot_save_active();
+    g_recorder->flush();   // 同步落盘：只在关窗/失焦/切书这类低频路径调用
+}
+
 // ---- moved from wx_portable_host.cpp line 2359 ----
 void apply_pending_anchor()
 {
