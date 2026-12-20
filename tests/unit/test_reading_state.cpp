@@ -56,15 +56,18 @@ const char* const kSample =
     "数值上体现为整篇章高增加。</p>";
 
 struct Fp {
-    int height = -1;   // 章高（litehtml 排版结果，浮点取整）
+    int height = -1;   // 章高（litehtml document::height()，浮点取整）
     int lines = -1;    // 墨迹行带数
     int indent = -1;   // 首行左起有墨像素的列
     int right = -1;    // 全文最右墨迹列（两端对齐时贴右边界）
+    int top = -1;      // 首条墨迹带的首行（行高变化时整体下移）
+    int bottom = -1;   // 末条墨迹带的末行（段距变化时整篇下移）
 
     std::string dump() const
     {
-        char buf[96];
-        std::snprintf(buf, sizeof(buf), "h=%d,l=%d,i=%d,r=%d", height, lines, indent, right);
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "h=%d,l=%d,i=%d,r=%d,t=%d,b=%d", height, lines, indent, right,
+                      top, bottom);
         return std::string(buf);
     }
 };
@@ -73,11 +76,15 @@ Fp measure(const std::string& css, int width, const std::string& author)
 {
     Fp f;
     // ① 章高：走 litehtml 真实排版（度量来自 SdlMetrics，与产品同源）。
+    //    必须取 document::height()：document::render() 的返回值是「根盒那次 render 的
+    //    回传值」，与章高无关（实测同一篇文档 line-height 1.5→2.4 时 render() 恒为 400，
+    //    height() 才从 96 变到 124）。用错这个口径会让「只有身高能体现变化」的字段
+    //    （line_height / para_spacing）一律误判成漏接线。
     {
         probe::Page page(width, 2000);
         const std::string html = probe::page(kSample, author + css);
-        if (!page.layout(html)) return f;
-        f.height = static_cast<int>(std::lround(page.content_height()));
+        if (!page.layout(html) || !page.doc()) return f;
+        f.height = static_cast<int>(std::lround(static_cast<float>(page.doc()->height())));
     }
     // ② 行数/缩进/右缘：真渲染成位图，数暗像素（placement 对行内元素恒 0，不能用来判断行）。
     {
@@ -86,6 +93,8 @@ Fp measure(const std::string& css, int width, const std::string& author)
         const auto bands = ink.bands(2);
         f.lines = static_cast<int>(bands.size());
         if (!bands.empty()) {
+            f.top = bands.front().first;
+            f.bottom = bands.back().second;
             const int y0 = bands.front().first;
             for (int x = 0; x < ink.width; ++x)
                 if (ink.dark(x, y0)) { f.indent = x; break; }
@@ -527,15 +536,10 @@ int main(int argc, char** argv)
         const std::string failed = join_failures(results);
         check(failed.empty(), "全部设置项：改值 → 输出变化（失败项：" +
                                   (failed.empty() ? std::string("无") : failed) + "）");
+        // 每个字段都打一行实测指纹：红了不用再补日志就能定位是「没接线」还是「量错了」。
         for (const auto& r : results) {
-            if (!r.changed)
-                std::printf("  [detail] %s 未变化: before=%s after=%s\n", r.name.c_str(),
-                            r.before.c_str(), r.after.c_str());
-            else if (reading::field_name(reading::StateField::FontSize) == r.name ||
-                     reading::field_name(reading::StateField::FirstLineIndent) == r.name ||
-                     reading::field_name(reading::StateField::PunctCompress) == r.name)
-                std::printf("  [detail] %s: %s → %s\n", r.name.c_str(), r.before.c_str(),
-                            r.after.c_str());
+            std::printf("  [detail] %s%s: %s → %s\n", r.name.c_str(),
+                        r.changed ? "" : "（未变化）", r.before.c_str(), r.after.c_str());
         }
     }
 
@@ -611,15 +615,21 @@ int main(int argc, char** argv)
     // 10. D8 像素级：改段距后段落几何位移 = 段距本身（索引错位量的量级）
     // ------------------------------------------------------------
     {
-        // 一个块 + 一个段落：段距只加在 p 上，所以 p 的位移就是段距。
+        // 一个块 + 一个段落：段距只加在 p 上，所以 p 的位移就是段距的变化量。
+        //
+        // 口径说明（实测，别再按「段距 N ⇒ 位移 N」写断言）：段距注入的是
+        // p{margin-top:Npx}，它**替换**而不是叠加浏览器默认样式里 p 的 margin-top:1em。
+        // 所以在 font-size 16 下 0→24 实际只动 24−16=8px，而 24→48 才严格是 24px。
+        // 位移=段距「变化量」这条语义用 24→48 来锁，才是索引错位量的真实量级。
         const std::string body = "<div>甲</div><p id='b'>乙丙丁戊己庚辛壬癸</p>";
-        auto layout_with = [&](float spacing_px, float* p_top, int* ink_bottom) {
+        auto layout_with = [&](float spacing_px, float* p_top, int* ink_bottom, int* doc_height) {
             reading::ReadingValues v = base_values();
             v.para_spacing_px = static_cast<int>(spacing_px);
             const std::string html = probe::page(body, reading::build_typography_css(v, "16px"));
             probe::Page page(600, 1600);
-            if (!page.layout(html)) return false;
+            if (!page.layout(html) || !page.doc()) return false;
             *p_top = page.rect("b").y;
+            *doc_height = static_cast<int>(std::lround(static_cast<float>(page.doc()->height())));
             probe::Ink ink;
             if (!probe::render_ink(html, ink, 600, 1600)) return false;
             int bottom = -1;
@@ -630,18 +640,32 @@ int main(int argc, char** argv)
             return true;
         };
 
-        float top0 = 0, top24 = 0;
-        int bot0 = -1, bot24 = -1;
-        const bool ok0 = layout_with(0.0f, &top0, &bot0);
-        const bool ok24 = layout_with(24.0f, &top24, &bot24);
-        check(ok0 && ok24 && bot0 >= 0 && bot24 >= 0, "段距两版排版与渲染都成功（非空断言）");
-        if (ok0 && ok24) {
-            check(std::fabs((top24 - top0) - 24.0f) <= 1.0f,
-                  "段距 0→24：段落盒位移恰好 24px（±1）");
-            // 墨迹层面同一件事：文档最后一行墨迹整体下移 24px（±2）。
+        float top0 = 0, top24 = 0, top48 = 0;
+        int bot0 = -1, bot24 = -1, bot48 = -1;
+        int h0 = -1, h24 = -1, h48 = -1;
+        const bool ok0 = layout_with(0.0f, &top0, &bot0, &h0);
+        const bool ok24 = layout_with(24.0f, &top24, &bot24, &h24);
+        const bool ok48 = layout_with(48.0f, &top48, &bot48, &h48);
+        std::printf("  [detail] 段距实测: 0px(p.y=%.0f,h=%d,ink_bottom=%d) 24px(p.y=%.0f,h=%d,"
+                    "ink_bottom=%d) 48px(p.y=%.0f,h=%d,ink_bottom=%d)\n",
+                    static_cast<double>(top0), h0, bot0, static_cast<double>(top24), h24, bot24,
+                    static_cast<double>(top48), h48, bot48);
+        check(ok0 && ok24 && ok48 && bot0 >= 0 && bot24 >= 0 && bot48 >= 0,
+              "段距三版排版与渲染都成功（非空断言）");
+        if (ok0 && ok24 && ok48) {
+            // 主断言：段距 24→48（变化量 24px）→ 段落盒、章高、末行墨迹都恰好移 24px。
             // 索引若沿用旧版式，报出的位置就会差这 24px —— 即「搜索命中错位」。
-            check(std::fabs((bot24 - bot0) - 24.0f) <= 2.0f,
-                  "段距 0→24：最后一行墨迹下移 24px（±2，像素级）");
+            check(std::fabs((top48 - top24) - 24.0f) <= 1.0f,
+                  "段距 24→48：段落盒位移恰好 24px（±1）");
+            check(h48 - h24 == 24, "段距 24→48：章高增加恰好 24px");
+            check(std::fabs(static_cast<float>(bot48 - bot24) - 24.0f) <= 2.0f,
+                  "段距 24→48：最后一行墨迹下移 24px（±2，像素级）");
+            // 从「无段距」到 24px：位移 = 24 − 浏览器默认 p 的上边距（1em = font-size）。
+            // 这条锁住「段距是替换默认边距」这一产品语义，防止有人改成叠加写法。
+            const float ua_margin = static_cast<float>(base_values().font_size);
+            check(std::fabs((top24 - top0) - (24.0f - ua_margin)) <= 1.0f,
+                  "段距 0→24：位移 = 24px − 默认 p 上边距（实测 " +
+                      std::to_string(static_cast<int>(std::lround(top24 - top0))) + "px）");
         }
         reading::ReadingValues a = base_values();
         reading::ReadingValues b = a;
