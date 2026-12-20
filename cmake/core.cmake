@@ -11,6 +11,7 @@ set(CORE_BOOK_SOURCES
     src/Engine/FontDecode.cpp
     src/Engine/FootnoteNotes.cpp
     src/Book/DjvuIw44.cpp
+    src/Core/Breadcrumbs.cpp
 )
 
 # Book 全量源集（batch14 起两平台通用：text_util.h 收敛 platform 层，调用点

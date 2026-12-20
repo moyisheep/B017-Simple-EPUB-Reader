@@ -9,7 +9,6 @@ set(APPCORE_SOURCES
     src/Core/Lang.cpp
     src/Core/FullBookSearch.cpp
     src/Core/SelectionModel.cpp
-    src/Core/Breadcrumbs.cpp
     src/Core/LocaleFallback.cpp
     src/Core/ToolsText.cpp
     # src/App/ —— 设置/缓存/模板/命令/工具（无 wx/Host 依赖）
