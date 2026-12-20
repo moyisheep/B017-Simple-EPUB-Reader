@@ -7,10 +7,12 @@
 //   髮<span style="font-size:55%;line-height:1;position:relative;
 //               top:-1.40em;left:-1.4em;white-space:nowrap">fā</span>
 //     <span style="line-height:1.55">&#8203;</span>
-// 为什么不用 display:inline-block：本引擎在两端对齐的行里会把原子行内块排到行外/错位
-// （正文默认 text-align:justify，实测把汉字推到右边距之外），纯行内变换没有这个问题。
 // 为什么用 position:relative 的 top 而不是 vertical-align：本引擎只认 vertical-align 的
 // 关键字，长度值不生效（实测 0.75em~2.6em 抬高量恒为 0）。
+// 为什么不用 display:inline-block：一条更早的观察（内联块在两端对齐的行里被排到行外）
+// 后来**未能复现**——隔离测试里内联块位置正确（justify 与 left 一致、在内容框内）。
+// 所以这里选纯行内变换不是因为它「坏」，而是因为它更简单可测：不需要内层 block、
+// 宽度与位置都由同一套盒模型算出。
 // 语义代价（实测记录，勿当承诺）：
 //   * 基字是普通行内文本：字号、advance、字形都不变；
 //   * 注音按 55% 字号画在基字上方，横向居中量按「每字 0.25 基字 em」估算，是近似值；

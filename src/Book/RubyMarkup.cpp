@@ -7,14 +7,16 @@
 namespace bookcss {
 namespace {
 
-// 记号形状（引擎实测过的三条约束）：
-//   1. 不能用 display:inline-block —— 两端对齐的行里原子行内块会被放到行外/错位
-//      （正文默认 text-align:justify，实测把汉字推到右边距之外）；
-//   2. 注音要「抬到基字上方」并「横向压回基字范围内」——用 position:relative 的
-//      top/left 负偏移（纯行内变换，不产生原子行内块）。注意 vertical-align 的**长度**值
-//      本引擎不认（只认 super/text-top/top 等关键字，实测抬高量恒为 0），位置只能用 top；
-//   3. 行盒要能容纳注音 —— 末尾补一个零宽空格 + line-height 撑高本行行盒，
-//      否则 line-height 偏小时注音会压到上一行。
+// 记号形状（三条约束，都是实测结论）：
+//   1. 注音要「抬到基字上方」并「横向压回基字范围内」——用 position:relative 的
+//      top/left 负偏移。注意 vertical-align 的**长度**值本引擎不认（只认 super/text-top/top
+//      等关键字，实测 0.75em~2.6em 抬高量恒为 0），位置只能用 top；
+//   2. 行盒要能容纳注音 —— 末尾补一个零宽空格 + line-height 撑高本行行盒，
+//      否则 line-height 偏小时注音会压到上一行；
+//   3. 只用行内变换，不引入原子行内块（display:inline-block）。这不是因为内联块排错：
+//      实测内联块在两端对齐的行里位置正确（x 在内容框内，justify 与 left 一致），
+//      但它会把注音的排版宽度单独占掉、且需要内层 block 才能叠两行，比行内变换复杂；
+//      行内变换的量测宽度与绘制位置都更可控。
 // 注音横向居中量按「每字约 0.25 基字 em」估算（55% 字号下拉丁字母的常见宽度），
 // 只求居中近似；基字宽度不受影响（基字本身就是普通行内文本）。
 constexpr const char* kAnnoOpen =
