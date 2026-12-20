@@ -306,6 +306,39 @@ int main()
         CHECK(keptRows.size() == 3 && keptRows[0].node == 1 && keptRows[2].node == 3);
     }
 
+    // 反向用例（SIMP-20 指定）：命中「卷」标题**不等于**把它的整棵子树放出来。
+    // 保留口径只有「命中项 + 命中项的祖先链」，子行必须仍被过滤掉。
+    {
+        std::vector<int> p2 = { -1, 0 };
+        std::vector<int> sp2 = { 0, 1 };
+        std::vector<std::string> lab2 = { "第一卷 风起", "第一章 孤灯" };
+        std::vector<std::string> kk2 = { "v1", "c1" };
+        std::vector<std::string> hr2 = { "v1.xhtml", "c1.xhtml" };
+        Model vol;
+        toc_model::build(vol, p2, sp2, lab2, kk2, hr2, 2);
+        toc_model::finalize(vol);
+        CHECK(vol.nodes.size() == 2);
+        CHECK(vol.nodes[1].parent == 0);
+
+        toc_model::FilterPlan plan = toc_model::filter_nodes(vol, "第一卷", -1);
+        CHECK(plan.matches == 1);
+        CHECK(plan.kept == 1);                       // 只有卷行；章行不得被带出来
+        CHECK(plan.keep[0] != 0);
+        CHECK(plan.keep[1] == 0);
+        std::vector<Row> keptRows;
+        toc_model::visible_rows_kept(vol, plan.keep, keptRows);
+        CHECK(keptRows.size() == 1);
+        CHECK(keptRows.size() == 1 && keptRows[0].node == 0);
+
+        // 配套正向：命中章行 → 卷行作为祖先路径必须一起出现。
+        plan = toc_model::filter_nodes(vol, "孤灯", -1);
+        CHECK(plan.matches == 1);
+        CHECK(plan.kept == 2);
+        toc_model::visible_rows_kept(vol, plan.keep, keptRows);
+        CHECK(keptRows.size() == 2);
+        CHECK(keptRows.size() == 2 && keptRows[0].node == 0 && keptRows[1].node == 1);
+    }
+
     // 匹配口径：ASCII 大小写不敏感；CJK 逐字节比较（不做拼音、不做归一化）。
     {
         CHECK(toc_model::find_match("Chapter 5 Tide", "chapter") == 0);
