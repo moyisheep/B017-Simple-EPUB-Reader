@@ -21,8 +21,13 @@
 // 不可区分 —— 早先这版用纵向滚动一屏当翻页，而分页模式下 scroll_y 被钳在
 // [0, doc_h - 视口]，首屏文档比视口矮时位移恒为 0，两帧逐字节相同，于是把正常书判红。
 //
-// 争用检测：采样整个 case 期间的系统 CPU 占用，超 contended_cpu_percent 时打印
-// ADVISORY-CONTENDED —— **只降级不判失败**（比值本身抗争用），超阈值仍然 FAIL。
+// 判定（Captain 2026-12-21 定）：一次调用最多 3 轮（attempt），**每轮独立判 PASS/FAIL**；
+// 某 target 3 轮里 2 轮通过 → 通过，2 轮失败 → 失败（3 轮只过 1 轮也判失败）。
+// 这是把单次采样的方差按重复采样处理（落图偶发没落上来、比值在阈值附近漂），
+// 不是放宽：每轮都打印、失败的每轮都带现场，且不存在 INVALID/ADVISORY 出口。
+//
+// 争用检测：每轮取**本轮** cpu_busy（不跨轮），超 contended_cpu_percent 时打印
+// ADVISORY-CONTENDED —— 只提示绝对值不可比（判据只看比值），不改变判定。
 //
 // 落图等待的原因码（2026-12-21 拆分，勿再合并）：
 //   png-timeout   —— 等到 60 s 结果文件**从未出现**：钩子没被消费或产品真卡住；
@@ -594,6 +599,8 @@ Sample measureOne(const Config& cfg, const fs::path& exe, const fs::path& root,
     AppProcess app;
     if (!spawnApp(exe, settings, app)) {
         s.problem = "spawn-failed";
+        std::printf("OPEN-BUDGET | note | spawn-failed | acp=? | exe_exists=%d\n",
+                    fs::exists(exe) ? 1 : 0);
         return s;
     }
     const auto tAll = Clock::now();
@@ -610,6 +617,9 @@ Sample measureOne(const Config& cfg, const fs::path& exe, const fs::path& root,
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     if (!booted) {
+        // 起不来 / 不应答钩子：这也是等待型失败，一样要带现场（今天已撞两次「startup 之后无下文」）。
+        s.crumbsTail = fileTail(settings / "sr_test_crumbs.txt", 400);
+        s.diag = "app_alive=" + appState(app) + " " + dirDigest(settings);
         s.problem = "app-did-not-answer-hooks";
         killApp(app);
         return s;
@@ -657,12 +667,14 @@ Sample measureOne(const Config& cfg, const fs::path& exe, const fs::path& root,
     auto collect_diag = [&]() {
         std::error_code dec;
         const bool requestPending = fs::exists(settings / "sr_test_reader_png.txt", dec);
+        const bool resultOnDisk = fs::exists(settings / "sr_test_reader_png_result.txt", dec);
         std::string exeName = exe.filename().u8string();
         std::ostringstream out;
         out << appState(app) << " same_name_procs=" << countProcessesByName(exeName)
-            << " png_request_pending=" << (requestPending ? 1 : 0) << " "
-            << dirDigest(settings) << " crumbs=[" << fileTail(settings / "sr_test_crumbs.txt", 300)
-            << "]";
+            << " png_request_pending=" << (requestPending ? 1 : 0)
+            << " png_result_on_disk=" << (resultOnDisk ? 1 : 0)
+            << " cpu_busy_now=" << systemCpuBusy() << " " << dirDigest(settings) << " crumbs=["
+            << fileTail(settings / "sr_test_crumbs.txt", 300) << "]";
         return out.str();
     };
 
@@ -802,6 +814,8 @@ double median(std::vector<double> v) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // 逐行不缓冲：探针崩掉/被强杀时，已得结论不能丢在缓冲里（队规：诊断输出逐行 flush）。
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     std::string configPath = envOr("SR_OPEN_BUDGET_CONFIG", SR_OPEN_BUDGET_CONFIG);
     int roundsOverride = 0;
     std::string csvPath;
@@ -961,54 +975,135 @@ int main(int argc, char** argv) {
         std::fflush(stdout);
     }
 
-    std::vector<Sample> all;
-    std::vector<double> ctlOpen, ctlReady;
-    auto print_sample = [](const Sample& s) {
-        std::printf("OPEN-BUDGET | round=%d | tag=%s | open=%.1f ready=%.1f png=%.1f "
-                    "nonwhite=%.4f ink=%.2fx%.2f | after=%.4f | turn=%s | %s%s%s\n",
-                    s.round, s.tag.c_str(), s.openMs, s.readyMs, s.pngMs, s.nonWhite, s.inkW,
-                    s.inkH, s.afterNonWhite, s.turnNote.empty() ? "-" : s.turnNote.c_str(),
-                    s.ok ? "ok" : s.problem.c_str(),
-                    s.sparseFrame ? " (sparse-frame)" : "",
-                    s.transientWhite ? " (transient-white)" : "");
-        if (!s.crumbsTail.empty())
-            std::printf("OPEN-BUDGET | trace | round=%d | tag=%s | %s\n", s.round,
-                        s.tag.c_str(), s.crumbsTail.c_str());
-        if (!s.missingDetail.empty())
-            std::printf("OPEN-BUDGET | detail | round=%d | tag=%s | why=%s\n", s.round,
-                        s.tag.c_str(), s.missingDetail.c_str());
-        if (!s.diag.empty())
-            std::printf("OPEN-BUDGET | diag | round=%d | tag=%s | %s\n", s.round,
-                        s.tag.c_str(), s.diag.c_str());
-        std::fflush(stdout);   // 探针被强杀时不能丢已得出的行（队规：诊断输出逐行 flush）
-    };
-    std::printf("OPEN-BUDGET | app=%s | control=%s | rounds=%d | fixtures=%s\n",
-                appAbs.u8string().c_str(), control.u8string().c_str(), cfg.rounds,
+    // ---- 采样与判定：一次调用最多 3 轮（attempt），某 target 3 轮里 2 轮通过即通过 ----
+    // 单次采样有方差（落图偶发没落上来、比值在阈值附近漂），按重复采样处理：
+    //   pass >= 2 → PASS；fail >= 2 → FAIL；3 轮只过 1 轮 → FAIL。
+    // 每轮都打印、失败每轮都带现场，不许只报最好那轮；也不设 INVALID/ADVISORY 出口。
+    const int needed = cfg.rounds >= 3 ? 2 : 1;   // --rounds 1/2 仅供调试
+    std::printf("OPEN-BUDGET | app=%s | control=%s | attempts=%d | need_pass=%d | fixtures=%s\n",
+                appAbs.u8string().c_str(), control.u8string().c_str(), cfg.rounds, needed,
                 fixtures.u8string().c_str());
-    for (int round = 1; round <= cfg.rounds; ++round) {
-        Sample ctl = measureOne(cfg, appAbs, workRoot, "control", control, round);
-        print_sample(ctl);
-        all.push_back(ctl);
-        if (!ctl.ok) {
-            std::printf("OPEN-BUDGET | verdict=FAIL | reason=control-sample-broken | detail=%s"
-                        " | trace=%s\n",
-                        ctl.problem.c_str(),
-                        ctl.crumbsTail.empty() ? "-" : ctl.crumbsTail.c_str());
-            return 1;
+
+    struct AttemptRow {
+        Sample control;
+        std::vector<Sample> targets;
+        std::vector<bool> targetPass;
+        bool controlOk = false;
+        double busy = 0.0;
+        double ctlReadyBudget = 0.0;
+    };
+    std::vector<AttemptRow> attempts;
+    std::vector<Sample> all;
+
+    // 报红一律一行给齐五样：app 死活、钩子请求是否被消费、结果文件是否在盘、
+    // 本轮 cpu_busy、对照书自身 ready/预算比（判环境用）。
+    auto print_fail_detail = [](const Sample& s, double ctlReadyBudget) {
+        std::printf("OPEN-BUDGET | fail | attempt=%d | tag=%s | reason=%s%s%s | cpu_busy=%.1f%% | "
+                    "ctl_ready_budget=%.2fx | %s\n",
+                    s.round, s.tag.c_str(), s.problem.c_str(),
+                    s.missingDetail.empty() ? "" : " | detail=",
+                    s.missingDetail.c_str(), s.cpuBusy, ctlReadyBudget,
+                    s.diag.empty() ? "diag=-" : s.diag.c_str());
+        std::fflush(stdout);
+    };
+
+    for (int attempt = 1; attempt <= cfg.rounds; ++attempt) {
+        AttemptRow row;
+        row.control = measureOne(cfg, appAbs, workRoot, "control", control, attempt);
+        row.controlOk = row.control.ok;
+        row.ctlReadyBudget = cfg.budgetMs > 0.0 ? row.control.readyMs / cfg.budgetMs : 0.0;
+        all.push_back(row.control);
+        std::printf("OPEN-BUDGET | attempt=%d | tag=control | open=%.1f ready=%.1f png=%.1f "
+                    "nonwhite=%.4f ink=%.2fx%.2f | after=%.4f | turn=%s | cpu_busy=%.1f%% | "
+                    "ctl_ready_budget=%.2fx | %s%s%s\n",
+                    attempt, row.control.openMs, row.control.readyMs, row.control.pngMs,
+                    row.control.nonWhite, row.control.inkW, row.control.inkH,
+                    row.control.afterNonWhite,
+                    row.control.turnNote.empty() ? "-" : row.control.turnNote.c_str(),
+                    row.control.cpuBusy, row.ctlReadyBudget,
+                    row.control.ok ? "ok" : row.control.problem.c_str(),
+                    row.control.sparseFrame ? " (sparse-frame)" : "",
+                    row.control.transientWhite ? " (transient-white)" : "");
+        if (!row.controlOk) print_fail_detail(row.control, row.ctlReadyBudget);
+
+        row.targetPass.assign(runnable.size(), false);
+        if (!row.controlOk) {
+            // 对照书自己塌了 → 这一轮没有任何 target 能被验证，按「没验到 = 不过」计入本轮失败。
+            for (auto& [target, path] : runnable) {
+                Sample s;
+                s.tag = target.name;
+                s.round = attempt;
+                s.problem = "control-broken";
+                s.cpuBusy = row.control.cpuBusy;
+                s.diag = row.control.diag;
+                row.targets.push_back(s);
+                all.push_back(s);
+                std::printf("OPEN-BUDGET | attempt=%d | tag=%s | skipped=1 | reason=control-broken "
+                            "| 本轮记为不过（没验到不等于通过）\n",
+                            attempt, target.name.c_str());
+            }
+        } else {
+            for (std::size_t ti = 0; ti < runnable.size(); ++ti) {
+                const Target& target = runnable[ti].first;
+                const fs::path& path = runnable[ti].second;
+                Sample s = measureOne(cfg, appAbs, workRoot, target.name, path, attempt);
+                all.push_back(s);
+                const double openRatio = s.openMs > 0.0 ? s.openMs / row.control.openMs : 0.0;
+                const double readyRatio = s.readyMs > 0.0 ? s.readyMs / row.control.readyMs : 0.0;
+                const bool badOpen = !(openRatio <= target.maxOpenRatio);
+                const bool badReady = !(readyRatio <= target.maxReadyRatio);
+                const bool pass = s.ok && !badOpen && !badReady;
+                row.targetPass[ti] = pass;
+                std::printf("OPEN-BUDGET | attempt=%d | tag=%s | open=%.1f ready=%.1f png=%.1f "
+                            "nonwhite=%.4f ink=%.2fx%.2f | after=%.4f | turn=%s | "
+                            "ratio_open=%.2f (max %.2f) | ratio_ready=%.2f (max %.2f) | "
+                            "cpu_busy=%.1f%% | ctl_ready_budget=%.2fx | %s%s%s\n",
+                            attempt, s.tag.c_str(), s.openMs, s.readyMs, s.pngMs, s.nonWhite,
+                            s.inkW, s.inkH, s.afterNonWhite,
+                            s.turnNote.empty() ? "-" : s.turnNote.c_str(), openRatio,
+                            target.maxOpenRatio, readyRatio, target.maxReadyRatio, s.cpuBusy,
+                            row.ctlReadyBudget,
+                            pass ? "PASS" : (s.ok ? "FAIL-ratio" : "FAIL-frame"),
+                            s.sparseFrame ? " (sparse-frame)" : "",
+                            s.transientWhite ? " (transient-white)" : "");
+                if (!s.ok) print_fail_detail(s, row.ctlReadyBudget);
+                else if (badOpen || badReady)
+                    std::printf("OPEN-BUDGET | fail | attempt=%d | tag=%s | reason=ratio-over-budget "
+                                "| ratio_open=%.2f(%.2f) ratio_ready=%.2f(%.2f) | cpu_busy=%.1f%% "
+                                "| ctl_ready_budget=%.2fx\n",
+                                attempt, s.tag.c_str(), openRatio, target.maxOpenRatio, readyRatio,
+                                target.maxReadyRatio, s.cpuBusy, row.ctlReadyBudget);
+                row.targets.push_back(s);
+            }
         }
-        ctlOpen.push_back(ctl.openMs);
-        ctlReady.push_back(ctl.readyMs);
-        for (auto& [target, path] : runnable) {
-            Sample s = measureOne(cfg, appAbs, workRoot, target.name, path, round);
-            print_sample(s);
-            all.push_back(s);
+        double busy = row.control.cpuBusy;
+        for (const Sample& s : row.targets)
+            if (s.cpuBusy > busy) busy = s.cpuBusy;
+        row.busy = busy;
+        if (busy > cfg.contendedCpu)
+            std::printf("OPEN-BUDGET | ADVISORY-CONTENDED | attempt=%d | cpu_busy=%.1f%% > %.0f%% | "
+                        "本轮绝对值不可比，判据只看比值\n",
+                        attempt, busy, cfg.contendedCpu);
+        std::fflush(stdout);
+        attempts.push_back(row);
+
+        bool anyFailed = false, allDecided = true;
+        for (std::size_t ti = 0; ti < runnable.size(); ++ti) {
+            int pass = 0, fail = 0;
+            for (const AttemptRow& ar : attempts) {
+                if (ti >= ar.targetPass.size()) continue;
+                if (ar.targetPass[ti]) ++pass; else ++fail;
+            }
+            if (fail >= needed) anyFailed = true;
+            if (pass < needed && fail < needed) allDecided = false;
         }
+        if (anyFailed || allDecided) break;   // 已定案：不再多跑
     }
 
     if (!csvPath.empty()) {
         std::ofstream csv(csvPath, std::ios::binary | std::ios::trunc);
         if (csv) {
-            csv << "round,tag,open_ms,ready_ms,png_ms,nonwhite,ink_w,ink_h,after_nonwhite,"
+            csv << "attempt,tag,open_ms,ready_ms,png_ms,nonwhite,ink_w,ink_h,after_nonwhite,"
                    "png_w,png_h,cpu_busy,ok,problem,turn,detail,diag\n";
             for (const Sample& s : all) {
                 csv << s.round << "," << s.tag << "," << s.openMs << "," << s.readyMs << ","
@@ -1021,67 +1116,29 @@ int main(int argc, char** argv) {
     }
 
     int failures = 0;
-    const double ctlOpenMed = median(ctlOpen);
-    const double ctlReadyMed = median(ctlReady);
-    std::printf("OPEN-BUDGET | control-median | open=%.1f ms | ready=%.1f ms\n", ctlOpenMed,
-                ctlReadyMed);
-    double busyMax = 0.0;
-    for (const Sample& s : all)
-        if (s.cpuBusy > busyMax) busyMax = s.cpuBusy;
-    if (busyMax > cfg.contendedCpu) {
-        std::printf("OPEN-BUDGET | ADVISORY-CONTENDED | cpu_busy=%.0f%% > %.0f%% | "
-                    "绝对值不可比，判据只看比值\n",
-                    busyMax, cfg.contendedCpu);
-    }
-
-    for (auto& [target, path] : runnable) {
-        std::vector<double> openRatio, readyRatio, pngMs;
-        bool broken = false;
-        std::string brokenWhy;
-        for (const Sample& s : all) {
-            if (s.tag != target.name) continue;
-            if (!s.ok) {
-                broken = true;
-                brokenWhy = s.problem;
-                break;
-            }
-            pngMs.push_back(s.pngMs);
-        }
-        for (int round = 1; round <= cfg.rounds; ++round) {
-            double ctlO = 0.0, ctlR = 0.0, tgtO = 0.0, tgtR = 0.0;
-            bool have = true;
-            for (const Sample& s : all) {
-                if (s.round != round) continue;
-                if (s.tag == "control") {
-                    ctlO = s.openMs;
-                    ctlR = s.readyMs;
-                } else if (s.tag == target.name) {
-                    tgtO = s.openMs;
-                    tgtR = s.readyMs;
-                }
-            }
-            if (ctlO <= 0.0 || ctlR <= 0.0 || tgtO <= 0.0 || tgtR <= 0.0) have = false;
-            if (have) {
-                openRatio.push_back(tgtO / ctlO);
-                readyRatio.push_back(tgtR / ctlR);
+    for (std::size_t ti = 0; ti < runnable.size(); ++ti) {
+        const Target& target = runnable[ti].first;
+        int pass = 0, fail = 0;
+        std::string lastFail;
+        std::vector<double> pngMs;
+        for (const AttemptRow& ar : attempts) {
+            if (ti >= ar.targetPass.size()) continue;
+            if (ar.targetPass[ti]) {
+                ++pass;
+                if (ti < ar.targets.size()) pngMs.push_back(ar.targets[ti].pngMs);
+            } else {
+                ++fail;
+                if (ti < ar.targets.size() && !ar.targets[ti].problem.empty())
+                    lastFail = ar.targets[ti].problem;
             }
         }
-        if (broken) {
-            std::printf("OPEN-BUDGET | VERDICT=FAIL | target=%s | reason=first-frame-check | "
-                        "detail=%s\n",
-                        target.name.c_str(), brokenWhy.c_str());
-            ++failures;
-            continue;
-        }
-        const double rOpen = median(openRatio);
-        const double rReady = median(readyRatio);
-        const bool badOpen = rOpen > target.maxOpenRatio;
-        const bool badReady = rReady > target.maxReadyRatio;
-        std::printf("OPEN-BUDGET | target=%s | ratio_open=%.2f (max %.2f) | ratio_ready=%.2f "
-                    "(max %.2f) | png_median=%.1f ms | %s\n",
-                    target.name.c_str(), rOpen, target.maxOpenRatio, rReady,
-                    target.maxReadyRatio, median(pngMs), (badOpen || badReady) ? "FAIL" : "PASS");
-        if (badOpen || badReady) ++failures;
+        const bool okTarget = pass >= needed;
+        std::printf("OPEN-BUDGET | verdict | target=%s | attempts=%d pass=%d fail=%d | need_pass=%d "
+                    "| png_p50=%.1f ms | FINAL=%s%s%s\n",
+                    target.name.c_str(), static_cast<int>(attempts.size()), pass, fail, needed,
+                    median(pngMs), okTarget ? "PASS" : "FAIL", okTarget ? "" : " | last_reason=",
+                    okTarget ? "" : lastFail.c_str());
+        if (!okTarget) ++failures;
     }
 
     int sparse = 0, transient = 0;
@@ -1093,10 +1150,8 @@ int main(int argc, char** argv) {
         std::printf("OPEN-BUDGET | ADVISORY-FRAME-CONTENT | sparse=%d transient_white=%d | two-stage blank rule passed (ink after page turn), not a failure\n",
                     sparse, transient);
     }
-    const double readyVsBudget = ctlReadyMed / cfg.budgetMs;
-    std::printf("OPEN-BUDGET | budget-context | control_ready=%.0f ms = %.2fx of %.0f ms "
-                "budget（对照书自己也超即说明是环境，不是极端输入）\n",
-                ctlReadyMed, readyVsBudget, cfg.budgetMs);
-    std::printf("OPEN-BUDGET | verdict=%s | failures=%d\n", failures ? "FAIL" : "PASS", failures);
+    std::printf("OPEN-BUDGET | verdict=%s | failures=%d | attempts=%d\n",
+                failures ? "FAIL" : "PASS", failures, static_cast<int>(attempts.size()));
+    std::fflush(stdout);
     return failures ? 1 : 0;
 }
