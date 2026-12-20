@@ -316,8 +316,8 @@ void TocListView::OnPaint(wxPaintEvent&)
     const int rowH = RowH();
     const int vis = VisRows();
     const int padX = PadX();
-    const int pageRight = std::max(padX, sz.x - RightPad());   // 220 宽侧栏 → 页码右缘 196
-    const int pageGap = PageGap();
+    // 右列（页码/百分比）已按用户定稿去掉：标题吃满可用宽，右内边距只留滚动条空位。
+    const int titleRight = std::max(padX, sz.x - RightPad());
 
     if (m_axisStale) RebuildAxis(dc);
     if (m_truncated.size() != m_rows.size()) m_truncated.assign(m_rows.size(), false);
@@ -328,14 +328,7 @@ void TocListView::OnPaint(wxPaintEvent&)
     groupFont.MakeBold();
     wxFont chapterSelFont = chapterFont;
     chapterSelFont.MakeBold();
-    wxFont pageFont = chapterFont;
-    pageFont.SetPixelSize(wxSize(0, std::max(9, static_cast<int>(Em() * 0.85 + 0.5))));
-
-    // 页码列的固定占位：三位数宽，短页码也右对齐到同一条线上（页码永不被标题挤掉）。
-    dc.SetFont(pageFont);
-    const int pageColW = std::max(static_cast<int>(22 * DpiS()),
-                                  dc.GetTextExtent(wxString::FromUTF8("999")).x);
-    const int titleMaxX = std::max(padX + Em() * 3, pageRight - pageColW - pageGap);
+    const int titleMaxX = std::max(padX + Em() * 3, titleRight);
 
     for (int i = 0; i < vis; ++i) {
         const int row = m_top + i;
@@ -360,10 +353,10 @@ void TocListView::OnPaint(wxPaintEvent&)
 
         if (group && row > m_top) {
             dc.SetPen(wxPen(col(tk.border), 1));
-            dc.DrawLine(padX, y, pageRight, y);
+            dc.DrawLine(padX, y, titleRight, y);
         } else if (group && row == 0) {
             dc.SetPen(wxPen(col(tk.border), 1));
-            dc.DrawLine(padX, y, pageRight, y);
+            dc.DrawLine(padX, y, titleRight, y);
         }
 
         // 当前章：左侧 2px 竖条（x=4，上下内缩 7）。
@@ -428,15 +421,6 @@ void TocListView::OnPaint(wxPaintEvent&)
             dc.DrawPolygon(3, tri);
         }
 
-        // 右列：页族书是页码 / reflowable 书是全书百分比（宿主注入），右对齐到固定线，
-        // 与标题间距 10，标题被截断时仍完整可见。
-        const std::string page = RowPageText ? RowPageText(n.spine) : toc_model::page_label(n);
-        if (!page.empty()) {
-            dc.SetFont(pageFont);
-            dc.SetTextForeground(col(tk.text_muted));
-            const wxString pg = wxString::FromUTF8(page.c_str());
-            dc.DrawText(pg, pageRight - dc.GetTextExtent(pg).x, y + (rowH - dc.GetCharHeight()) / 2);
-        }
     }
 
     // 自绘细滚动条（仅内容超出时出现）。

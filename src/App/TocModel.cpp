@@ -255,12 +255,11 @@ NumberForm pick_number_form(int column_width, int full_width, int two_width, int
 
 namespace toc_model {
 
-RowLayout row_layout(int width, int pad, int right_pad, int page_width, int gap)
+RowLayout row_layout(int width, int pad, int right_pad)
 {
     RowLayout out;
-    out.page_right = std::max(pad, width - right_pad);
     out.title_x = pad;
-    out.title_right = std::max(out.title_x, out.page_right - std::max(0, page_width) - std::max(0, gap));
+    out.title_right = std::max(out.title_x, width - right_pad);
     return out;
 }
 
@@ -285,10 +284,5 @@ std::string inline_prefix(const Node& n)
     return n.number;
 }
 
-std::string page_label(const Node& n)
-{
-    if (n.spine < 0) return std::string();
-    return std::to_string(n.spine + 1);
-}
 
 } // namespace toc_model
