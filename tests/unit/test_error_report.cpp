@@ -275,6 +275,53 @@ int main(int argc, char** argv)
         CHECK(cnLongShort.size() <= 52);
         CHECK(valid_utf8(cnLongShort));
         CHECK(cnLongShort.size() > 5 && cnLongShort.substr(cnLongShort.size() - 5) == ".djvu");
+
+        // 4 字节序列分支：真实语料里没有 CJK 扩展区/emoji 文件名，只能靠合成用例。
+        // 起点若落在 4 字节字符的中间，utf8_align_start 必须一路前移到它的首字节。
+        const std::string emoji =
+            "C:/用户/桌面/电子书资料/数学/线性代数/教材📚线性代数及其应用第三版.djvu";
+        const std::string emojiShort = errorreport::shorten_path(emoji);
+        CHECK(emojiShort.size() <= 52);
+        CHECK(valid_utf8(emojiShort));
+    }
+
+    // 7) 反向守卫（对着修复前的语义断）：把「纯字节切片」的旧实现留在测试里当参考，
+    //    要求同一批中文路径在旧实现下必须产出非法 UTF-8、在新实现下必须合法。
+    //    语义按 SIMP-21 的固定口径：纯字节切片 + max_len=52 + 「正好 52 不截断」。
+    //    只断「旧实现有红」不够，还要断「新实现全绿」，否则把参考实现做成一律非法也能过。
+    {
+        auto old_shorten = [](const std::string& path, std::size_t max_len) {
+            std::string p = path;
+            for (char& c : p) { if (c == '\\') c = '/'; }
+            while (!p.empty() && p.back() == '/') p.pop_back();
+            if (p.size() <= max_len) return p;
+            const std::size_t last = p.rfind('/');
+            const std::string name = (last == std::string::npos) ? p : p.substr(last + 1);
+            std::string parent;
+            if (last != std::string::npos) {
+                const std::size_t prev = (last == 0) ? std::string::npos : p.rfind('/', last - 1);
+                parent = (prev == std::string::npos) ? p.substr(0, last) : p.substr(prev + 1, last - prev - 1);
+            }
+            const std::string tail = parent.empty() ? name : parent + "/" + name;
+            if (tail.size() + 3 <= max_len) return "..." + tail;
+            if (name.size() + 3 >= max_len) return "..." + name.substr(name.size() - (max_len - 3));
+            const std::size_t keep = max_len - 3 - 1 - name.size();
+            return "..." + parent.substr(parent.size() - keep) + "/" + name;
+        };
+
+        // 三条来自真实语料的形状（深中文目录 + 长中文书名），截断点落在汉字中间
+        const std::string samples[] = {
+            "C:/用户/桌面/电子书资料/数学/线性代数/线性代数及其应用第三版 - 中文翻译组.djvu",
+            "C:/用户/桌面/现代汉语语法研究/现代汉语语法研究教程 - 陆俭明.epub",
+            "D:/文档/扫描件/高等数学精选习题集（上册）第三版修订版 - 高等教育出版社.djvu",
+        };
+        for (const std::string& s : samples) {
+            const std::string byOld = old_shorten(s, 52);
+            const std::string byNew = errorreport::shorten_path(s, 52);
+            CHECK(!valid_utf8(byOld));   // 参考实现：必须被这个缺陷打中
+            CHECK(valid_utf8(byNew));    // 现实现：必须干净
+            CHECK(byNew.size() <= 52);
+        }
     }
 
     if (g_fail == 0) std::printf("test_error_report: OK\n");
