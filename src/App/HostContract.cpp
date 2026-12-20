@@ -5257,9 +5257,13 @@ void zoom_perf_stats(int& calls, long long& totalUs, long long& maxUs) {
 }
 
 #if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
-// 滚动条悬浮浮层探针：sr_test_sbar_hover.txt 第一行是滚动条客户区 y，第二行可选是浮层
-// PNG 的输出路径；结果写 sr_test_sbar_hover_dump.txt（y=.. text=..）。浮层是独立 popup
-// 窗口，整窗截图不含它，所以由探针自己把浮层像素另存一张。
+// 滚动条悬浮浮层探针：sr_test_sbar_hover.txt 的内容是 **同一行**、空格分隔的两个字段——
+//   <滚动条客户区 y> [浮层 PNG 输出路径]
+// 即 in >> y 之后紧跟 getline 读路径，不是「第一行 y、第二行路径」。写成两行时 y 仍能读对，
+// 但路径会被读成空串，浮层 PNG **静默不产出**（不报错、不留日志），现象是「探针跑完了但
+// 没有图」，极易被误判成截图失败。路径缺省即不出图，属预期行为。
+// 结果写 sr_test_sbar_hover_dump.txt（y=.. text=..）。浮层是独立 popup 窗口，整窗截图
+// 不含它，所以由探针自己把浮层像素另存一张。
 static void poll_scrollbar_probe()
 {
     const std::string dir = settings_dir();
