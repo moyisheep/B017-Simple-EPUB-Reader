@@ -11,6 +11,7 @@
 #include "WxPortableHost.h"
 #include "HostInternal.h"   // E1 阅读体验：reading_toggle_*/reading_features_sync/autoscroll_sync/g_host（只读声明）
 #include "AccelDefs.h"      // A4-9：可配置快捷键默认表
+#include "GotoCommands.h"   // Ctrl+G：快速跳转条（外壳接线）
 #include "UiMenuBar.h"      // 静墨：自绘菜单栏 + 主题化弹层
 #include "ChromeFade.h"     // 滚动时 chrome 淡出（菜单栏由壳层重绘）
 #include "UiKit.h"          // 统一应用图标
@@ -105,6 +106,7 @@ enum {
     IDM_PORT_TAB_CLOSE,
     IDM_PORT_FIND_FULL = 19015,
     IDM_PORT_PALETTE = 19016,  // A1-2：命令面板（Ctrl+K，可配置加速器）
+    IDM_PORT_GOTO = 19021,     // Ctrl+G：快速跳转（章号 / 页码 / 百分比）
     IDM_PORT_BOOKINFO = 19017, // HtmlWindow 展示页：书籍特性（工具菜单）
     IDM_PORT_ADVANCED = 19018, // 高级设置：用系统默认编辑器打开 setting.toml
     IDM_PORT_TABS_TOGGLE = 19019, // S-2：多标签页总开关（标签菜单勾选项，默认关）
@@ -852,6 +854,7 @@ private:
         menuTools->Append(IDM_PORT_FIND, tr_wx("menu.find"));
         menuTools->Append(IDM_PORT_FIND_FULL, tr_wx("menu.find_full"));
         menuTools->Append(IDM_PORT_PALETTE, tr_wx("menu.tools.palette"));
+        menuTools->Append(IDM_PORT_GOTO, tr_wx("menu.tools.goto"));
         menuTools->AppendSeparator();
         menuTools->Append(IDM_PORT_IMAGE, tr_wx("menu.view.image"));
         menuTools->Append(IDM_PORT_SHOT, tr_wx("menu.view.shot"));
@@ -1066,6 +1069,7 @@ private:
             case IDM_PORT_FIND:   ui_portable::open_find_bar();    return;
             case IDM_PORT_FIND_FULL: ui_portable::open_find_full(); return;
             case IDM_PORT_PALETTE:   ui_portable::open_palette();    return;
+            case IDM_PORT_GOTO:      goto_open();                    return;
             case IDM_PORT_IMAGE:  ui_portable::show_image_dialog(); return;
             case IDM_PORT_SHOT:   ui_portable::screenshot_to_file(); return;
             case IDM_PORT_PREFS:  ui_portable::show_preferences_dialog(); return;

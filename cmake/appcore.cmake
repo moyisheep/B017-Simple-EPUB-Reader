@@ -32,6 +32,8 @@ set(APPCORE_SOURCES
     src/App/Timer.cpp
     src/App/ChapterTextCache.cpp
     src/App/TocModel.cpp
+    src/App/GotoBar.cpp
+    src/App/GotoCommands.cpp
     src/App/GotoResolver.cpp
     src/App/TocListView.cpp
     src/App/TocHoverTip.cpp
@@ -67,6 +69,7 @@ target_link_libraries(appcore
         platform
     PRIVATE
         render
+        lunasvg::lunasvg
 )
 
 target_compile_features(appcore PUBLIC cxx_std_17)

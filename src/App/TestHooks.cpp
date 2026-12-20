@@ -7,6 +7,7 @@
 #include "../Platform/Platform.h"   // plat::ui_scale_factor：子窗口采帧按设备像素分配位图
 #include "FootnotePopup.h"
 #include "AppTheme.h"
+#include "GotoCommands.h"   // Ctrl+G 跳转条：真实输入/回车路径 + 状态断言
 #include "SettingsWindow.h"
 #include "UiMenuBar.h"
 #include "../Engine/FootnoteNotes.h"
@@ -1125,6 +1126,73 @@ static void poll_test_hooks_body()
                    << " size=" << g_host.active->chapterPlain.size() << "\n";
                 rf.write(g_host.active->chapterPlain.data(),
                          static_cast<std::streamsize>(g_host.active->chapterPlain.size()));
+            }
+        }
+    }
+    {
+        // Ctrl+G 跳转条：逐条命令驱动**真实输入路径**（写入承接器 → 重算候选 → 回车导航），
+        // 每条命令后落一行 ASCII 状态，供无头断言。文件格式（每行一条命令）：
+        //   open | text:<utf8> | down | up | enter | esc | focus
+        // enter 会等异步远跳回投完成（与 sr_test_jump 同一套等待）。
+        if (std::filesystem::exists(dir + "sr_test_goto.txt")) {
+            std::vector<std::string> cmds;
+            {
+                std::ifstream f(dir + "sr_test_goto.txt");
+                std::string line;
+                while (std::getline(f, line)) {
+                    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+                    if (!line.empty()) cmds.push_back(line);
+                }
+            }
+            std::filesystem::remove(dir + "sr_test_goto.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_goto_dump.txt", std::ios::trunc);
+            if (rf) {
+                rf << "cmds=" << cmds.size() << "\n";
+                for (const std::string& c : cmds) {
+                    if (c == "open") {
+                        goto_open();
+                    } else if (c == "esc") {
+                        goto_close();
+                    } else if (c == "enter") {
+                        goto_submit();
+                        // 远跳是异步的：等 worker 回投/采纳，否则断言读到的还是旧 spine。
+                        for (int i = 0; i < 500 && pl_jump_pending() && wxTheApp; ++i) {
+                            wxTheApp->Yield(true);
+                            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                        }
+                        for (int i = 0; i < 500 && (pl_jump_pending() || pl_jump_attempts() > 0) && wxTheApp; ++i) {
+                            const int before = pl_jump_attempts();
+                            wxTheApp->Yield(true);
+                            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                            if (pl_jump_attempts() == before && !pl_jump_pending()) break;
+                        }
+                    } else if (c == "down") {
+                        goto_move(+1);
+                    } else if (c == "up") {
+                        goto_move(-1);
+                    } else if (c == "focus") {
+                        // 只读状态，不改变任何东西
+                    } else if (c == "key:next" || c == "key:prev") {
+                        // 「焦点能出」：发一次**真键盘事件**给画布，走 app 自己的翻页 handler。
+                        wxKeyEvent ev(wxEVT_KEY_DOWN,
+                                      c == "key:next" ? WXK_PAGEDOWN : WXK_PAGEUP);
+                        if (g_host.canvas) {
+                            ev.SetEventObject(g_host.canvas);
+                            g_host.canvas->ProcessEvent(ev);
+                        }
+                        if (wxTheApp) wxTheApp->Yield(true);
+                    } else if (c.rfind("text:", 0) == 0) {
+                        goto_set_text(c.substr(5));
+                    } else {
+                        rf << "unknown=[" << c << "]\n";
+                        continue;
+                    }
+                    rf << "cmd=[" << c << "] " << goto_state_dump("after") << " input_focus="
+                       << (goto_input_focused() ? 1 : 0) << "\n";
+                    rf.flush();
+                }
+                rf << "done=1\n";
+                rf.flush();
             }
         }
     }
@@ -2531,6 +2599,7 @@ static void poll_test_hooks_body()
             if (key == "canvas") win = g_host.canvas;
             else if (key == "toc") win = g_host.toc;
             else if (key == "vscroll") win = g_host.vscroll;
+            else if (key == "goto") win = goto_window();
             std::string report = "ok=0 key=" + key;
             if (!win) {
                 report += " reason=unknown_or_missing_window";

@@ -73,6 +73,7 @@ menu.top.tabs|&Tabs
 menu.top.help|&Help
 menu.help.shortcuts|Keyboard &Shortcuts…
 menu.tools.palette|Command &Palette…
+menu.tools.goto|&Go to…
 menu.file.home|Home
 menu.find|&Find
 menu.view.image|&Image Window
@@ -475,6 +476,14 @@ dlg.font.search|Search fonts…
 ui.palette.hint|Type a command to filter, Enter to run
 ui.palette.none|No matching commands
 dlg.prefs.keys.palette|Command palette
+dlg.prefs.keys.goto|Go to
+ui.goto.hint|Go to chapter or page: 12 / ch.12 / 35%
+ui.goto.none|Type a chapter, page, or percent
+ui.goto.empty|Nothing to jump to (no book open?)
+ui.goto.page|Page %1
+ui.goto.chapter|Chapter %1
+ui.goto.of_total|of %1
+ui.goto.percent|%1% of book
 palette.cat.file|File
 palette.cat.view|View
 palette.cat.settings|Settings

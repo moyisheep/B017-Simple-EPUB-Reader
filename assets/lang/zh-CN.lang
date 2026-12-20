@@ -71,6 +71,7 @@ menu.top.tabs|标签(&T)
 menu.top.help|帮助(&H)
 menu.help.shortcuts|快捷键帮助…
 menu.tools.palette|命令面板…
+menu.tools.goto|跳转…
 menu.file.home|回到主页
 menu.find|查找(&F)
 menu.view.image|图片窗(&I)
@@ -475,6 +476,14 @@ dlg.font.search|搜索字体…
 ui.palette.hint|输入命令名过滤，回车执行
 ui.palette.none|无匹配命令
 dlg.prefs.keys.palette|命令面板
+dlg.prefs.keys.goto|跳转
+ui.goto.hint|跳到章或页：12 / 第12章 / 35%
+ui.goto.none|输入章号、页码或百分比
+ui.goto.empty|没有可跳转的目标（书还没打开？）
+ui.goto.page|第 %1 页
+ui.goto.chapter|第 %1 章
+ui.goto.of_total|共 %1 页
+ui.goto.percent|全书 %1%
 palette.cat.file|文件
 palette.cat.view|视图
 palette.cat.settings|设置
