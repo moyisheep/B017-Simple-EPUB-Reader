@@ -460,6 +460,9 @@ public:
 
         // 全局设置 + 多语言（与退役旧壳启动序一致：先读配置，再主题/语言）。
         g_cfg.load_global();
+        // SIMP-29：建立阅读状态根基线。必须在任何绘制/排版之前发布一次，
+        // 否则热路径（绘制笔位/指纹）读到的是默认值而不是磁盘配置。
+        ui_portable::reading_state_publish();
         // 界面缩放（DPI 倍率）：必须在第一个顶层窗口创建前生效，否则建窗时按系统
         // 缩放算物理像素、首帧再按设置值重算会白闪一次。
         plat::set_ui_scale(g_cfg.ui_scale >= 100 ? g_cfg.ui_scale / 100.0 : 0.0);
@@ -617,40 +620,45 @@ public:
 
         // B2：命令层 Ui 钩子注册。已接线槽位转 portable host；未实现回调按
         // 空操作跳过（沿用 Commands.h 既有约定）。
-        cmds::set_ui(cmds::Ui{
-            [] { ui_portable::commit_theme_change(); },      // after_theme_change（统一提交口）
-            [] { host::reload(); },                                 // doc_reload
-            [] { },                                                 // doc_nav_back（D4）
-            [] { ui_portable::refresh_view(); },                     // refresh_doc_view
-            [] { ui_portable::layout_host(); },                      // layout_host
-            [this, frame](bool show) {                              // show_menubar
-                if (m_uiBar) m_uiBar->Show(show);
-                frame->Layout();
-            },
-            [](bool) { },                                           // scroll_timer（B4）
-            [](bool on) { ui_portable::set_frame_rate_monitoring(on); }, // framerate_timer
-            [] { ui_portable::prelayout_clear_unadopted(); },        // rebuild_global_css（旧 CSS 邻居文档作废）
-            [] { },                                                 // font_cache_refresh
-            [this] { RefreshMenuChecks(); },                        // sync_menu_state
-            [this, frame] { rebuild_menu_bar(frame); },             // rebuild_menus（语言切换后整栏重建）
-            [] {                                                    // homepage_rebuild（仅主页在位时重建）
-                // 语言切换的公共尾会调用本槽；若正在读书则不得回退主页，
-                // 否则切语言会丢失当前书与阅读位置。
-                if (!ui_portable::g_host.active->book || ui_portable::g_host.active->homeActive)
-                    ui_portable::show_homepage();
-            },
-            [](const char* text) { ui_portable::status_text(text ? std::string(text) : std::string()); },
-            [] { host::zoom_reset(); },                             // view_reset_zoom
-            [](bool) { },                                           // enable_choose_font
-            [] {                                                    // autoscroll_pause_toggle（F8 暂停但保留速度）
-                if (g_cfg.autoscroll_px <= 0) return;               // 滚屏未开启时暂停无意义
-                if (ui_portable::g_host.active->autoScroll.manual_paused())
-                    ui_portable::g_host.active->autoScroll.resume();
-                else
-                    ui_portable::g_host.active->autoScroll.pause();
-                ui_portable::autoscroll_sync();
-            },
-        });
+        // SIMP-20 提醒：位置初始化在类型兼容时会静默串位，这里改成具名赋值。
+        cmds::Ui ui;
+        ui.after_theme_change = [] { ui_portable::commit_theme_change(); };
+        ui.doc_reload = [] { host::reload(); };
+        // SIMP-29：排版字段改完后的收尾（落账 → 发布掩码 → 失效重排）。
+        ui.read_state_commit = [] { ui_portable::reading_state_commit_and_redraw(); };
+        ui.doc_nav_back = [] { };
+        ui.refresh_doc_view = [] { ui_portable::refresh_view(); };
+        ui.layout_host = [] { ui_portable::layout_host(); };
+        ui.show_menubar = [this, frame](bool show) {
+            if (m_uiBar) m_uiBar->Show(show);
+            frame->Layout();
+        };
+        ui.scroll_timer = [](bool) { };
+        ui.framerate_timer = [](bool on) { ui_portable::set_frame_rate_monitoring(on); };
+        ui.rebuild_global_css = [] { ui_portable::prelayout_clear_unadopted(); };
+        ui.font_cache_refresh = [] { };
+        ui.sync_menu_state = [this] { RefreshMenuChecks(); };
+        ui.rebuild_menus = [this, frame] { rebuild_menu_bar(frame); };
+        ui.homepage_rebuild = [] {
+            // 语言切换的公共尾会调用本槽；若正在读书则不得回退主页，
+            // 否则切语言会丢失当前书与阅读位置。
+            if (!ui_portable::g_host.active->book || ui_portable::g_host.active->homeActive)
+                ui_portable::show_homepage();
+        };
+        ui.status = [](const char* text) {
+            ui_portable::status_text(text ? std::string(text) : std::string());
+        };
+        ui.view_reset_zoom = [] { host::zoom_reset(); };
+        ui.enable_choose_font = [](bool) { };
+        ui.autoscroll_pause_toggle = [] {
+            if (g_cfg.autoscroll_px <= 0) return;   // 滚屏未开启时暂停无意义
+            if (ui_portable::g_host.active->autoScroll.manual_paused())
+                ui_portable::g_host.active->autoScroll.resume();
+            else
+                ui_portable::g_host.active->autoScroll.pause();
+            ui_portable::autoscroll_sync();
+        };
+        cmds::set_ui(std::move(ui));
 
         BindMenuHandlers(*frame);
 

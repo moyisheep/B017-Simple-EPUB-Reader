@@ -4,10 +4,13 @@
 #include <map>
 #include <vector>
 #include <cstdint>
+#include <functional>
 
 // E5 可移植颜色：Color4F / ColorRGBA8 已抽到 Core/ColorTypes.h（Core 与 App 共用，
 // 消除 Theme.h → AppSettings.h 的头文件层依赖）；此处 include 保持既有消费方零改动。
 #include "../Core/ColorTypes.h"
+// 阅读状态根：排版相关项的单一枚举 + 指纹（纯标准库，无 App 依赖）。
+#include "../Render/ReadingState.h"
 
 // S-1 阶段 1：快照多标签的单条会话。book_path 为 UTF-8 窄路径（中文路径安全）；
 // spine_id = 当前章（0 基）；offset_ratio = 章内滚动比例 (0..1)；
@@ -129,6 +132,10 @@ struct AppSettings {
     // 中西文（汉字 ↔ 拉丁字母/数字）之间的额外间隙（em）。0 = 关（默认）。
     // 只作用于绘制笔位，不参与版式测量 —— 开启后换行结果与关闭时一致。
     float cjk_latin_spacing_em = 0.0f;
+    // 相邻全角标点挤压：连续出现的第二个及以后的全角标点压到 0.5em（默认开）。
+    // 单一真源。度量与绘制都必须走 reading::punct_step_em()；开关变化必须让
+    // layout_key 变化（度量缓存/章高表随之失效），否则「拨了开关行宽不变」。
+    bool punct_compress = true;
 
     // M4 正文覆盖：书内 CSS 的 pt 字号 / !important 字体不得改写用户设置
     bool body_font_override = false;         // 字号覆盖（[typography] body_font_override）
@@ -222,6 +229,40 @@ struct AppSettings {
     // 漫画阅读（页面族：DjVu/CBZ）
     bool comic_rtl = false;        // 右开（日漫方向）：翻页顺序反转
     bool comic_fit_width = true;   // 适宽（页面显示用）
+
+    // ---- 书内覆盖层（SIMP-29）----
+    // [books.<书hash>] 节：一本书的「自定义设置」。键 = reading::book_key(pct,size,mtime)
+    // 的十六进制串。use_custom=false 时值一律不读（等价于跟随全局）。
+    // 节里同时记 path，供「书被删掉」时清理残留覆盖项（prune_book_overrides）。
+    std::map<std::string, reading::BookOverride> book_overrides;
+
+    // 本书是否使用自定义设置（无记录 = false）。
+    bool book_custom(const std::string& hash) const {
+        const auto it = book_overrides.find(hash);
+        return it != book_overrides.end() && it->second.use_custom;
+    }
+    const reading::BookOverride* book_override(const std::string& hash) const {
+        const auto it = book_overrides.find(hash);
+        return it == book_overrides.end() ? nullptr : &it->second;
+    }
+    void set_book_override(const std::string& hash, reading::BookOverride ov) {
+        book_overrides[hash] = std::move(ov);
+    }
+    void clear_book_override(const std::string& hash) { book_overrides.erase(hash); }
+    // 删掉「书已不存在」的覆盖项；返回清理条数。exists 为空时用 std::filesystem::exists。
+    std::size_t prune_book_overrides(const std::function<bool(const std::string&)>& exists = {});
+
+    // 把当前字段映射成阅读状态值（唯一映射点；排版/缓存指纹都从这里出）。
+    // 注意：书内覆盖生效期间，这些字段是「生效值镜像」，权威全局默认在 global_values。
+    reading::ReadingValues reading_values() const;
+    // 反向映射：values → 排版字段（负值/越界一律钳制）。
+    void write_values(const reading::ReadingValues& v);
+
+    // 全局默认的权威副本。书内覆盖开启时字段镜像 = 覆盖值，磁盘永远写这一份，
+    // 因此「书内覆盖不会污染全局默认」由存储层结构保证，不靠调用方自觉。
+    reading::ReadingValues global_values;
+    // 当前是否正在用某本书的覆盖值（save_global 据此临时换回全局再落盘）。
+    bool book_layer_active = false;
 
     // 全局设置持久化：setting.toml（toml++；旧 settings.ini 迁移后改名 settings.ini.bak）
     // 路径：Windows %APPDATA%\SimpleReader，Linux $XDG_CONFIG_HOME|~/.config/SimpleReader；

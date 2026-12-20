@@ -736,23 +736,21 @@ void render_current_chapter() {
     // P2 排版缓存：同一书/同一章/同一 HTML 且排版参数（字号/行距/版宽/布局宽）未变时，
     // 复用已建文档，跳过 createFromString + render。失效条件任一变化即重建：
     // 换书、换章、HTML 变化、字号/行距/版宽调整、窗口宽度改变布局宽。
+    // SIMP-29：排版判据收敛成一把指纹。原先这里是 14 条手写字段比较，凡新增设置项
+    // 都要记得补一行——漏一次就是「设置项存在但不生效」（字体族、版心宽、挤压各栽过
+    // 一次）。现在只要字段进了 ReadingState 表，layout_key 就跟着变，缓存自动失效。
+    // 这里刻意用「按当前字段算键」而不是读快照：万一某条路径改了 g_cfg 却忘了发布，
+    // 快照会滞后而把变更当成「没变」——按字段算键让最坏情况退化成多一次重排，而不是
+    // 静默不生效。
+    const std::uint64_t stateKey = reading::layout_key(reading_current_values());
     const bool cache_hit =
         g_host.active->doc &&
         g_host.active->cacheBook == g_host.active->book.get() &&
         g_host.active->cacheSpine == g_host.active->cur_spine &&
         g_host.active->cacheHtml == html &&
         g_host.active->cacheUserCss == user_css &&
-        g_host.active->cacheFontSize == g_cfg.font_size &&
-        g_host.active->cacheLineHeight == g_cfg.line_height &&
-        g_host.active->cacheDocWidth == g_cfg.document_width &&
         g_host.active->cacheLayoutW == layout_w &&
-        g_host.active->cacheWidthMode == g_cfg.width_mode &&
-        g_host.active->cacheFontFamily == g_cfg.font_name &&
-        g_host.active->cacheFamilyOverride == g_cfg.body_font_family_override &&
-        g_host.active->cacheParaSpacing == g_cfg.paragraph_spacing_px &&
-        g_host.active->cacheIndentEm == g_cfg.first_line_indent_em &&
-        g_host.active->cacheJustify == g_cfg.text_align_justify &&
-        g_host.active->cacheSizeOverride == g_cfg.body_font_override;
+        g_host.active->cacheStateKey == stateKey;
 
     if (!cache_hit) {
         g_uiLayoutCount.fetch_add(1, std::memory_order_relaxed);
@@ -783,6 +781,7 @@ void render_current_chapter() {
         g_host.active->cacheIndentEm = g_cfg.first_line_indent_em;
         g_host.active->cacheJustify = g_cfg.text_align_justify;
         g_host.active->cacheSizeOverride = g_cfg.body_font_override;
+        g_host.active->cacheStateKey = stateKey;
         // L1-b：文档重建（换书/换章/重排参数变化）后旧选区坐标失效，清空避免错位残留。
         clear_selection();
         g_host.active->pan_x_doc = 0.0f;   // 版心/内容变化后旧横向平移失效
@@ -1232,8 +1231,10 @@ static SceneTiming paint_scene_to_target(int w, int h, int w_phys, int h_phys, f
     // 先下发光栅（DPI）缩放，再下发 zoom 变换；后端矩阵为两者相乘。
     g_host.active->target->set_raster_scale(dsf, dsf);
     // 中西文间隙（默认 0 = 关）：只改绘制笔位，版式宽度不变，因此不需要重排。
+    // 绘制热路径只读状态快照（不读 g_cfg、不自己算）：间隙的唯一出口在
+    // reading::cjk_latin_gap_px，测量/绘制/失效三处共用同一口径。
     g_host.active->target->set_cjk_latin_spacing(
-        g_cfg.cjk_latin_spacing_em * static_cast<float>(g_cfg.font_size));
+        reading::cjk_latin_gap_px(reading_state().values));
 
     // N3：背景图层——处在文档内容层之下。变换只乘光栅缩放（不随 zoom/滚动平移），
     // 文档内容随后在 zoom 变换下绘制。夜间模式：重映射只作用文档内容色，背景图
@@ -2190,29 +2191,32 @@ void register_portable_contract()
 {
     host::Contract c;
     c.reload = [] { render_current_chapter(); };
+    // SIMP-29：命令面改排版字段后必须走 reading_state_commit_and_redraw()——
+    // 只调 render_current_chapter() 会让状态根滞后，缓存指纹与绘制热路径读到的
+    // 是上一份值（「快捷键调了字号，正文没变」）。
     c.font_size_step = [](float delta) {
         g_cfg.font_size = std::clamp(g_cfg.font_size + static_cast<int>(delta), 8, 72);
-        render_current_chapter();
+        reading_state_commit_and_redraw();
     };
     c.font_size_reset = [] {
         g_cfg.font_size = g_cfg.default_font_size;
-        render_current_chapter();
+        reading_state_commit_and_redraw();
     };
     c.line_height_step = [](float delta) {
         g_cfg.line_height = std::clamp(g_cfg.line_height + delta, 1.0f, 3.0f);
-        render_current_chapter();
+        reading_state_commit_and_redraw();
     };
     c.line_height_reset = [] {
         g_cfg.line_height = g_cfg.default_line_height;
-        render_current_chapter();
+        reading_state_commit_and_redraw();
     };
     c.doc_width_step = [](float delta) {
         g_cfg.document_width = std::clamp(g_cfg.document_width + static_cast<int>(delta), 300, 2000);
-        render_current_chapter();
+        reading_state_commit_and_redraw();
     };
     c.doc_width_reset = [] {
         g_cfg.document_width = g_cfg.default_document_width;
-        render_current_chapter();
+        reading_state_commit_and_redraw();
     };
     c.zoom_step = [](float delta) {
         g_host.active->zoom = std::clamp(g_host.active->zoom + delta, kZoomMin, kZoomMax);
@@ -4912,7 +4916,7 @@ void zoom_reset() {
 // ---- moved from wx_portable_host.cpp line 4747 ----
 void font_size_delta(int delta) {
     g_cfg.font_size = std::clamp(g_cfg.font_size + delta, 8, 72);
-    render_current_chapter();
+    reading_state_commit_and_redraw();
 }
 
 // ---- moved from wx_portable_host.cpp line 4758 ----

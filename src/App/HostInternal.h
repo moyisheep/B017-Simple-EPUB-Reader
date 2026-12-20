@@ -5,6 +5,7 @@
 // 需要完整旧接口的 TU 仍可只 include 本文件。
 
 #include "WxPortableHost.h"
+#include "ReadingStateHost.h"       // SIMP-29 阅读状态根（快照/发布/书内覆盖）
 
 #include <atomic>
 #include <chrono>

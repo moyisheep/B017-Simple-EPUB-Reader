@@ -190,6 +190,60 @@ namespace {
             s.background_color = Color4F{ r / 255.0f, g / 255.0f, b / 255.0f, 1.0f };
     }
 
+    // ---- 书内覆盖层（SIMP-29）：ReadingValues ↔ [books.<hash>] 表 ----
+    // 键名与 [typography] 一致，同一份值在全局节与书节里长得一样，便于人工核对。
+    // 全键写入（不做部分覆盖）：覆盖语义是「整份快照」，部分键会让“关掉自定义→
+    // 再打开”出现半新半旧的值。
+
+    void write_book_values(toml::table& t, const reading::ReadingValues& v)
+    {
+        t.insert_or_assign("font_size", v.font_size);
+        t.insert_or_assign("line_height_x100", static_cast<int>(v.line_height * 100.0f + 0.5f));
+        t.insert_or_assign("document_width", v.document_width);
+        t.insert_or_assign("width_mode", v.width_mode);
+        t.insert_or_assign("font_name", v.font_family);
+        t.insert_or_assign("body_font_override", v.size_override ? 1 : 0);
+        t.insert_or_assign("body_font_family_override", v.family_override ? 1 : 0);
+        t.insert_or_assign("para_spacing_px", v.para_spacing_px);
+        t.insert_or_assign("indent_em_x100", static_cast<int>(v.first_line_indent_em * 100.0f + 0.5f));
+        t.insert_or_assign("justify", v.justify ? 1 : 0);
+        t.insert_or_assign("cjk_latin_x100", static_cast<int>(v.cjk_latin_spacing_em * 100.0f + 0.5f));
+        t.insert_or_assign("punct_compress", v.punct_compress ? 1 : 0);
+        t.insert_or_assign("layout_mode", v.layout_mode);
+        t.insert_or_assign("vertical", v.vertical ? 1 : 0);
+        t.insert_or_assign("continuous", v.continuous ? 1 : 0);
+        t.insert_or_assign("css_enabled", v.css_enabled ? 1 : 0);
+    }
+
+    reading::ReadingValues read_book_values(const toml::table& t, const reading::ReadingValues& def)
+    {
+        reading::ReadingValues v = def;
+        v.font_size = std::clamp(t["font_size"].value_or<int>(def.font_size), 8, 72);
+        v.line_height = std::clamp(t["line_height_x100"].value_or<int>(
+                                        static_cast<int>(def.line_height * 100.0f + 0.5f)) / 100.0f,
+                                   1.0f, 3.0f);
+        v.document_width = std::clamp(t["document_width"].value_or<int>(def.document_width), 300, 2000);
+        v.width_mode = t["width_mode"].value_or<int>(def.width_mode) ? 1 : 0;
+        v.font_family = t["font_name"].value_or<std::string>(def.font_family);
+        v.size_override = t["body_font_override"].value_or<int>(def.size_override ? 1 : 0) != 0;
+        v.family_override =
+            t["body_font_family_override"].value_or<int>(def.family_override ? 1 : 0) != 0;
+        v.para_spacing_px = t["para_spacing_px"].value_or<int>(def.para_spacing_px);
+        v.first_line_indent_em = t["indent_em_x100"].value_or<int>(
+                                     static_cast<int>(def.first_line_indent_em * 100.0f + 0.5f)) /
+                                 100.0f;
+        v.justify = t["justify"].value_or<int>(def.justify ? 1 : 0) != 0;
+        v.cjk_latin_spacing_em =
+            t["cjk_latin_x100"].value_or<int>(static_cast<int>(def.cjk_latin_spacing_em * 100.0f + 0.5f)) /
+            100.0f;
+        v.punct_compress = t["punct_compress"].value_or<int>(def.punct_compress ? 1 : 0) != 0;
+        v.layout_mode = std::clamp(t["layout_mode"].value_or<int>(def.layout_mode), 0, 3);
+        v.vertical = t["vertical"].value_or<int>(def.vertical ? 1 : 0) != 0;
+        v.continuous = t["continuous"].value_or<int>(def.continuous ? 1 : 0) != 0;
+        v.css_enabled = t["css_enabled"].value_or<int>(def.css_enabled ? 1 : 0) != 0;
+        return v;
+    }
+
     // ---- TOML 引擎：全量建表 / 类型化读取 ----
     // toml++ v3.4.0 的 node_view 不支持直接 = 赋值；用 table::insert_or_assign 显式建键。
 
@@ -243,6 +297,7 @@ namespace {
         typ.insert_or_assign("indent_em_x100", static_cast<int>(s.first_line_indent_em * 100.0f + 0.5f));
         typ.insert_or_assign("cjk_latin_x100",
                              static_cast<int>(s.cjk_latin_spacing_em * 100.0f + 0.5f));
+        typ.insert_or_assign("punct_compress", s.punct_compress ? 1 : 0);
         typ.insert_or_assign("justify", s.text_align_justify ? 1 : 0);
         typ.insert_or_assign("body_font_override", s.body_font_override ? 1 : 0);
         typ.insert_or_assign("body_font_family_override", s.body_font_family_override ? 1 : 0);
@@ -335,6 +390,21 @@ namespace {
         rview.insert_or_assign("continuous", s.reading_continuous ? 1 : 0);
         doc.insert_or_assign("reading_view", std::move(rview));
 
+        // SIMP-29 书内覆盖层：[books.<书hash>] 一节一册。整份写（含 use_custom=0 的
+        // 项）：用户可能只是临时切回全局，值留着下次一键再开。真正的残留清理由
+        // prune_book_overrides 按「书文件是否还在」负责。
+        if (!s.book_overrides.empty()) {
+            toml::table books;
+            for (const auto& entry : s.book_overrides) {
+                toml::table one;
+                one.insert_or_assign("use_custom", entry.second.use_custom ? 1 : 0);
+                one.insert_or_assign("path", entry.second.book_path);
+                write_book_values(one, entry.second.values);
+                books.insert_or_assign(entry.first, std::move(one));
+            }
+            doc.insert_or_assign("books", std::move(books));
+        }
+
         return doc;
     }
 
@@ -379,6 +449,8 @@ namespace {
         s.paragraph_spacing_px  = typ["para_spacing_px"].value_or<int>(0);
         s.first_line_indent_em  = typ["indent_em_x100"].value_or<int>(200) / 100.0f;
         s.cjk_latin_spacing_em  = typ["cjk_latin_x100"].value_or<int>(0) / 100.0f;
+        // 缺键 = 默认开（旧 setting.toml 没有这个键，观感必须与挤压上线后一致）。
+        s.punct_compress        = typ["punct_compress"].value_or<int>(1) != 0;
         s.text_align_justify    = typ["justify"].value_or<int>(0) != 0;
         s.body_font_override        = typ["body_font_override"].value_or<int>(0) != 0;
         s.body_font_family_override = typ["body_font_family_override"].value_or<int>(0) != 0;
@@ -524,6 +596,24 @@ namespace {
         // 的 legacy 分支（A2 §3.1），避免两处口径不一致。
         // A2 镜像：无显式 two_page 键时由最终 layout_mode 派生，防 save_global 写回矛盾值。
         if (!explicitTwoPage) s.reading_two_page = (s.reading_layout_mode != 0);
+
+        // SIMP-29：[books.<书hash>] 书内覆盖层。旧 setting.toml 没有这一节 →
+        // 覆盖集为空，全部书照旧跟随全局（值不漂）。
+        s.book_overrides.clear();
+        if (const auto* books = doc["books"].as_table())
+        {
+            const reading::ReadingValues def = s.reading_values();
+            for (const auto& [hashKey, node] : *books)
+            {
+                const auto* one = node.as_table();
+                if (!one) continue;
+                reading::BookOverride ov;
+                ov.use_custom = (*one)["use_custom"].value_or<int>(0) != 0;
+                ov.book_path = (*one)["path"].value_or<std::string>("");
+                ov.values = read_book_values(*one, def);
+                s.book_overrides[std::string(hashKey.str())] = std::move(ov);
+            }
+        }
     }
 
 
@@ -573,6 +663,14 @@ void AppSettings::load_global()
 
     apply_doc(*this, doc);
 
+    // SIMP-29：书已删掉 → 覆盖项不残留（下次 save_global 时从磁盘消失）。
+    if (const std::size_t dropped = prune_book_overrides(); dropped > 0) {
+        std::fprintf(stderr, "[settings] pruned %zu stale book override(s)\n", dropped);
+    }
+    // 全局默认的权威副本 = 刚从磁盘读到的排版字段（此刻字段镜像就是全局值）。
+    global_values = reading_values();
+    book_layer_active = false;
+
     // C3：State.db 为 tabs/toc_state 权威；TOML 旧键仅作一次性迁移源。
     auto& store = ui_portable::UiStateStore::get();
     std::string tabsText;
@@ -600,10 +698,22 @@ void AppSettings::save_global(bool includeState)
     std::error_code ec;
     fs::create_directories(plat::fs_path_from_utf8(dir8), ec);
 
+    // SIMP-29 书内覆盖层：落盘只写全局默认。覆盖生效期间字段镜像装的是这一本书
+    // 的值，直接 build_doc 会把「本书的自定义」写成全局默认（下次开别的书就串味）。
+    // 这里临时换回 global_values，写完再换回来，字段镜像对 UI 保持不变。
+    const bool layerWasActive = book_layer_active;
+    reading::ReadingValues mirror;
+    if (layerWasActive) {
+        mirror = reading_values();
+        write_values(global_values);
+    }
+
     const toml::table doc = build_doc(*this);
     std::ostringstream oss;
     oss << toml::default_formatter(doc);
     write_file(dir8 + srpaths::kSettingsFileName, oss.str());
+
+    if (layerWasActive) write_values(mirror);
 
     if (!includeState) return;
     // C3：状态写 State.db；toc_state 只保留最新 64 本（与宿主内存上限一致）。
@@ -654,6 +764,88 @@ void AppSettings::mergeLegacySettings(const LegacySettingsV1& legacy)
         *e.dst = e.legacy;
     }
     save_global();   // 从 g_cfg 全量重建落盘（其余段不丢）
+}
+
+// ---- SIMP-29：阅读状态值的唯一映射点 ----
+// 全仓只有这里把 AppSettings 的散装字段翻成 reading::ReadingValues。排版、
+// 缓存指纹、书内覆盖、测试都走同一个出口，任何字段漏映射都会在
+// test_reading_state 的「字段全覆盖」断言里立刻红。
+reading::ReadingValues AppSettings::reading_values() const
+{
+    reading::ReadingValues v;
+    v.font_size = std::clamp(font_size, 8, 72);
+    v.line_height = std::clamp(line_height, 1.0f, 3.0f);
+    v.document_width = std::clamp(document_width, 300, 2000);
+    v.width_mode = width_mode ? 1 : 0;
+    v.font_family = font_name;
+    v.size_override = body_font_override;
+    v.family_override = body_font_family_override;
+    v.para_spacing_px = std::max(0, paragraph_spacing_px);
+    v.first_line_indent_em = std::max(0.0f, first_line_indent_em);
+    v.justify = text_align_justify;
+    v.cjk_latin_spacing_em = std::max(0.0f, cjk_latin_spacing_em);
+    v.punct_compress = punct_compress;
+    v.theme_id = std::clamp(theme_id, 0, 4);
+    v.layout_mode = std::clamp(reading_layout_mode, 0, 3);
+    v.vertical = reading_vertical;
+    v.continuous = reading_continuous;
+    v.ui_scale = ui_scale;
+    v.css_enabled = enableCSS;
+    return v;
+}
+
+void AppSettings::write_values(const reading::ReadingValues& v)
+{
+    font_size = std::clamp(v.font_size, 8, 72);
+    line_height = std::clamp(v.line_height, 1.0f, 3.0f);
+    document_width = std::clamp(v.document_width, 300, 2000);
+    width_mode = v.width_mode ? 1 : 0;
+    font_name = v.font_family;
+    body_font_override = v.size_override;
+    body_font_family_override = v.family_override;
+    paragraph_spacing_px = std::max(0, v.para_spacing_px);
+    first_line_indent_em = std::max(0.0f, v.first_line_indent_em);
+    text_align_justify = v.justify;
+    cjk_latin_spacing_em = std::max(0.0f, v.cjk_latin_spacing_em);
+    punct_compress = v.punct_compress;
+    theme_id = std::clamp(v.theme_id, 0, 4);
+    // layout_mode/vertical/continuous 的权威在每标签 ReadingViewPrefs，
+    // 这里只写镜像（与既有 reading_prefs_reload 口径一致）。
+    reading_layout_mode = std::clamp(v.layout_mode, 0, 3);
+    reading_vertical = v.vertical;
+    reading_continuous = v.continuous;
+    ui_scale = v.ui_scale;
+    enableCSS = v.css_enabled;
+}
+
+std::size_t AppSettings::prune_book_overrides(const std::function<bool(const std::string&)>& exists)
+{
+    // 残留判据：覆盖项的 path 已经不在磁盘上 → 它的 book_key（含 size/mtime）永远
+    // 不会再被算出来，留着只是让 setting.toml 无限长大。path 为空（旧档/手工编辑）
+    // 一律保留，宁可留一条也不误删用户刚配好的书。
+    std::size_t removed = 0;
+    for (auto it = book_overrides.begin(); it != book_overrides.end();) {
+        const std::string& path = it->second.book_path;
+        if (path.empty()) {
+            ++it;
+            continue;
+        }
+        bool alive = true;
+        if (exists) {
+            alive = exists(path);
+        } else {
+            std::error_code ec;
+            alive = std::filesystem::exists(plat::fs_path_from_utf8(path), ec) && !ec;
+            if (ec) alive = true;   // 判不了（权限/网络盘）就当还在，不误删
+        }
+        if (alive) {
+            ++it;
+            continue;
+        }
+        it = book_overrides.erase(it);
+        ++removed;
+    }
+    return removed;
 }
 
 // ---- P5.2：统一数据根（单点解析；优先级与消费方见 AppSettings.h 声明处） ----

@@ -6,6 +6,7 @@
 #include <wx/utils.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <set>
 #include <string>
@@ -14,12 +15,18 @@
 #include "AppTheme.h"
 #include "ThemeManager.h"
 #include "Commands.h"
+#include "ReadingStateHost.h"
 #include "../Core/Lang.h"
 #include "../Core/Theme.h"
 #include "../Core/CustomTheme.h"
 #include "../Core/SystemAppearance.h"
 
 namespace ui_portable {
+
+namespace {
+// 掩码 → 旧效果位（设置窗聚合用）。定义在文件末尾的状态根段，这里前置声明。
+int effect_bits_to_legacy(reading::StateMask changed);
+} // namespace
 
 // ---- 布局/刷新 ----
 
@@ -92,7 +99,9 @@ void commit_theme_change()
 
 // ---- 设置页控件变更 ----
 
-int on_settings_control_change(const std::string& id, bool on)
+// 真正的字段写回逻辑（不含状态根发布）。外部只能走下面的包装函数，
+// 这样「改设置 → 算掩码 → 跑失效」不可能被某个新分支漏掉。
+static int on_settings_control_change_impl(const std::string& id, bool on)
 {
     int eff = 0;   // 落盘改由设置页按批统一提交，这里只写回 g_cfg + 即时动作
 
@@ -126,6 +135,10 @@ int on_settings_control_change(const std::string& id, bool on)
         g_cfg.enableScrollAnimation = on;
     } else if (id == "enableHoverPreview") {
         g_cfg.enableHoverPreview = on;
+    } else if (id == "bookCustomStyle") {
+        // 书内覆盖开关不是一个字段，走专门入口（写/删 [books.<hash>] 并被发布）。
+        reading_set_book_custom(on);
+        eff |= kSetEffectRelayout;
     } else if (id == "text_align_justify") {
         g_cfg.text_align_justify = on;
         eff |= kSetEffectRelayout;
@@ -168,6 +181,16 @@ int on_settings_control_change(const std::string& id, bool on)
     }
 
     return eff;
+}
+
+// 设置项开关的统一出口：改写字段 → 落账（全局或本书覆盖）→ 发布掩码并失效。
+// 返回值里的效果位由**掩码**决定，处理函数忘了 eff |= ... 也不会让设置不生效。
+int on_settings_control_change(const std::string& id, bool on)
+{
+    const int eff = on_settings_control_change_impl(id, on);
+    reading_capture_edits();
+    const reading::StateMask changed = reading_state_publish();
+    return eff | effect_bits_to_legacy(changed);
 }
 
 void apply_settings_pending(bool themeChanged)
@@ -224,7 +247,7 @@ static bool apply_key_gesture(const std::string& act, const std::string& text)
 
 // ---- 设置页文本项变更 ----
 
-int on_settings_text_change(const std::string& id, const std::string& text)
+static int on_settings_text_change_impl(const std::string& id, const std::string& text)
 {
     char* end = nullptr;
     int eff = 0;
@@ -301,6 +324,16 @@ int on_settings_text_change(const std::string& id, const std::string& text)
         return -1;
     }
     return eff;
+}
+
+// 设置页文本项的统一出口（与开关同一套落账/发布语义）。
+int on_settings_text_change(const std::string& id, const std::string& text)
+{
+    const int eff = on_settings_text_change_impl(id, text);
+    if (eff < 0) return eff;   // 未变/无效：不动状态根
+    reading_capture_edits();
+    const reading::StateMask changed = reading_state_publish();
+    return eff | effect_bits_to_legacy(changed);
 }
 
 // ---- 设置页枚举循环 ----
@@ -386,7 +419,10 @@ int on_settings_cycle(const std::string& id)
 {
     const int n = cycle_option_count(id);
     if (n <= 0) return 0;
-    return apply_cycle_index(id, (cycle_current_index(id) + 1) % n);
+    const int eff = apply_cycle_index(id, (cycle_current_index(id) + 1) % n);
+    if (!eff) return eff;
+    reading_capture_edits();
+    return eff | effect_bits_to_legacy(reading_state_publish());
 }
 
 int on_settings_cycle_set(const std::string& id, int index)
@@ -394,7 +430,10 @@ int on_settings_cycle_set(const std::string& id, int index)
     const int n = cycle_option_count(id);
     if (n <= 0) return 0;
     if (std::clamp(index, 0, n - 1) == cycle_current_index(id)) return 0;
-    return apply_cycle_index(id, index);
+    const int eff = apply_cycle_index(id, index);
+    if (!eff) return eff;
+    reading_capture_edits();
+    return eff | effect_bits_to_legacy(reading_state_publish());
 }
 
 // ---- 数据目录 / 背景 / 快捷键重置 ----
@@ -440,6 +479,178 @@ void open_data_dir()
     std::string url = "file:///" + dir;
     for (char& ch : url) if (ch == '\\') ch = '/';
     wxLaunchDefaultBrowser(wxString::FromUTF8(url.c_str()));
+}
+
+// ============================================================
+// SIMP-29 阅读状态根：发布 / 失效 / 书内覆盖层
+// ============================================================
+
+namespace {
+// 进程内唯一状态根。UI 线程独占写；热路径只读 snapshot()。
+reading::ReadingState g_readState;
+
+int effect_bits_to_legacy(reading::StateMask changed)
+{
+    int eff = 0;
+    if (reading::has_effect(changed, reading::kEffectRelayout)) eff |= kSetEffectRelayout;
+    if (reading::has_effect(changed, reading::kEffectTheme)) eff |= kSetEffectTheme;
+    if (reading::has_effect(changed, reading::kEffectRepaint)) eff |= kSetEffectRepaint;
+    return eff;
+}
+} // namespace
+
+const reading::Snapshot& reading_state() { return g_readState.snapshot(); }
+
+reading::ReadingValues reading_current_values() { return g_cfg.reading_values(); }
+
+void reading_state_invalidate(reading::StateMask changed)
+{
+    if (!changed) return;
+
+    // ① 度量缓存（宽度缓存 + 章高度表）
+    if (reading::has_effect(changed, reading::kEffectMeasure)) {
+        // 宽度缓存的键只含（字面, 字号, 字距）。行距/版心/挤压开关都不在键里，
+        // 不清就会拿上一口径的 advance 断行：症状是「改了字号/开了挤压，行末还是
+        // 老位置」，而下一章又对了（新键）——最难查的一类。
+        render::invalidate_text_metrics();
+        // 章高度表：清就绪位与键，下一次 ensure_book_metrics 按新 layout_key 重建。
+        // 不清的后果是滚动条长度与「跳到最后」落点仍按旧章高算（滚到头不是文末）。
+        g_host.active->bookMetricsReady = false;
+        g_host.active->bookMetricsFontSize = -1;
+        g_host.active->bookMetricsLineHeight = -1.0f;
+        g_host.active->bookMetricsLayoutW = -1;
+        g_host.active->bookMetricsFontFamily.clear();
+        g_host.active->bookMetricsLoadedFile.clear();
+        // worker 预排版的文档是用旧样式建的：留着会被采纳，症状是「先闪一帧旧排版
+        // 再跳成新的」。
+        prelayout_clear_unadopted();
+    }
+
+    // ② 视图口径（缩放/双页/竖排/连续）
+    if (reading::has_effect(changed, reading::kEffectView)) {
+        // 基帧与瓦片是上一模式的几何，不清会看到上一模式的残留条带。
+        invalidate_base_frame();
+        unit_raster_invalidate();
+        g_host.bands[0].valid = false;
+        g_host.bands[1].valid = false;
+    }
+
+    // ③ 只改绘制笔位（中西文间隙）：文档不用重建，但离屏基帧里已画了旧笔位，
+    //    不失效就「设置生效了、屏幕还是旧的，直到滚一下才变」。
+    if (reading::has_effect(changed, reading::kEffectRepaint) &&
+        !reading::has_effect(changed, reading::kEffectRelayout)) {
+        invalidate_base_frame();
+        refresh_view();
+    }
+
+    // ④ 主题：token 已由 app_theme 层写好，这里只重取并重画（含背景图重缩放）。
+    //    不重画的症状是「换主题后正文还是旧配色，切一章才好」。
+    if (reading::has_effect(changed, reading::kEffectTheme)) {
+        apply_panel_theme();
+        apply_status_theme();
+        invalidate_base_frame();
+        unit_raster_invalidate();
+        refresh_view();
+    }
+
+    // ⑤ 重排：文档缓存按 layout_key 比较，键变了自然重建；这里只负责触发一次。
+    //    不触发的症状就是最初那个 bug 本身：「设置项存在但不生效」。
+    if (reading::has_effect(changed, reading::kEffectRelayout)) render_current_chapter();
+}
+
+reading::StateMask reading_state_publish()
+{
+    const reading::ReadingValues now = g_cfg.reading_values();
+    if (g_readState.generation() == 0) {
+        // 首帧：只建立基线。此时缓存全空，跑失效没有意义（也无从失效）。
+        g_readState.reset(now);
+        return 0;
+    }
+    const reading::StateMask changed = g_readState.publish(now);
+    if (changed) reading_state_invalidate(changed);
+    return changed;
+}
+
+void reading_capture_edits()
+{
+    // 没有书内覆盖 → 字段就是全局默认，直接同步权威副本。
+    if (!g_cfg.book_layer_active) {
+        g_cfg.global_values = g_cfg.reading_values();
+        return;
+    }
+    const std::string key = reading_book_key();
+    if (key.empty()) {
+        // 覆盖还开着但书没了（切到主页/关书）：退回全局，避免把全局写坏。
+        g_cfg.book_layer_active = false;
+        g_cfg.global_values = g_cfg.reading_values();
+        return;
+    }
+    reading::BookOverride ov;
+    if (const auto* prev = g_cfg.book_override(key)) ov = *prev;
+    ov.use_custom = true;
+    ov.book_path = (g_host.active && g_host.active->book)
+                       ? g_host.active->book->get_book_path()
+                       : std::string();
+    ov.values = g_cfg.reading_values();
+    g_cfg.set_book_override(key, std::move(ov));
+}
+
+void reading_state_commit_and_redraw()
+{
+    reading_capture_edits();
+    // 发布命中重排时 invalidation 已经触发一次 render_current_chapter；
+    // 值没变（到边界了/重复按）时补一帧，保持「按了就有反应」。
+    if (reading_state_publish() == 0) render_current_chapter();
+}
+
+std::string reading_book_key()
+{
+    if (!g_host.active || !g_host.active->book) return std::string();
+    const std::string path = g_host.active->book->get_book_path();
+    if (path.empty()) return std::string();
+    std::uint64_t size = 0, mtime = 0;
+    file_stamp(path, size, mtime);
+    return reading::book_key_hex(reading::book_key(path, size, mtime));
+}
+
+bool reading_apply_book_layer()
+{
+    if (!g_host.active) return false;
+    const std::string key = reading_book_key();
+    const reading::BookOverride* ov = key.empty() ? nullptr : g_cfg.book_override(key);
+    const reading::ReadingValues effective = reading::resolve(g_cfg.global_values, ov);
+    g_cfg.write_values(effective);
+    g_cfg.book_layer_active = (ov != nullptr && ov->use_custom);
+    reading_state_publish();
+    return g_cfg.book_layer_active;
+}
+
+bool reading_book_custom() { return g_cfg.book_layer_active; }
+
+void reading_set_book_custom(bool on)
+{
+    const std::string key = reading_book_key();
+    if (key.empty()) {
+        // 无书：开关不适用。留痕（不静默），面板据此保持灰态。
+        std::fprintf(stderr, "[reading] book custom toggle ignored: no open book\n");
+        return;
+    }
+    if (on) {
+        reading::BookOverride ov;
+        ov.use_custom = true;
+        ov.book_path = g_host.active->book ? g_host.active->book->get_book_path() : std::string();
+        ov.values = g_cfg.reading_values();   // 以「当前生效值」为起点，切过去视觉不跳
+        g_cfg.set_book_override(key, std::move(ov));
+        g_cfg.book_layer_active = true;
+    } else {
+        // 关掉 = 删除这一本书的覆盖项（不保留半份值：再次打开时不知道写回哪个版本）。
+        g_cfg.clear_book_override(key);
+        g_cfg.book_layer_active = false;
+        g_cfg.write_values(g_cfg.global_values);
+    }
+    g_cfg.save_global();
+    reading_state_publish();
+    render_current_chapter();
 }
 
 } // namespace ui_portable

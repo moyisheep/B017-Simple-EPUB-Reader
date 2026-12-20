@@ -311,6 +311,12 @@ bool SdlMetrics::add_private_font_file(const char* utf8_path)
 
 bool SdlMetrics::build_font_collection() { return true; }
 
+// RenderInterfaces.h 声明的中立入口：App 只表达「度量口径变了」。
+void invalidate_text_metrics()
+{
+    sdl_detail::clear_width_cache();
+}
+
 void SdlMetrics::reset_font_cache()
 {
     // 宽度缓存已收进字体记录原语（进程级、键含字体身份），这里是「重置字体解析」语义：

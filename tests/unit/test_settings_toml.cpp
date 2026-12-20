@@ -7,6 +7,7 @@
 #include "../Book/StatsCsv.h"
 #include "../Platform/Platform.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -524,6 +525,139 @@ static void test_legacy_page_keys_ignored()
     std::printf("[LEGACY_PAGE_KEYS] %s\n", g_fail == 0 ? "OK" : "FAIL");
 }
 
+// SIMP-29 书内覆盖层 + 阅读状态值映射：
+//   1) 旧 setting.toml（没有 [books] 节）加载后值不漂、覆盖集为空、挤压默认开；
+//   2) 打开「本书使用自定义设置」→ 落盘 → 重读，覆盖在且**全局默认没被污染**；
+//   3) 关掉自定义 → 覆盖项被删（不留半份值）；
+//   4) 书文件已删 → 覆盖项在加载时清掉（残留清理），path 为空的项保留；
+//   5) reading_values()/write_values() 往返一致（映射完整性）。
+static void test_reading_state_persistence()
+{
+    const fs::path dir = test_dir("sr_reading_state_overrides");
+    set_settings_dir(dir);
+
+    // 1) 旧档兼容：只有 [typography]，没有 [books]。
+    {
+        std::ofstream f(dir / "setting.toml", std::ios::binary);
+        f << "[typography]\nfont_size = 19\nline_height_x100 = 165\nfont_name = \"Georgia\"\n";
+    }
+    AppSettings a;
+    a.load_global();
+    CHECK(a.font_size == 19);
+    CHECK(a.book_overrides.empty());     // 旧档没有覆盖层
+    CHECK(a.punct_compress);             // 缺键 = 默认开（观感与挤压上线一致）
+    const reading::ReadingValues gv = a.reading_values();
+    CHECK(gv.font_size == 19);
+    CHECK(std::abs(gv.line_height - 1.65f) < 1e-3f);
+
+    // 5) 值 ↔ 字段往返：任何字段漏映射都会在这里红。
+    {
+        AppSettings b = a;
+        reading::ReadingValues v = b.reading_values();
+        v.font_size = 28;
+        v.line_height = 1.9f;
+        v.document_width = 777;
+        v.width_mode = 0;
+        v.font_family = "Noto Serif CJK SC";
+        v.size_override = true;
+        v.family_override = true;
+        v.para_spacing_px = 9;
+        v.first_line_indent_em = 1.25f;
+        v.justify = false;
+        v.cjk_latin_spacing_em = 0.12f;
+        v.punct_compress = false;
+        v.theme_id = 2;
+        v.ui_scale = 150;
+        v.css_enabled = false;
+        b.write_values(v);
+        const reading::ReadingValues back = b.reading_values();
+        CHECK(back.font_size == 28);
+        CHECK(std::abs(back.line_height - 1.9f) < 1e-3f);
+        CHECK(back.document_width == 777);
+        CHECK(back.width_mode == 0);
+        CHECK(back.font_family == "Noto Serif CJK SC");
+        CHECK(back.size_override && back.family_override);
+        CHECK(back.para_spacing_px == 9);
+        CHECK(std::abs(back.first_line_indent_em - 1.25f) < 1e-3f);
+        CHECK(!back.justify);
+        CHECK(std::abs(back.cjk_latin_spacing_em - 0.12f) < 1e-3f);
+        CHECK(!back.punct_compress);
+        CHECK(back.theme_id == 2);
+        CHECK(back.ui_scale == 150);
+        CHECK(!back.css_enabled);
+        CHECK(back.diff(v) == 0);        // 往返后无差异（量化口径一致）
+    }
+
+    // 2) 覆盖落盘 + 全局默认不被污染。
+    const std::string bookPath = (dir / "book.epub").generic_string();
+    {
+        std::ofstream bf(bookPath, std::ios::binary);
+        bf << "x";
+    }
+    const std::string key = reading::book_key_hex(reading::book_key(bookPath, 1, 0));
+    {
+        AppSettings s;
+        s.load_global();                  // 全局 font_size = 19
+        s.global_values = s.reading_values();
+        reading::BookOverride ov;
+        ov.use_custom = true;
+        ov.book_path = bookPath;
+        ov.values = s.reading_values();
+        ov.values.font_size = 34;         // 本书用 34 号
+        s.set_book_override(key, ov);
+        // 模拟「覆盖生效期间用户又调了字段」：字段镜像 = 覆盖值，磁盘必须写全局默认。
+        s.book_layer_active = true;
+        s.font_size = 34;
+        s.save_global();
+    }
+    {
+        AppSettings r;
+        r.load_global();
+        CHECK(r.font_size == 19);                       // 全局默认没被本书覆盖写坏
+        const auto* ov = r.book_override(key);
+        CHECK(ov != nullptr);
+        CHECK(ov && ov->use_custom);
+        CHECK(ov && ov->values.font_size == 34);        // 覆盖值原样保留
+        CHECK(ov && ov->book_path == bookPath);
+    }
+
+    // 3) 关掉自定义 = 删除该项，不留残留。
+    {
+        AppSettings s;
+        s.load_global();
+        s.clear_book_override(key);
+        s.save_global();
+    }
+    {
+        AppSettings r;
+        r.load_global();
+        CHECK(r.book_overrides.empty());
+        CHECK(!r.book_custom(key));
+    }
+
+    // 4) 残留清理：书已删的项被清，path 为空的项保留。
+    {
+        AppSettings s;
+        s.load_global();
+        reading::BookOverride dead;
+        dead.use_custom = true;
+        dead.book_path = (dir / "gone.epub").generic_string();   // 文件不存在
+        s.set_book_override("deadbeefdeadbeef", dead);
+        reading::BookOverride noPath;
+        noPath.use_custom = true;
+        s.set_book_override("cafebabecafebabe", noPath);
+        s.save_global();
+    }
+    {
+        AppSettings r;
+        r.load_global();
+        CHECK(r.book_overrides.count("deadbeefdeadbeef") == 0);   // 删书的项被清
+        CHECK(r.book_overrides.count("cafebabecafebabe") == 1);    // 无路径的项保留（不误删）
+    }
+
+    std::printf("[READING_STATE_PERSISTENCE] %s\n", g_fail == 0 ? "OK" : "FAIL");
+}
+
 int main(int /*argc*/, char** /*argv*/)
 {
     test_roundtrip();
@@ -534,6 +668,7 @@ int main(int /*argc*/, char** /*argv*/)
     test_state_store_migration_gc();
     test_legacy_file_rename();
     test_legacy_page_keys_ignored();
+    test_reading_state_persistence();   // SIMP-29 书内覆盖层 + 状态值映射
     test_effective_data_dir();   // 置于最后：用例内清空 SR_SETTINGS_DIR（沙盒让位默认根）
     std::printf("TEST_SETTINGS_TOML: %s (failures=%d)\n", g_fail == 0 ? "ALL PASS" : "FAIL", g_fail);
     return g_fail == 0 ? 0 : 1;
