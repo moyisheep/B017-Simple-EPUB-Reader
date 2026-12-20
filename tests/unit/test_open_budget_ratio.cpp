@@ -39,6 +39,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <tlhelp32.h>
+#else
+#include <unistd.h>
 #endif
 
 #include <stb_image.h>
@@ -106,6 +109,8 @@ struct Sample {
     double afterNonWhite = -1.0;   // 翻页后那帧的非白占比；-1 = 没走翻页分支
     std::string turnNote;          // 翻页去向（spine/pgNo 变化），证明真的翻动了
     std::string crumbsTail;        // 开书超时时附应用自己的 crumb 尾巴（失败要能自证）
+    std::string diag;              // 等待型失败时的现场：进程死活 / 目录文件 / 同名进程数
+    std::string missingDetail;     // after-turn-png-missing 的子因（png-not-written 等）
     std::string problem;
     double cpuBusy = 0.0;
 };
@@ -419,11 +424,86 @@ void killApp(AppProcess& app) {
     CloseHandle(app.pi.hProcess);
     app.valid = false;
 }
+
+// 探针超时时必须能回答「那时应用是活着还是死了」：killApp 之后就查不到了，
+// 所以任何等待型失败都要在杀进程之前采一次现场。
+std::string appState(const AppProcess& app) {
+    if (!app.valid) return "app=not-spawned";
+    DWORD code = 0;
+    if (!GetExitCodeProcess(app.pi.hProcess, &code)) {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "app=exitcode-unreadable(err=%lu)", GetLastError());
+        return buf;
+    }
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "app=%s(exit=%lu)",
+                  code == STILL_ACTIVE ? "alive" : "exited", static_cast<unsigned long>(code));
+    return buf;
+}
+
+long currentProcessId() {
+#if defined(_WIN32)
+    return static_cast<long>(GetCurrentProcessId());
+#else
+    return static_cast<long>(getpid());
+#endif
+}
+
+// 同名进程数：>1 说明有别人的/残留的实例可能在抢同一个钩子通道（或反过来吃掉我们的请求）。
+int countProcessesByName(const std::string& exeName) {
+    const std::wstring want(exeName.begin(), exeName.end());
+    int count = 0;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return -1;
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    if (Process32FirstW(snap, &entry)) {
+        do {
+            if (_wcsicmp(entry.szExeFile, want.c_str()) == 0) ++count;
+        } while (Process32NextW(snap, &entry));
+    }
+    CloseHandle(snap);
+    return count;
+}
 #else
 struct AppProcess { bool valid = false; };
 bool spawnApp(const fs::path&, const fs::path&, AppProcess&) { return false; }
 void killApp(AppProcess&) {}
+std::string appState(const AppProcess&) { return "app=unknown"; }
+int countProcessesByName(const std::string&) { return -1; }
 #endif
+
+// 设置目录现场：钩子请求/结果文件还在不在、多大、什么时候改的，以及有没有 dump。
+std::string dirDigest(const fs::path& dir) {
+    std::ostringstream out;
+    std::error_code ec;
+    std::vector<std::string> rows;
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+        if (ec) break;
+        const std::string name = entry.path().filename().u8string();
+        const bool interesting = name.rfind("sr_test_", 0) == 0 || name == "setting.toml" ||
+                                 name.size() > 4 &&
+                                     name.compare(name.size() - 4, 4, ".dmp") == 0;
+        if (!interesting) continue;
+        std::error_code sec;
+        const auto size = entry.is_regular_file(sec) ? fs::file_size(entry.path(), sec) : 0u;
+        char stamp[64] = "?";
+        const auto ftime = fs::last_write_time(entry.path(), sec);
+        if (!sec) {
+            const auto sys = std::chrono::time_point_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now() +
+                (ftime - fs::file_time_type::clock::now()));
+            const auto ms = sys.time_since_epoch().count();
+            std::snprintf(stamp, sizeof(stamp), "%lld", static_cast<long long>(ms));
+        }
+        rows.push_back(name + ":" + std::to_string(static_cast<unsigned long long>(size)) +
+                       "@" + stamp);
+    }
+    out << "files=";
+    for (std::size_t i = 0; i < rows.size(); ++i) out << (i ? ";" : "") << rows[i];
+    if (rows.empty()) out << "-";
+    return out.str();
+}
 
 // ---------------------------------------------------------------- 首屏图非平凡
 struct InkStats {
@@ -554,6 +634,20 @@ Sample measureOne(const Config& cfg, const fs::path& exe, const fs::path& root,
     }
     s.readyMs = ms(tOpen, Clock::now());
 
+    // 等待型失败的现场快照：进程死活、钩子请求文件是否被消费、目录里的落盘文件、同名进程数。
+    // 「请求文件还在」= 钩子循环根本没跑（hang 嫌疑）；「请求没了但结果没来」= 钩子早退。
+    auto collect_diag = [&]() {
+        std::error_code dec;
+        const bool requestPending = fs::exists(settings / "sr_test_reader_png.txt", dec);
+        std::string exeName = exe.filename().u8string();
+        std::ostringstream out;
+        out << appState(app) << " same_name_procs=" << countProcessesByName(exeName)
+            << " png_request_pending=" << (requestPending ? 1 : 0) << " "
+            << dirDigest(settings) << " crumbs=[" << fileTail(settings / "sr_test_crumbs.txt", 300)
+            << "]";
+        return out.str();
+    };
+
     // 落一张帧：钩子写 <settings 父目录>/shots/<name>，ok=1 且能解码才算落成。
     auto shoot = [&](const std::string& name, InkStats& out, std::string& why) {
         const fs::path result = settings / "sr_test_reader_png_result.txt";
@@ -562,17 +656,20 @@ Sample measureOne(const Config& cfg, const fs::path& exe, const fs::path& root,
         writeFile(settings / "sr_test_reader_png.txt", name + "\n");
         if (!waitFile(result, 60000)) {
             why = "png-not-written";
+            s.diag = collect_diag();
             return false;
         }
         std::string txt;
         readFile(result, txt);
         if (txt.find("ok=1") == std::string::npos) {
-            why = "png-result-not-ok";
+            why = "png-result-not-ok:" + txt.substr(0, 200);
+            s.diag = collect_diag();
             return false;
         }
         out = analyseShot(caseDir / "shots" / name);
         if (!out.loaded) {
             why = "png-unreadable";
+            s.diag = collect_diag();
             return false;
         }
         return true;
@@ -638,7 +735,10 @@ Sample measureOne(const Config& cfg, const fs::path& exe, const fs::path& root,
                 const std::string afterName =
                     shotName + "-after" + std::to_string(attempt + 1);
                 if (!shoot(afterName, after, afterWhy)) {
-                    s.problem = "first-frame-blank-" + afterWhy;
+                    // 页面确实翻过去了，只是翻页后那张图没落到我们手上 —— 与「首帧就白」
+                    // 是两件事，必须分开报（否则会被读成「产品白屏」）。
+                    s.problem = "after-turn-png-missing";
+                    s.missingDetail = afterWhy;
                     break;
                 }
                 afterInk = after.nonWhite;
@@ -648,6 +748,10 @@ Sample measureOne(const Config& cfg, const fs::path& exe, const fs::path& root,
             if (s.problem.empty() || s.problem == "first-frame-ink-too-small") {
                 if (!turned) {
                     s.problem = "first-frame-blank-no-page-turn";
+                } else if (afterInk < 0.0) {
+                    // 翻页成功、却没有翻页后那张图：这是「探针没拿到证据」，不是「产品白屏」。
+                    if (s.missingDetail.empty()) s.missingDetail = "shot-missing";
+                    s.problem = "after-turn-png-missing";
                 } else if (afterInk <= 0.0) {
                     s.problem = "first-frame-blank-after-turn";
                 } else if (ink.nonWhite <= 0.0) {
@@ -818,11 +922,23 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    const fs::path workRoot =
-        fs::path(envOr("SR_OPEN_BUDGET_OUT", (fs::temp_directory_path() / "SimpleReader-out" /
-                                              "open-budget").u8string()));
+    // 工作目录默认按 PID 分家：两个实例（例如集成线 ctest 与某人的手工跑）用同一个缺省目录时
+    // 会互相 remove_all 掉对方的 case、抢同一个 shots 路径，症状正是「翻页后那张图没落上来」。
+    // 实测：2026-12-21 02:15 机器上同时有两个 open_budget_ratio 在跑。
+    const fs::path workRoot = fs::path(envOr(
+        "SR_OPEN_BUDGET_OUT",
+        (fs::temp_directory_path() / "SimpleReader-out" /
+         ("open-budget-" + std::to_string(static_cast<unsigned long>(currentProcessId()))))
+            .u8string()));
     std::error_code ec;
     fs::create_directories(workRoot, ec);
+    // 并发探针自报：>1 说明另一个实例在同时 spawn/kill 同名 app_wx，本轮数值与钩子通道都不可信。
+    const int selfInstances = countProcessesByName(fs::path(argv[0]).filename().u8string());
+    if (selfInstances > 1) {
+        std::printf("OPEN-BUDGET | ADVISORY-CONCURRENT-PROBE | same_name_procs=%d | "
+                    "另一个实例在同时驱动同名 app_wx，结果不可全信\n", selfInstances);
+        std::fflush(stdout);
+    }
 
     std::vector<Sample> all;
     std::vector<double> ctlOpen, ctlReady;
@@ -837,6 +953,13 @@ int main(int argc, char** argv) {
         if (!s.crumbsTail.empty())
             std::printf("OPEN-BUDGET | trace | round=%d | tag=%s | %s\n", s.round,
                         s.tag.c_str(), s.crumbsTail.c_str());
+        if (!s.missingDetail.empty())
+            std::printf("OPEN-BUDGET | detail | round=%d | tag=%s | why=%s\n", s.round,
+                        s.tag.c_str(), s.missingDetail.c_str());
+        if (!s.diag.empty())
+            std::printf("OPEN-BUDGET | diag | round=%d | tag=%s | %s\n", s.round,
+                        s.tag.c_str(), s.diag.c_str());
+        std::fflush(stdout);   // 探针被强杀时不能丢已得出的行（队规：诊断输出逐行 flush）
     };
     std::printf("OPEN-BUDGET | app=%s | control=%s | rounds=%d | fixtures=%s\n",
                 appAbs.u8string().c_str(), control.u8string().c_str(), cfg.rounds,
@@ -865,13 +988,13 @@ int main(int argc, char** argv) {
         std::ofstream csv(csvPath, std::ios::binary | std::ios::trunc);
         if (csv) {
             csv << "round,tag,open_ms,ready_ms,png_ms,nonwhite,ink_w,ink_h,after_nonwhite,"
-                   "png_w,png_h,cpu_busy,ok,problem,turn\n";
+                   "png_w,png_h,cpu_busy,ok,problem,turn,detail,diag\n";
             for (const Sample& s : all) {
                 csv << s.round << "," << s.tag << "," << s.openMs << "," << s.readyMs << ","
                     << s.pngMs << "," << s.nonWhite << "," << s.inkW << "," << s.inkH << ","
                     << s.afterNonWhite << "," << s.pngWidth << "," << s.pngHeight << ","
                     << s.cpuBusy << "," << (s.ok ? 1 : 0) << "," << s.problem << ","
-                    << s.turnNote << "\n";
+                    << s.turnNote << "," << s.missingDetail << "," << s.diag << "\n";
             }
         }
     }
