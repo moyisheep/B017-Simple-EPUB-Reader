@@ -1605,8 +1605,12 @@ wxWindow::~wxWindow()
     if (g_active == this) g_active = nullptr;
     while (!children_.empty()) {
         wxWindow* c = children_.back();
+        // 先摘链再销毁：子窗析构靠它自己的 parent_ 才能把自己从 children_ 里摘掉，
+        // 而下面那行恰好把 parent_ 置空——不先摘，children_ 里就永远留着已释放的指针，
+        // 下一轮对它调虚析构就是跳到堆上的垃圾地址（AV on execute）。
+        children_.pop_back();
         c->parent_ = nullptr;
-        delete c; // 子窗析构会把自己从 children_ 移除
+        delete c;
     }
     destroy_top_state(this);
     if (parent_) parent_->remove_child(this);
@@ -3665,19 +3669,25 @@ void plat::window_init() {}
 
 void plat::window_shutdown()
 {
-    std::vector<SrTop*> tops = g_tops;
-    for (SrTop* t : tops) {
-        if (t->win && is_alive(t->win)) {
-            // 直接释放窗口对象（不再走事件派发）
-            wxWindow* w = t->win;
+    // 不能对 g_tops 拍快照：销毁一棵窗口树会连带析构挂在它下面的层级窗
+    // （弹层 / 嵌套 frame），它们的 SrTop 会由 destroy_top_state 一并从 g_tops
+    // 删除并释放。拿旧快照继续 delete 已释放的 SrTop、再 SDL_DestroyWindow
+    // 它的 sdl，就是退出期堆损坏（0xC0000374）的来源。循环看实时的 g_tops。
+    while (!g_tops.empty()) {
+        SrTop* t = g_tops.back();
+        g_tops.pop_back();
+        wxWindow* w = t->win;
+        t->win = nullptr;
+        if (w && is_alive(w)) {
+            // 直接释放窗口对象（不再走事件派发）。
+            // 先把 impl_->top 置空，让 w 的析构不去动已经归本轮管的 t；
+            // 它树里嵌套的层级窗会自己从 g_tops 摘掉自己那一项。
             w->impl_->top = nullptr;
             delete w;
-            t->win = nullptr;
         }
         if (t->sdl) SDL_DestroyWindow(t->sdl);
         delete t;
     }
-    g_tops.clear();
     g_focus = g_capture = g_hover = g_active = nullptr;
 }
 
