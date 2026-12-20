@@ -40,7 +40,7 @@ namespace {
     constexpr size_t TXT_CACHE_BYTES = 16ull * 1024 * 1024;
     constexpr size_t TXT_CACHE_ENTRIES = 12;
     constexpr size_t TXT_MAX_CHAPTERS = 20000;         // 目录条数上限
-    constexpr size_t TXT_MIN_CHAPTERS = 5;             // 少于该条数视为误识别
+    constexpr size_t TXT_MIN_CHAPTERS = 5;             // 长文件的条数兜底（见 chapter_toc_trusted）
     constexpr size_t TXT_MAX_HEADING_CHARS = 40;       // 标题行最多码点数
     constexpr size_t TXT_LABEL_CLIP_BYTES = 60;        // 目录标签字节预算
 
@@ -517,19 +517,42 @@ bool scan_heading_lines(const std::string& path8, uint64_t start, TxtEnc enc,
     return true;
 }
 
-// 误判闸：条数下限 + 编号单调性（允许卷内重编号，重编号只允许回到 1..3）。
-bool headings_pass_gate(const std::vector<HeadingLine>& lines) {
-    if (lines.size() < TXT_MIN_CHAPTERS) return false;
-    long prev = 0;
+// 目录可信判定（误判闸）。两条证据任一成立即信任：
+//   ① 序列证据：各层（卷/部/篇/集 与 章/节/回）的编号都从 1 起、逐个 +1 连续递增；
+//   ② 数量证据：识别条数 ≥ TXT_MIN_CHAPTERS，且编号只在卷内重编号处回退。
+// 判据为什么是这个形状：原先只有②。条数是用数量代替证据——正文里偶然冒出
+// 一行「第一章…」时靠条数把它淹掉，可真实目录的编号本身就从 1 连续长上去，
+// 那才是直接证据；于是短篇小说/节选/笔记（1–4 章）只要能证明序列完整就认，
+// 而数量下限保留为长文件的兜底（长文件偶有跳号或缺章仍能出目录）。
+// 反例口径：编号不从 1 起、跳号、回退到 1..3 之外，都不算序列证据。
+bool chapter_toc_trusted(const std::vector<HeadingLine>& lines) {
+    if (lines.empty()) return false;
+    // 层级 0 = 卷/部/篇/集，层级 1 = 章/节/回：各走各的序列。
+    long prev[2] = {0, 0};
+    bool consecutive = true;
     int numbered = 0;
     int violations = 0;
     for (const auto& h : lines) {
         if (h.number <= 0) continue;
+        const int level = h.level == 0 ? 0 : 1;
+        const long last = prev[level];
         ++numbered;
-        if (prev > 0 && h.number < prev && h.number > 3) ++violations;
-        prev = h.number;
+        if (last == 0) {
+            if (h.number != 1) consecutive = false;            // 不从 1 起
+        } else if (h.number == last + 1) {
+            // 连续递增：序列证据的正常形态
+        } else if (h.number >= 1 && h.number <= 3 && last >= 3) {
+            // 卷内重新编号（新卷从第一章起）：允许，但不算连续
+            consecutive = false;
+        } else {
+            consecutive = false;                                // 跳号或回退
+            if (h.number < last && h.number > 3) ++violations;
+        }
+        prev[level] = h.number;
     }
-    if (numbered == 0) return true;   // 全是「序章/楔子」类无编号标题
+    if (numbered == 0) return true;          // 全是「序章/楔子」类无编号标题
+    if (consecutive) return true;            // ① 序列证据成立
+    if (lines.size() < TXT_MIN_CHAPTERS) return false;   // ② 数量证据
     const int allowance = std::max<int>(3, numbered / 10);
     return violations <= allowance;
 }
@@ -603,7 +626,7 @@ bool TextBook::load(const std::string& path) {
     // ---- 第一遍：章节标题扫描（误判闸不通过则丢弃，退回定长分块） ----
     std::vector<HeadingLine> headings;
     if (!scan_heading_lines(path8, index_start, impl->enc, headings) ||
-        !headings_pass_gate(headings)) {
+        !chapter_toc_trusted(headings)) {
         headings.clear();
     }
 
