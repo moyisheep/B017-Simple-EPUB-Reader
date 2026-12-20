@@ -87,7 +87,6 @@ private:
         dc.Clear();
         const wxSize sz = GetClientSize();
         dc.SetTextForeground(rgba(fg));
-        dc.SetBackgroundMode(wxTRANSPARENT);
         wxCoord tw = 0, th = 0;
         dc.GetTextExtent(m_text, &tw, &th);
         dc.DrawText(m_text, static_cast<int>((sz.GetWidth() - tw) / 2),
@@ -201,8 +200,14 @@ void UiScrollBar::paint(wxDC& dc)
 
     const int th = thumb_height();
     if (th <= 0 || max_pos() <= 0) return;
+
+    const wxSize sz = GetClientSize();
+    const int w = sz.GetWidth();
+    const int inset = std::max(3, w / 4);
+    const int bar_w = std::max(4, w - inset * 2);
+    const ColorRGBA8& text = theme::current().text_primary;
     // 章节分隔刻度：只画轨道上的 1px 细线，位置 = norm × 轨道高（单一口径，
-    // 条高变化时自动跟随，不需要重算 marks）。
+    // 条高变化时自动跟随，不需要重算 marks）。画在滑块之前，滑块压住轨道。
     const int track = track_height();
     if (!m_marks.empty() && track > 0) {
         const ColorRGBA8& fg = theme::current().text_primary;
@@ -212,12 +217,6 @@ void UiScrollBar::paint(wxDC& dc)
             dc.DrawLine(inset, y, inset + bar_w, y);
         }
     }
-
-    const wxSize sz = GetClientSize();
-    const int w = sz.GetWidth();
-    const int inset = std::max(3, w / 4);
-    const int bar_w = std::max(4, w - inset * 2);
-    const ColorRGBA8& text = theme::current().text_primary;
     dc.SetPen(*wxTRANSPARENT_PEN);
     dc.SetBrush(wxBrush(chrome::fade(mix_rgba(bg, text, m_hot ? 0.40f : 0.24f))));
     dc.DrawRoundedRectangle(inset, thumb_top(), bar_w, th, bar_w / 2);

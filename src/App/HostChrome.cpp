@@ -5,7 +5,7 @@
 #include "ChromeFade.h"
 
 #include "HostInternal.h"
-#include "HostState.h"      // g_host（本文件直接读它，不依赖传递包含）
+#include "HostState.h"      // ui_portable::g_host（本文件直接读它，不依赖传递包含）
 #include "StatusBarView.h"  // statusRow 的完整类型
 
 #include "../Platform/Platform.h"
@@ -41,8 +41,8 @@ std::function<void()> g_menu_repaint;
 
 void repaint_chrome()
 {
-    if (g_host.statusRow) g_host.statusRow->Refresh(false);
-    if (g_host.vscroll) g_host.vscroll->Refresh(false);
+    if (ui_portable::g_host.statusRow) ui_portable::g_host.statusRow->Refresh(false);
+    if (ui_portable::g_host.vscroll) ui_portable::g_host.vscroll->Refresh(false);
     if (g_menu_repaint) g_menu_repaint();
 }
 
@@ -101,9 +101,9 @@ wxColour fade(const ColorRGBA8& c)
 
 bool fade_allowed()
 {
-    if (!g_host.active) return false;
-    if (g_host.active->selection.valid && !g_host.active->selection.empty()) return false;
-    if (g_host.vscroll && g_host.vscroll->IsDragging()) return false;
+    if (!ui_portable::g_host.active) return false;
+    if (ui_portable::g_host.active->selection.valid && !ui_portable::g_host.active->selection.empty()) return false;
+    if (ui_portable::g_host.vscroll && ui_portable::g_host.vscroll->IsDragging()) return false;
     // 输入法组合必须在文本框内发生：焦点在文本框时不淡出（本后端不暴露
     // composition 事件，这是等价的代理判据）。
     wxWindow* focus = wxWindow::FindFocus();
