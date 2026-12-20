@@ -163,7 +163,7 @@ void diag_bootstrap()
                                  __FILE__ ":" DIAG_STRINGIFY(__LINE__));
         }
     }
-    diag::registry().finalize("应用启动");
+    diag::registry().finalize("应用启动", settings_dir().c_str());
     const char* v = std::getenv("SR_ENABLE_TEST_HOOKS");
     const bool runtime = v && *v && std::string(v) != "0";
     if (!runtime) {

@@ -16,6 +16,10 @@
 // 命令名。失败一定有原因，不存在「静默 0 次循环」这条路径。
 #pragma once
 
+// 双重锁：源集只在 SIMPLEADER_ENABLE_TEST_HOOKS=ON 时登记本文件；同时文件内整段
+// 由 SR_ENABLE_TEST_HOOKS 裁掉，误登记时也不会在二进制里留下管道名与命令名。
+#if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
+
 #include <functional>
 #include <string>
 #include <vector>
@@ -48,7 +52,9 @@ public:
     std::vector<std::string> names() const;
     const std::string& duplicate_error() const { return m_duplicate; }
     // 启动期断言：命令名有重名 → stderr 打印两处注册点后 abort（不留静默降级）。
-    void finalize(const char* where) const;
+    // log_dir 非空时同一行也追加到 <log_dir>/diag_startup_error.txt：app_wx 是 GUI 子系统，
+    // 没有控制台时 stderr 会被丢掉，文件保证这条断言在无人值守脚本里也看得见。
+    void finalize(const char* where, const char* log_dir) const;
 
     Reply invoke(const std::string& name, const std::vector<std::string>& args) const;
 
@@ -83,3 +89,5 @@ private:
 Channel& channel();
 
 } // namespace diag
+
+#endif // SR_ENABLE_TEST_HOOKS

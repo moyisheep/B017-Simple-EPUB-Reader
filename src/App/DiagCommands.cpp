@@ -9,6 +9,8 @@
 #include "DiagCommands.h"
 #include "DiagChannel.h"
 
+#if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
+
 #include "HostInternal.h"
 #include "WxPortableHost.h"
 #include "AppTheme.h"
@@ -30,6 +32,10 @@
 #include <wx/event.h>
 #include <wx/image.h>
 #include <wx/utils.h>
+
+// 宿主内部 API（g_host / settings_dir / scroll_by …）都在 ui_portable 命名空间里，
+// 与 TestHooks.cpp 同口径。
+namespace ui_portable {
 
 namespace {
 
@@ -311,23 +317,27 @@ Reply cmd_diag_commands(const std::vector<std::string>& args)
 
 } // namespace
 
+} // namespace ui_portable
+
 namespace diag {
 
 void register_app_commands()
 {
     Registry& reg = registry();
     // 注册点字符串写进重名报错里，撞名时能直接看到两处位置。
-    reg.add("book.open", &cmd_book_open, DIAG_SITE);
-    reg.add("view.screenshot", &cmd_view_screenshot, DIAG_SITE);
-    reg.add("view.scroll", &cmd_view_scroll, DIAG_SITE);
-    reg.add("view.page", &cmd_view_page, DIAG_SITE);
-    reg.add("view.zoom", &cmd_view_zoom, DIAG_SITE);
-    reg.add("state.dump", &cmd_state_dump, DIAG_SITE);
-    reg.add("input.click", &cmd_input_click, DIAG_SITE);
-    reg.add("find.query", &cmd_find_query, DIAG_SITE);
-    reg.add("export.png", &cmd_export_png, DIAG_SITE);
-    reg.add("theme.set", &cmd_theme_set, DIAG_SITE);
-    reg.add("diag.commands", &cmd_diag_commands, DIAG_SITE);
+    reg.add("book.open", &ui_portable::cmd_book_open, DIAG_SITE);
+    reg.add("view.screenshot", &ui_portable::cmd_view_screenshot, DIAG_SITE);
+    reg.add("view.scroll", &ui_portable::cmd_view_scroll, DIAG_SITE);
+    reg.add("view.page", &ui_portable::cmd_view_page, DIAG_SITE);
+    reg.add("view.zoom", &ui_portable::cmd_view_zoom, DIAG_SITE);
+    reg.add("state.dump", &ui_portable::cmd_state_dump, DIAG_SITE);
+    reg.add("input.click", &ui_portable::cmd_input_click, DIAG_SITE);
+    reg.add("find.query", &ui_portable::cmd_find_query, DIAG_SITE);
+    reg.add("export.png", &ui_portable::cmd_export_png, DIAG_SITE);
+    reg.add("theme.set", &ui_portable::cmd_theme_set, DIAG_SITE);
+    reg.add("diag.commands", &ui_portable::cmd_diag_commands, DIAG_SITE);
 }
 
 } // namespace diag
+
+#endif // SR_ENABLE_TEST_HOOKS

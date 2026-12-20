@@ -5,5 +5,7 @@ add_executable(test_diag_registry
     src/Platform/DiagChannel.cpp)
 target_include_directories(test_diag_registry PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform)
+# 通道源码整段由该宏裁掉（生产构建不留入口），测试目标显式打开。
+target_compile_definitions(test_diag_registry PRIVATE SR_ENABLE_TEST_HOOKS=1)
 target_compile_features(test_diag_registry PRIVATE cxx_std_17)
 add_test(NAME diag_registry COMMAND test_diag_registry)

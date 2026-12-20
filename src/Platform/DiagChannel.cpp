@@ -1,12 +1,15 @@
 // DiagChannel.cpp — 命名管道诊断通道实现（Windows 命名管道；其它平台明确报「未实现」）。
 #include "DiagChannel.h"
 
+#if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <deque>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -73,11 +76,22 @@ std::vector<std::string> Registry::names() const
     return out;
 }
 
-void Registry::finalize(const char* where) const
+void Registry::finalize(const char* where, const char* log_dir) const
 {
     if (m_duplicate.empty()) return;
-    std::fprintf(stderr, "[diag] 启动断言失败（%s）：%s\n", where ? where : "?", m_duplicate.c_str());
+    char line[1024];
+    std::snprintf(line, sizeof(line), "[diag] 启动断言失败（%s）：%s\n",
+                  where ? where : "?", m_duplicate.c_str());
+    std::fputs(line, stderr);
     std::fflush(stderr);
+    // app_wx 是 GUI 子系统：无人值守脚本拿不到控制台时，这条断言必须落在文件里。
+    if (log_dir && *log_dir) {
+        std::string path = log_dir;
+        if (path.back() != '/' && path.back() != '\\') path += '/';
+        path += "diag_startup_error.txt";
+        std::ofstream out(path, std::ios::app);
+        out << line;
+    }
     std::abort();
 }
 
@@ -405,3 +419,5 @@ Channel& channel()
 }
 
 } // namespace diag
+
+#endif // SR_ENABLE_TEST_HOOKS
