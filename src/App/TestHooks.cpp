@@ -71,24 +71,63 @@ bool capture_find_bar_png(const std::string& out)
     }
     const wxSize sz = g_host.findBar->GetClientSize();
     if (sz.x <= 0 || sz.y <= 0) return false;
+    // 位图必须按**设备像素**分配（DIP × ui_scale）：面板内容是按 scale 绘制的，
+    // 早先按 DIP 分配只会截到左侧 1/scale，看起来像「面板被裁」，其实是捕获口径错。
     // 24 位位图：窗口 DC 的 Blit 不提供有效 alpha，32 位捕获存 PNG 后文字会被
     // 半透明通道吞掉（深色字在白底上几乎不可见）。
-    wxBitmap bmp(sz.x, sz.y, 24);
+    const double scale = std::max(0.01, g_host.findBar->GetContentScaleFactor());
+    const int pw = static_cast<int>(std::ceil(sz.x * scale));
+    const int ph = static_cast<int>(std::ceil(sz.y * scale));
+    wxBitmap bmp(pw, ph, 24);
     {
         wxMemoryDC mem(bmp);
-        { wxClientDC dc(g_host.findBar); mem.Blit(wxPoint(0, 0), sz, &dc, wxPoint(0, 0)); }
+        {
+            wxClientDC dc(g_host.findBar);
+            // Blit 的 w/h 是**源 DIP**，内部按源 DC 的 scale 换算成设备像素。
+            mem.Blit(wxPoint(0, 0), sz, &dc, wxPoint(0, 0));
+        }
         if (g_host.findHits && g_host.findHits->IsShown()) {
             g_host.findHits->Refresh(false);
             g_host.findHits->Update();
             const wxSize ls = g_host.findHits->GetClientSize();
             if (ls.x > 0 && ls.y > 0) {
-                wxBitmap lb(ls.x, ls.y, 24);
+                wxBitmap lb(static_cast<int>(std::ceil(ls.x * scale)),
+                            static_cast<int>(std::ceil(ls.y * scale)), 24);
                 wxMemoryDC lm(lb);
                 { wxClientDC ldc(g_host.findHits); lm.Blit(wxPoint(0, 0), ls, &ldc, wxPoint(0, 0)); }
                 lm.SelectObject(wxNullBitmap);
-                mem.DrawBitmap(lb, g_host.findHits->GetPosition());
+                const wxPoint pos = g_host.findHits->GetPosition();
+                // 目标 DC 是 1:1 设备像素位图，落点同样要乘 scale。
+                mem.DrawBitmap(lb, wxPoint(static_cast<int>(std::lround(pos.x * scale)),
+                                           static_cast<int>(std::lround(pos.y * scale))));
             }
         }
+    }
+    // 取证三件套：分配尺寸 / 绘制范围（面板 DIP × scale）/ 墨迹包围盒。
+    // 判据：bbox 右缘贴近 pw 且内容缺失 = 真裁；pw < sz*scale = 捕获裁；
+    //       bbox 远小于 (pw,ph) 且集中在左上 = 缩放没应用。
+    {
+        int bx0 = pw, by0 = ph, bx1 = -1, by1 = -1;
+        {
+            wxImage img = bmp.ConvertToImage();
+            if (img.IsOk()) {
+                const unsigned char* data = img.GetData();
+                for (int y = 0; y < ph; ++y) {
+                    for (int x = 0; x < pw; ++x) {
+                        const int o = (y * pw + x) * 3;
+                        if (data[o] < 200 || data[o + 1] < 200 || data[o + 2] < 200) {
+                            if (x < bx0) bx0 = x;
+                            if (y < by0) by0 = y;
+                            if (x > bx1) bx1 = x;
+                            if (y > by1) by1 = y;
+                        }
+                    }
+                }
+            }
+        }
+        std::fprintf(stderr, "[findcap] dip=%dx%d scale=%.3f bitmap=%dx%d ink=[%d,%d..%d,%d]\n",
+                     sz.x, sz.y, scale, pw, ph, bx0, by0, bx1, by1);
+        std::fflush(stderr);
     }
     return bmp.SaveFile(wxString::FromUTF8(out.c_str()), wxBITMAP_TYPE_PNG);
 }
