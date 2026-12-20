@@ -223,9 +223,9 @@ public:
 
     // 本书能否做全文搜索。false 的语义是「这本书没有可搜索的文本层」（例如纯
     // 图像页族），不是「搜了但没命中」；宿主据此给明确文案而不是空结果列表。
-    // reason 是稳定键（ASCII），展示文案由 UI 本地化。
+    // 能力矩阵（SIMP-15 BookCapabilities.has_text_layer）落地后，这里退化为它的
+    // 薄封装，不要留两套「有没有文本」的判定。
     virtual bool supports_text_search() const { return true; }
-    virtual const char* text_search_blocked_reason() const { return ""; }
 
 
 

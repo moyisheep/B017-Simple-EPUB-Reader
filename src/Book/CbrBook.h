@@ -37,7 +37,6 @@ public:
     const BookComicInfo& get_comic_info() const override;
     // SIMP-30 §3：整本都是图像页，没有可搜索的文本层。
     bool supports_text_search() const override { return false; }
-    const char* text_search_blocked_reason() const override { return "image_only"; }
 
 private:
     struct Impl;
