@@ -409,7 +409,16 @@ struct InkStats {
 InkStats analyseShot(const fs::path& png) {
     InkStats s;
     int w = 0, h = 0, comp = 0;
-    unsigned char* px = stbi_load(png.u8string().c_str(), &w, &h, &comp, 3);
+    // stb_image_impl.cpp 定义了 STBI_NO_STDIO（core 不提供 stbi_load(path)），
+    // 这里自己读字节再走 from_memory，语义与 stbi_load 相同。
+    std::vector<unsigned char> bytes;
+    {
+        std::ifstream in(png, std::ios::binary);
+        if (!in) return s;
+        bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    if (bytes.empty()) return s;
+    unsigned char* px = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &w, &h, &comp, 3);
     if (!px || w <= 0 || h <= 0) {
         if (px) stbi_image_free(px);
         return s;
