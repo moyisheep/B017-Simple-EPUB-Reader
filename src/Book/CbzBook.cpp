@@ -399,8 +399,8 @@ BookFormatInfo CBZBook::format_info() const {
 
 const BookComicInfo& CBZBook::get_comic_info() const { return impl->comic_info; }
 
-std::vector<OCFRef>& CBZBook::get_spine() { return impl->spine; }
-OCFPackage& CBZBook::get_ocf_package() { return impl->package; }
+const std::vector<OCFRef>& CBZBook::get_spine() const { return impl->spine; }
+const OCFPackage& CBZBook::get_ocf_package() const { return impl->package; }
 
 void CBZBook::clear() { std::lock_guard<std::mutex> lk(impl->mtx); impl->clear(); }
 

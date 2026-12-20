@@ -775,8 +775,8 @@ BookFormatInfo CBRBook::format_info() const {
 
 const BookComicInfo& CBRBook::get_comic_info() const { return impl->comic_info; }
 
-std::vector<OCFRef>& CBRBook::get_spine() { return impl->spine; }
-OCFPackage& CBRBook::get_ocf_package() { return impl->package; }
+const std::vector<OCFRef>& CBRBook::get_spine() const { return impl->spine; }
+const OCFPackage& CBRBook::get_ocf_package() const { return impl->package; }
 
 void CBRBook::clear() { std::lock_guard<std::mutex> lk(impl->mtx); impl->clear_state(); }
 

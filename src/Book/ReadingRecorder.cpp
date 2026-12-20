@@ -115,7 +115,9 @@ void ReadingRecorder::initDB(std::filesystem::path dbPath) {
             anchor_fingerprint     TEXT,
             anchor_snippet         TEXT,
             spine_count            INTEGER DEFAULT 0,
-            identity_key           TEXT
+            identity_key           TEXT,
+            structure_version      INTEGER DEFAULT 0,
+            chapter_char_offset    INTEGER DEFAULT -1
         );
     )";
     m_dbBook.exec(sql);
@@ -368,6 +370,9 @@ void ReadingRecorder::migrateBooksSchemaIfLegacy(const std::filesystem::path& db
         { "spine_count",        "ALTER TABLE books ADD COLUMN spine_count INTEGER DEFAULT 0;" },
         // B-2：书身份键（尾列追加，旧版本按固定下标 SELECT * 不受影响）。
         { "identity_key",       "ALTER TABLE books ADD COLUMN identity_key TEXT;" },
+        // SIMP-30：位置的结构版本与章内字符偏移（只追加、不回填；缺列 = 未知）。
+        { "structure_version",   "ALTER TABLE books ADD COLUMN structure_version INTEGER DEFAULT 0;" },
+        { "chapter_char_offset", "ALTER TABLE books ADD COLUMN chapter_char_offset INTEGER DEFAULT -1;" },
     };
     bool missing = false;
     for (const auto& w : want)
@@ -523,6 +528,11 @@ void ReadingRecorder::openBook(const std::string absolutePath,
         // B-2 身份键（尾列；迁移前旧库无此列时按空串兜底）。
         if (colCount >= 23)
             rec.identityKey = stmt.col_text(22);
+        // SIMP-30 位置结构版本 / 章内字符偏移（尾列；缺列 = 旧记录，按未知兜底）。
+        if (colCount >= 24)
+            rec.structureVersion = stmt.col_int(23);
+        if (colCount >= 25)
+            rec.chapterCharOffset = stmt.col_int64(24);
     }
     else {
         // 新书：用当前 g_book 状态插入（先复位上面的 SELECT，避免语句占用）
@@ -902,7 +912,9 @@ void ReadingRecorder::writeBookRecord(const BookRecord& rec)
             anchor_fingerprint    = ?,
             anchor_snippet        = ?,
             spine_count           = ?,
-            identity_key          = ?
+            identity_key          = ?,
+            structure_version     = ?,
+            chapter_char_offset   = ?
         WHERE id = ?;
     )";
     srutil::SqliteStmt stmt;
@@ -926,7 +938,9 @@ void ReadingRecorder::writeBookRecord(const BookRecord& rec)
     stmt.bind_text(16, rec.anchorSnippet);
     stmt.bind_int(17, rec.spineCount);
     stmt.bind_text(18, rec.identityKey);
-    stmt.bind_int64(19, rec.id);
+    stmt.bind_int(19, rec.structureVersion);
+    stmt.bind_int64(20, rec.chapterCharOffset);
+    stmt.bind_int64(21, rec.id);
     stmt.step();
 }
 

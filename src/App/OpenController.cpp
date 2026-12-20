@@ -3,6 +3,7 @@
 #include "HostInternal.h"
 #include "JobQueue.h"
 #include "BookCache.h"   // B4：冷启动 TOC/字符数/字数缓存
+#include "../Book/BookPosition.h"   // SIMP-30：结构版本变化时的位置迁移
 
 #include "../Core/TocTreeModel.h"
 #include <chrono>
@@ -85,6 +86,26 @@ void open_trace_first_frame() {
     open_trace_stage(j, "first_frame", elapsed_ms(g_openTraceSubmit),
                      "total=1");
 }
+
+// SIMP-30 §2：位置迁移的章节纯文本适配器。只服务"结构版本变了"这一条罕见路径
+//（每次开书最多扫 ±32 章），不进共享缓存、不改任何渲染状态。第 3 步接入
+// Book::get_plain_text 后这里退化为一行转发。
+namespace {
+class AnchorChapters final : public bookpos::IChapterText {
+public:
+    explicit AnchorChapters(Book& book) : book_(book) {}
+    int chapter_count() const override {
+        return static_cast<int>(book_.get_spine().size());
+    }
+    std::string chapter_plain(int spine) const override {
+        const auto& refs = book_.get_spine();
+        if (spine < 0 || spine >= static_cast<int>(refs.size())) return {};
+        return html_to_plain(book_.get_string(refs[static_cast<size_t>(spine)].href));
+    }
+private:
+    Book& book_;
+};
+} // namespace
 
 // ---- A4：标签热切换缓存 -----------------------------------------------------
 // 切标签时若同一路径的 Book 仍驻留且文件 size/mtime 未变，直接复用解析结果
@@ -688,6 +709,47 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
                 start_deferred_word_count(job->gen, b, b->get_book_path());
             else
                 rec.totalWords = job->totalWords;
+        }
+        // SIMP-30 §2：结构版本变了（分块/章节识别口径升级过）→ 用上下文指纹在新
+        // 结构里找回位置，误差 ≤1 段；找回失败落章首并留痕。旧记录（版本 0）与
+        // 本会话已有内存位置快照的场合都不参与，恢复观感与迁移前完全一致。
+        if (!memSess.posKnown && rec.structureVersion > 0 &&
+            static_cast<uint32_t>(rec.structureVersion) != b->structure_version()) {
+            bookpos::Position previous;
+            previous.structureVersion = static_cast<uint32_t>(rec.structureVersion);
+            previous.spine = rec.lastSpineId;
+            previous.spineCount = rec.spineCount;      // 旧口径的章节总数（尚未覆盖）
+            previous.chapterOffset = rec.chapterCharOffset;
+            previous.ratio = rec.anchorRatio;
+            previous.context = rec.anchorSnippet;
+            AnchorChapters chapters(*b);
+            const bookpos::Resolved moved =
+                bookpos::resolve(previous, chapters, b->structure_version());
+            const std::string plain = moved.located ? chapters.chapter_plain(moved.spine)
+                                                    : std::string();
+            rec.lastSpineId = moved.spine;
+            rec.chapterCharOffset = moved.chapterOffset;
+            rec.structureVersion = static_cast<int>(b->structure_version());
+            if (moved.located) {
+                rec.anchorRatio = plain.empty()
+                    ? 0.0f
+                    : static_cast<float>(moved.chapterOffset) / static_cast<float>(plain.size());
+                open_trace_line("[pos] migrated " + std::to_string(previous.spine) + "->" +
+                                std::to_string(moved.spine) + " offset=" +
+                                std::to_string(moved.chapterOffset));
+            } else {
+                // 落章首：清掉旧像素偏移与锚点，避免下一级降级把位置又拉回旧章。
+                rec.anchorRatio = 0.0f;
+                rec.anchorSnippet.clear();
+                rec.anchorFingerprint.clear();
+                rec.lastOffset = 0;
+                // 不静默：这条是一次性的（解析器版本变更后每人每书一次）。
+                std::fprintf(stderr, "[pos] 位置找回失败，已落到章首：%s\n",
+                             moved.note.c_str());
+                std::fflush(stderr);
+                open_trace_line("[pos] fallback spine=" + std::to_string(moved.spine) +
+                                " note=" + moved.note);
+            }
         }
         rec.spineCount = static_cast<int>(b->get_spine().size());
         recSpine = rec.lastSpineId;

@@ -877,6 +877,52 @@ std::string TextBook::get_string(const std::string& path) {
     return "";
 }
 
+// SIMP-30 §3：全文搜索/字数走这里，不再经 get_string 构造渲染用 HTML。
+// 两点收益：① 不把每章 HTML 塞进 12 条的阅读用 LRU（全书扫几千章时会把
+// 正文缓存整片挤掉）；② 少一次转义 + 拼接。
+// 输出必须与 booktext::from_html(get_string(...)) 逐字节一致（test_book_plain_text
+// 锁死）：逐行取非空行文本，行与行之间等价于一个空白（原 HTML 是 "</p>\n<p>"），
+// 空白折叠为单空格，末尾保留 get_string 口径下的那一个空格。
+std::string TextBook::get_plain_text(int spine) {
+    std::lock_guard<std::mutex> lk(impl->mtx);
+    const int idx = spine + 1;   // spine 下标 0 对应 "#c1"
+    if (idx < 1 || static_cast<size_t>(idx) > impl->chunks.size()) return {};
+
+    const Impl::ChunkIndex& ci = impl->chunks[static_cast<size_t>(idx - 1)];
+    if (ci.length == 0) return {};
+
+    std::ifstream cf(bookutil::os_path(impl->book_path), std::ios::binary);
+    if (!cf) return {};
+    cf.seekg(static_cast<std::streamoff>(ci.offset), std::ios::beg);
+    std::vector<uint8_t> raw(static_cast<size_t>(ci.length));
+    cf.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(ci.length));
+    if (static_cast<uint64_t>(cf.gcount()) != ci.length) return {};
+
+    const std::string utf8 = decode_range(raw, impl->enc);
+    std::string plain;
+    plain.reserve(utf8.size());
+    bool last_space = true;
+    size_t start = 0;
+    while (start < utf8.size()) {
+        size_t e = utf8.find('\n', start);
+        if (e == std::string::npos) e = utf8.size();
+        size_t e2 = e;
+        if (e2 > start && utf8[e2 - 1] == '\r') --e2;
+        for (size_t i = start; i < e2; ++i) {
+            const char c = utf8[i];
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                if (!last_space) { plain += ' '; last_space = true; }
+            } else {
+                plain += c;
+                last_space = false;
+            }
+        }
+        if (!last_space) { plain += ' '; last_space = true; }
+        start = e + 1;
+    }
+    return plain;
+}
+
 std::string TextBook::get_book_path() { std::lock_guard<std::mutex> lk(impl->mtx); return impl->book_path; }
 std::string TextBook::get_current_dir() { std::lock_guard<std::mutex> lk(impl->mtx); return impl->current_dir; }
 std::string TextBook::get_title() { std::lock_guard<std::mutex> lk(impl->mtx); return impl->title; }
@@ -973,8 +1019,8 @@ std::string TextBook::get_chapter_name_by_id(int spine_id) {
     return impl->chunks[static_cast<size_t>(spine_id)].label;
 }
 
-std::vector<OCFRef>& TextBook::get_spine() { return impl->spine; }
-OCFPackage& TextBook::get_ocf_package() { return impl->package; }
+const std::vector<OCFRef>& TextBook::get_spine() const { return impl->spine; }
+const OCFPackage& TextBook::get_ocf_package() const { return impl->package; }
 
 void TextBook::clear() { std::lock_guard<std::mutex> lk(impl->mtx); impl->clear(); }
 

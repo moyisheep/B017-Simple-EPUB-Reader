@@ -54,7 +54,9 @@ public:
         if (!book_) return {};
         return book_->get_chapter_name_by_id(i);
     }
-    // B4：章节纯文本走进程级共享缓存（解压 + html_to_plain 每章只做一次）。
+    // B4：章节纯文本走进程级共享缓存（解压 + 抽文本每章只做一次）。
+    // SIMP-30 §3：抽取改走 Book 层统一通道 get_plain_text——TXT 等格式在这里
+    // 走自己的廉价路径，不再被"渲染用 HTML"这一步绑住。
     std::string chapter_plain(int i) const override {
         if (!book_) return {};
         const auto& spine = book_->get_spine();
@@ -63,7 +65,7 @@ public:
             ++cacheHits_;
             return *hit;
         }
-        std::string plain = html_to_plain(book_->get_string(spine[i].href));
+        std::string plain = book_->get_plain_text(i);
         chapter_text_cache_put(book_, i,
                                std::make_shared<const std::string>(plain));
         ++cacheMisses_;

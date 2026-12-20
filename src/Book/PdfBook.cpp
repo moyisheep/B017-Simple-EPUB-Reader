@@ -1105,8 +1105,8 @@ BookFormatInfo PDFBook::format_info() const {
     return info;
 }
 
-std::vector<OCFRef>& PDFBook::get_spine() { return impl->spine; }
-OCFPackage& PDFBook::get_ocf_package() { return impl->package; }
+const std::vector<OCFRef>& PDFBook::get_spine() const { return impl->spine; }
+const OCFPackage& PDFBook::get_ocf_package() const { return impl->package; }
 
 std::string PDFBook::resolve_path(std::string base_url, std::string href) {
     (void)href;

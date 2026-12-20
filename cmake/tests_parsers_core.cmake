@@ -28,6 +28,8 @@ set(SR_PARSER_TESTS
     test_url_scheme         # 外部 scheme 判定（含包内引用反向用例）
     test_txt_book           # TXT 编码检测/段落切分/章节探测/分块不变量/坏输入
     test_markdown_book      # Markdown GFM 元素与未闭合标记
+    test_book_position      # SIMP-30 位置模型：结构版本迁移 ≤1 段 / 失败落章首留痕
+    test_book_plain_text    # SIMP-30 统一文本通道：逐章等价比对 + 命中数对照
 )
 
 foreach(_t IN LISTS SR_PARSER_TESTS)

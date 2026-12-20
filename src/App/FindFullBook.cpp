@@ -257,6 +257,20 @@ void start_fullbook_impl()
     const std::string q = std::string(g_host.findText->GetValue().utf8_str());
     if (q.empty()) { refresh_find_state(); return; }
 
+    // SIMP-30 §3：没有文本层的书（纯图像页族）给明确语义，而不是"扫完全书 0 命中"。
+    // 语义来源是 Book::supports_text_search()，不是"搜出来是空的"这种事后推断。
+    if (!g_host.active->book->supports_text_search()) {
+        g_host.fbsHits.clear();
+        if (g_host.findHits) g_host.findHits->Clear();
+        refresh_find_state();
+        g_host.fbsCancelVisible = false;
+        g_host.fbsProgressText = wxString::FromUTF8(
+            std::string(lang::tr("ui.find.no_text_layer")).c_str());
+        if (g_host.findBar) g_host.findBar->Refresh(false);
+        position_find_float();
+        return;
+    }
+
     // B2：扫描线程复用主 Book（load 后只读访问线程安全），去掉第二份解析。
     // 取消/换书路径先 join，保证 clear/析构不与扫描并发。
     auto session = std::make_shared<FbsSession>();

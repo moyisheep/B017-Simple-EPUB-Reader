@@ -39,6 +39,12 @@ struct BookRecord {
     float       anchorRatio = -1.0f;       // 章内比例 0..1；<0 = 无比例（旧数据）
     std::string anchorFingerprint;          // 锚点纯文本 blake16（32 hex）
     std::string anchorSnippet;              // 锚点上下文纯文本窗口（回搜定位用）
+
+    // SIMP-30 §2：位置的结构版本 + 章内字符偏移（见 Book/BookPosition.h）。
+    // structureVersion = 0 表示旧记录（无版本信息）→ 恢复走既有三级降级，观感不变；
+    // chapterCharOffset < 0 表示未记录偏移（同版本内按 anchorRatio 换算）。
+    int         structureVersion = 0;
+    int64_t     chapterCharOffset = -1;
 };
 
 // 旧 Settings.db（v1 记录库）九开关只读快照。迁移由宿主读出后交

@@ -33,6 +33,8 @@ list(APPEND CORE_BOOK_SOURCES
     src/Book/RubyMarkup.cpp
     src/Book/TxtBook.cpp
     src/Book/WordCount.cpp
+    src/Book/BookPosition.cpp
+    src/Book/PlainText.cpp
 )
 
 add_library(core STATIC

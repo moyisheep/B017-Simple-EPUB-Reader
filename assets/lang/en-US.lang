@@ -446,6 +446,7 @@ ui.find.mode_chapter|Chapter
 ui.find.mode_full|Whole book
 ui.find.scanning|Scanning %d/%d chapters · %d hits
 ui.find.done_full|%d chapters · %d hits
+ui.find.no_text_layer|This book has no searchable text (image-only pages)
 ui.find.cancel|Cancel
 ui.find.full_none|No match in book
 menu.find_full|Search whole book(&W)…

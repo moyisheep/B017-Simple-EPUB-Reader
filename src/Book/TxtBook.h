@@ -29,10 +29,15 @@ public:
     std::string get_version() override;
     std::vector<uint32_t> get_chapter_text_sizes() override;
     size_t get_total_words() override;
+    // SIMP-30 §3：直接由源块解码出纯文本，不经渲染用 HTML（与默认实现逐字节等价）。
+    std::string get_plain_text(int spine) override;
     bool defer_word_count() const override { return true; }
     BookFormatInfo format_info() const override;
-    std::vector<OCFRef>& get_spine() override;
-    OCFPackage& get_ocf_package() override;
+    const std::vector<OCFRef>& get_spine() const override;
+    const OCFPackage& get_ocf_package() const override;
+    // 1 = 旧口径（128KB 定长块）；2 = 章节对齐分块（SIMP-15 章节识别）。
+    // 本文件的切块规则任何改变都要 +1，否则老读者进度会错位且不可自愈。
+    uint32_t structure_version() const override { return 2; }
     void clear() override;
     std::string resolve_path(std::string base_url, std::string href) override;
 

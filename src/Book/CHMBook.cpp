@@ -1867,8 +1867,8 @@ BookFormatInfo CHMBook::format_info() const {
 
 const std::vector<BookIndexEntry>& CHMBook::get_topic_index() const { return impl->keyword_index; }
 
-std::vector<OCFRef>& CHMBook::get_spine() { return impl->spine; }
-OCFPackage& CHMBook::get_ocf_package() { return impl->package; }
+const std::vector<OCFRef>& CHMBook::get_spine() const { return impl->spine; }
+const OCFPackage& CHMBook::get_ocf_package() const { return impl->package; }
 
 void CHMBook::clear() { std::lock_guard<std::recursive_mutex> lk(impl->mtx); impl->clear_state(); }
 

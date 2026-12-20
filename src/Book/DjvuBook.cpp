@@ -1922,11 +1922,11 @@ BookFormatInfo DjVuBook::format_info() const {
     return info;
 }
 
-std::vector<OCFRef>& DjVuBook::get_spine() {
+const std::vector<OCFRef>& DjVuBook::get_spine() const {
     return impl->spine;
 }
 
-OCFPackage& DjVuBook::get_ocf_package() {
+const OCFPackage& DjVuBook::get_ocf_package() const {
     return impl->package;
 }
 

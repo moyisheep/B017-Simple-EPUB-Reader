@@ -446,6 +446,7 @@ ui.find.mode_chapter|本章
 ui.find.mode_full|全书
 ui.find.scanning|扫描中 %d/%d 章 · %d 命中
 ui.find.done_full|全书 %d 章 · %d 命中
+ui.find.no_text_layer|本书没有可搜索的文字（纯图像页）
 ui.find.cancel|取消
 ui.find.full_none|全书无匹配
 menu.find_full|全书查找(&W)…

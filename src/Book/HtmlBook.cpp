@@ -559,8 +559,8 @@ std::string HtmlBook::get_chapter_name_by_id(int spine_id) {
     return impl->title;
 }
 
-std::vector<OCFRef>& HtmlBook::get_spine() { std::lock_guard<std::recursive_mutex> lk(impl->mtx); return impl->spine; }
-OCFPackage& HtmlBook::get_ocf_package() { std::lock_guard<std::recursive_mutex> lk(impl->mtx); return impl->package; }
+const std::vector<OCFRef>& HtmlBook::get_spine() const { std::lock_guard<std::recursive_mutex> lk(impl->mtx); return impl->spine; }
+const OCFPackage& HtmlBook::get_ocf_package() const { std::lock_guard<std::recursive_mutex> lk(impl->mtx); return impl->package; }
 
 void HtmlBook::clear() { std::lock_guard<std::recursive_mutex> lk(impl->mtx); impl->clear(); }
 

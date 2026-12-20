@@ -544,12 +544,12 @@ BookFormatInfo EPUBBook::format_info() const
     return info;
 }
 
-std::vector<OCFRef>& EPUBBook::get_spine()
+const std::vector<OCFRef>& EPUBBook::get_spine() const
 {
     return m_ocf_pkg.spine;
 }
 
-OCFPackage& EPUBBook::get_ocf_package()
+const OCFPackage& EPUBBook::get_ocf_package() const
 {
     return m_ocf_pkg;
 }
