@@ -2,6 +2,7 @@
 #include "HostInternal.h"
 #include "../Book/PlainText.h"   // SIMP-30：html_to_plain 的口径已下沉到 Book 层
 #include <cctype>
+#include <cstdio>
 
 #include "../App/MruStore.h"       // F12：最近打开 MRU（见 on_record_tick）
 #include "../Core/Theme.h"           // F7：主题 apply
@@ -318,9 +319,19 @@ void record_flush_now()
     g_recorder->flush();   // 同步落盘：只在关窗/失焦/切书这类低频路径调用
     // 留痕：两个数取自不同来源（live 来自 TabState，held 来自记录器结构体），
     // 探针再用外部 sqlite 读 Books.db 当第三条路，三者对不上才能定位是谁写旧了。
-    obs::crumb("record", std::string("flush_now spine=") + std::to_string(g_host.active->cur_spine) +
-                             " live=" + std::to_string(static_cast<int>(g_host.active->scroll_y)) +
-                             " held=" + std::to_string(g_recorder->m_book_record.lastOffset));
+    {
+        // vh/avail 一起打：恢复端的零级像素路径靠 offset/ratio 反推 savedAvail，
+        // 两次会话 vh 差一点就会让 |savedAvail-avail|>2 而被拒，改走比例路径产生漂移。
+        const int vh = std::max(1, g_host.canvas ? g_host.canvas->GetClientSize().GetHeight() : 1);
+        const float avail = std::max(0.0f, g_host.active->doc_h - static_cast<float>(vh));
+        char buf[256] = {0};
+        std::snprintf(buf, sizeof(buf),
+                      "flush_now spine=%d live=%d held=%d vh=%d avail=%.1f ratio=%.6f",
+                      g_host.active->cur_spine, static_cast<int>(g_host.active->scroll_y),
+                      g_recorder->m_book_record.lastOffset, vh, avail,
+                      static_cast<double>(g_recorder->m_book_record.anchorRatio));
+        obs::crumb("record", buf);
+    }
 }
 
 // ---- moved from wx_portable_host.cpp line 2359 ----
