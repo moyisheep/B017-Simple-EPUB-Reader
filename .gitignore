@@ -77,7 +77,10 @@ docs/design/
 LOCAL_APPDATA_FONTCONFIG_CACHE/
 
 # 2026-12-20：二进制与运行时数据（推送 GitHub 前的统一口径，见 tools/github-strip-paths.sh）
-# 已跟踪的 third_party/pdfium/pdfium.dll 保持跟踪（构建期依赖），本规则只挡新文件。
+# 2026-12-21：pdfium.dll（7.8 MB）不再进 git 历史，改为构建期取、本地缓存：
+# cmake/pdfium.cmake 按 third_party/pdfium/PDFIUM.sha256 记录的归档地址与哈希
+# 下载并校验后落到该路径（-DSR_SKIP_PDF=ON 可显式关闭 PDF）。
+third_party/pdfium/pdfium.dll
 *.dll
 *.lib
 *.exp

@@ -19,6 +19,9 @@ struct AboutVars {
     std::string version;
     std::string build_label;
     std::string build;
+    // PDF 未启用时附在 build 行末的一句说明（启用时为空串）：
+    // 由配置期 -DSR_SKIP_PDF=ON 注入的 SR_HAS_PDFIUM=0 决定，用户可见。
+    std::string pdf_status_note;
     std::string description_label;
     std::string description;
     std::string license_label;

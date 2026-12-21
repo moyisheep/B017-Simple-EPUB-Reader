@@ -15,6 +15,9 @@
 #ifndef SR_BUILD_TYPE
 #define SR_BUILD_TYPE "Release"    // platform 的 SR_BUILD_TYPE 通过 core PUBLIC 注入
 #endif
+#ifndef SR_HAS_PDFIUM
+#define SR_HAS_PDFIUM 1            // cmake/pdfium.cmake 在 SR_SKIP_PDF 时注入 0
+#endif
 
 namespace aboutpage {
 namespace {
@@ -76,6 +79,13 @@ AboutVars make_vars(bool english)
         v.copyright      = "SimpleReader —— 本地阅读，自由阅读。";
     }
 
+#if SR_HAS_PDFIUM
+    v.pdf_status_note = "";
+#else
+    // PDF 被显式关掉（-DSR_SKIP_PDF=ON）时要让用户看得出来，不是悄悄少一个格式。
+    v.pdf_status_note = english ? " (PDF support not enabled)" : "（PDF 支持未启用）";
+#endif
+
     char build_buf[128];
     std::snprintf(build_buf, sizeof(build_buf), "%s / %s", SR_BUILD_TYPE, __DATE__ " " __TIME__);
     v.version = SR_APP_VERSION;
@@ -127,6 +137,7 @@ std::string about_page_html(const AboutVars& v)
         {"version",           escape_html(v.version)},
         {"build_label",       escape_html(v.build_label)},
         {"build",             escape_html(v.build)},
+        {"pdf_status_note",   escape_html(v.pdf_status_note)},
         {"description_label", escape_html(v.description_label)},
         {"description",       escape_html(v.description)},
         {"license_label",     escape_html(v.license_label)},

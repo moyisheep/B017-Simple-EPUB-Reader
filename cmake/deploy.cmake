@@ -29,7 +29,7 @@ if(WIN32 AND SIMPLEADER_BUILD_WX)
                     -DOUT_DIR="$<TARGET_FILE_DIR:app_wx>"
                     -DVCPKG_INSTALLED_DIR="${VCPKG_INSTALLED_DIR}"
                     -DVCPKG_TARGET_TRIPLET="${VCPKG_TARGET_TRIPLET}"
-                    -DPDFIUM_DLL="${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll"
+                    -DPDFIUM_DLL="${SR_PDFIUM_DLL}"
                     -DDUMPBIN_DIR="${_sr_vc_bin}"
                     -DCONFIG="$<CONFIG>"
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/deploy_runtime_dlls.cmake"

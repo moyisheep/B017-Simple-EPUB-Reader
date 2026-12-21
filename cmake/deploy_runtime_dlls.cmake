@@ -323,8 +323,11 @@ if(PDFIUM_DLL)
             list(APPEND _sr_names "pdfium.dll")
         endif()
     else()
-        message(WARNING "deploy_runtime_dlls: PDFIUM_DLL not found: ${PDFIUM_DLL}")
+        message(WARNING "deploy_runtime_dlls: PDFIUM_DLL not found: ${PDFIUM_DLL}（PDF 不可用；"
+                        "配置期应已 FATAL_ERROR，这里是二道防线）")
     endif()
+else()
+    message(STATUS "deploy_runtime_dlls: PDF 未启用（SR_SKIP_PDF），不部署 pdfium.dll")
 endif()
 
 list(SORT _sr_names)

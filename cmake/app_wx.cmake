@@ -214,6 +214,13 @@ if(SIMPLEADER_BUILD_WX)
         # dumpbin 目录（脚本模式下 file(GET_RUNTIME_DEPENDENCIES) 解析 PE 导入可能需要）。
         get_filename_component(SR_VC_BIN_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
         set(SR_DEPLOY_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/cmake/deploy_runtime_dlls.cmake")
+        # pdfium.dll 是运行期 LoadLibrary 依赖（不在 PE 导入表），必须显式拷；
+        # 是否启用由 cmake/pdfium.cmake 在配置期决定，禁用时这段命令整体不拼进来。
+        set(_sr_pdf_copy_cmd "")
+        if(SR_PDF_ENABLED AND SR_PDFIUM_DLL)
+            set(_sr_pdf_copy_cmd COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${SR_PDFIUM_DLL}" $<TARGET_FILE_DIR:app_wx>)
+        endif()
         add_custom_command(TARGET app_wx POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                     ${CMAKE_CURRENT_SOURCE_DIR}/assets/lang
@@ -228,16 +235,14 @@ if(SIMPLEADER_BUILD_WX)
                     ${CMAKE_CURRENT_SOURCE_DIR}/data/fonts
                     $<TARGET_FILE_DIR:app_wx>/fonts
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll
-                    $<TARGET_FILE_DIR:app_wx>
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     ${CMAKE_CURRENT_SOURCE_DIR}/assets/res/app.ico
                     $<TARGET_FILE_DIR:app_wx>
+            ${_sr_pdf_copy_cmd}
             COMMAND ${CMAKE_COMMAND}
                     -DOUT_DIR=$<TARGET_FILE_DIR:app_wx>
                     -DVCPKG_INSTALLED_DIR=${VCPKG_INSTALLED_DIR}
                     -DVCPKG_TARGET_TRIPLET=${VCPKG_TARGET_TRIPLET}
-                    -DPDFIUM_DLL=${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll
+                    -DPDFIUM_DLL=${SR_PDFIUM_DLL}
                     -DDUMPBIN_DIR=${SR_VC_BIN_DIR}
                     -DCONFIG=$<CONFIG>
                     -P "${SR_DEPLOY_SCRIPT}"

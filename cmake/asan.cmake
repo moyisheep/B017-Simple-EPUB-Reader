@@ -68,11 +68,15 @@ function(sr_test_deploy_runtime _target)
     endforeach()
 
     # pdfium 是 LoadLibraryW 运行期加载，链接期零依赖，必须显式拷。
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll")
+    # 是否启用由 cmake/pdfium.cmake 在配置期决定（SR_SKIP_PDF / 取回成功与否），
+    # 这里不再用 if(EXISTS) 静默跳过——那会让 PDF 功能悄悄消失。
+    if(SR_PDF_ENABLED AND SR_PDFIUM_DLL)
         add_custom_command(TARGET ${_target} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll"
+                "${SR_PDFIUM_DLL}"
                 "$<TARGET_FILE_DIR:${_target}>")
+    else()
+        message(STATUS "PDF: disabled by SR_SKIP_PDF（asan 目标未部署 pdfium.dll）")
     endif()
 
     if(SR_ENABLE_ASAN)

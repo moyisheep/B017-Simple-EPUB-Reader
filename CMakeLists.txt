@@ -74,6 +74,9 @@ if(SIMPLEADER_CORE_TESTS_ONLY AND SIMPLEADER_BUILD_WX)
     set(SIMPLEADER_BUILD_WX OFF)
 endif()
 
+# pdfium.dll 的存在性保证（构建期取、本地缓存；dll 不进 git 历史）。
+# 必须排在其它 include 之前：它用 add_compile_definitions 注入 SR_HAS_PDFIUM。
+include(cmake/pdfium.cmake)
 include(cmake/deps.cmake)
 include(cmake/htmlcore.cmake)
 include(cmake/core.cmake)

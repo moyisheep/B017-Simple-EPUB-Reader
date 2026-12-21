@@ -340,6 +340,17 @@ static void test_about_page()
     CHECK(contains(en, "litehtml"));       // NOTICE 摘要
     CHECK(contains(en, "about-head"));     // 模板结构标记
 
+    // PDF 支持开关的用户可见性：-DSR_SKIP_PDF=ON（SR_HAS_PDFIUM=0）时构建行末必须
+    // 说一句"PDF 支持未启用"，启用时不得出现这句话。NOTICE 里的 "PDFium" 不算命中，
+    // 所以按整句判。
+#if SR_HAS_PDFIUM
+    CHECK(!contains(en, "PDF support not enabled"));
+    CHECK(!contains(zh, "PDF 支持未启用"));
+#else
+    CHECK(contains(en, "PDF support not enabled"));
+    CHECK(contains(zh, "PDF 支持未启用"));
+#endif
+
     // 用户数据转义：注入串不得原样落入 DOM。
     aboutpage::AboutVars evil = aboutpage::make_vars(true);
     evil.title = "<script>alert(1)</script> & \"x\"";
