@@ -4,6 +4,7 @@
 #include "HostImageUtil.h"
 #include "UiKit.h"          // uikit::ToU8（IME 钩子回写文本值）
 #include "../Book/TextUtil.h"
+#include <atomic>   // 状态 dump 的采样序号（只增，让读端能判断是否读到旧文件）
 #include "../Platform/Platform.h"   // plat::ui_scale_factor：子窗口采帧按设备像素分配位图
 #include "FootnotePopup.h"
 #include "ImageViewer.h"   // 插图查看器钩子：合成帧落 PNG / 状态取证
@@ -2034,7 +2035,25 @@ static void poll_test_hooks_body()
             int delta = 0;
             { std::ifstream f(dir + "sr_test_page.txt"); if (f) f >> delta; }
             std::filesystem::remove(dir + "sr_test_page.txt", hookEc);
+            std::filesystem::remove(dir + "sr_test_page_done.txt", hookEc);
+            // armed/done 成对落盘：翻页类断言过去只能靠「spine 变了没」反推，
+            // 钩子没被消费时与「翻了但没动」不可区分（同类假绿的第七个实例）。
+            { std::ofstream af(dir + "sr_test_page_armed.txt", std::ios::trunc);
+              if (af) af << "delta=" << delta << "\n";
+            }
+            const int spineBefore = g_host.active ? g_host.active->cur_spine : -1;
+            const float scrollBefore = g_host.active ? g_host.active->scroll_y : -1.0f;
             page_delta(delta);
+            if (g_host.canvas) g_host.canvas->Refresh(false);
+            std::ofstream rf(dir + "sr_test_page_done.txt", std::ios::trunc);
+            if (rf) {
+                rf << "delta=" << delta
+                   << " spine_before=" << spineBefore
+                   << " spine_after=" << (g_host.active ? g_host.active->cur_spine : -1)
+                   << " scroll_before=" << scrollBefore
+                   << " scroll_after=" << (g_host.active ? g_host.active->scroll_y : -1.0f)
+                   << " paged=" << (pg_is_paged() ? 1 : 0) << "\n";
+            }
         }
     }
     {
@@ -2200,6 +2219,16 @@ static void poll_test_hooks_body()
             std::filesystem::remove(dir + "sr_test_status.txt", hookEc);
             std::ofstream f(dir + "sr_test_status_dump.txt");
             if (f) {
+                // 本 dump 是**实时采样**（下面各字段在写文件这一刻重新取值），
+                // 但文件会原地覆盖：读端若在上一轮请求之后读到旧文件，是看不出区别的。
+                // 因此首行给一个只增的采样序号：断言侧必须等到 seq 变大，
+                // 否则「读到旧文件」与「动作没生效」不可区分（今晚多处假绿的共同形态）。
+                static std::atomic<unsigned long long> dumpSeq{ 0 };
+                f << "# sample=live seq=" << ++dumpSeq << " at_ms="
+                  << std::chrono::duration_cast<std::chrono::milliseconds>(
+                         std::chrono::steady_clock::now().time_since_epoch())
+                         .count()
+                  << "\n";
                 int zoomCalls = 0;
                 long long zoomTotalUs = 0, zoomMaxUs = 0;
                 zoom_perf_stats(zoomCalls, zoomTotalUs, zoomMaxUs);

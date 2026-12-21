@@ -607,6 +607,25 @@ public:
         wxSetMainLoopExceptionHandler(&wx_main_loop_exception_handler);
         obs::set_log_dir(ui_portable::effective_data_dir() + "logs/");
         obs::crumb("app", "startup");
+#ifndef SR_ENABLE_TEST_HOOKS
+        // 运行期要测试钩子、但本二进制没编钩子能力：落一个显式标记，把「钩子静默
+        // 不生效」从看不见的假绿变成可检出的错误（钩子关闭的构建里没有任何钩子
+        // 文件会被消费，测试侧只会看到「应用没反应」）。
+        // 条件严格：只有设了 SR_ENABLE_TEST_HOOKS 且不为 0 才写；正常启动不落文件。
+        {
+            const std::string hookEnv = plat::get_env("SR_ENABLE_TEST_HOOKS");
+            if (!hookEnv.empty() && hookEnv != "0") {
+                const std::string mf =
+                    plat::config_dir() + "sr_test_hooks_missing.txt";
+                if (FILE* hf = plat::fopen_utf8(mf, "wb")) {
+                    std::fprintf(hf,
+                                 "binary_has_hooks=0 runtime_SR_ENABLE_TEST_HOOKS=%s\n",
+                                 hookEnv.c_str());
+                    std::fclose(hf);
+                }
+            }
+        }
+#endif
         plat::install_crash_handler([frame]() {
             plat::CrashMeta m;
             m.book_format = ui_portable::current_book_format();
