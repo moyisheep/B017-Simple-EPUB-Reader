@@ -736,6 +736,18 @@ Sample measureOne(const Config& cfg, const fs::path& exe, const fs::path& root,
     };
     bool booted = false;
     while (ms(tAll, Clock::now()) < 120000.0) {
+        // 钩子缺失要单独判：应用在「运行期要钩子、二进制没编钩子」时会立刻落这个
+        // 标记。不先判标记的话，结论只会是「app-did-not-answer-hooks」，与「应用启动
+        // 失败」同形——那正是今晚七次假绿共有的形态。
+        const fs::path missing = settings / "sr_test_hooks_missing.txt";
+        if (fs::exists(missing, ec)) {
+            std::string why;
+            readFile(missing, why);
+            s.problem = "hooks-missing: " + why;
+            s.crumbsTail = fileTail(settings / "sr_test_crumbs.txt", 400);
+            killApp(app);
+            return s;
+        }
         Status st = readStatus(settings);
         if (st.book || st.docH > 0.0 || fs::exists(settings / "sr_test_status_dump.txt", ec)) {
             booted = true;
