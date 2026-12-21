@@ -446,6 +446,12 @@ target_include_directories(test_font_dedup PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/s
 target_compile_features(test_font_dedup PRIVATE cxx_std_17)
 add_test(NAME font_dedup COMMAND test_font_dedup)
 
+# CJK 行内墨迹相对行框/em 盒的位置量尺（只看数，不开 app、不看截图）。
+add_executable(test_cjk_baseline tests/unit/test_cjk_baseline.cpp)
+target_link_libraries(test_cjk_baseline PRIVATE core render platform)
+target_compile_features(test_cjk_baseline PRIVATE cxx_std_17)
+add_test(NAME cjk_baseline COMMAND test_cjk_baseline)
+
 # ---------------------------------------------------------------------------
 # SIMP-12 B 线：CSS 特性矩阵 / HTML 元素矩阵（litehtml 升级回归网）。
 # 均为「排版 → 按 id 读 placement」的几何断言；视觉组用 data/golden-css/<platform>/
