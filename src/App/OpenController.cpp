@@ -473,9 +473,39 @@ static void start_deferred_word_count(uint64_t gen, std::shared_ptr<Book> book,
 // R3-2：按书重建目录模型。open_book 与切标签快路径共用——目录栏是控件级资源，
 // 换书必须整模型重建；只切标签而不重建会让目录停在上本书。
 // tocOverride 为冷启动缓存命中的目录（nullptr 时读解析器 TOC）。
+static double g_tocModelBuildMs = 0.0;
+double toc_model_build_ms() { return g_tocModelBuildMs; }
+
+// 分段计时（诊断）：摊平 / 父链还原 / 建模型 / 收尾（编号+spineFirst+keyFirst）。
+// 8.9 万标题的书上「打开目录」到底花在哪一段，只能靠这四个数说话。
+struct TocPhase { double flatten = 0, parents = 0, build = 0, finalize = 0, expand = 0; };
+static TocPhase g_tocPhase;
+std::string toc_build_phases()
+{
+    char buf[256];
+    std::snprintf(buf, sizeof(buf),
+                  "flatten_ms=%.2f parents_ms=%.2f build_ms=%.2f finalize_ms=%.2f expand_ms=%.2f",
+                  g_tocPhase.flatten, g_tocPhase.parents, g_tocPhase.build, g_tocPhase.finalize,
+                  g_tocPhase.expand);
+    return std::string(buf);
+}
+
+static double ms_since(std::chrono::steady_clock::time_point t0)
+{
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
 void toc_rebuild_tree(const std::shared_ptr<Book>& book, const std::string& path,
                       const std::vector<OCFNavPoint>* tocOverride) {
     if (!g_host.toc || !book) return;
+    const auto tTocBuild = std::chrono::steady_clock::now();
+    struct TocBuildTimer {
+        std::chrono::steady_clock::time_point t0;
+        ~TocBuildTimer() {
+            g_tocModelBuildMs = std::chrono::duration<double, std::milli>(
+                                    std::chrono::steady_clock::now() - t0).count();
+        }
+    } tocBuildTimer{tTocBuild};
     // A2：切书前冲刷上一本书的目录展开状态（脏写节流：只在切书/退出落盘）。
     if (!g_host.tocStateBookPath.empty() && g_host.tocStateBookPath != path)
         flush_toc_state();
@@ -499,6 +529,7 @@ void toc_rebuild_tree(const std::shared_ptr<Book>& book, const std::string& path
             labels.reserve(tocPts.size());
             keys.reserve(tocPts.size());
             hrefs.reserve(tocPts.size());
+            const auto tFlatten = std::chrono::steady_clock::now();
             for (const auto& np : tocPts) {
                 depths.push_back(np.order);
                 spines.push_back(np.spine);
@@ -506,6 +537,7 @@ void toc_rebuild_tree(const std::shared_ptr<Book>& book, const std::string& path
                 keys.push_back(toc_node_key(np.label, np.href));
                 hrefs.push_back(np.href);
             }
+            g_tocPhase.flatten = ms_since(tFlatten);
             // SIMP-15：CHM 的 .hhk 关键字索引附在目录末尾，一个可折叠分组
             //（顶级一行 + 关键字行）。索引由解析器重建（便宜），不进 book_cache。
             const auto& keyword_index = book->get_topic_index();
@@ -533,10 +565,14 @@ void toc_rebuild_tree(const std::shared_ptr<Book>& book, const std::string& path
                     hrefs.push_back(spine[static_cast<size_t>(entry.spine)].href);
                 }
             }
+            const auto tParents = std::chrono::steady_clock::now();
             const std::vector<int> parents = toctree::build_parents(depths);
+            g_tocPhase.parents = ms_since(tParents);
             // B3：目标已在解析期归一化（href→spine/fragment），App 不再建映射。
+            const auto tBuild = std::chrono::steady_clock::now();
             toc_model::build(model, parents, spines, labels, keys, hrefs,
                              static_cast<int>(spine.size()));
+            g_tocPhase.build = ms_since(tBuild);
             tocTreeBuilt = !model.nodes.empty();
         }
     }
@@ -554,7 +590,9 @@ void toc_rebuild_tree(const std::shared_ptr<Book>& book, const std::string& path
     //（不可导航、无编号；文案走两份 lang）。
     if (book->toc_is_page_index())
         toc_model::add_note(model, std::string(tr_label("ui.toc.djvu.page_index").utf8_str()));
+    const auto tFinalize = std::chrono::steady_clock::now();
     toc_model::finalize(model);
+    g_tocPhase.finalize = ms_since(tFinalize);
 
     // A2 增量：默认全折叠；有 [toc_state] 记忆则按 id 恢复；
     // 当前阅读章节路径强制展开，保证选中项可见。
@@ -562,8 +600,21 @@ void toc_rebuild_tree(const std::shared_ptr<Book>& book, const std::string& path
     if (const auto it = g_cfg.toc_state.find(toc_state_key(path));
         it != g_cfg.toc_state.end())
         saved = it->second;
+    // 标题收集撞上限：显式在**末尾**留一行说明，用户读到最后一章就知道「还有没进来的」，
+    // 而不是以为目录就这么长（2000 上限时代的静默截断）。
+    if (book->toc_heading_truncated()) {
+        std::string msg(tr_label("ui.toc.truncated").utf8_str());
+        const std::size_t capN = book->toc_heading_cap() > 0 ? book->toc_heading_cap()
+                                                            : toc_model::kHeadingCapShown;
+        const std::string cap = std::to_string(capN);
+        if (const std::size_t pos = msg.find("%1"); pos != std::string::npos)
+            msg.replace(pos, 2, cap);
+        toc_model::add_tail_note(model, msg);
+    }
     const int current = toc_model::first_for_spine(model, g_host.active->cur_spine);
+    const auto tExpand = std::chrono::steady_clock::now();
     toc_model::apply_expanded_keys(model, saved, kTocStateMaxKeys, current);
+    g_tocPhase.expand = ms_since(tExpand);
 
     obs::crumb("toc", "nodes=" + std::to_string(model.nodes.size()) +
                       " roots=" + std::to_string(model.roots.size()));

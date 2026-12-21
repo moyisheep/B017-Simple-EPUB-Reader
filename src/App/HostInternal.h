@@ -456,6 +456,13 @@ std::string prepare_chapter_cached(Book* book, int spine);  // 文本书相邻�
 int ui_layout_count();
 int worker_layout_count();
 bool pl_current_pending();
+// 目录模型重建耗时（含 nav 点摊平 + 树构建 + 编号；不含可见行物化）。
+// 钩子取证用：判据要求「换成分段/全量加载后，打开目录不差于改前」。
+double toc_model_build_ms();
+
+// 目录模型重建的分段耗时（flatten/parents/build/finalize/expand）。
+std::string toc_build_phases();
+
 bool pl_jump_pending();
 int pl_jump_attempts();
 // 跳转校正统计：calls=进入判定次数，hidden=旧容差会放过、新容差会校正的次数

@@ -189,6 +189,14 @@ public:
     virtual std::string get_current_dir() = 0;
     virtual std::string get_chapter_name_by_id(int spine_id) = 0;
 
+    // 目录被「标题收集上限」截断时为 true：上层要显示「仅显示前 N 条」，
+    // 不能静默少条目（2000 上限曾让 8.9 万个标题的书只显示前 2000 条）。
+    virtual bool toc_heading_truncated() const { return false; }
+
+    // 实际生效的标题收集上限（0 = 未截断/不适用）。提示文案要用真数字，
+    // 不能写死一个与实现漂移的常量。
+    virtual std::size_t toc_heading_cap() const { return 0; }
+
     virtual std::string get_title() = 0;
     virtual std::string get_author() = 0;
     virtual std::string get_version() = 0;

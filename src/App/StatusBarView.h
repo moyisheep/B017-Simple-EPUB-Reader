@@ -121,19 +121,43 @@ private:
         };
         const int sepW = dc.GetTextExtent(wxT("  ·  ")).x;
 
-        // 章节宽度（决定右侧可用宽）。
+        // 章节宽度（未截断，仅用于诊断与上界）。
         dc.SetFont(chapFont);
         const wxString chap = wxString::FromUTF8(m_chapter.c_str());
         const int chapW = chap.empty() ? 0 : dc.GetTextExtent(chap).x;
 
+        // 右侧保底区：永不被丢弃的段（页码 / 进度）先量出宽度。章节名再长也不许吃它，
+        // 否则 availMeta 被压成 0、fit() 仍按 keep_keys 保留页码，页码左起点夹回 kPadX
+        // 后与章节名画在同一段横坐标上——「章名压页码」的重叠就是这个形状。
         dc.SetFont(segFont);
-        const int availMeta = sz.x - kPadX * 2 - chapW - kGap;
+        int minMetaW = 0;
+        int minMetaSegs = 0;
+        for (const auto& seg : m_segs) {
+            const auto& keys = keep_keys();
+            if (std::find(keys.begin(), keys.end(), seg.key) == keys.end()) continue;
+            minMetaW += measure(seg.text);
+            ++minMetaSegs;
+        }
+        if (minMetaSegs > 1) minMetaW += sepW * (minMetaSegs - 1);
+
+        // 两个区各自有界：章节名最多到「窗口宽 − 右保底区 − 两个边距 − 间隔」，超出尾省略。
+        const int chapMaxW = std::max(0, sz.x - kPadX * 2 - minMetaW - kGap);
+        wxString chapShown = chap;
+        dc.SetFont(chapFont);
+        while (chapShown.length() > 1 &&
+               dc.GetTextExtent(chapShown + wxT("…")).x > chapMaxW) {
+            chapShown.RemoveLast();
+        }
+        if (chapShown != chap) chapShown += wxT("…");
+        const int chapShownW = chapShown.empty() ? 0 : dc.GetTextExtent(chapShown).x;
+
+        // 章节名截断完成后才决定元数据区：它只拿剩下的宽，永远不会与章名共用横坐标。
+        dc.SetFont(segFont);
+        const int availMeta = std::max(0, sz.x - kPadX * 2 - chapShownW - kGap);
         // 段间实际绘制的是 "  ·  " 分隔符，其宽度必须与 fit() 的度量口径一致：
-        // 传 kGap 会让排布宽被低估，绘制的 metaW 超出可用区后左侧起点被夹回 kPadX，
-        // 结果右侧字段溢出窗口、左侧章节名被挤成一个字并与页码重叠。
+        // 传 kGap 会让排布宽被低估，绘制的 metaW 超出可用区。
         const std::vector<status_fields::Seg> kept = status_fields::fit(
-            m_segs, std::max(0, availMeta), measure,
-            drop_order(), keep_keys(), sepW);
+            m_segs, availMeta, measure, drop_order(), keep_keys(), sepW);
 
         // 自右向左定位总宽，再从左向右绘制（保持段序与圆点分隔）。
         int metaW = 0;
@@ -141,7 +165,8 @@ private:
             metaW += measure(kept[i].text);
             if (i + 1 < kept.size()) metaW += sepW;
         }
-        int x = std::max(kPadX, sz.x - kPadX - metaW);
+        const int metaRight = sz.x - kPadX;
+        int x = std::max(kPadX + chapShownW + (chapShownW > 0 ? kGap : 0), metaRight - metaW);
         const int metaLeft = x;
         for (size_t i = 0; i < kept.size(); ++i) {
             const bool primary = kept[i].key == "progress";
@@ -156,20 +181,53 @@ private:
             }
         }
 
-        // 左侧章节：可用宽不足时尾部省略。
-        if (!chap.empty()) {
-            const int availChap = metaLeft - kPadX - kGap;
+        if (!chapShown.empty()) {
             dc.SetFont(chapFont);
-            wxString shown = chap;
-            while (shown.length() > 1 &&
-                   dc.GetTextExtent(shown + wxT("…")).x > std::max(0, availChap)) {
-                shown.RemoveLast();
-            }
-            if (shown != chap) shown += wxT("…");
             dc.SetTextForeground(col(tk.text_primary));
-            dc.DrawText(shown, kPadX, textTop + (textH - dc.GetCharHeight()) / 2);
+            dc.DrawText(chapShown, kPadX, textTop + (textH - dc.GetCharHeight()) / 2);
         }
+
+        // 「改前算法」对照（同一帧实测宽度，仅换回旧公式）：旧代码用章名**全宽**算
+        // availMeta，页码永不被丢弃，左起点被夹回 kPadX —— 这里把它算出来，作为
+        // 缺陷②「改前确实重叠」的状态量证据，而不是只靠截图。
+        const int oldAvailMeta = sz.x - kPadX * 2 - chapW - kGap;
+        const int oldMetaLeft = std::max(kPadX, sz.x - kPadX - metaW);
+        int oldChapW = 0;
+        {
+            wxString shownOld = chap;
+            const int oldAvailChap = std::max(0, oldMetaLeft - kPadX - kGap);
+            wxFont oldFont = GetFont();
+            oldFont.MakeBold();
+            dc.SetFont(oldFont);
+            while (shownOld.length() > 1 &&
+                   dc.GetTextExtent(shownOld + wxT("…")).x > oldAvailChap)
+                shownOld.RemoveLast();
+            if (shownOld != chap) shownOld += wxT("…");
+            oldChapW = shownOld.empty() ? 0 : dc.GetTextExtent(shownOld).x;
+            dc.SetFont(segFont);
+        }
+
+        // 诊断（缺陷②取证）：两区各自的横坐标区间与宽度；overlap 由区间直接判定。
+        m_lastDiag = "sz_x=" + std::to_string(sz.x) + " chap_w=" + std::to_string(chapW) +
+                     " chap_shown_w=" + std::to_string(chapShownW) + " chap_x=" +
+                     std::to_string(kPadX) + ".." + std::to_string(kPadX + chapShownW) +
+                     " min_meta_w=" + std::to_string(minMetaW) + " meta_w=" +
+                     std::to_string(metaW) + " meta_x=" + std::to_string(metaLeft) + ".." +
+                     std::to_string(metaLeft + metaW) + " avail_meta=" +
+                     std::to_string(availMeta) + " chap_max_w=" + std::to_string(chapMaxW) +
+                     " overlap=" + (((chapShownW > 0) && (kPadX + chapShownW > metaLeft)) ? "1"
+                                                                                            : "0") +
+                     " old_avail_meta=" + std::to_string(oldAvailMeta) +
+                     " old_meta_left=" + std::to_string(oldMetaLeft) +
+                     " old_chap_w=" + std::to_string(oldChapW) + " old_overlap=" +
+                     (((oldChapW > 0) && (kPadX + oldChapW > oldMetaLeft)) ? "1" : "0");
     }
+
+public:
+    // 钩子取证：上一帧的两区布局（缺陷②）。
+    const std::string& LastDiag() const { return m_lastDiag; }
+
+private:
 
     static constexpr int kPadX = 12;
     static constexpr int kGap = 20;
@@ -178,4 +236,5 @@ private:
     std::vector<status_fields::Seg> m_segs;
     float m_progress = 0.0f;
     std::string m_full;
+    std::string m_lastDiag;   // 上一帧布局诊断（钩子取证）
 };

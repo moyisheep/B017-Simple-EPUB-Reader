@@ -11,7 +11,9 @@
 #include "../Core/Theme.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <wx/wx.h>
 
 using namespace ui_portable;
@@ -22,19 +24,40 @@ GotoBar* g_bar = nullptr;
 wxTimer* g_blurTimer = nullptr;
 std::vector<goto_jump::Candidate> g_candidates;
 std::string g_lastError;
+double g_lastRefreshMs = 0.0;   // 最近一次按键（解析 + 候选重算）耗时，钩子取证用
 
-// 目录里可跳转的章（按目录顺序、同一 spine 只算一章）：第 N 章 → 第 N 个 spine。
-std::vector<int> chapter_spines()
+// sled：章表缓存。8.9 万个标题的书里，每敲一个键都全表扫描（并查重）是真实的输入
+// 延迟；模型身份（地址 + 版本）不变时复用同一份章表。SR_GOTO_NO_CACHE=1 强制走
+// 旧路径，供同二进制 A/B 对照（见报告 §28 的按键耗时）。
+const std::vector<int>& chapter_spines()
 {
+    static const void* cachedId = nullptr;
+    static int cachedVersion = -1;
+    static std::vector<int> cached;
+    const void* id = g_host.toc ? static_cast<const void*>(&g_host.toc->GetModel()) : nullptr;
+    const int version = g_host.toc ? g_host.toc->ModelVersion() : -1;
+    const bool noCache = std::getenv("SR_GOTO_NO_CACHE") != nullptr;
+    if (!noCache && id && id == cachedId && version == cachedVersion) return cached;
+
     std::vector<int> out;
-    if (!g_host.toc) return out;
-    const toc_model::Model& m = g_host.toc->GetModel();
-    for (const toc_model::Node& n : m.nodes) {
-        if (n.note || n.spine < 0) continue;
-        if (std::find(out.begin(), out.end(), n.spine) != out.end()) continue;
-        out.push_back(n.spine);
+    if (g_host.toc) {
+        const toc_model::Model& m = g_host.toc->GetModel();
+        std::vector<char> seen(static_cast<std::size_t>(std::max(0, static_cast<int>(m.spineFirst.size()))), 0);
+        for (const toc_model::Node& n : m.nodes) {
+            if (n.note || n.spine < 0) continue;
+            if (static_cast<std::size_t>(n.spine) < seen.size()) {
+                if (seen[static_cast<std::size_t>(n.spine)]) continue;
+                seen[static_cast<std::size_t>(n.spine)] = 1;
+            } else if (std::find(out.begin(), out.end(), n.spine) != out.end()) {
+                continue;
+            }
+            out.push_back(n.spine);
+        }
     }
-    return out;
+    cached = std::move(out);
+    cachedId = id;
+    cachedVersion = version;
+    return cached;
 }
 
 // 该书的「页」是什么：竖排 = 本章列组；页族（PDF/CBZ/DjVu/FXL）= spine；其它流式书没有页。
@@ -87,7 +110,7 @@ void position_goto()
 std::vector<GotoBar::Row> build_rows()
 {
     std::vector<GotoBar::Row> rows;
-    const std::vector<int> spines = chapter_spines();
+    const std::vector<int>& spines = chapter_spines();
     for (const goto_jump::Candidate& c : g_candidates) {
         GotoBar::Row r;
         switch (c.kind) {
@@ -120,6 +143,14 @@ std::vector<GotoBar::Row> build_rows()
 
 void refresh_rows()
 {
+    const auto t0 = std::chrono::steady_clock::now();
+    struct Timer {
+        std::chrono::steady_clock::time_point t0;
+        ~Timer() {
+            g_lastRefreshMs = std::chrono::duration<double, std::milli>(
+                                  std::chrono::steady_clock::now() - t0).count();
+        }
+    } timer{t0};
     if (!g_bar) return;
     const std::string text = g_bar->Input();
     g_candidates.clear();
@@ -156,7 +187,7 @@ bool apply_candidate(const goto_jump::Candidate& c)
         jump_to_ratio(std::clamp(c.ratio, 0.0, 1.0));
         return true;
     case goto_jump::Kind::chapter: {
-        const std::vector<int> spines = chapter_spines();
+        const std::vector<int>& spines = chapter_spines();
         if (c.chapter < 1 || c.chapter > static_cast<int>(spines.size())) return false;
         nav_go_anchor(spines[static_cast<size_t>(c.chapter - 1)], 0.0);
         return true;
@@ -270,7 +301,7 @@ std::string goto_state_dump(const char* tag)
     std::snprintf(buf, sizeof(buf),
                   "tag=%s open=%d input=[%s] cand=%d sel=%d spine=%d pg=%d total=%d vertpage=%d "
                   "verttotal=%d ratio=%.4f scroll=%.1f doc_h=%.1f metrics=%d cw=%d ch=%d "
-                  "cols=%d colw=%.1f pagew=%.1f err=[%s]",
+                  "cols=%d colw=%.1f pagew=%.1f refresh_ms=%.2f err=[%s]",
                   tag ? tag : "-", goto_is_open() ? 1 : 0, g_bar ? g_bar->Input().c_str() : "",
                   static_cast<int>(g_candidates.size()), g_bar ? g_bar->Selected() : -1, spine, pg,
                   total, vp, vt, static_cast<double>(nav_ratio_now()), scroll, docH,
@@ -279,6 +310,7 @@ std::string goto_state_dump(const char* tag)
                   g_host.canvas ? g_host.canvas->GetClientSize().GetHeight() : 0,
                   static_cast<int>(g_host.active ? g_host.active->verticalLayout.columns.size() : 0),
                   static_cast<double>(g_host.active ? g_host.active->verticalLayout.column_width : 0.0f),
-                  static_cast<double>(vertical_page_width()), g_lastError.c_str());
+                  static_cast<double>(vertical_page_width()), g_lastRefreshMs,
+                  g_lastError.c_str());
     return std::string(buf);
 }

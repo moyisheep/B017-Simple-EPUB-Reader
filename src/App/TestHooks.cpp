@@ -1128,6 +1128,119 @@ static void poll_test_hooks_body()
                          static_cast<std::streamsize>(g_host.active->chapterPlain.size()));
             }
         }
+    {
+        // 状态栏两区布局取证（缺陷②：章名压页码）：输出上一帧章名区间、元数据区间、
+        // 两个可用宽与 overlap（区间相交即 1）。overlap=0 且 meta 右端 <= 窗口宽才算修好。
+        if (std::filesystem::exists(dir + "sr_test_status.txt")) {
+            std::filesystem::remove(dir + "sr_test_status.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_status_dump.txt", std::ios::trunc);
+            if (rf) {
+                if (g_host.statusRow) {
+                    g_host.statusRow->Refresh(false);
+                    g_host.statusRow->Update();
+                    rf << g_host.statusRow->LastDiag() << "\n";
+                    rf << "chapter=[" << g_host.statusRow->ChapterText() << "]\n";
+                } else {
+                    rf << "err=no_status_row\n";
+                }
+                rf.flush();
+            }
+        }
+    }
+    {
+        // 小字渲染取证（缺陷③）：目录行 / 状态栏 / 正文 三处的字体面、字号（DIP 与设备像素）、
+        // 基线落在设备像素的分数。同字号同面的三处只要 px 与分数一致，就说明没有「另一套
+        // 字形路径」，观感差异来自小字号 + 非整数缩放；另外量出卷行现用的 0.85em+bold。
+        if (std::filesystem::exists(dir + "sr_test_font_metrics.txt")) {
+            std::filesystem::remove(dir + "sr_test_font_metrics.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_font_metrics_dump.txt", std::ios::trunc);
+            if (rf) {
+                const double scale = plat::ui_scale_factor() > 0 ? plat::ui_scale_factor() : 1.0;
+                rf << "scale=" << scale << "\n";
+                wxMemoryDC dc;
+                const wxString sample =
+                    wxString::FromUTF8("Welcome 1/9440 \xE6\x8E\x92\xE7\x89\x88");
+                auto dumpOne = [&](const char* who, const wxFont& f, int textY, const char* mark) {
+                    if (!f.IsOk()) {
+                        rf << who << " err=no_font\n";
+                        return;
+                    }
+                    dc.SetFont(f);
+                    const wxSize ext = dc.GetTextExtent(sample);
+                    const int ch = dc.GetCharHeight();
+                    const double pxDev = static_cast<double>(f.GetPixelSize().y) * scale;
+                    rf << who << " face=[" << std::string(f.GetFaceName().utf8_str()) << "]"
+                       << " px_dip=" << f.GetPixelSize().y << " px_dev=" << pxDev
+                       << " px_dev_frac=" << (pxDev - std::floor(pxDev))
+                       << " bold=" << (f.GetWeight() == wxFONTWEIGHT_BOLD ? 1 : 0) << mark
+                       << " pt=" << f.GetFractionalPointSize() << " char_h=" << ch
+                       << " ext_w=" << ext.x << " text_y=" << textY << "\n";
+                };
+                if (g_host.toc) dumpOne("toc_row", g_host.toc->GetFont(), 0, "");
+                if (g_host.statusRow) dumpOne("status", g_host.statusRow->GetFont(), 2, "");
+                if (g_host.canvas) dumpOne("canvas", g_host.canvas->GetFont(), 0, "");
+                if (g_host.toc) {
+                    wxFont group = g_host.toc->GetFont();
+                    const int em = std::max(11, group.GetPixelSize().y);
+                    group.SetPixelSize(wxSize(0, std::max(9, static_cast<int>(em * 0.85 + 0.5))));
+                    group.MakeBold();
+                    dumpOne("toc_group_v8", group, 0, " (0.85em+bold)");
+                }
+                rf.flush();
+            }
+        }
+    }
+    {
+        // 目录「全部标题」取证（判据①）：可选一行 `end`（滚到末尾）或 `endall`（先展开全部）。
+        // 输出：模型节点数 / 根数 / 可见行数 / 章数 / nav 点总数与解析成功数 / 五段耗时 /
+        // 是否撞上限；end 时再给「首屏行数、全部可见行数、末行是否可见并命中」。
+        if (std::filesystem::exists(dir + "sr_test_toc_page.txt")) {
+            std::string mode;
+            { std::ifstream f(dir + "sr_test_toc_page.txt"); std::getline(f, mode); }
+            while (!mode.empty() && (mode.back() == '\r' || mode.back() == ' ')) mode.pop_back();
+            std::filesystem::remove(dir + "sr_test_toc_page.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_toc_page_dump.txt", std::ios::trunc);
+            if (rf) {
+                const toc_model::Model* m = g_host.toc ? &g_host.toc->GetModel() : nullptr;
+                const Book* bk = g_host.active ? g_host.active->book.get() : nullptr;
+                int nav = 0;
+                int navOk = 0;
+                if (bk) {
+                    const auto& tocPts = bk->get_ocf_package().toc;
+                    nav = static_cast<int>(tocPts.size());
+                    for (const auto& np : tocPts)
+                        if (np.spine >= 0) ++navOk;
+                }
+                rf << "toc=" << (g_host.toc ? 1 : 0) << " nodes=" << (m ? m->nodes.size() : 0)
+                   << " roots=" << (m ? m->roots.size() : 0)
+                   << " rows=" << (g_host.toc ? g_host.toc->RowCount() : 0)
+                   << " chapters=" << (m ? m->spineFirst.size() : 0)
+                   << " nav=" << nav << " nav_ok=" << navOk
+                   << " model_ms=" << toc_model_build_ms()
+                   << " rows_ms=" << (g_host.toc ? g_host.toc->LastSetModelMs() : 0.0)
+                   << " truncated=" << ((bk && bk->toc_heading_truncated()) ? 1 : 0)
+                   << " spine=" << (g_host.active ? g_host.active->cur_spine : -1) << "\n";
+                rf << toc_build_phases() << "\n";
+                // 垂直节奏取证：前 8 行的行顶与行高（DIP）。相邻行顶之差必须恒为行高，
+                // 「卷行紧接 L1 章行」那一段也一样——这就是「没有组间留白」的硬证据。
+                if (g_host.toc) {
+                    for (int r = 0; r < 8 && r < g_host.toc->RowCount(); ++r) {
+                        rf << "row" << r << " top=" << g_host.toc->RowTopForProbe(r)
+                           << " h=" << g_host.toc->RowHeightForProbe(r) << "\n";
+                    }
+                }
+                if ((mode == "end" || mode == "endall") && g_host.toc) {
+                    if (mode == "endall") {
+                        g_host.toc->ExpandAll();
+                        if (wxTheApp) wxTheApp->Yield(true);
+                    }
+                    rf << g_host.toc->VerifyScrollToEnd() << "\n";
+                }
+                rf.flush();
+            }
+        }
+    }
+
     }
     {
         // Ctrl+G 跳转条：逐条命令驱动**真实输入路径**（写入承接器 → 重算候选 → 回车导航），
@@ -2541,8 +2654,25 @@ static void poll_test_hooks_body()
         }
         if (std::filesystem::exists(dir + "sr_test_toc_png.txt")) {
             std::string name;
-            { std::ifstream f(dir + "sr_test_toc_png.txt"); std::getline(f, name); }
+            std::vector<std::string> extra;
+            {
+                std::ifstream f(dir + "sr_test_toc_png.txt");
+                std::getline(f, name);
+                std::string line;
+                while (std::getline(f, line)) {
+                    while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
+                        line.pop_back();
+                    if (!line.empty()) extra.push_back(line);
+                }
+            }
             std::filesystem::remove(dir + "sr_test_toc_png.txt", hookEc);
+            // 可选的态：`sel=<行>` 选中态、`hover=<行>` 悬停态（mock 要拍这两种态，
+            // 而桌面抓图不可用、也没法真移鼠标）。都是走控件的真实状态字段。
+            for (const std::string& e : extra) {
+                if (e.rfind("sel=", 0) == 0) g_host.toc->SelectRow(std::atoi(e.c_str() + 4));
+                else if (e.rfind("hover=", 0) == 0)
+                    g_host.toc->HoverRowForProbe(std::atoi(e.c_str() + 6));
+            }
             if (g_host.toc && normalize_shot_name(name)) {
                 while (!name.empty() && (name.back() == '\r' || name.back() == '\n')) name.pop_back();
                 std::string d = dir;

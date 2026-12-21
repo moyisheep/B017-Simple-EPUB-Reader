@@ -25,6 +25,8 @@ public:
     std::string get_title() override;
     std::string get_author() override;
     std::string get_version() override;
+    bool toc_heading_truncated() const override;
+    std::size_t toc_heading_cap() const override;
     std::vector<uint32_t> get_chapter_text_sizes() override;
     size_t get_total_words() override;
     bool defer_word_count() const override { return true; }

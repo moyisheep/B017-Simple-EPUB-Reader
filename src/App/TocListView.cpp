@@ -5,15 +5,28 @@
 #include "../Platform/Platform.h"   // plat::ui_scale_factor：离屏合成按设备像素分配位图
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
 namespace {
 
-constexpr int kMaxRailLevels = 2;   // 左侧细轨最多两级：深层不再靠缩进表达
 constexpr int kExpandDelayMs = 400; // 悬浮多久展开全名（滚动时避免闪烁）
 constexpr int kExpandMaxLines = 3;  // 浮层最多行数，再多回落到省略号
+
+// v8/v9 目录口径（用户定稿）：**去逐行分割线**、**缩进真实反映层级**（步长递减）、
+// **层级靠字号与颜色区分、不靠线**、**全目录零 bold**。
+// v9 已翻默认（Captain 2026-12-21 点头）：`SR_TOC_V9=0` 是逃生口，保留一个发布
+// 周期，下个周期连同这个函数一起删。
+bool toc_v9_enabled()
+{
+    static const bool on = [] {
+        const char* env = std::getenv("SR_TOC_V9");
+        return !(env && std::strcmp(env, "0") == 0);
+    }();
+    return on;
+}
 
 } // namespace
 
@@ -43,7 +56,17 @@ TocListView::TocListView(wxWindow* parent)
 
 void TocListView::SetModel(toc_model::Model model)
 {
+    const auto t0 = std::chrono::steady_clock::now();
+    struct Timer {
+        std::chrono::steady_clock::time_point t0;
+        double* out;
+        ~Timer() {
+            *out = std::chrono::duration<double, std::milli>(
+                       std::chrono::steady_clock::now() - t0).count();
+        }
+    } timer{t0, &m_lastSetModelMs};
     m_model = std::move(model);
+    ++m_modelVersion;   // 章表缓存（Ctrl+G）据此失效
     m_sel = -1;
     m_hover = -1;
     m_top = 0;
@@ -361,6 +384,13 @@ std::vector<int> TocListView::TruncatedRows(int maxRows) const
     return out;
 }
 
+void TocListView::HoverRowForProbe(int row)
+{
+    m_hover = (row >= 0 && row < static_cast<int>(m_rows.size())) ? row : -1;
+    SetExpandedRow(-1);
+    Refresh(false);
+}
+
 void TocListView::SelectRow(int row)
 {
     if (row < 0 || row >= static_cast<int>(m_rows.size())) return;
@@ -382,7 +412,10 @@ void TocListView::ShowHoverTip(int row)
     // 字体口径必须与 OnPaint 的行字体一致（同一份 GetFont 派生），否则实测宽与绘制宽不符。
     const bool group = !n.children.empty() && r.depth == 0;
     wxFont font = GetFont();
-    if (group) {
+    const bool v9 = toc_v9_enabled();
+    if (v9) {
+        // 统一字号、零 bold（口径与列表行一致）。
+    } else if (group) {
         font.SetPixelSize(wxSize(0, std::max(9, static_cast<int>(Em() * 0.85 + 0.5))));
         font.MakeBold();
     } else if (r.node == m_sel) {
@@ -392,6 +425,7 @@ void TocListView::ShowHoverTip(int row)
                       : n.note ? theme::current().text_secondary
                       : (r.depth >= 2 ? theme::current().text_secondary
                                       : theme::current().text_primary);
+    const bool tipV9 = toc_v9_enabled();
     const theme::ThemeTokens& tk = theme::current();
     // band 高度：栏内 = 行高；越栏段按正文行距网格取整，被遮的正文行整行隐身。
     int bandH = RowHeightAt(row);
@@ -399,7 +433,7 @@ void TocListView::ShowHoverTip(int row)
     const int minW = std::max(8, GetClientSize().x - PadX());
     const wxPoint anchor = ClientToScreen(wxPoint(PadX(), RowTopOf(row)));
     m_tip.Show(this, wxString::FromUTF8(n.label.c_str()), font, col(tk.window_bg), col(tk.border),
-               col(ink), anchor, bandH, minW);
+               tipV9 ? DepthInk(tk, r.depth) : col(ink), anchor, bandH, minW);
 }
 
 // 取证合成图：行区从控件原位 Blit（本机桌面抓图不可用），右侧补正文底色，
@@ -649,11 +683,37 @@ void TocListView::DrawExpandedOverlay(wxDC& dc)
 
 int TocListView::RowHeight(RowKind kind) const
 {
+    // v9：行高统一（约 2.0 em），不再按层级变高——层级由缩进与颜色表达，
+    // 「大小不一的杂牌列表」是用户点名要去掉的观感。
+    if (toc_v9_enabled())
+        return std::max(20, static_cast<int>(std::lround(Em() * 2.0 * 1.0)));
     const double px = kind == RowKind::Volume    ? 34.0
                       : kind == RowKind::Part    ? 30.0
                       : kind == RowKind::Chapter ? 28.0
                                                  : 26.0;
     return std::max(20, static_cast<int>(px * DpiS()));
+}
+
+// v9 垂直节奏只有行高一个值（2.0em = 24 DIP），**不设组间留白**：
+// 220 DIP 的窄栏里任何额外间隔都会读成视觉断档（用户原话「那么大的间隔不好看」）。
+// 分组只靠颜色阶梯 + 缩进表达。
+
+int TocListView::TextOriginX() const
+{
+    // 统一左起点（含 2px 竖条槽位）：>= 12 DIP，所有层级都从这里起算缩进。
+    return std::max(static_cast<int>(std::lround(12.0 * DpiS())), PadX());
+}
+
+wxColour TocListView::DepthInk(const theme::ThemeTokens& tk, int depth) const
+{
+    // 一级主色，往下逐级降一档（向底色混合）：0.70 / 0.50 / 0.40。
+    const double keep = depth <= 0 ? 1.0 : depth == 1 ? 0.70 : depth == 2 ? 0.50 : 0.40;
+    const auto mix = [&](unsigned char fg, unsigned char bg) {
+        return static_cast<unsigned char>(std::lround(bg + (fg - bg) * keep));
+    };
+    return wxColour(mix(tk.text_primary.r, tk.window_bg.r),
+                    mix(tk.text_primary.g, tk.window_bg.g),
+                    mix(tk.text_primary.b, tk.window_bg.b));
 }
 
 TocListView::RowKind TocListView::RowKindOf(int row) const
@@ -697,6 +757,35 @@ int TocListView::VisibleEnd() const
     int row = std::clamp(m_top, 0, static_cast<int>(m_rows.size()));
     while (row < static_cast<int>(m_rows.size()) && RowTopOf(row) < bottom) ++row;
     return row;
+}
+
+// 钩子取证（判据①）：把列表滚到真正末尾，回答三个数——首屏行数 / 全部可见行数 /
+// 末尾行是否可见且能被命中。只在「滚到底」这一态下断言，才证明用户到了最后一条，
+// 而不是列表被截断后恰好填满一屏。
+std::string TocListView::VerifyScrollToEnd()
+{
+    const int vis = VisRows();
+    m_top = MaxTop();
+    const int n = static_cast<int>(m_rows.size());
+    const int end = VisibleEnd();
+    const int lastRow = n - 1;
+    int lastHit = -2;
+    int lastH = 0;
+    std::string lastLabel;
+    if (lastRow >= 0) {
+        lastH = RowHeightAt(lastRow);
+        lastHit = RowAt(wxPoint(GetClientSize().x / 2, RowTopOf(lastRow) + lastH / 2));
+        const toc_model::Row& r = m_rows[static_cast<std::size_t>(lastRow)];
+        if (r.node >= 0 && r.node < static_cast<int>(m_model.nodes.size()))
+            lastLabel = m_model.nodes[static_cast<std::size_t>(r.node)].label;
+    }
+    Refresh(false);
+    std::string out = "first_screen_rows=" + std::to_string(vis) + " rows=" + std::to_string(n) +
+                      " top=" + std::to_string(m_top) + " end=" + std::to_string(end) +
+                      " last_row=" + std::to_string(lastRow) + " last_hit=" + std::to_string(lastHit) +
+                      " last_visible=" + ((lastRow >= 0 && lastRow >= m_top && lastRow < end) ? "1" : "0") +
+                      " last_row_h=" + std::to_string(lastH) + " last_label=" + lastLabel;
+    return out;
 }
 
 int TocListView::MaxTop() const
@@ -941,12 +1030,15 @@ void TocListView::OnPaint(wxPaintEvent&)
     if (m_axisStale) RebuildAxis(dc);
     if (m_truncated.size() != m_rows.size()) m_truncated.assign(m_rows.size(), false);
 
+    const bool v9 = toc_v9_enabled();
     wxFont chapterFont = GetFont();
     wxFont groupFont = chapterFont;
-    groupFont.SetPixelSize(wxSize(0, std::max(9, static_cast<int>(Em() * 0.85 + 0.5))));
-    groupFont.MakeBold();
+    // v9：卷/篇/节 一律 14px、零 bold；v8 及以前是 0.85em + bold（截图里「第一行偏重」就是它）。
+    groupFont.SetPixelSize(
+        wxSize(0, v9 ? 14 : std::max(9, static_cast<int>(Em() * 0.85 + 0.5))));
+    if (!v9) groupFont.MakeBold();
     wxFont chapterSelFont = chapterFont;
-    chapterSelFont.MakeBold();
+    if (!v9) chapterSelFont.MakeBold();
     const int titleMaxX = std::max(padX + Em() * 3, titleRight);
 
     // 行区裁剪在过滤框下方：行、选中底色、全名浮层都不会压到过滤框上。
@@ -972,10 +1064,8 @@ void TocListView::OnPaint(wxPaintEvent&)
             dc.DrawRectangle(0, y, sz.x, rowH);
         }
 
-        if (group && row > m_top) {
-            dc.SetPen(wxPen(col(tk.border), 1));
-            dc.DrawLine(padX, y, titleRight, y);
-        } else if (group && row == 0) {
+        // v8/v9：逐行分割线全部去掉——行与行靠留白与层级区分，不再画线。
+        if (!v9 && group) {
             dc.SetPen(wxPen(col(tk.border), 1));
             dc.DrawLine(padX, y, titleRight, y);
         }
@@ -988,22 +1078,54 @@ void TocListView::OnPaint(wxPaintEvent&)
                              std::max(2, rowH - 14));
         }
 
-        dc.SetFont(group ? groupFont : (selected ? chapterSelFont : chapterFont));
+        dc.SetFont(v9 ? chapterFont : (group ? groupFont : (selected ? chapterSelFont : chapterFont)));
         const int textH = dc.GetCharHeight();
+        // v9：文字落在行内（组间留白之后），垂直居中；行高统一 → 基线间隔恒定。
         const int textY = y + (rowH - textH) / 2;
 
         // 层级编号并入标题行（不单列）：标签自带编号时不重复画。
-        int x = padX;
+        // v9：缩进按真实层级递增（步长递减），且作用于「编号+标题」整组——
+        // 编号列随之右移，不是只把文字推走。栅格常数与规则在 toc_model
+        //（depth_indent / row_ink），此处只做 DIP→设备像素换算。
+        const int indentD = v9 ? toc_model::depth_indent(r.depth) : 0;
+        const int indent = v9 ? std::min(static_cast<int>(std::lround(indentD * DpiS())),
+                                         std::max(0, (titleMaxX - padX) / 2))
+                              : 0;
+        int x = v9 ? TextOriginX() + indent : padX + indent;
         const std::string prefix = toc_model::inline_prefix(n);
-        dc.SetTextForeground(col(tk.text_muted));
-        if (!prefix.empty()) {
+        dc.SetTextForeground(v9 ? DepthInk(tk, r.depth) : col(tk.text_muted));
+        if (v9) {
+            const toc_model::RowInk ink = toc_model::row_ink(r.depth);
+            const int numGap = static_cast<int>(std::lround(toc_model::kNumberGapDip * DpiS()));
+            const int numRight = x + static_cast<int>(std::lround(toc_model::kNumberColumnDip * DpiS()));
+            const int titleX = x + static_cast<int>(std::lround(ink.title_x * DpiS()));
+            const bool hideNum = !ink.number_drawn;
+            const bool inlineNum = ink.number_inline;
+            if (hideNum) {
+                // 不画行号、也不占编号列：标题直接顶到缩进位（x 已在缩进位）。
+            } else if (!prefix.empty()) {
+                const wxString pre = wxString::FromUTF8(prefix.c_str());
+                const int preW = dc.GetTextExtent(pre).x;
+                if (inlineNum) {
+                    dc.DrawText(pre, titleX, textY);
+                    x = titleX + preW + numGap;
+                } else {
+                    dc.DrawText(pre, numRight - preW, textY);
+                    x = titleX;
+                }
+            } else {
+                x = titleX;   // 没有编号的行也落在同一标题列上（栅格优先）
+            }
+        } else if (!prefix.empty()) {
             const wxString pre = wxString::FromUTF8(prefix.c_str());
             dc.DrawText(pre, x, textY);
             x += dc.GetTextExtent(pre).x + std::max(2, Em() / 3);
         }
 
         // 标题：截断在页码前，页码位置不受影响；三级（深度≥2）用第三档灰度。
-        const wxFont rowFont = group ? groupFont : (selected ? chapterSelFont : chapterFont);
+        // v9：全目录同一字号、零 bold，层级只靠缩进与颜色。
+        const wxFont rowFont =
+            v9 ? chapterFont : (group ? groupFont : (selected ? chapterSelFont : chapterFont));
         dc.SetFont(rowFont);
         const wxString label = wxString::FromUTF8(n.label.c_str());
         wxString shown = label;
@@ -1017,9 +1139,10 @@ void TocListView::OnPaint(wxPaintEvent&)
         if (truncated) shown += wxT("…");
         m_truncated[static_cast<size_t>(row)] = truncated;
 
-        const auto& ink = group   ? tk.text_muted
-                                      : n.note ? tk.text_secondary
-                                      : (r.depth >= 2 ? tk.text_secondary : tk.text_primary);
+        const auto& ink = v9 ? (selected ? tk.text_primary : tk.text_primary)
+                              : (group   ? tk.text_muted
+                                 : n.note ? tk.text_secondary
+                                 : (r.depth >= 2 ? tk.text_secondary : tk.text_primary));
         int labelEndX = x;
         // v7：过滤生效时命中片段用「accent_soft 底 + accent 粗体」（与查找结果
         // 列表同一套命中样式）。命中落在被截断掉的尾部时不高亮——高亮不能越过省略号。
@@ -1039,7 +1162,7 @@ void TocListView::OnPaint(wxPaintEvent&)
             const wxString wBefore = wxString::FromUTF8(before.c_str());
             const wxString wMatched = wxString::FromUTF8(matched.c_str());
             const wxString wAfter = wxString::FromUTF8(after.c_str());
-            dc.SetTextForeground(col(ink));
+            dc.SetTextForeground(v9 ? DepthInk(tk, r.depth) : col(ink));
             dc.DrawText(wBefore, labelEndX, textY);
             labelEndX += dc.GetTextExtent(wBefore).x;
             dc.SetFont(hitFont);
@@ -1057,7 +1180,7 @@ void TocListView::OnPaint(wxPaintEvent&)
             dc.DrawText(wAfter, labelEndX, textY);
             labelEndX += dc.GetTextExtent(wAfter).x;
         } else {
-            dc.SetTextForeground(col(ink));
+            dc.SetTextForeground(v9 ? DepthInk(tk, r.depth) : col(ink));
             dc.DrawText(shown, x, textY);
             labelEndX = x + dc.GetTextExtent(shown).x;
         }
@@ -1069,7 +1192,7 @@ void TocListView::OnPaint(wxPaintEvent&)
             const int ty = y + rowH / 2;
             const int half = std::max(2, triW / 3);
             dc.SetPen(*wxTRANSPARENT_PEN);
-            dc.SetBrush(wxBrush(col(tk.text_muted)));
+            dc.SetBrush(v9 ? wxBrush(DepthInk(tk, r.depth)) : wxBrush(col(tk.text_muted)));
             wxPoint tri[3];
             if (n.expanded) {          // ▾
                 tri[0] = wxPoint(tx, ty - half / 2);

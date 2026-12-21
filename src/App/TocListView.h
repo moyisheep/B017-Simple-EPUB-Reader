@@ -70,7 +70,26 @@ public:
     std::string VerifyRowHitTest(bool collapseToVolume);
     int NodeAtRow(int row) const;          // 可见行号 → 节点（钩子取证/过滤断言）
     int RowCount() const { return static_cast<int>(m_rows.size()); }
+    // 模型身份版本：换书/重建目录时自增。Ctrl+G 的章表缓存靠它判定失效
+    //（展开/折叠不算换模型，章表不变）。
+    int ModelVersion() const { return m_modelVersion; }
+    int RowNode(int row) const {
+        return row >= 0 && row < static_cast<int>(m_rows.size()) ? m_rows[static_cast<size_t>(row)].node : -1;
+    }
+    int RowDepth(int row) const {
+        return row >= 0 && row < static_cast<int>(m_rows.size()) ? m_rows[static_cast<size_t>(row)].depth : -1;
+    }
+    // 最近一次换模型的耗时（可见行物化 + 高度表），钩子取证用。
+    double LastSetModelMs() const { return m_lastSetModelMs; }
+    // 钩子取证：滚到列表末尾，报告「首屏行数 / 累计行数（=全部可见行）/ 末尾行是否可见并命中」。
+    std::string VerifyScrollToEnd();
+    // 钩子取证：行顶（DIP）与行高（DIP）——「垂直节奏是不是 24」要看这两个数的差，
+    // 不是靠肉眼比对截图。
+    int RowTopForProbe(int row) const { return RowTopOf(row); }
+    int RowHeightForProbe(int row) const { return RowHeightAt(row); }
     void ApplyTheme() { Refresh(false); }
+    // 取证用：把某一行置为 hover 态（mock 要拍 hover 态；桌面抓图不可用，无法真移鼠标）。
+    void HoverRowForProbe(int row);
 
 private:
     // 全书一条轴：编号右边缘对齐到 number_end，标题从 title_x 起排（与层级无关）。
@@ -117,6 +136,12 @@ private:
     bool BarShown() const { return static_cast<int>(m_rows.size()) > VisRows(); }
     int MaxTop() const;
     int RowTopOf(int row) const;    // 行顶的客户区 y（含 ListTop 内缩）
+
+
+    // v9：层级颜色阶梯（一级主色 / 二级 70% / 三级 50% / 四级以下 40%，向底色混）。
+    wxColour DepthInk(const theme::ThemeTokens& tk, int depth) const;
+    // v9：统一的左侧起点（含竖条槽位，>= 12 DIP）；所有层级都从它起算缩进。
+    int TextOriginX() const;
     int TotalHeight() const { return m_totalH; }
     int ContentW() const;
     int RowAt(const wxPoint& p) const;
@@ -147,6 +172,8 @@ private:
     void MoveSelection(int delta, bool activate);
 
     toc_model::Model m_model;
+    int m_modelVersion = 0;
+    double m_lastSetModelMs = 0.0;
     std::vector<toc_model::Row> m_rows;
     std::vector<int> m_rowTop;   // 累积高度前缀和（长度 = 行数 + 1）
     int m_totalH = 0;

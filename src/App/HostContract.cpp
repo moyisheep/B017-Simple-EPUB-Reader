@@ -4057,8 +4057,12 @@ void update_status_context()
             std::string name = toc_chapter_label_for_viewport();
             if (name.empty())
                 name = g_host.active->book->get_chapter_name_by_id(g_host.active->cur_spine);
-            chapter = wxString::Format(wxT("%d/%d"), g_host.active->cur_spine + 1, n);
-            if (!name.empty()) chapter = wxString::FromUTF8(name) + wxT("  ") + chapter;
+            // 章名不再拼 "i/n"：页码段（第 i/n 页）与「共 n 章」已经是同一事实，
+            // 两处并排会被读成「文字重叠/重复」（用户截图即此）。章名缺失时才回退成序号。
+            if (!name.empty())
+                chapter = wxString::FromUTF8(name);
+            else
+                chapter = wxString::Format(wxT("%d/%d"), g_host.active->cur_spine + 1, n);
         }
         // meta 字段顺序按重要性排列：页码 → 总进度 → 缩放 → 字号 → 行距 →
         // 文档宽 → 阅读时长。页码纳入 visible 体系（[statusbar] page 键）。

@@ -109,6 +109,17 @@ int add_note(Model& m, const std::string& label)
     return ni;
 }
 
+int add_tail_note(Model& m, const std::string& label)
+{
+    Node n;
+    n.note = true;
+    n.label = label;
+    const int ni = static_cast<int>(m.nodes.size());
+    m.nodes.push_back(std::move(n));
+    m.roots.push_back(ni);
+    return ni;
+}
+
 int add_root(Model& m, int spine, const std::string& label, const std::string& key,
              const std::string& href)
 {
@@ -282,6 +293,23 @@ std::string inline_prefix(const Node& n)
 {
     if (n.note || n.number.empty() || label_has_number(n.label)) return std::string();
     return n.number;
+}
+
+int depth_indent(int depth)
+{
+    return kIndentStepDip * std::clamp(depth, 0, kIndentCapLevel);
+}
+
+RowInk row_ink(int depth)
+{
+    RowInk ink;
+    ink.indent = depth_indent(depth);
+    ink.number_drawn = depth < kNumberHiddenLevel;
+    ink.number_inline = ink.number_drawn && depth >= kNumberInlineLevel;
+    ink.number_x = ink.indent + kNumberColumnDip;
+    // 不显示行号时标题直接顶到缩进位：编号列的宽全部还给它。
+    ink.title_x = ink.number_drawn ? ink.number_x + kNumberGapDip : ink.indent;
+    return ink;
 }
 
 // ---- v7：目录内过滤 ---------------------------------------------------------

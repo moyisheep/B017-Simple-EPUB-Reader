@@ -457,6 +457,7 @@ ui.link.external|External link (not opened in reader)
 ui.link.copied|Copied %d characters
 ui.toc.djvu.page_index|No embedded outline; items below are a page index
 ui.toc.chm.index|Index (%d entries from the CHM keyword table)
+ui.toc.truncated|Too many headings; showing the first %1 only
 
 
 # ---------- v2: image preview dialog ----------

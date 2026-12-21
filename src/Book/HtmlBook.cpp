@@ -1,4 +1,6 @@
 #include "HtmlBook.h"
+
+#include <cstdlib>
 #include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
 #include "TextUtil.h"
 #include "WordCount.h"
@@ -118,9 +120,27 @@ namespace {
         return bookutil::utf8_clip(bookutil::trim_str(out), 60);
     }
 
-    // 收集标题；上限 2000 条，避免畸形文档把标题表撑爆。
-    void collect_headings(const std::string& body, std::vector<HtmlHeading>& out) {
-        constexpr size_t kMaxHeadings = 2000;
+    // 收集标题。上限只是**防爆**（畸形文档），不再是功能截断：真书 8.9 万个标题
+    // 必须全部进目录，否则用户看到的是「目录没了」而不是「加载慢」。
+    // 真撞上限时置 hitCap，由上层显式提示「仅显示前 N 条」。
+    constexpr size_t kMaxHeadings = 200000;
+    // 诊断旋钮（A/B 用）：SR_TOC_HEADING_LIMIT=2000 可复现「上限 2000」的旧行为，
+    // 让同一个二进制对同一本书跑「2 000 条 vs 全部」两组，避免拿两个二进制比时间。
+    size_t heading_cap() {
+        static const size_t cached = [] {
+            const char* env = std::getenv("SR_TOC_HEADING_LIMIT");
+            if (!env || !*env) return kMaxHeadings;
+            const long v = std::strtol(env, nullptr, 10);
+            if (v < 100) return kMaxHeadings;
+            return static_cast<size_t>(std::min<long>(v, static_cast<long>(kMaxHeadings)));
+        }();
+        return cached;
+    }
+
+    void collect_headings(const std::string& body, std::vector<HtmlHeading>& out,
+                          bool* hitCap) {
+        if (hitCap) *hitCap = false;
+        const size_t kMaxHeadings = heading_cap();
         size_t p = 0;
         while (p + 3 < body.size() && out.size() < kMaxHeadings) {
             const size_t h = body.find("<h", p);
@@ -145,6 +165,8 @@ namespace {
             if (!hd.text.empty()) out.push_back(std::move(hd));
             p = ce + close.size();
         }
+        // 走到上限说明后面还有标题没进来：这是「被截断」，不是「就这么多」。
+        if (hitCap && out.size() >= kMaxHeadings) *hitCap = true;
     }
 } // anonymous namespace
 
@@ -159,6 +181,8 @@ struct HtmlBook::Impl {
     std::vector<OCFRef> spine;
     std::vector<std::string> html_chunks;   // 大文档分块（>#thr 时启用，#cN 取块）
     std::vector<std::string> chunk_titles;  // 每块章名（块起点的小节标题，回退书名）
+    // 标题收集撞上限（目录被截断）——上层据此显示「仅显示前 N 条」，不静默。
+    bool headings_truncated = false;
     // B6：最近一次 load 失败类别与可展示文案（成功后清空）。
     std::string error;
     LoadErrorKind error_kind = LoadErrorKind::None;
@@ -187,6 +211,7 @@ struct HtmlBook::Impl {
         chunk_titles.shrink_to_fit();
         package = OCFPackage();
         spine.clear();
+        headings_truncated = false;
         error.clear();
         error_kind = LoadErrorKind::None;
         total_words = 0;
@@ -349,7 +374,7 @@ bool HtmlBook::load_from_html(std::string html_utf8, const std::string& display_
             body_start < body_end) {
             const std::string head_part = doc.substr(0, body_start);
             const std::string body = doc.substr(body_start, body_end - body_start);
-            collect_headings(body, headings);
+            collect_headings(body, headings, &impl->headings_truncated);
             size_t section_count = 0;
             for (const auto& h : headings) if (h.level <= 2) ++section_count;
             const bool split = doc.size() > 512 * 1024 ||
@@ -533,6 +558,13 @@ std::string HtmlBook::get_current_dir() { std::lock_guard<std::recursive_mutex> 
 std::string HtmlBook::get_title() { std::lock_guard<std::recursive_mutex> lk(impl->mtx); return impl->title; }
 std::string HtmlBook::get_author() { return {}; }
 std::string HtmlBook::get_version() { return "HTML"; }
+
+bool HtmlBook::toc_heading_truncated() const {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    return impl->headings_truncated;
+}
+
+std::size_t HtmlBook::toc_heading_cap() const { return heading_cap(); }
 
 size_t HtmlBook::get_total_words() {
     // 锁内只取快照（分块正文 / 整册正文），计数在锁外进行：整册字数统计要跑

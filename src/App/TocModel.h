@@ -29,6 +29,10 @@ struct Node {
     std::string number_tail;   // 末段编号（再降一级）
 };
 
+// 标题收集上限的展示数字（与 HtmlBook::collect_headings 的 kMaxHeadings 同值）。
+// 只用于「仅显示前 N 条」的文案；真正的上限事实以 Book::toc_heading_truncated() 为准。
+inline constexpr std::size_t kHeadingCapShown = 200000;
+
 // 单轴编号列规划：全书共用一条编号轴，标题起点恒定，层级不靠缩进表达。
 // 列宽 = 最深编号实测宽，上限 min(4.5em, 侧栏可用宽 40%)——超过上限时编号降段显示
 // （完整路径由悬浮展开给出），否则 220 DIP 侧栏里「10.10.10」会把标题挤到不足十字。
@@ -74,6 +78,10 @@ void build(Model& m, const std::vector<int>& parents, const std::vector<int>& sp
 
 // 追加一行说明（插到根列表最前；不可导航、无编号）。
 int add_note(Model& m, const std::string& label);
+
+// 追加一行说明到根列表末尾（`add_note` 放最前，用于「本书开头」类提示；
+// 目录被上限截断时提示必须落在**末尾**，否则用户读完最后一章才看到它）。
+int add_tail_note(Model& m, const std::string& label);
 
 // 追加一个顶级可导航行（无目录点时的逐章回退）。
 int add_root(Model& m, int spine, const std::string& label, const std::string& key,
@@ -124,6 +132,32 @@ bool label_has_number(const std::string& label);
 std::string inline_prefix(const Node& n);
 
 int row_of_node(const std::vector<Row>& rows, int node);
+
+// ---- v9 行栅格：层级缩进 + 编号列（单位 DIP，纯标准库，渲染层只做 DPI 换算）------
+// 用户定稿的口径集中在这里，TocListView 不再自己算这些常数（单测据此锁死行为）：
+//   缩进 L1 0 / L2 +12 / L3 +24 / L4 +36，**L4 封顶**（L5/L6 与 L4 同缩进）；
+//   编号列宽 22 + 列后间距 8；L4 起编号**并入标题**（22 DIP 装不下 "1.1.1.1"）；
+//   L5 起**不画行号、也不占编号列**——缩进与父级已说明位置，整列宽还给标题。
+inline constexpr int kIndentStepDip = 12;
+inline constexpr int kIndentCapLevel = 3;    // 缩进封顶层级（L4 起不再加）
+inline constexpr int kNumberColumnDip = 22;
+inline constexpr int kNumberGapDip = 8;
+inline constexpr int kNumberInlineLevel = 3;  // L4：编号并入标题
+inline constexpr int kNumberHiddenLevel = 4;  // L5：不显示行号
+
+// 层级缩进（DIP）。
+int depth_indent(int depth);
+
+// 一行的墨迹规划（DIP，全部相对行左起点）。
+struct RowInk {
+    bool number_drawn = false;   // 是否画行号
+    bool number_inline = false;  // 编号是否并入标题（而非右对齐进编号列）
+    int indent = 0;              // 缩进
+    int number_x = 0;            // 编号列右缘（number_inline 时 = 标题起点）
+    int title_x = 0;             // 标题起点
+};
+
+RowInk row_ink(int depth);
 
 // ---- v7：目录内过滤（面板顶部过滤框）---------------------------------------
 // 匹配口径：不区分大小写的子串（只折叠 ASCII 大小写；UTF-8 多字节原样比较，

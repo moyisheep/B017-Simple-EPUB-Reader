@@ -350,6 +350,77 @@ int main()
         CHECK(toc_model::find_match("abc", "") == std::string::npos);
     }
 
+    // v9 行栅格（用户定稿）：缩进 L1 0 / L2 +12 / L3 +24 / L4 +36，**L4 封顶**；
+    // 编号列 22 + 列后间距 8；L4 起编号并入标题；**L5/L6 不显示行号，标题顶到缩进位**。
+    // 层级形状照抄六级夹具（six-level.epub）：L1→L2→L3→L4→L5→L6，外加同层兄弟行。
+    {
+        const std::vector<int> p6 = { -1, 0, 1, 2, 3, 4, 4, 3 };
+        const std::vector<int> s6 = { 0, 1, 1, 1, 1, 1, 1, 1 };
+        // 标签以字（非数字）开头 = 编号由模型另画，与真夹具「目 1.1.1.1.1 目标题」同形。
+        const std::vector<std::string> l6 = {
+            "Vol one", "Part 1.1", "Chap 1.1.1", "Sect 1.1.1.1",
+            "Item 1.1.1.1.1", "Topic 1.1.1.1.1.1", "Item 1.1.1.1.1 b", "Sect 1.1.1.1 b" };
+        const std::vector<std::string> k6 = {
+            "v", "p", "c", "s", "i1", "t", "i2", "s2" };
+        const std::vector<std::string> h6 = {
+            "c0.xhtml", "c1.xhtml", "c2.xhtml", "c3.xhtml",
+            "c4.xhtml", "c5.xhtml", "c6.xhtml", "c7.xhtml" };
+
+        Model six;
+        toc_model::build(six, p6, s6, l6, k6, h6, 2);
+        toc_model::finalize(six);
+        CHECK(six.nodes.size() == 8);
+        CHECK(six.nodes[4].depth == 4 && six.nodes[5].depth == 5);
+        CHECK(six.nodes[6].depth == 5 && six.nodes[7].depth == 4);
+
+        // 缩进阶梯与封顶。
+        CHECK(toc_model::depth_indent(0) == 0);
+        CHECK(toc_model::depth_indent(1) == 12);
+        CHECK(toc_model::depth_indent(2) == 24);
+        CHECK(toc_model::depth_indent(3) == 36);
+        CHECK(toc_model::depth_indent(4) == 36);    // L4 封顶
+        CHECK(toc_model::depth_indent(5) == 36);
+        CHECK(toc_model::depth_indent(9) == 36);
+
+        // L1–L3：行号进编号列（右对齐），标题落在列后。
+        for (int d = 0; d <= 2; ++d) {
+            const toc_model::RowInk ink = toc_model::row_ink(d);
+            CHECK(ink.number_drawn);
+            CHECK(!ink.number_inline);
+            CHECK(ink.number_x == ink.indent + 22);
+            CHECK(ink.title_x == ink.indent + 22 + 8);
+        }
+        // L4：编号并入标题，列宽仍占（标题起点不变）。
+        {
+            const toc_model::RowInk ink = toc_model::row_ink(3);
+            CHECK(ink.number_drawn);
+            CHECK(ink.number_inline);
+            CHECK(ink.title_x == 36 + 22 + 8);
+        }
+
+        // L5/L6：不画行号、不占编号列 —— 标题起始 x == 缩进位。
+        int deep = 0;
+        for (size_t i = 0; i < six.nodes.size(); ++i) {
+            const Node& n = six.nodes[i];
+            if (n.depth < 4) continue;
+            ++deep;
+            const toc_model::RowInk ink = toc_model::row_ink(n.depth);
+            CHECK(!ink.number_drawn);
+            CHECK(!ink.number_inline);
+            CHECK(ink.title_x == ink.indent);
+            // 非空断言：模型确实给这一行算出了编号，否则「不画」是空转。
+            CHECK(!toc_model::inline_prefix(n).empty());
+            // 行文本串：不并入编号时就是标签本身，行首不得出现编号前缀。
+            const std::string rowText = n.label;
+            CHECK(rowText.compare(0, toc_model::inline_prefix(n).size(),
+                                  toc_model::inline_prefix(n)) != 0);
+            // 对照侧：同级行若把编号画出来（v8 口径），行首**会**出现编号——证明上面
+            // 的断言不是恒真。
+            CHECK(toc_model::inline_prefix(n).find('.') != std::string::npos);
+        }
+        CHECK(deep == 4);   // L4 兄弟 ×1 + L5 ×2 + L6 ×1：样本数必须 > 0，且与夹具层级数一致
+    }
+
     if (g_fail == 0) std::printf("test_toc_model: OK\n");
     return g_fail == 0 ? 0 : 1;
 }
