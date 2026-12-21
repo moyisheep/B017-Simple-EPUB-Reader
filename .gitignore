@@ -102,3 +102,11 @@ tests/fixtures/extremes/
 
 # 开发脚本只留本地（发布流程用 .build/github-export/ 那份）
 /tools/
+
+# 开发文档 / 探针脚本 / agent 技能库：只留本地，不进版本库（2026-12-21 用户定）
+/docs/
+/scripts/
+/.codebuddy/
+
+# 三个运行期依赖的预编译二进制一律不入库
+third_party/pdfium/pdfium.dll
