@@ -1,6 +1,7 @@
 #include "HostInternal.h"
 #include "FlowPlan.h"
 
+#include "../Book/ImageBudget.h"   // S5：解码前尺寸预检（80MP 上限）
 #include "../Engine/MathLayout.h"    // srmath::rewrite_mathjax_scripts
 #include "../Render/SdlFont.h"          // G10①：sdl_detail::lookup_font / fallback_face_cp（FreeType）
 
@@ -757,6 +758,18 @@ bool paint_comic_spread(int w, int h) {
         std::vector<std::uint8_t> bytes = g_host.active->book->get_binary("", url);
         if (bytes.empty()) { g_host.active->spreadCachePage[slot] = page0; return false; }
         int iw = 0, ih = 0;
+        // S5：解码前按头部声明尺寸预检（不分配像素内存），超大图直接降级为「本页不画」，
+        // 不再把 48MP 以上、或声明数万像素见方的畸形图直接推进解码分配。
+        const bookutil::ImageHeader hdr =
+            bookutil::probe_image_header(bytes.data(), bytes.size());
+        if (!hdr.ok) {
+            plat::debug_log("[comic] page " + std::to_string(page0 + 1) +
+                            " skipped: " + hdr.reason +
+                            " (" + std::to_string(hdr.width) + "x" +
+                            std::to_string(hdr.height) + ")");
+            g_host.active->spreadCachePage[slot] = page0;
+            return false;
+        }
         unsigned char* px = stbi_load_from_memory(
             bytes.data(), static_cast<int>(bytes.size()), &iw, &ih, nullptr, 4);
         if (!px || iw <= 0 || ih <= 0) {
@@ -764,7 +777,18 @@ bool paint_comic_spread(int w, int h) {
             g_host.active->spreadCachePage[slot] = page0;
             return false;
         }
-        g_host.active->spreadCacheRgba[slot].assign(px, px + static_cast<size_t>(iw) * ih * 4);
+        // S5：落缓存这一段会分配 iw*ih*4 字节，内存紧张时 bad_alloc。
+        // 以前没人接 → 直接 terminate；现在统一走 copy_decoded_pixels：失败即降级为
+        // 「本页不画」，并把原因记进 bookutil 的拒绝槽（可观测，不是静默吞掉）。
+        if (!bookutil::copy_decoded_pixels(px, iw, ih, g_host.active->spreadCacheRgba[slot])) {
+            stbi_image_free(px);
+            plat::debug_log("[comic] page " + std::to_string(page0 + 1) +
+                            " not cached: image budget reject=" +
+                            std::to_string(static_cast<int>(bookutil::last_image_reject())) +
+                            " (" + std::to_string(iw) + "x" + std::to_string(ih) + ")");
+            g_host.active->spreadCachePage[slot] = page0;
+            return false;
+        }
         g_host.active->spreadCacheW[slot] = iw;
         g_host.active->spreadCacheH[slot] = ih;
         g_host.active->spreadCachePage[slot] = page0;

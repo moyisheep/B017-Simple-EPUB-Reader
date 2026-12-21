@@ -1,6 +1,7 @@
 #include "CbzBook.h"
 #include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
 #include "../Platform/CachePolicy.h"
+#include "ArchiveGuard.h"          // 归档条目名闸（越界/绝对路径/UNC 拦截）
 #include "ComicInfo.h"
 #include "TextUtil.h"
 #include "OnDemand.h"
@@ -76,6 +77,7 @@ struct CBZBook::Impl {
     bool zip_open = false;
     std::FILE* zip_file = nullptr;   // init_cfile 通道的宽路径 FILE*；miniz 不代管，clear 时 fclose
     std::vector<std::string> page_names;    // 页 → zip 条目名（自然排序）
+    size_t unsafe_entries = 0;              // S3：被名字闸拒掉的条目数（0 = 没遇见畸形）
     OCFPackage package;
     std::vector<OCFRef> spine;
     // B6：最近一次 load 失败类别与可展示文案（成功后清空）。
@@ -179,7 +181,10 @@ bool CBZBook::load(const bookio::Source& source) {
         std::string lname = bookutil::ascii_lower(name);
         if (lname.find("__macosx/") != std::string::npos) continue;
         if (!is_image_name(name)) continue;
-        impl->page_names.emplace_back(name);
+        // S3：`../` 段 / 绝对路径 / 盘符 / UNC 的条目在打开阶段就拒绝，
+        // 不许进页表（原因记进 bookutil 的拒绝槽）。guard off 只用于反向自证。
+        if (bookutil::archive_entry_blocked(name)) ++impl->unsafe_entries;
+        else impl->page_names.emplace_back(name);
     }
     // 扩展名一个都没命中：按魔数补扫（无扩展名/改名的扫描包）。
     // 只对尺寸受控的前 CBZ_SNIFF_MAX_ENTRIES 个条目嗅探，避免把大条目整条读入。
@@ -323,10 +328,17 @@ std::vector<uint8_t> CBZBook::get_binary(std::string base_url, std::string url) 
     // 若等解压完再判 CBZ_MAX_ENTRY，畸形声明（数 GB）已在拒绝前把进程压垮。
     mz_zip_archive_file_stat st{};
     if (!mz_zip_reader_file_stat(&impl->zip, fi, &st)) return {};
-    if (st.m_uncomp_size == 0 || st.m_uncomp_size > CBZ_MAX_ENTRY) return {};
+    if (st.m_uncomp_size == 0) return {};
+    if (st.m_uncomp_size > CBZ_MAX_ENTRY) {
+        if (!bookutil::archive_guard_off()) bookutil::note_oversized_entry();
+        return {};
+    }
     // F5 跨条目累计闸门：跳闸后拒绝后续页解压（不影响已打开的书与缓存命中）。
     if (!impl->gate.allow(static_cast<uint64_t>(st.m_comp_size),
-                          static_cast<uint64_t>(st.m_uncomp_size))) return {};
+                          static_cast<uint64_t>(st.m_uncomp_size))) {
+        if (!bookutil::archive_guard_off()) bookutil::note_ratio_bomb();
+        return {};
+    }
 
     size_t out_len = 0;
     void* data = mz_zip_reader_extract_to_heap(&impl->zip, fi, &out_len, 0);

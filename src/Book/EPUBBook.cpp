@@ -1,5 +1,6 @@
 #include "EPUBBook.h"
 #include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
+#include "ArchiveGuard.h"          // 归档条目名闸（包外引用拦截）
 #include "FontObfuscation.h"
 #include "WordCount.h"
 #include "CssCompat.h"
@@ -766,13 +767,17 @@ std::shared_ptr<const std::vector<uint8_t>> EPUBBook::read_zip_locked(const std:
         static_cast<mz_uint>(file_index), &stat)) {
         return nullptr;
     }
-    if (stat.m_uncomp_size > MAX_ENTRY_SIZE) { return nullptr; }
+    if (stat.m_uncomp_size > MAX_ENTRY_SIZE) {
+        if (!bookutil::archive_guard_off()) bookutil::note_oversized_entry();
+        return nullptr;
+    }
 
     // F5 跨条目累计闸门（调和口径）：单条目上限 + 累计解压字节/压缩比兜底。
     // 仅在解压取条目路径生效；跳闸后拒绝后续条目解压，但不影响 load() 打开大书，
     // 已入 LRU 缓存的条目仍可命中读取。
     if (!m_gate.allow(static_cast<uint64_t>(stat.m_comp_size),
                       static_cast<uint64_t>(stat.m_uncomp_size))) {
+        if (!bookutil::archive_guard_off()) bookutil::note_ratio_bomb();
         return nullptr;
     }
 
@@ -1418,6 +1423,14 @@ void EPUBBook::parse_opf() {
         // 只在 href 非空时拼绝对路径
         if (!item.href.empty())
             item.href = resolve_path(m_ocf_pkg.opf_dir, item.href);
+
+        // S3：清单里指向包外的引用（`../`、绝对路径、盘符、UNC）在打开阶段拒绝。
+        // 拒绝后 spine 的 idref 会落进 dangling 计数，畸形书表现为「打开但章缺失」，
+        // 而不是悄悄读到不该读的位置。
+        if (!item.href.empty() && bookutil::archive_entry_blocked(item.href)) {
+            ++m_manifest_unsafe;
+            continue;
+        }
 
         m_ocf_pkg.manifest.emplace_back(std::move(item));
     }

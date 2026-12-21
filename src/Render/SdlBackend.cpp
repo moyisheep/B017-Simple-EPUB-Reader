@@ -21,6 +21,7 @@
 // stb_image_write 实现归属本 TU（Skia 移除后）。
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include <stb_image_write.h>
+#include "../Book/ImageBudget.h"
 #include <stb_image.h>   // 解码实现在 Engine/stb_image_impl.cpp（core 链接）
 
 #include "../Platform/Platform.h"
@@ -1363,6 +1364,9 @@ const SdlDecodedImage* SdlRenderTarget::get_image(const std::string& url)
         if (!image_provider_) return nullptr;
         auto bytes = image_provider_(url);
         if (bytes.empty()) return nullptr;
+        // S5：解码前按头声明尺寸预检（80MP 上限），超大图不进入解码分配。
+        const bookutil::ImageHeader hdr = bookutil::probe_image_header(bytes.data(), bytes.size());
+        if (!hdr.ok) return nullptr;
         int w = 0, h = 0, comp = 0;
         unsigned char* px = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()),
                                                   &w, &h, &comp, 4);
@@ -1370,7 +1374,11 @@ const SdlDecodedImage* SdlRenderTarget::get_image(const std::string& url)
         img = std::make_shared<DecodedImage>();
         img->width = w;
         img->height = h;
-        img->rgba.assign(px, px + static_cast<size_t>(w) * h * 4);
+        // S5：内存紧张时降级为「没有这张图」（原因记进拒绝槽），不许 terminate。
+        if (!bookutil::copy_decoded_pixels(px, w, h, img->rgba)) {
+            stbi_image_free(px);
+            return nullptr;
+        }
         stbi_image_free(px);
         image_cache_.put(url, img, img->rgba.size() + sizeof(DecodedImage));
     }

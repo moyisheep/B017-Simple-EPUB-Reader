@@ -159,6 +159,24 @@ target_link_libraries(test_stats_schema_additions PRIVATE recorder ${SR_SQLITE_T
 target_compile_features(test_stats_schema_additions PRIVATE cxx_std_17)
 add_test(NAME stats_schema_additions COMMAND test_stats_schema_additions)
 
+# S5：图像解码预算（解码前尺寸闸门；48MP 放行 / 400MP 拒绝 + budget-off 反向自证）。
+add_executable(test_image_budget
+    tests/unit/test_image_budget.cpp)
+target_include_directories(test_image_budget PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)
+target_link_libraries(test_image_budget PRIVATE core ${SR_SQLITE_TARGET})
+target_compile_features(test_image_budget PRIVATE cxx_std_17)
+add_test(NAME image_budget COMMAND test_image_budget)
+
+# S3：容器安全（`../` 越界条目 / zip 炸弹 / 超大单条目；每条带 guard-off 反向自证）。
+add_executable(test_archive_security
+    tests/unit/test_archive_security.cpp)
+target_include_directories(test_archive_security PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)
+target_link_libraries(test_archive_security PRIVATE core ${SR_SQLITE_TARGET})
+target_compile_features(test_archive_security PRIVATE cxx_std_17)
+add_test(NAME archive_security COMMAND test_archive_security)
+
 # ---------------------------------------------------------------------------
 # 孤儿测试注册：test_linux_book_smoke（batch16 Linux L0 带书冒烟驱动）
 # 仅 Linux 门控构建并注册 CTest；WIN32 下不定义目标，不影响 Windows 套件。
