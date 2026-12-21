@@ -43,9 +43,8 @@ struct OpenBookJob {
 };
 
 // ---- 首帧优先门控（与 SR_TRACE 无关）----
-// 开书窗口内有两类非关键工作会排在首帧之前：状态栏/阅读特性同步（实测 124-143 ms）
-// 与邻居章装槽（约 100 ms）。这里给出「还在等首帧」的判据，让它们让路，
-// 首帧画完立即失效（见 prelayout_flush_deferred_neighbors）。
+// 开书窗口内状态栏/阅读特性同步会排在首帧之前（实测 124-143 ms）。这里给出
+// 「还在等首帧」的判据，让它让到首帧之后；首帧画完立即失效（见 PaintTimer）。
 static bool g_firstFramePending = false;
 static bool g_firstFrameContentReady = false;
 void open_first_frame_begin() {

@@ -2099,7 +2099,7 @@ struct PaintTimer {
     ~PaintTimer() {
         // 首帧段在此闭合：整帧已画完（含落屏），才叫用户看到第一帧。
         open_trace_paint_done();
-        if (open_first_frame_painted()) prelayout_flush_deferred_neighbors();
+        open_first_frame_painted();   // 首帧画完即闭合门控：让路只作用于开书期
         if (!g_host.frameRateEnabled) return;
         const double ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - t0).count();
@@ -2119,7 +2119,6 @@ void on_paint(wxPaintEvent&) {
     const auto t0 = std::chrono::steady_clock::now();
     if (!g_host.canvas) return;
     PaintTimer paintTimer;
-    prelayout_flush_deferred_neighbors();   // 首帧让路有挂起时就地补装（常态为空操作）
     g_paintFrames.fetch_add(1, std::memory_order_relaxed);
     autoscroll_sync();   // F8：开关/速度变化后下一帧即启停定时器（壳层 scroll_timer 为空回调）
     const auto t_auto = std::chrono::steady_clock::now();
