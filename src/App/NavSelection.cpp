@@ -751,7 +751,7 @@ void ensure_text_index()
                     auto t = std::dynamic_pointer_cast<litehtml::el_text>(el);
                     auto par = el->parent();
                     if (t && par) {
-                        item_text = t->drawn_text();
+                        if (const std::string* rendered = t->rendered_text()) item_text = *rendered;
                         item_font = par->css().get_font();
                         if (el->is_white_space() && !t->draws_spaces()) kind = ChapterTextIndex::kHidden;
                         is_item = true;

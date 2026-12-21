@@ -50,19 +50,12 @@ namespace litehtml
 
         bool                          appendChild(const element::ptr& el) override;
         bool                          removeChild(const element::ptr& el) override;
-        bool                          insertBefore(const element::ptr& el,
-                                                   const element::ptr& ref) override;
         void                          clearRecursive() override;
         string_id                     tag() const override;
         string_id                     id() const override;
         const char*                   get_tagName() const override;
         void                          set_tagName(const char* tag) override;
         void                          set_data(const char* data) override;
-        // 全部 HTML 属性（名字已小写，值保持原样）——供宿主 HTML 序列化/原生 DOM 绑定。
-        const attributes_list& attrs() const
-        {
-            return m_attrs;
-        }
         const std::vector<string_id>& classes() const
         {
             return m_classes;
@@ -77,18 +70,6 @@ namespace litehtml
         const char* get_attr(const char* name, const char* def = nullptr) const override;
         void        apply_stylesheet(const litehtml::css& stylesheet) override;
         void        refresh_styles(bool recursive = true) override;
-        // J5：DOM 变更 reflow 前清 CSS 累计声明（m_style），配合 m_used_styles.clear()
-        // 后按三表完整重建级联。m_attr_style（表现性属性 hint）保留：它只在
-        // parse_attributes 构建，清掉会让存量元素的 width/bgcolor/align 等失效；
-        // 重级联时经 reapply_attr_hints 在 UA 之后、author 之前回放。
-        void        clear_style()
-        {
-            m_style.clear();
-        }
-        void        reapply_attr_hints()
-        {
-            m_style.combine(m_attr_style);
-        }
 
         bool is_white_space() const override;
         bool is_body() const override;
@@ -196,8 +177,6 @@ namespace litehtml
         // Adds a presentational-hint declaration. Hints are applied after the UA rules and before the
         // author rules, both on the first style computation and on refresh_styles().
         void add_attr_property(string_id prop_name, const css_token_vector& tokens);
-        // String-value overload (color names, font keywords, url(...) etc.).
-        void add_attr_property(string_id prop_name, const std::string& value, document_container* container = nullptr);
 
         void map_to_pixel_length_property(string_id prop_name, const std::string& attr_value);
         void map_to_pixel_length_property_with_default_value(string_id prop_name, const std::string& attr_value,

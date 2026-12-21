@@ -11,13 +11,13 @@ void litehtml::el_font::parse_attributes()
     const char* str = get_attr("color");
     if(str)
     {
-        add_attr_property(_color_, str, get_document()->container());
+        m_style.add_property(_color_, str, "", false, get_document()->container());
     }
 
     str = get_attr("face");
     if(str)
     {
-        add_attr_property(_font_family_, str);
+        m_style.add_property(_font_family_, str);
     }
 
     str = get_attr("size");
@@ -31,25 +31,25 @@ void litehtml::el_font::parse_attributes()
 
         if(sz <= 1)
         {
-            add_attr_property(_font_size_, "x-small");
+            m_style.add_property(_font_size_, "x-small");
         } else if(sz >= 6)
         {
-            add_attr_property(_font_size_, "xx-large");
+            m_style.add_property(_font_size_, "xx-large");
         } else
         {
             switch(sz)
             {
             case 2:
-                add_attr_property(_font_size_, "small");
+                m_style.add_property(_font_size_, "small");
                 break;
             case 3:
-                add_attr_property(_font_size_, "medium");
+                m_style.add_property(_font_size_, "medium");
                 break;
             case 4:
-                add_attr_property(_font_size_, "large");
+                m_style.add_property(_font_size_, "large");
                 break;
             case 5:
-                add_attr_property(_font_size_, "x-large");
+                m_style.add_property(_font_size_, "x-large");
                 break;
             }
         }
