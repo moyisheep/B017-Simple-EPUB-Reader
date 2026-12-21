@@ -29,7 +29,8 @@ namespace {
 
 plat::CrashMetaProvider g_provider;
 std::string g_crash_dir;
-bool g_installed = false;
+// 安装只发生一次（主线程）；并发调用时靠 CAS 兜住，避免重复挂处理器。
+std::atomic<bool> g_installed{false};
 
 std::string timestamp_file()
 {
@@ -118,6 +119,26 @@ bool fatal_code(DWORD c)
            c == EXCEPTION_PRIV_INSTRUCTION || c == 0xC0000374 /* STATUS_HEAP_CORRUPTION */;
 }
 
+// 只在 SEH 里调用的瘦函数：作用域内不得有带析构的 C++ 对象（__try 不可展开析构）。
+// MiniDumpWriteDump 在异常上下文里可能自己再抛（栈已坏 / 堆元数据已坏），旧实现裸调,
+// 等于在异常里再崩一次：进程僵在异常链里、dmp 停在 0 字节（本次事故原形）。
+// 包一层 __except 后最坏是「没有 dmp，但进程照常按原异常码退出」。
+static bool write_minidump_seh(HANDLE hFile, EXCEPTION_POINTERS* ep)
+{
+    BOOL ok = FALSE;
+    __try {
+        MINIDUMP_EXCEPTION_INFORMATION mei{};
+        mei.ThreadId = GetCurrentThreadId();
+        mei.ExceptionPointers = ep;
+        mei.ClientPointers = FALSE;
+        ok = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), hFile,
+                               MiniDumpWithDataSegs, &mei, nullptr, nullptr);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = FALSE;
+    }
+    return ok != FALSE;
+}
+
 void capture_crash(EXCEPTION_POINTERS* ep)
 {
     if (g_captured.exchange(true)) return;
@@ -166,17 +187,16 @@ void capture_crash(EXCEPTION_POINTERS* ep)
     HANDLE hFile = CreateFileA(dmpPath.c_str(), GENERIC_WRITE, 0, nullptr,
                                CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hFile != INVALID_HANDLE_VALUE) {
-        MINIDUMP_EXCEPTION_INFORMATION mei{};
-        mei.ThreadId = GetCurrentThreadId();
-        mei.ExceptionPointers = ep;
-        mei.ClientPointers = FALSE;
-        MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), hFile,
-                          MiniDumpWithDataSegs, &mei, nullptr, nullptr);
+        if (!write_minidump_seh(hFile, ep))
+            write_meta(base, meta);   // dmp 写失败留档：meta 在、dmp 缺，可据此区分
         CloseHandle(hFile);
     }
 }
 
-// VEH：先于任何 SEH 帧执行，不被内层 __except 绕过；捕获后继续搜索处置链。
+// VEH：先于任何 SEH 帧执行，不被内层 __except 绕过。
+// 关键约束：**first-chance 一律 CONTINUE_SEARCH**——这里绝不能 EXECUTE_HANDLER，
+// 那等于把故障就地消化，ASan/调试器/内层处理程序全都看不到（今晚报告全空的根因之一）。
+// 取证（写 meta/dmp）失败也不改返回值，异常照原路继续走。
 LONG CALLBACK veh_handler(EXCEPTION_POINTERS* ep)
 {
     if (ep && ep->ExceptionRecord && fatal_code(ep->ExceptionRecord->ExceptionCode))
@@ -184,7 +204,9 @@ LONG CALLBACK veh_handler(EXCEPTION_POINTERS* ep)
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
-// UEF：兜底通道（未被内层帧处置时由进程级过滤器调用）。
+// UEF：最后由系统调用的兜底通道（first-chance 已由 VEH 走过一次）。
+// 这里返回 EXECUTE_HANDLER 的语义是「终止进程」，不是「吞掉异常继续跑」：
+// 进程仍以原异常码退出（探针实测 0xC0000005），只是不再交给 WER。
 LONG WINAPI uef_handler(EXCEPTION_POINTERS* ep)
 {
     capture_crash(ep);
@@ -196,7 +218,7 @@ namespace plat {
 
 void install_crash_handler(CrashMetaProvider provider, const std::string& crash_dir)
 {
-    if (g_installed) return;
+    if (g_installed.load(std::memory_order_acquire)) return;
     g_provider = std::move(provider);
     g_crash_dir = crash_dir;
     if (!g_crash_dir.empty() && g_crash_dir.back() != '/' && g_crash_dir.back() != '\\')
@@ -216,7 +238,7 @@ void install_crash_handler(CrashMetaProvider provider, const std::string& crash_
         AddVectoredExceptionHandler(1, &veh_handler);
         SetUnhandledExceptionFilter(&uef_handler);
     }
-    g_installed = true;
+    g_installed.store(true, std::memory_order_release);
 }
 
 } // namespace plat
