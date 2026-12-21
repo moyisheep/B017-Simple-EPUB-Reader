@@ -2232,11 +2232,39 @@ std::vector<std::uint8_t> b64_decode(const std::string& in) {
 bool decode_data_uri(const std::string& url, std::vector<std::uint8_t>& out) {
     const std::string prefix = "data:";
     if (url.compare(0, prefix.size(), prefix) != 0) return false;
-    const std::string marker = ";base64,";
-    size_t m = url.find(marker, prefix.size());
-    if (m == std::string::npos) return false;
-    std::string payload = url.substr(m + marker.size());
-    out = b64_decode(payload);
+    // RFC 2397：data:[<mediatype>][;base64],<data>。逗号前是元数据、逗号后是载荷，
+    // 元数据里可能没有任何参数（`data:,abc`），也可能带 `;utf8,` / `;charset=utf-8,`。
+    const size_t comma = url.find(',', prefix.size());
+    if (comma == std::string::npos) return false;
+    const std::string meta    = url.substr(prefix.size(), comma - prefix.size());
+    const std::string payload = url.substr(comma + 1);
+    if (meta.find(";base64") != std::string::npos) {
+        out = b64_decode(payload);
+        return !out.empty();
+    }
+    // 非 base64：按百分号转义解码。SVG 的 `data:image/svg+xml;utf8,<svg .../>` 走这条，
+    // 内容就是 UTF-8 明文（`%23`/`%3C` 等转义按字节还原，其余字节原样保留）。
+    out.clear();
+    out.reserve(payload.size());
+    const auto hexval = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (size_t i = 0; i < payload.size(); ++i) {
+        const char c = payload[i];
+        if (c == '%' && i + 2 < payload.size()) {
+            const int hi = hexval(payload[i + 1]);
+            const int lo = hexval(payload[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                out.push_back(static_cast<std::uint8_t>(hi * 16 + lo));
+                i += 2;
+                continue;
+            }
+        }
+        out.push_back(static_cast<std::uint8_t>(c));
+    }
     return !out.empty();
 }
 

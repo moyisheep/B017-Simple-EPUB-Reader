@@ -333,24 +333,129 @@ public:
     static bool is_data_uri(const char* src) {
         return src && std::strncmp(src, "data:", 5) == 0;
     }
+    // 字体面在第一次栅格化前注册（lunasvg 的 <text> 没有字体面会**静默空白**）。
+    static void ensure_svg_fonts() {
+        static const bool once = [] {
+            render::init_fonts();
+            return true;
+        }();
+        (void)once;
+    }
+
+    // 嗅探 SVG：跳过 UTF-8 BOM 与前导空白后，在头部若干字节里找 `<svg`。
+    // 位图格式不可能以 `<` 开头，所以这条判据不会与 stb 的路径打架。
+    static bool looks_like_svg(const std::vector<std::uint8_t>& bin) {
+        std::size_t i = 0;
+        if (bin.size() >= 3 && bin[0] == 0xEF && bin[1] == 0xBB && bin[2] == 0xBF) i = 3;
+        while (i < bin.size() && std::isspace(static_cast<unsigned char>(bin[i]))) ++i;
+        const std::size_t n = (bin.size() > i) ? std::min<std::size_t>(bin.size() - i, 512) : 0;
+        if (n == 0) return false;
+        std::string head(reinterpret_cast<const char*>(bin.data()) + i, n);
+        for (char& c : head) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return head.find("<svg") != std::string::npos;
+    }
+
+    // 渲染不出来时的明确占位：灰底 + 深灰边框 + 对角线。
+    // 不许留 0×0 —— 0×0 会让 load_image/draw_image 永久短路，表现为"静默空白"，
+    // 用户与排查者都无法区分"这图有问题"和"这图不存在"。
+    static void make_svg_placeholder(int& w, int& h, std::vector<std::uint8_t>& rgba) {
+        constexpr int kBox = 64;
+        w = kBox;
+        h = kBox;
+        rgba.assign(static_cast<std::size_t>(kBox) * kBox * 4u, 0);
+        for (int y = 0; y < kBox; ++y) {
+            for (int x = 0; x < kBox; ++x) {
+                const std::size_t o = (static_cast<std::size_t>(y) * kBox + x) * 4u;
+                const bool border = (x == 0 || y == 0 || x == kBox - 1 || y == kBox - 1);
+                const int  d      = x > y ? x - y : y - x;
+                const std::uint8_t v = border ? 0x88 : (d <= 1 ? 0x99 : 0xE6);
+                rgba[o + 0] = v;
+                rgba[o + 1] = v;
+                rgba[o + 2] = v;
+                rgba[o + 3] = 255;
+            }
+        }
+    }
+
+    // SVG 源码 → 像素（lunasvg）。失败返回 false，调用方决定是否改成占位。
+    static bool rasterize_svg(const std::string& code, int& w, int& h, std::vector<std::uint8_t>& rgba) {
+        ensure_svg_fonts();
+        auto doc = lunasvg::Document::loadFromData(code.data(), code.size());
+        if (!doc) return false;
+        int tw = static_cast<int>(doc->width() + 0.5f);
+        int th = static_cast<int>(doc->height() + 0.5f);
+        if (tw <= 0 || th <= 0) { tw = 300; th = 150; }   // 无固有尺寸：按 CSS 默认 300×150
+        constexpr int kMaxDim = 4096;                      // 单边上限，防超大 SVG 拖垮首屏
+        if (tw > kMaxDim || th > kMaxDim) {
+            const float s = std::min(static_cast<float>(kMaxDim) / static_cast<float>(tw),
+                                     static_cast<float>(kMaxDim) / static_cast<float>(th));
+            tw = std::max(1, static_cast<int>(static_cast<float>(tw) * s));
+            th = std::max(1, static_cast<int>(static_cast<float>(th) * s));
+        }
+        auto bmp = doc->renderToBitmap(tw, th);
+        if (!bmp.valid() || bmp.width() <= 0 || bmp.height() <= 0) return false;
+        w = static_cast<int>(bmp.width());
+        h = static_cast<int>(bmp.height());
+        const std::size_t pixels = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+        rgba.resize(pixels * 4u);
+        render::argb_premul_to_rgba(bmp.data(), pixels, rgba.data());
+        return true;
+    }
+
+    // SVG 里 `<image xlink:href="相对路径">` 需要先内联成 data URI：lunasvg 没有 base-URI，
+    // 不内联则整图空白（fixed-layout 日文书整章就是一个包图 SVG）。data URI 来自本身时无相对路径可解析。
+    std::string inline_svg_hrefs(std::string svg, const char* baseurl, const std::string& src) {
+        if (!book_ || is_data_uri(src.c_str())) return svg;
+        if (svg.find("href") == std::string::npos) return svg;
+        const std::string base    = (baseurl && *baseurl) ? baseurl : resource_base();
+        const std::string svg_abs = book_->resolve_path(base, src);
+        const size_t      sl      = svg_abs.find_last_of("/\\");
+        const std::string svg_dir = (sl == std::string::npos) ? std::string() : svg_abs.substr(0, sl);
+        return srmath::inline_svg_external_images(
+            svg, [&](const std::string& href, std::vector<std::uint8_t>& bytes) {
+                if (href.empty() || !book_) return false;
+                bytes = book_->get_binary(svg_dir, href);
+                return !bytes.empty();
+            });
+    }
+
     // 按需整图解码（布局阶段只取了头信息）：成功后缓存像素并计入字节预算。
 
     bool decode_full(DecodedImg& img, const char* baseurl, const std::string& src) {
         std::vector<std::uint8_t> bin;
         if (!fetch_image_bytes(src, baseurl, bin)) return false;
-        int w = 0, h = 0, comp = 0;
-        unsigned char* data = stbi_load_from_memory(bin.data(), static_cast<int>(bin.size()),
-                                                    &w, &h, &comp, 4);
-        if (!data || w <= 0 || h <= 0) {
+        int w = 0, h = 0;
+        std::vector<std::uint8_t> rgba;
+        bool ok = false;
+        std::string low = src;
+        for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        const bool ext_svg = (low.size() >= 4 && low.compare(low.size() - 4, 4, ".svg") == 0);
+        if (ext_svg || looks_like_svg(bin)) {
+            // SVG 不能交给 stb_image（它不支持 SVG，返回 null → 有字节、无位图）。
+            const std::string code = inline_svg_hrefs(std::string(bin.begin(), bin.end()), baseurl, src);
+            ok = rasterize_svg(code, w, h, rgba);
+            if (!ok) {
+                std::fprintf(stderr, "[img] svg 渲染失败，置占位: len=%zu head=%.80s\n", code.size(),
+                             code.c_str());
+                make_svg_placeholder(w, h, rgba);
+                ok = true;
+            }
+        } else {
+            int comp = 0;
+            unsigned char* data = stbi_load_from_memory(bin.data(), static_cast<int>(bin.size()),
+                                                        &w, &h, &comp, 4);
+            if (data && w > 0 && h > 0) {
+                rgba.assign(data, data + static_cast<std::size_t>(w) * h * 4);
+                ok = true;
+            }
             if (data) stbi_image_free(data);
-            return false;
         }
+        if (!ok) return false;
         img_bytes_ -= img.rgba.size();
-        img.w = w;
-        img.h = h;
-        img.rgba.assign(data, data + static_cast<std::size_t>(w) * h * 4);
+        img.w    = w;
+        img.h    = h;
+        img.rgba = std::move(rgba);
         img_bytes_ += img.rgba.size();
-        stbi_image_free(data);
         return true;
     }
     // key = "base|src"（与 load_image/draw_image 同源）。
@@ -407,11 +512,28 @@ public:
                 int w = 0, h = 0, comp = 0;
                 std::vector<std::uint8_t> rgba;
                 if (!bin.empty()) {
-                    unsigned char* data = stbi_load_from_memory(bin.data(), static_cast<int>(bin.size()),
-                                                                &w, &h, &comp, 4);
-                    if (data && w > 0 && h > 0)
-                        rgba.assign(data, data + static_cast<std::size_t>(w) * h * 4);
-                    if (data) stbi_image_free(data);
+                    std::string low = src;
+                    for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                    const bool ext_svg = (low.size() >= 4 && low.compare(low.size() - 4, 4, ".svg") == 0);
+                    if (ext_svg || looks_like_svg(bin)) {
+                        // 预取线程里只做栅格化：<image xlink:href> 的相对路径内联需要 book_，
+                        // 而线程刻意不持有容器指针（容器可能已被销毁），data URI 本身也没有相对路径。
+                        int sw = 0, sh = 0;
+                        std::vector<std::uint8_t> srgb;
+                        if (rasterize_svg(std::string(bin.begin(), bin.end()), sw, sh, srgb)) {
+                            w    = sw;
+                            h    = sh;
+                            rgba = std::move(srgb);
+                        } else {
+                            make_svg_placeholder(w, h, rgba);
+                        }
+                    } else {
+                        unsigned char* data = stbi_load_from_memory(bin.data(), static_cast<int>(bin.size()),
+                                                                    &w, &h, &comp, 4);
+                        if (data && w > 0 && h > 0)
+                            rgba.assign(data, data + static_cast<std::size_t>(w) * h * 4);
+                        if (data) stbi_image_free(data);
+                    }
                 }
                 std::lock_guard<std::mutex> lk(state->mtx);
                 state->inflight.fetch_sub(1, std::memory_order_relaxed);
@@ -499,42 +621,22 @@ public:
         if (!bin.empty()) {
             std::string low = src;
             for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            if (low.size() >= 4 && low.compare(low.size() - 4, 4, ".svg") == 0) {
-                // 外部 .svg：先按 SVG 文件所在目录内联 <image xlink:href> 相对位图
-                //（Calibre 封面等写法），否则 lunasvg 无 base-URI 解析 → 空白。
-                std::string svg(bin.begin(), bin.end());
-                std::string svg_abs = book_ ? book_->resolve_path(base, src) : std::string();
-                const size_t sl = svg_abs.find_last_of("/\\");
-                const std::string svg_dir = (sl == std::string::npos) ? std::string()
-                                                                      : svg_abs.substr(0, sl);
-                svg = srmath::inline_svg_external_images(
-                    svg, [&](const std::string& href, std::vector<std::uint8_t>& bytes) {
-                        if (href.empty() || !book_) return false;
-                        bytes = book_->get_binary(svg_dir, href);
-                        return !bytes.empty();
-                    });
-                if (auto doc = lunasvg::Document::loadFromData(svg.data(), svg.size())) {
-                    int tw = static_cast<int>(doc->width() + 0.5f);
-                    int th = static_cast<int>(doc->height() + 0.5f);
-                    if (tw <= 0 || th <= 0) { tw = 300; th = 300; }   // 无固有尺寸兜底
-                    // 解码上限：单边 ≤4096，避免超大 SVG 按原始尺寸光栅拖垮首屏。
-                    constexpr int kMaxDim = 4096;
-                    if (tw > kMaxDim || th > kMaxDim) {
-                        const float s = std::min(static_cast<float>(kMaxDim) / tw,
-                                                 static_cast<float>(kMaxDim) / th);
-                        tw = std::max(1, static_cast<int>(tw * s));
-                        th = std::max(1, static_cast<int>(th * s));
-                    }
-                    auto bmp = doc->renderToBitmap(tw, th);
-                    if (bmp.valid() && bmp.width() > 0 && bmp.height() > 0) {
-                        img.w = static_cast<int>(bmp.width());
-                        img.h = static_cast<int>(bmp.height());
-                        const std::size_t pixels =
-                            static_cast<std::size_t>(img.w) * static_cast<std::size_t>(img.h);
-                        img.rgba.resize(pixels * 4u);
-                        // lunasvg 输出 ARGB32 预乘；与 SvgCache 同口径转直通 RGBA。
-                        render::argb_premul_to_rgba(bmp.data(), pixels, img.rgba.data());
-                    }
+            // SVG（外部 .svg 文件，或 data:image/svg+xml 的任一种写法）不能进 stb_image：
+            // 它不支持 SVG，返回 null →「有字节、无位图」→ 用户看到空白框。统一走 lunasvg。
+            if ((low.size() >= 4 && low.compare(low.size() - 4, 4, ".svg") == 0) || looks_like_svg(bin)) {
+                std::string code = inline_svg_hrefs(std::string(bin.begin(), bin.end()), baseurl, src);
+                int sw = 0, sh = 0;
+                std::vector<std::uint8_t> srgb;
+                if (rasterize_svg(code, sw, sh, srgb)) {
+                    img.w    = sw;
+                    img.h    = sh;
+                    img.rgba = std::move(srgb);
+                } else {
+                    // 解析失败也要有可见占位：若留 0×0，下面会判成失败条目而不入缓存，
+                    // 结果就是「静默空白」，用户与排查者都无法区分缺图与坏图。
+                    std::fprintf(stderr, "[img] svg 渲染失败，置占位: len=%zu head=%.80s\n",
+                                 code.size(), code.c_str());
+                    make_svg_placeholder(img.w, img.h, img.rgba);
                 }
             } else {
                 // 布局阶段仅读头信息取固有尺寸（扫描版图册 181 张大图全解码 ≈10s+）；
