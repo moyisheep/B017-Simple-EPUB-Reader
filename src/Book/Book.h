@@ -178,6 +178,15 @@ public:
         return false;
     }
 
+    // 可选：直接给出像素面（RGBA8 straight，行 0 = 顶行），不经过「编码成字节再解回」。
+    // 页族格式解码后本就只有像素，走 get_binary 再多付一次编解码税（实测 PNG 编码约占
+    // 单页渲染一半）。返回 false = 本格式不提供像素面，上层回落 get_binary + 通用解码。
+    virtual bool page_rgba(const std::string& /*url*/, std::vector<uint8_t>& /*rgba*/,
+                           int& /*w*/, int& /*h*/)
+    {
+        return false;
+    }
+
     virtual std::string get_string(const std::string& path) = 0;
 
     // 纯内容访问：一次返回章节 HTML 与其资源基址。默认实现兼容旧解析器

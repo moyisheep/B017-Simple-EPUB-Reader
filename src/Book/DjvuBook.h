@@ -28,6 +28,8 @@ public:
     using Book::load;   // 兼容糖可见：load(path) 走基类非虚转发
     virtual std::vector<uint8_t> get_binary(std::string base_url, std::string url) override;
     bool image_size_hint(const std::string& url, int& w, int& h) const override;
+    // 像素面直通：合成后直接返回 RGBA，省掉 PNG 编码/解码往返。
+    bool page_rgba(const std::string& url, std::vector<uint8_t>& rgba, int& w, int& h) override;
     virtual std::string get_string(const std::string& path) override;
     virtual std::string get_book_path() override;
     virtual std::string get_current_dir() override;
@@ -104,6 +106,9 @@ private:
     std::string render_page_html(size_t page_index) const;
     // iw44_slices >= 0 时只解前 N 片 IW44 渐进层（低清先行），<0 解全部（补全）。
     std::vector<uint8_t> render_page_png(size_t page_index, int iw44_slices = -1) const;
+    // 同上，但输出 RGBA 像素面（page_rgba 用；省掉 PNG 编码）。
+    std::vector<uint8_t> render_page_rgba(size_t page_index, int iw44_slices,
+                                         int& out_w, int& out_h) const;
     std::vector<uint8_t> render_placeholder_bmp(size_t page_index) const;
     std::shared_ptr<djc::JB2Content> resolve_shared_dict(size_t page_index) const;
     void cache_page_image(size_t page_index, std::vector<uint8_t> data) const;

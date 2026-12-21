@@ -1413,9 +1413,19 @@ std::string DjVuBook::render_page_html(size_t page_index) const {
 
 // 解码并合成页面 → PNG 字节（行序与缩放由 DjVuCodec 处理）
 std::vector<uint8_t> DjVuBook::render_page_png(size_t page_index, int iw44_slices) const {
+    int w = 0, h = 0;
+    std::vector<uint8_t> rgba = render_page_rgba(page_index, iw44_slices, w, h);
+    return djc::rgba_to_png(rgba, w, h, DJVU_PNG_MAX_DIM);
+}
+
+// 解码并合成页面 → RGBA 像素面（page_rgba 直通路径；合成之后不再编码）
+std::vector<uint8_t> DjVuBook::render_page_rgba(size_t page_index, int iw44_slices,
+                                                int& out_w, int& out_h) const {
     const auto t_start = std::chrono::steady_clock::now();
     const DjVuPage& page = impl->pages[page_index];
     int w = int(page.width), h = int(page.height);
+    out_w = 0;
+    out_h = 0;
     if (w <= 0 || h <= 0 || w > DJVU_RENDER_MAX_DIM || h > DJVU_RENDER_MAX_DIM ||
         uint64_t(w) * h > DJVU_RENDER_MAX_PIXELS)
         throw djc::DjVuCodecError{ "page size out of range" };
@@ -1575,25 +1585,25 @@ std::vector<uint8_t> DjVuBook::render_page_png(size_t page_index, int iw44_slice
     }
 
     const auto t_fg = std::chrono::steady_clock::now();
-    // ---- 合成 + PNG ----
+    // ---- 合成（像素面直出，不再编码 PNG）----
     std::vector<uint8_t> rgba = djc::compose_page(layers);
     const auto t_compose = std::chrono::steady_clock::now();
-    auto png = djc::rgba_to_png(rgba, w, h, DJVU_PNG_MAX_DIM);
+    out_w = w;
+    out_h = h;
     if (djc::djv_debug_enabled() && djv_dbg_page(page_index + 1)) {
         auto dur = [](std::chrono::steady_clock::time_point a,
                       std::chrono::steady_clock::time_point b) {
             return std::chrono::duration<double, std::milli>(b - a).count();
         };
-        const auto t_end = std::chrono::steady_clock::now();
         std::fprintf(stderr,
-            "[DJVU] page %zu render %dx%d jb2=%d mmr=%d bg=%dx%d fg=%dx%d rgba=%zu png=%zu "
-            "ms jb2=%.1f mask=%.1f bg=%.1f fg=%.1f compose=%.1f png=%.1f total=%.1f\n",
+            "[DJVU] page %zu render %dx%d jb2=%d mmr=%d bg=%dx%d fg=%dx%d rgba=%zu "
+            "ms jb2=%.1f mask=%.1f bg=%.1f fg=%.1f compose=%.1f total=%.1f\n",
             page_index + 1, w, h, layers.jb2 ? 1 : 0, layers.mmr_mask ? 1 : 0,
-            layers.bg_w, layers.bg_h, layers.fg_w, layers.fg_h, rgba.size(), png.size(),
+            layers.bg_w, layers.bg_h, layers.fg_w, layers.fg_h, rgba.size(),
             dur(t_start, t_jb2), dur(t_jb2, t_mask), dur(t_mask, t_bg), dur(t_bg, t_fg),
-            dur(t_fg, t_compose), dur(t_compose, t_end), dur(t_start, t_end));
+            dur(t_fg, t_compose), dur(t_start, t_compose));
     }
-    return png;
+    return rgba;
 
 }
 
@@ -1697,6 +1707,56 @@ bool DjVuBook::image_size_hint(const std::string& url, int& w, int& h) const
     if (page.width == 0 || page.height == 0) return false;
     w = static_cast<int>(page.width);
     h = static_cast<int>(page.height);
+    return true;
+}
+
+// 像素面直通：与 get_binary 同一页索引解析，但合成后直接返回 RGBA（不经 PNG 编码/解码）。
+// 无图像块的空白页按原比例输出白底。
+bool DjVuBook::page_rgba(const std::string& url, std::vector<uint8_t>& rgba, int& w, int& h) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    rgba.clear();
+    w = 0;
+    h = 0;
+    if (!impl->loaded) return false;
+    if (url.compare(0, 6, "#page=") != 0) return false;
+    const std::string num = url.substr(6);
+    if (num.empty() || num.size() > 9) return false;
+    long long page_num = 0;
+    for (char c : num) {
+        if (c < '0' || c > '9') return false;
+        page_num = page_num * 10 + (c - '0');
+    }
+    page_num -= 1;
+    if (page_num < 0 || page_num >= static_cast<long long>(impl->pages.size())) return false;
+    const size_t idx = static_cast<size_t>(page_num);
+    const DjVuPage& page = impl->pages[idx];
+
+    if (page.has_image_chunks()) {
+        try {
+            rgba = render_page_rgba(idx, -1, w, h);
+        } catch (const std::exception& e) {
+            fprintf(stderr, "DjVu: page %zu decode failed: %s\n", idx + 1, e.what());
+            rgba.clear();
+        } catch (...) {
+            fprintf(stderr, "DjVu: page %zu decode failed (unknown)\n", idx + 1);
+            rgba.clear();
+        }
+        if (!rgba.empty() && w > 0 && h > 0) return true;
+        rgba.clear();
+        return false;
+    }
+    // 无图像块的空白页：白底（与 get_binary 的 kBlankMax 同口径），比例按 INFO 尺寸。
+    if (page.width == 0 || page.height == 0) return false;
+    int bw = int(page.width), bh = int(page.height);
+    constexpr int kBlankMax = 1200;
+    if (bw > kBlankMax || bh > kBlankMax) {
+        const double s = (std::min)(double(kBlankMax) / bw, double(kBlankMax) / bh);
+        bw = (std::max)(1, int(double(bw) * s));
+        bh = (std::max)(1, int(double(bh) * s));
+    }
+    rgba.assign(static_cast<size_t>(bw) * bh * 4u, 255);
+    w = bw;
+    h = bh;
     return true;
 }
 

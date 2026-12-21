@@ -422,6 +422,19 @@ public:
     // 按需整图解码（布局阶段只取了头信息）：成功后缓存像素并计入字节预算。
 
     bool decode_full(DecodedImg& img, const char* baseurl, const std::string& src) {
+        // 页族格式：直接取像素面，省掉「编码成字节再解回」这一趟（DjVu 实测单页一半耗时）。
+        if (book_) {
+            std::vector<std::uint8_t> rgba;
+            int pw = 0, ph = 0;
+            if (book_->page_rgba(src, rgba, pw, ph) && pw > 0 && ph > 0 && !rgba.empty()) {
+                img_bytes_ -= img.rgba.size();
+                img.w = pw;
+                img.h = ph;
+                img.rgba = std::move(rgba);
+                img_bytes_ += img.rgba.size();
+                return true;
+            }
+        }
         std::vector<std::uint8_t> bin;
         if (!fetch_image_bytes(src, baseurl, bin)) return false;
         int w = 0, h = 0;

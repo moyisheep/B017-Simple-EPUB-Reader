@@ -451,6 +451,119 @@ static void section_random_access(const fs::path& sample) {
           "book really parsed after random-access open (#page=2 html non-empty)");
 }
 
+// ---------------- 第 2.2 节：像素面直通（page_rgba，去 PNG 往返） ----------------
+// 判据：① 同一页直出的像素面与「get_binary 的 PNG 解回 RGBA」**逐字节相等**（去往返不改像素）；
+//      ② 直出图的墨迹量不为 0（不是空图冒充）；③ 反向自证：非法页号/非页 URL 必须返回 false。
+static void section_page_rgba(const fs::path& sample, const fs::path& out_dir) {
+    std::cout << "\n== [2.2] page_rgba direct pixel face (no PNG round-trip) ==\n";
+    if (!fs::exists(sample)) {
+        std::cout << "[SKIP] sample missing: " << sample.string() << "\n";
+        return;
+    }
+    DjVuBook book;
+    if (!book.load(sample.string())) {
+        check(false, "page_rgba: load sample");
+        return;
+    }
+
+    DecodedImg direct;
+    {
+        std::vector<uint8_t> rgba;
+        int w = 0, h = 0;
+        const bool ok = book.page_rgba("#page=1", rgba, w, h);
+        check(ok, "page_rgba page1 returns pixels");
+        if (ok) {
+            direct.w = w;
+            direct.h = h;
+            direct.rgba = std::move(rgba);
+        }
+    }
+    const PixelStats s = analyze(direct);
+    check(direct.w > 0 && direct.h > 0 && s.nonwhite > 1000,
+          "page_rgba page1 non-white pixels > 1000 (observed " + std::to_string(s.nonwhite) +
+              ", " + std::to_string(direct.w) + "x" + std::to_string(direct.h) + ")");
+
+    const std::vector<uint8_t> png = book.get_binary("", "#page=1");
+    DecodedImg via_png;
+    const bool dec = decode_rgba(png, via_png);
+    check(dec, "page1 get_binary PNG decodes via stb");
+    check(dec && via_png.w == direct.w && via_png.h == direct.h,
+          "page_rgba dims match PNG path (" + std::to_string(direct.w) + "x" +
+              std::to_string(direct.h) + " vs " + std::to_string(via_png.w) + "x" +
+              std::to_string(via_png.h) + ")");
+    size_t diff = 0;
+    if (dec && via_png.rgba.size() == direct.rgba.size()) {
+        for (size_t i = 0; i < direct.rgba.size(); ++i)
+            if (direct.rgba[i] != via_png.rgba[i]) ++diff;
+    } else if (dec) {
+        diff = direct.rgba.size();
+    }
+    std::printf("  byte-compare: rgba_bytes=%zu diff=%zu\n", direct.rgba.size(), diff);
+    check(dec && via_png.rgba == direct.rgba,
+          "page_rgba pixels byte-identical to PNG round-trip (see byte-compare line)");
+
+    // 正文页（Sjbz 掩膜）也要出得了墨迹——封面是纯 BG44，不能代表正文路径。
+    {
+        std::vector<uint8_t> rgba;
+        int w = 0, h = 0;
+        const bool ok = book.page_rgba("#page=2", rgba, w, h);
+        DecodedImg text_page;
+        if (ok) {
+            text_page.w = w;
+            text_page.h = h;
+            text_page.rgba = std::move(rgba);
+        }
+        const PixelStats st = analyze(text_page);
+        check(ok && st.dark > 300,
+              "page_rgba text page2 has ink (dark=" + std::to_string(st.dark) + ")");
+        std::error_code ec;
+        fs::create_directories(out_dir, ec);
+        std::ofstream f(out_dir / "page_rgba_p2.ppm", std::ios::binary);
+        if (f && text_page.w > 0) {
+            f << "P6\n" << text_page.w << " " << text_page.h << "\n255\n";
+            for (size_t i = 0; i + 3 < text_page.rgba.size(); i += 4)
+                f.write(reinterpret_cast<const char*>(&text_page.rgba[i]), 3);
+        }
+    }
+
+    // 反向自证：越界页号与非页 URL 必须被拒（不能拿上一页像素冒充）。
+    {
+        std::vector<uint8_t> rgba;
+        int w = 0, h = 0;
+        const bool bad_page = book.page_rgba("#page=99999", rgba, w, h);
+        check(!bad_page && rgba.empty() && w == 0 && h == 0,
+              "page_rgba rejects out-of-range page (#page=99999)");
+        const bool not_page = book.page_rgba("#chapter=1", rgba, w, h);
+        check(!not_page && rgba.empty(), "page_rgba rejects non-page url (#chapter=1)");
+    }
+
+    // 同一页两条通道的耗时对照（冷页、同一本书、同一进程；数字仅打印，不作阈值断言）。
+    {
+        auto ms = [](std::chrono::steady_clock::time_point a,
+                     std::chrono::steady_clock::time_point b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
+        // 取三页**从未被本节前文解过**的页（1–12 已被 LRU 穿越段碰过，会拿到缓存命中数）
+        for (int pg = 300; pg <= 302; ++pg) {
+            const std::string url = "#page=" + std::to_string(pg);
+            std::vector<uint8_t> rgba;
+            int w = 0, h = 0;
+            // 冷掉两条通道的缓存：用不同页交替顺序，先测直出，再测 PNG 往返。
+            const auto t0 = std::chrono::steady_clock::now();
+            const bool ok_direct = book.page_rgba(url, rgba, w, h);
+            const auto t1 = std::chrono::steady_clock::now();
+            const std::vector<uint8_t> png = book.get_binary("", url);
+            const auto t2 = std::chrono::steady_clock::now();
+            DecodedImg via_png;
+            const bool ok_png = decode_rgba(png, via_png);
+            const auto t3 = std::chrono::steady_clock::now();
+            if (!ok_direct || !ok_png) continue;
+            std::printf("  TIMING| page%d direct_rgba=%.1fms png_roundtrip=%.1fms (png_bytes=%.1fms)\n",
+                        pg, ms(t0, t1), ms(t1, t3), ms(t1, t2));
+        }
+    }
+}
+
 // ---------------- 第 2.5 节：渐进解码计时 + 首块/全块像素一致性 ----------------
 // 冷页 get_binary → 预览图；再次 get_binary → 补全图。两图结构一致仅清晰度差。
 // 计时口径：test_djvu_decode 逐页 PNG 的 mtime 差与本节 TIMING 行互补。
@@ -688,6 +801,7 @@ int main(int argc, char** argv) {
     fs::path sample = fs::path(testdata_dir) / kSampleName;
     section_random_access(sample);
     section_real_sample(sample, out_dir);
+    section_page_rgba(sample, out_dir);
     section_progressive_timing(sample, out_dir);
     section_corruption(sample, out_dir);
 
