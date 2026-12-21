@@ -14,6 +14,9 @@ namespace litehtml
         pixel_t     size;                      // Font size in pixels, not rounded (14pt is 18.67px)
         font_style  style = font_style_normal; // Font stype, see the enum font_style
         int         weight;                    // Font weight.
+        // 字距（CSS px，已按字号解析好的绝对值；0 = normal）。绘制与测量都必须带上它：
+        // 同一字号的字体记录若字距不同就是两条不同的记录，否则版式与字形会按字距漂移。
+        float       letter_spacing = 0.0f;
         int         decoration_line =
             text_decoration_line_none; // Decoration line. A bitset of flags of the enum text_decoration_line
         css_length            decoration_thickness; // Decoration line thickness in pixels. See predefined values in
@@ -63,6 +66,7 @@ namespace litehtml
             out += ":sz=" + std::to_string(size.value());
             out += ":st=" + std::to_string(static_cast<int>(style));
             out += ":w=" + std::to_string(weight);
+            out += ":ls=" + std::to_string(static_cast<int>(letter_spacing * 64.0f + 0.5f));
             out += ":dl=" + std::to_string(decoration_line);
             out += ":dt=" + decoration_thickness.to_string();
             out += ":ds=" + std::to_string(static_cast<int>(decoration_style));

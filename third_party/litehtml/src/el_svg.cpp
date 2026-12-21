@@ -1,4 +1,5 @@
 #include "el_svg.h"
+#include <cstring>
 #include "render_image.h"
 #include "document_container.h"
 #include "css_parser.h"
@@ -41,14 +42,23 @@ void litehtml::el_svg::parse_attributes()
 {
     html_tag::parse_attributes();
     // https://www.w3.org/TR/SVG2/struct.html#SVGElementWidthAttribute
+    //
+    // 属性 width/height 是 CSS 的「表现性提示」（presentational hint），百分比语义与
+    // 同名 CSS 声明一致：按**包含块**解析，viewBox 只决定坐标系与纵横比。
+    // 两条经验（2026-12-21 全库 A/B 实测）：
+    //   · width 一律采纳（含百分比）：`width="100%"` 必须解析成包含块宽（版心宽），
+    //     否则会退回 viewBox 固有宽（1650），封面被放大 ~2.75 倍后裁掉。
+    //   · height 只在绝对值时采纳：百分比高度在「父块高度 auto」时没有参照，
+    //     采纳会解析成 0、替换元素塌高（4039e275 的原始症状）。置为 auto 后
+    //     render_item_image 走「定宽 + 固有纵横比」分支，正是封面要的形状。
     const char* str = get_attr("width");
-    if(str)
+    if(str && str[0] != '\0')
     {
         map_to_dimension_property(_width_, str);
     }
 
     str = get_attr("height");
-    if(str)
+    if(str && str[0] != '\0' && std::strchr(str, '%') == nullptr)
     {
         map_to_dimension_property(_height_, str);
     }

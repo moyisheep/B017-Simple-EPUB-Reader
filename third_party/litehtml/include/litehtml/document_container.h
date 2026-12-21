@@ -15,6 +15,8 @@
 #include "svg_paint.h"
 #include <memory>
 #include <functional>
+#include <string>
+#include <vector>
 #include <optional>
 
 namespace litehtml
@@ -38,6 +40,27 @@ namespace litehtml
         position                     pos;
         const clipping*              clip = nullptr;
         std::optional<css_direction> direction;
+    };
+
+
+    // @font-face 单一字体源：url() 包内路径 或 local() 系统族名；format() 为可选提示。
+    struct font_face_source
+    {
+        std::string url;    // url() 解析出的包内路径；local() 源时为空
+        std::string format; // format("woff2") 提示：woff/woff2/ttf/otf/ttc
+        std::string local;  // local(...) 系统字体族名；url() 源时为空
+    };
+
+    // @font-face 描述符（CSS Fonts 3 最小闭环；font-display/unicode-range 解析保留，
+    // 首版不参与匹配/子集降级）。
+    struct font_face_descriptor
+    {
+        std::string                   family;        // font-family（归一化后首个族名）
+        std::vector<font_face_source> sources;       // src 逗号列表，按序回退
+        std::string                   style;         // font-style: normal/italic/oblique
+        std::string                   weight;        // font-weight: normal/bold/<number>
+        std::string                   display;       // font-display（保留，暂不参与行为）
+        std::string                   unicode_range; // unicode-range 原始值（保留，暂不子集匹配）
     };
 
     enum mouse_event
@@ -215,6 +238,11 @@ namespace litehtml
         virtual void on_selection_start() {}
         virtual void on_selection_change() {}
         virtual void on_selection_end() {}
+
+
+        // @font-face 钩子：样式表解析到一条合法 @font-face 时回调容器注册内嵌字体。
+        // 默认空实现：未挂接字体加载的容器（离屏/测试）行为不变。baseurl 为当前 CSS 基址。
+        virtual void on_font_face(const font_face_descriptor& /*face*/, const std::string& /*baseurl*/) {}
 
         // Form controls integration. All of these functions have default implementations, so
         // containers that do not support controls keep working.

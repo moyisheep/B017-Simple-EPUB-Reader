@@ -1321,6 +1321,7 @@ namespace litehtml
     void element::get_content_size(size& /*sz*/, pixel_t /*max_width*/) LITEHTML_EMPTY_FUNC;
     bool element::appendChild(const ptr& /*el*/) LITEHTML_RETURN_FUNC(false);
     bool element::removeChild(const ptr& /*el*/) LITEHTML_RETURN_FUNC(false);
+    bool element::insertBefore(const ptr& /*el*/, const ptr& /*ref*/) LITEHTML_RETURN_FUNC(false);
     void element::clearRecursive() LITEHTML_EMPTY_FUNC;
     string_id   element::id() const LITEHTML_RETURN_FUNC(empty_id);
     string_id   element::tag() const LITEHTML_RETURN_FUNC(empty_id);

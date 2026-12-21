@@ -47,6 +47,26 @@ namespace litehtml
         return false;
     }
 
+    bool litehtml::html_tag::insertBefore(const element::ptr& el, const element::ptr& ref)
+    {
+        if(!el)
+        {
+            return false;
+        }
+        if(!ref)
+        {
+            return appendChild(el);
+        }
+        auto it = std::find(m_children.begin(), m_children.end(), ref);
+        if(it == m_children.end())
+        {
+            return false;
+        }
+        el->parent(shared_from_this());
+        m_children.insert(it, el);
+        return true;
+    }
+
     bool litehtml::html_tag::removeChild(const element::ptr& el)
     {
         if(el && el->parent() == shared_from_this())
@@ -2420,6 +2440,16 @@ namespace litehtml
         // Keep the hint in the current style as well; refresh_styles() rebuilds m_style and
         // re-applies the hint at m_attr_style_position.
         m_style.add_property(prop_name, tokens);
+    }
+
+    void html_tag::add_attr_property(string_id prop_name, const std::string& value, document_container* container)
+    {
+        if(m_attr_style.empty())
+        {
+            m_attr_style_position = m_used_styles.size();
+        }
+        m_attr_style.add_property(prop_name, value, "", false, container);
+        m_style.add_property(prop_name, value, "", false, container);
     }
 
     void html_tag::map_to_pixel_length_property(string_id prop_name, const std::string& attr_value)

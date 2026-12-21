@@ -7,6 +7,40 @@
 
 namespace
 {
+    // 溢出裁切的省略号收尾：文本真的被容器裁掉时（nowrap + overflow 裁切），
+    // 用二分法找出「加省略号后仍放得下」的最长前缀。这里不引入新的 CSS 属性——
+    // 判定只看已解析的 white-space 与实际产生的裁切矩形，作者写 nowrap + overflow
+    // 就是在声明「这一行放不下要收尾」，语义等价于 text-overflow: ellipsis。
+    std::string fit_with_ellipsis(const std::string& text, litehtml::document_container* container,
+                                  litehtml::uint_ptr font, litehtml::pixel_t max_width)
+    {
+        const std::u32string ellipsis = U"\u2026";
+        const std::string ellipsis_utf8 = litehtml::utf32_to_utf8(ellipsis).c_str();
+        const auto ellipsis_width = container->text_width(ellipsis_utf8.c_str(), font);
+        if(max_width <= ellipsis_width)
+        {
+            return ellipsis_utf8;
+        }
+        const auto limit = max_width - ellipsis_width;
+        const std::u32string wide = static_cast<const char32_t*>(litehtml::utf8_to_utf32(text));
+        std::size_t lo = 0;
+        std::size_t hi = wide.size();
+        while(lo < hi)
+        {
+            const std::size_t mid = (lo + hi + 1) / 2;
+            const std::string prefix = litehtml::utf32_to_utf8(wide.substr(0, mid)).c_str();
+            if(container->text_width(prefix.c_str(), font) <= limit)
+            {
+                lo = mid;
+            }
+            else
+            {
+                hi = mid - 1;
+            }
+        }
+        return litehtml::utf32_to_utf8(wide.substr(0, lo)).c_str() + ellipsis_utf8;
+    }
+
     // Styles of a text node that has not been styled yet. Shared and never modified: compute_styles() switches the
     // node to its parent's shared text styles (or a private copy) before writing anything.
     const std::shared_ptr<litehtml::css_properties>& unstyled_text_css()
@@ -415,6 +449,18 @@ void litehtml::el_text::draw(uint_ptr hdc, pixel_t x, pixel_t y, const position*
         pos.y += y;
         pos.round();
 
+        // 不换行的行被容器裁掉时以省略号收尾（等价 text-overflow: ellipsis）。
+        std::string display = slice_text;
+        if(clip_chain && el_parent->css().get_white_space() == white_space_nowrap)
+        {
+            const pixel_t avail = clip_chain->pos().right() - pos.x;
+            if(avail.value() > 0 && pos.width.value() > avail.value())
+            {
+                display   = fit_with_ellipsis(display, doc->container(), font, avail);
+                pos.width = doc->container()->text_width(display.c_str(), font);
+            }
+        }
+
         position paint_box  = pos;
         paint_box          += shadow_extents;
         if(!paint_box.does_intersect(clip))
@@ -465,10 +511,10 @@ void litehtml::el_text::draw(uint_ptr hdc, pixel_t x, pixel_t y, const position*
                 sp.y     = it->y.val();
                 sp.blur  = std::max(0_px, pixel_t(it->blur.val()));
                 sp.color = it->color.is_current_color ? color : it->color;
-                doc->container()->draw_text_shadow(hdc, slice_text, sp, opt);
+                doc->container()->draw_text_shadow(hdc, display.c_str(), sp, opt);
             }
         }
-        doc->container()->draw_text(hdc, slice_text, opt);
+        doc->container()->draw_text(hdc, display.c_str(), opt);
     };
 
     const std::string& full_text = display_text();

@@ -38,14 +38,22 @@
 #include "stylesheet.h"
 #include "perf.h"
 #include "types.h"
+
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
 #include <algorithm>
 #include <map>
 #include <unordered_map>
+#include <set>
 #include <vector>
+
+#include <mutex>
+#include <unordered_map>
 
 namespace litehtml
 {
-
     namespace
     {
         // https://drafts.csswg.org/css-cascade-5/#layer-ordering
@@ -151,6 +159,41 @@ namespace litehtml
                 return {};
             }
             return source.substr(element.start_pos.offset, end - element.start_pos.offset);
+        }
+
+        // 原始标签名（小写，去前导 '<'，如 "svg:svg"）。gumbo 只对不认识的标签保留它。
+        std::string original_tag_name(const GumboNode* node)
+        {
+            if(!node || node->type != GUMBO_NODE_ELEMENT) return {};
+            if(!node->v.element.original_tag.data || !node->v.element.original_tag.length) return {};
+            const char* p   = node->v.element.original_tag.data;
+            const size_t n  = node->v.element.original_tag.length;
+            size_t begin    = (n && p[0] == '<') ? 1 : 0;
+            std::string name;
+            name.reserve(n - begin);
+            for(size_t i = begin; i < n; i++)
+            {
+                const char c = p[i];
+                if(c == '>' || c == '/' || c == ' ' || c == '\t' || c == '\r' || c == '\n') break;
+                name.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+            }
+            return name;
+        }
+
+        bool el_is_prefixed_svg(const GumboNode* node)
+        {
+            return original_tag_name(node) == "svg:svg";
+        }
+
+        // 是否有 svg 祖先（含带前缀写法）：决定这次挂源码是不是「最外层」。
+        bool has_svg_ancestor(const GumboNode* node)
+        {
+            for(GumboNode* up = node->parent; up && up->type != GUMBO_NODE_DOCUMENT; up = up->parent)
+            {
+                if(up->type != GUMBO_NODE_ELEMENT) continue;
+                if(up->v.element.tag == GUMBO_TAG_SVG || el_is_prefixed_svg(up)) return true;
+            }
+            return false;
         }
     } // namespace
 
@@ -485,6 +528,88 @@ namespace litehtml
         return encoding::null;
     }
 
+    // XHTML 兼容预处理：EPUB 的 XHTML 章常见 XML 自闭合写法 <script .../>、<style .../>。
+    // gumbo 是 HTML 解析器，不认非 void 元素的自闭合斜杠——<script src=x/> 会被当作
+    // 开标签，把后续整章内容吞成脚本文本（语料实测 19 本书 body 全空）。
+    // 这里把非 void 元素的自闭合标签展开为 <tag ...></tag>；void 元素（img/br/…）
+    // 与注释/CDATA 不动。只处理 script/style/title/textarea/iframe 等「文本吞没型」
+    // 与常见非 void 容器（div/span/p/a/h1-6/ul/ol/li/table/tr/td/…）。
+    static std::string expand_self_closing(const std::string& html)
+    {
+        // 快速短路：无 "/>" 直接返回。
+        if(html.find("/>") == std::string::npos) return html;
+        static const std::set<std::string> void_tags = {
+            "area","base","br","col","embed","hr","img","input","link","meta",
+            "param","source","track","wbr"
+        };
+        std::string out;
+        out.reserve(html.size() + 64);
+        size_t i = 0;
+        while(i < html.size())
+        {
+            const size_t lt = html.find('<', i);
+            if(lt == std::string::npos) { out.append(html, i, std::string::npos); break; }
+            out.append(html, i, lt - i);
+            // 注释/DOCTYPE/CDATA/处理指令原样跳过
+            if(html.compare(lt, 4, "<!--") == 0)
+            {
+                const size_t end = html.find("-->", lt + 4);
+                const size_t stop = (end == std::string::npos) ? html.size() : end + 3;
+                out.append(html, lt, stop - lt);
+                i = stop;
+                continue;
+            }
+            if(html.compare(lt, 2, "<!") == 0 || html.compare(lt, 2, "<?") == 0)
+            {
+                const size_t end = html.find('>', lt + 2);
+                const size_t stop = (end == std::string::npos) ? html.size() : end + 1;
+                out.append(html, lt, stop - lt);
+                i = stop;
+                continue;
+            }
+            if(html.compare(lt, 2, "</") == 0)
+            {
+                const size_t end = html.find('>', lt + 2);
+                const size_t stop = (end == std::string::npos) ? html.size() : end + 1;
+                out.append(html, lt, stop - lt);
+                i = stop;
+                continue;
+            }
+            // 开标签：找 '>'（引号内不截断）
+            size_t k = lt + 1;
+            char quote = 0;
+            for(; k < html.size(); ++k)
+            {
+                const char c = html[k];
+                if(quote) { if(c == quote) quote = 0; }
+                else if(c == '"' || c == '\'') quote = c;
+                else if(c == '>') break;
+            }
+            if(k >= html.size()) { out.append(html, lt, std::string::npos); break; }
+            // 标签名
+            size_t ns = lt + 1;
+            while(ns < k && !std::isspace(static_cast<unsigned char>(html[ns])) && html[ns] != '/' && html[ns] != '>') ++ns;
+            std::string tag = html.substr(lt + 1, ns - lt - 1);
+            for(auto& c : tag) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            const bool self_closed = (k > lt + 1 && html[k - 1] == '/');
+            if(self_closed && !tag.empty() && void_tags.find(tag) == void_tags.end())
+            {
+                // <tag attrs/> → <tag attrs></tag>（去掉自闭合斜杠）
+                out.append(html, lt, k - 1 - lt);   // 不含 '/'
+                out += '>';
+                out += "</";
+                out += tag;
+                out += '>';
+            }
+            else
+            {
+                out.append(html, lt, k + 1 - lt);
+            }
+            i = k + 1;
+        }
+        return out;
+    }
+
     // substitute for gumbo_parse that handles encodings
     GumboOutput* document::parse_html(estring str)
     {
@@ -499,6 +624,7 @@ namespace litehtml
         {
             decode(str, str.encoding, m_text);
         }
+        m_text = expand_self_closing(m_text);
 
         // Gumbo does not support callbacks on node creation, so we cannot change encoding while parsing.
         // Instead, we parse entire file and then handle <meta> tags.
@@ -532,6 +658,7 @@ namespace litehtml
                 {
                     decode(str, new_encoding, m_text);
                 }
+                m_text = expand_self_closing(m_text);
                 output = gumbo_parse_with_options(&kGumboDefaultOptions, m_text.data(), m_text.size());
             }
         }
@@ -570,7 +697,13 @@ namespace litehtml
         {
             parseTextNode = false;
         }
-        if(ret && source && node->v.element.tag == GUMBO_TAG_SVG)
+        // 源码挂接与元素分类是两条独立判据。分类那边（create_element）已经剥掉命名空间前缀，
+        // `<svg:svg>` 照样是 el_svg；上游这条判据只认 GUMBO_TAG_SVG，而 gumbo 会把带前缀的标签
+        // 判成 UNKNOWN → 源码永远挂不上 → SvgCache 空 → 封面「盒子有尺寸、墨迹为零」。
+        // 只对带前缀的那类放宽，并且只挂最外层：嵌套的 `<svg:svg>` 各挂一份会用内层源码顶掉外层。
+        const bool plain_svg = node->v.element.tag == GUMBO_TAG_SVG;
+        const bool prefixed  = !plain_svg && el_is_prefixed_svg(node);
+        if(ret && source && (plain_svg || (prefixed && !has_svg_ancestor(node))))
         {
             ret->set_svg_source(get_source_text(node, *source));
         }
@@ -722,6 +855,16 @@ namespace litehtml
     {
         element::ptr  newTag;
         document::ptr this_doc = shared_from_this();
+        // <svg:svg> / <svg:image>（EPUB2 封面常见写法）：gumbo 不认带命名空间前缀的
+        // 标签，走 original_tag 回退把整串传进来，按前缀匹配会落到普通块元素，
+        // 内层 <svg:image> 也不被当替换元素 —— 实测盒高塌成 0、首屏整幅纯白。
+        // 统一剥掉 "svg:" 前缀再分类，与无前缀写法同口径。
+        std::string plain_tag(tag_name ? tag_name : "");
+        if(plain_tag.compare(0, 4, "svg:") == 0)
+        {
+            plain_tag.erase(0, 4);
+            tag_name = plain_tag.c_str();
+        }
         if(m_container)
         {
             newTag = m_container->create_element(tag_name, attributes, this_doc);
@@ -3712,6 +3855,104 @@ namespace litehtml
         {
             m_root_render->dump(cout);
         }
+    }
+
+    // ---- J5：DOM 变更后的同文档增量 reflow ----
+    // 与 append_children_from_string 的逐子节点初始化同序：master → parse_attributes
+    // → author → user → compute_styles。区别是不 rebuild（调用方统一 reflow）。
+    void document::restyle_subtree(const std::shared_ptr<element>& el)
+    {
+        if(!el)
+        {
+            return;
+        }
+        if(m_master_css)
+        {
+            el->apply_stylesheet(*m_master_css);
+        }
+        el->parse_attributes();
+        el->apply_stylesheet(m_styles);
+        if(m_user_css)
+        {
+            el->apply_stylesheet(*m_user_css);
+        }
+        el->compute_styles();
+    }
+
+    void document::rebuild_author_styles()
+    {
+        // m_styles 无 clear 接口；重建新表后整体替换（含 media 登记，与 finalize 同序）。
+        css rebuilt;
+        for(const auto& sheet : m_css)
+        {
+            media_query_list_list::ptr media;
+            if(sheet.media != "")
+            {
+                auto mq_list = parse_media_query_list(sheet.media, shared_from_this());
+                media        = std::make_shared<media_query_list_list>();
+                media->add(mq_list);
+            }
+            rebuilt.parse_css_stylesheet(sheet.text, sheet.baseurl, shared_from_this(), media);
+        }
+        rebuilt.sort_selectors();
+        m_styles = std::move(rebuilt);
+    }
+
+    void document::reflow_after_dom_mutation()
+    {
+        if(!m_root)
+        {
+            return;
+        }
+        // 新增 <style>/<link rel=stylesheet> 经 restyle_subtree→parse_attributes 已入
+        // m_css；重解析 author 表让新规则参与级联。
+        rebuild_author_styles();
+        // 全树重级联（与 finalize 同口径）：清 m_used_styles 旧登记与 m_style，
+        // 按 master → hint 回放 → author → user 完整重建（新 class/id/元素能吃到
+        // 此前未命中的规则；不清登记则多次 reflow 后线性膨胀），最后 compute。
+        // 伪类（:hover/:active）保存在 m_pseudo_classes，apply 时照常参与匹配。
+        // m_attr_style（表现性 hint）只在 parse_attributes 构建、此处保留，
+        // 经 reapply_attr_hints 按 finalize 优先级回放。已知限制：遗留直写
+        // m_style 的旧 hint（el_div/el_para 的 align、td/tr 的 bgcolor 等）
+        // 不重跑 parse_attributes（el_style/el_link 会重复登记样式表），
+        // 这类属性在 reflow 后失效——EPUB 以 CSS 为主，影响面小。
+        const auto reset_cascade = [](const auto& self, const element::ptr& el) -> void {
+            el->m_used_styles.clear();
+            if(auto* ht = dynamic_cast<html_tag*>(el.get()))
+            {
+                ht->clear_style();
+            }
+            for(const auto& child : el->m_children)
+            {
+                self(self, child);
+            }
+        };
+        reset_cascade(reset_cascade, m_root);
+        if(m_master_css)
+        {
+            m_root->apply_stylesheet(*m_master_css);
+        }
+        // 表现性属性 hint（width/bgcolor/align…）按 finalize 优先级回放：
+        // UA 之后、author 之前（refresh_styles 同口径）。
+        const auto reapply_hints = [](const auto& self, const element::ptr& el) -> void {
+            if(auto* ht = dynamic_cast<html_tag*>(el.get()))
+            {
+                ht->reapply_attr_hints();
+            }
+            for(const auto& child : el->m_children)
+            {
+                self(self, child);
+            }
+        };
+        reapply_hints(reapply_hints, m_root);
+        m_root->apply_stylesheet(m_styles);
+        if(m_user_css)
+        {
+            m_root->apply_stylesheet(*m_user_css);
+        }
+        m_root->compute_styles();
+        resolve_generated_quotes();
+        rebuild_render_tree();
     }
 
 } // namespace litehtml

@@ -85,6 +85,7 @@ namespace litehtml
         _padding_, _padding_top_, _padding_right_, _padding_bottom_, _padding_left_,
 
         _font_, _font_family_, _font_style_, _font_variant_, _font_weight_, _font_size_, _line_height_,
+        _letter_spacing_,
         _text_decoration_, _text_decoration_style_, _text_decoration_line_, _text_decoration_color_,
         _text_decoration_thickness_, _text_emphasis_, _text_emphasis_style_, _text_emphasis_color_,
         _text_emphasis_position_,
@@ -109,7 +110,7 @@ namespace litehtml
         _repeating_radial_gradient_, _conic_gradient_, _repeating_conic_gradient_,
 
         // at-rules and their components
-        _charset_, _layer_, _supports_, _import_, _media_, _and_, _or_, _boolean_, _plain_, _range_, _discrete_,
+        _charset_, _layer_, _supports_, _import_, _media_, _font_face_, _and_, _or_, _boolean_, _plain_, _range_, _discrete_,
         _integer_, _length_, _resolution_, _ratio_, _keyword_, _orientation_, _portrait_, _landscape_, _device_width_,
         _device_height_, _aspect_ratio_, _device_aspect_ratio_, _color_index_, _monochrome_, _has_,
 

@@ -151,6 +151,14 @@ q {
 	display:inline;
 }
 
+/* ruby 注音：引擎没有 ruby 布局，注音与括号不能进正文字流。
+   书源 HTML 在 Book 层已把 <ruby> 改写成「基字 + 上方小字」的两行内联块
+   （见 src/Book/RubyMarkup.cpp），走到这里的 <rt>/<rp> 只可能是失衡或缺改写，
+   一律隐藏 —— 不显示注音远好过把注音混进正文。 */
+rt, rp {
+	display:none;
+}
+
 q::before {
 	content: open-quote;
 }

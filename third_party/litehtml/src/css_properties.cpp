@@ -1,4 +1,6 @@
 #include "html.h"
+
+#include <cstdlib>
 #include "css_properties.h"
 #include <algorithm>
 #include <cmath>
@@ -681,8 +683,17 @@ void litehtml::css_properties::compute_font(const html_tag* el, const document::
                            ? (doc_font_size * value).value()
                            : doc->to_pixels(css_length(value, unit), fm, parent_sz).value();
             });
+            font_size = doc->to_pixels(sz, fm, parent_sz);
+        } else if(!el_parent && sz.units() == css_units_rem)
+        {
+            // The root element's own font-size in rem cannot resolve against itself:
+            // m_root->css().get_font_size() is still 0 here, so to_pixels() would collapse
+            // all rem-based text to zero. Use the container default (reader body size).
+            font_size = doc_font_size * sz.val();
+        } else
+        {
+            font_size = doc->to_pixels(sz, fm, parent_sz);
         }
-        font_size = doc->to_pixels(sz, fm, parent_sz);
     }
 
     m_font_size = static_cast<float>(font_size);
@@ -798,9 +809,30 @@ void litehtml::css_properties::compute_font(const html_tag* el, const document::
         }
     }
 
+    // letter-spacing：继承、normal → 0、em 按本元素字号解析；负值下限 −0.1em（再负字形会互相咬合）。
+    {
+        css_length ls = el->get_property<css_length>(_letter_spacing_, true, css_length(0),
+                                                     offset(m_css_letter_spacing));
+        if (ls.is_predefined()) ls = css_length(0);
+        // 取证开关：SR_TEST_NO_LETTER_SPACING=1 时强制按 normal 处理，用于在同一份
+        // 二进制上做「开/关字距」的 A/B（版式与行末位置的差异要能归因到字距本身）。
+        if (const char* f = std::getenv("SR_TEST_NO_LETTER_SPACING")) {
+            if (f[0] && std::string(f) != "0") ls = css_length(0);
+        }
+        // cvt_units 的 em/ex/ch 分支读 font_metrics.font_size，而 m_font_metrics 要到本函数末尾
+        // get_font() 才被填（此前一直是 0），直接传它会静默把 0.1em 变成 0；用本元素字号做副本。
+        font_metrics metrics = m_font_metrics;
+        metrics.font_size    = font_size;
+        doc->cvt_units(ls, metrics, font_size);
+        const float minLs = -0.1f * static_cast<float>(font_size);
+        if (ls.val() < minLs) ls = css_length(pixel_t(minLs));
+        m_css_letter_spacing = ls;
+    }
+
     font_description descr;
     descr.family               = m_font_family;
     descr.size                 = font_size;
+    descr.letter_spacing       = static_cast<float>(m_css_letter_spacing.val());
     descr.style                = m_font_style;
     descr.weight               = static_cast<int>(m_font_weight.val());
     descr.decoration_line      = m_text_decoration_line;

@@ -165,6 +165,107 @@ namespace litehtml
         return true;
     }
 
+    // ---- @font-face 描述符解析（CSS Fonts 3 最小闭环）----
+    namespace font_face_parse {
+
+    std::string family_text(const css_token_vector& value)
+    {
+        std::string out;
+        for (const auto& t : value)
+        {
+            std::string s;
+            if (t.type == STRING) s = trim(t.str());
+            else if (t.type == IDENT) s = t.name();
+            else continue;
+            if (!s.empty()) { if (!out.empty()) out += ' '; out += s; }
+        }
+        out = trim(out);
+        if (out.size() >= 2 && ((out.front() == '\'' && out.back() == '\'') ||
+                                (out.front() == '"' && out.back() == '"')))
+            out = trim(out.substr(1, out.size() - 2));
+        return out;
+    }
+
+    void parse_src(const css_token_vector& value, font_face_descriptor& face)
+    {
+        font_face_source cur;
+        bool have = false;
+        auto flush = [&] {
+            if (have) { face.sources.push_back(std::move(cur)); cur = font_face_source(); have = false; }
+        };
+        for (const auto& tok : value)
+        {
+            if (tok.type == COMMA) { flush(); continue; }
+            if (tok.type == URL) { cur.url = trim(tok.str()); have = true; continue; }
+            if (tok.type == CV_FUNCTION)
+            {
+                const std::string fn = lowcase(tok.name());
+                if (fn == "url" || fn == "src")
+                {
+                    for (const auto& a : tok.value)
+                        if (a.type == STRING || a.type == URL) { cur.url = trim(a.str()); have = true; }
+                }
+                else if (fn == "format")
+                {
+                    for (const auto& a : tok.value)
+                        if (a.type == STRING) cur.format = lowcase(trim(a.str()));
+                }
+                else if (fn == "local")
+                {
+                    for (const auto& a : tok.value)
+                        if (a.type == STRING || a.type == IDENT) { cur.local = trim(a.str()); have = true; }
+                }
+                continue;
+            }
+            if (tok.type == STRING) { cur.url = trim(tok.str()); have = true; }
+        }
+        flush();
+    }
+    } // namespace font_face_parse
+
+    static void parse_font_face_rule(const raw_rule::ptr& rule, const std::string& baseurl,
+                                     const std::shared_ptr<document>& doc)
+    {
+        if (rule->block.type != CURLY_BLOCK || !doc) return;
+        auto tokens = normalize(rule->block.value, f_componentize);
+
+        font_face_descriptor face;
+        // 顶层按 ';' 切描述符；函数/简单块内的 ';' 已是 fat token，不会被误切。
+        size_t group_start = 0;
+        auto parse_group = [&](const css_token_vector& group) {
+            if (group.empty()) return;
+            int colon = -1;
+            for (int i = 0; i < static_cast<int>(group.size()); ++i)
+                if (group[i].type == COLON) { colon = i; break; }
+            if (colon <= 0) return; // 非法描述符：仅丢弃本条，不毁整条规则
+            std::string name;
+            for (int i = 0; i < colon; ++i)
+                if (group[i].type == IDENT) { name = lowcase(group[i].name()); break; }
+            if (name.empty()) return;
+            css_token_vector value(group.begin() + colon + 1, group.end());
+            if (name == "font-family") face.family = font_face_parse::family_text(value);
+            else if (name == "src") font_face_parse::parse_src(value, face);
+            else if (name == "font-style") face.style = lowcase(trim(get_repr(value)));
+            else if (name == "font-weight") face.weight = trim(get_repr(value));
+            else if (name == "font-display") face.display = lowcase(trim(get_repr(value)));
+            else if (name == "unicode-range") face.unicode_range = get_repr(value);
+            // 未知描述符（font-stretch/font-feature-settings/size-adjust…）忽略，不影响后续解析
+        };
+
+        for (size_t i = 0; i <= tokens.size(); ++i)
+        {
+            if (i == tokens.size() || tokens[i].type == SEMICOLON)
+            {
+                css_token_vector group(tokens.begin() + group_start, tokens.begin() + i);
+                parse_group(group);
+                group_start = i + 1;
+            }
+        }
+
+        if (!face.family.empty() && !face.sources.empty())
+            doc->container()->on_font_face(face, baseurl);
+    }
+
     // https://www.w3.org/TR/css-syntax-3/#parse-a-css-stylesheet
     template <class Input> // Input == string or css_token_vector
     void css::parse_css_stylesheet(const Input& input, const std::string& baseurl, const std::shared_ptr<document>& doc,
@@ -286,6 +387,12 @@ namespace litehtml
                     }
                     break;
                 }
+
+            // https://www.w3.org/TR/css-fonts-3/#at-font-face-rule
+            case _font_face_:
+                parse_font_face_rule(rule, baseurl, doc);
+                import_allowed = false;
+                break;
 
             default:
                 css_parse_error("unrecognized rule @" + rule->name);
