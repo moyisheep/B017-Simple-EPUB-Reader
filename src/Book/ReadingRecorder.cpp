@@ -75,6 +75,66 @@ bool ReadingRecorder::readLegacySettingsDb(const std::string& dbPath8, LegacySet
     return true;
 }
 
+/* ---------- 坏库处置（S1）：改名留档 + 重建 ---------- */
+// 判定：sqlite3_open 失败，或 PRAGMA quick_check 不返回 "ok"（截断/零页/魔数坏/
+// journal 残留都会落在这两类之一）。处置：整库连同 -wal/-shm/-journal 一起改名成
+// <名>.bad-<微秒时间戳>，再重建空库。**绝不静默删除**——坏文件是唯一的取证材料。
+static std::string bad_suffix() {
+    const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::system_clock::now().time_since_epoch()).count();
+    return ".bad-" + std::to_string(us);
+}
+
+static void rename_if_exists(const std::filesystem::path& from,
+                             const std::filesystem::path& to) {
+    std::error_code ec;
+    if (std::filesystem::exists(from, ec)) std::filesystem::rename(from, to, ec);
+}
+
+// 返回留档后的主库路径（UTF-8）；无文件可留档时返回空串。
+static std::string quarantine_db(const std::filesystem::path& p, const char* why) {
+    const std::string suffix = bad_suffix();
+    std::filesystem::path dst = p;
+    dst += suffix;
+    const bool had_main = std::filesystem::exists(p);
+    rename_if_exists(p, dst);
+    for (const char* side : {"-wal", "-shm", "-journal"}) {
+        std::filesystem::path from = p, to = dst;
+        from += side;
+        to += side;
+        rename_if_exists(from, to);
+    }
+    const std::string kept = path_u8(dst.filename());
+    if (had_main) {
+        obs::crumb("db", "quarantined " + path_u8(p.filename()) + " -> " + kept +
+                             " (" + why + ")");
+        std::fprintf(stderr, "[db] quarantined %s -> %s (%s)\n",
+                     path_u8(p).c_str(), path_u8(dst).c_str(), why);
+    }
+    return had_main ? path_u8(dst) : std::string();
+}
+
+// 只读句柄上的自检：**必须先于读写句柄**。读写句柄一打开，SQLite 就会把认不出的
+// -wal/-shm 当成废弃物清掉，坏库处置要搬走的旁文件那时已经不存在了（实测：先 RW 再
+// 搬，`Books.db.bad-*` 只有主库一个文件，`-wal` 已被 SQLite 删除）。只读句柄不写盘。
+static bool db_file_healthy(const std::string& path8) {
+    srutil::SqliteDb ro;
+    if (!ro.open_readonly(path8)) return false;
+    srutil::SqliteStmt st;
+    if (!st.prepare(ro.get(), "PRAGMA quick_check;")) return false;
+    if (st.step() != SQLITE_ROW) return false;
+    return st.col_text(0) == "ok";
+}
+
+// quick_check 覆盖结构一致性：截断/页清零/文件头坏都会让它非 "ok" 或 prepare 失败。
+static bool db_healthy(srutil::SqliteDb& db) {
+    if (!db) return false;
+    srutil::SqliteStmt st;
+    if (!st.prepare(db.get(), "PRAGMA quick_check;")) return false;
+    if (st.step() != SQLITE_ROW) return false;
+    return st.col_text(0) == "ok";
+}
+
 /* ---------- 初始化数据库 ---------- */
 void ReadingRecorder::initDB(std::filesystem::path dbPath) {
     namespace fs = std::filesystem;
@@ -86,7 +146,15 @@ void ReadingRecorder::initDB(std::filesystem::path dbPath) {
     /* ---------- Books.db ---------- */
     // 路径以 UTF-8 窄串交给 sqlite3_open（SQLite Windows VFS 内部转宽路径），
     // 本层不接触平台宽字符类型。
-    if (!m_dbBook.open(path_u8(db_book_path)))
+    // S1：打不开或自检不过 → 留档改名 + 重建，而不是让整个记录子系统静默失效。
+    // 先只读自检（不动旁文件），再决定是搬走重来还是照常打开。
+    bool book_ok = db_file_healthy(path_u8(db_book_path));
+    if (!book_ok && std::filesystem::exists(db_book_path))
+    {
+        quarantine_db(db_book_path, "integrity");
+    }
+    book_ok = m_dbBook.open(path_u8(db_book_path));
+    if (!book_ok)
     {
         LogPrint("Books.db sqlite open failed\n");
         return;
@@ -147,7 +215,13 @@ void ReadingRecorder::initDB(std::filesystem::path dbPath) {
         "  created_us  INTEGER NOT NULL);");
 
     /* ---------- Time.db（v2 结构：碎片引用 books.id，孤儿行留快照列） ---------- */
-    if (!m_dbTime.open(path_u8(db_time_path)))
+    bool time_ok = db_file_healthy(path_u8(db_time_path));
+    if (!time_ok && std::filesystem::exists(db_time_path))
+    {
+        quarantine_db(db_time_path, "integrity");
+    }
+    time_ok = m_dbTime.open(path_u8(db_time_path));
+    if (!time_ok)
     {
         LogPrint("Time.db sqlite open failed\n");
         return;

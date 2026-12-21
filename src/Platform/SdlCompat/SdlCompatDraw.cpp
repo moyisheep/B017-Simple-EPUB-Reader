@@ -13,7 +13,7 @@
 #include <vector>
 
 #include "SdlCompatSoft.h"
-#include "../../Render/SdlFont.h"
+#include "../../Platform/FreeTypeFaceApi.h"   // D6：下层接口，不再引上层头
 #include <fontconfig/fontconfig.h>
 
 #if defined(__has_include)
@@ -32,7 +32,7 @@
 
 namespace {
 
-// FreeType 字面解析（复用 render::sdl_detail 字体库 / fontconfig / 字形缓存）。
+// FreeType 字面解析（经下层接口 Platform/FreeTypeFaceApi.h 复用字体库 / fontconfig / 字形缓存）。
 struct TypefaceKey {
     std::wstring face;
     int weight = 400;
@@ -56,20 +56,21 @@ FT_Face primary_typeface(const std::wstring& face, int weight, bool italic)
     TypefaceKey key{face, weight, italic};
     auto it = cache.find(key);
     if (it != cache.end()) return it->second;
-    render::sdl_detail::FontLibrary& lib = render::sdl_detail::font_library();
+
     const bool bold = weight >= 600;
     std::string file; int idx = 0;
     FT_Face tf = nullptr;
     const std::string f8 = face.empty() ? std::string("sans-serif") : plat::wide_to_utf8(face);
-    if (lib.match_system(f8, bold, italic, file, idx)) tf = lib.system_face(file, idx);
-    if (!tf && lib.match_system("sans-serif", bold, italic, file, idx)) tf = lib.system_face(file, idx);
+    if (ftface::match_system_face(f8, bold, italic, file, idx)) tf = ftface::system_face(file, idx);
+    if (!tf && ftface::match_system_face("sans-serif", bold, italic, file, idx))
+        tf = ftface::system_face(file, idx);
     cache[key] = tf;
     return tf;
 }
 
 FT_Face fallback_typeface(uint32_t cp, int /*weight*/, bool /*italic*/)
 {
-    return render::sdl_detail::fallback_face_cp(cp);
+    return ftface::fallback_face_cp(cp);
 }
 
 inline float font_pixel_size(const wxFont& f)
@@ -91,7 +92,7 @@ void for_each_run(const std::wstring& text, FT_Face primary, int weight, bool it
     const size_t n = text.size();
     if (n == 0) return;
     auto face_for = [&](uint32_t cp) -> FT_Face {
-        if (primary && (cp < 0x80 || render::sdl_detail::char_index(primary, cp) != 0)) return primary;
+        if (primary && (cp < 0x80 || ftface::char_index(primary, cp) != 0)) return primary;
         if (FT_Face fb = fallback_typeface(cp, weight, italic)) return fb;
         return primary;
     };
@@ -143,7 +144,7 @@ float measure_text(const std::wstring& text, const wxFont& f)
                     [&](FT_Face tf, const char* data, size_t len) {
         // 字形 advance 求和（走字形缓存），避免每次测量都建 HarfBuzz font/buffer。
         if (!tf) return;
-        render::sdl_detail::set_face_size(tf, px);
+        ftface::set_face_size(tf, px);
         size_t i = 0;
         while (i < len) {
             unsigned char c = static_cast<unsigned char>(data[i]);
@@ -152,10 +153,10 @@ float measure_text(const std::wstring& text, const wxFont& f)
             else if ((c & 0xE0) == 0xC0 && i+1 < len) { cp=((c&0x1Fu)<<6)|(data[i+1]&0x3Fu); adv=2; }
             else if ((c & 0xF0) == 0xE0 && i+2 < len) { cp=((c&0x0Fu)<<12)|((data[i+1]&0x3Fu)<<6)|(data[i+2]&0x3Fu); adv=3; }
             else if ((c & 0xF8) == 0xF0 && i+3 < len) { cp=((c&0x07u)<<18)|((data[i+1]&0x3Fu)<<12)|((data[i+2]&0x3Fu)<<6)|(data[i+3]&0x3Fu); adv=4; }
-            FT_UInt gi = render::sdl_detail::char_index(tf, cp);
+            FT_UInt gi = ftface::char_index(tf, cp);
             // 用字形缓存的 advance（与绘制同源，FT_Load_Glyph 后 advance.x/64，单位正确）；
             // FT_Get_Advance 在共享字面上返回值单位异常（×1024）致 ellipsize 过度截断。
-            const render::sdl_detail::CachedGlyphPtr cg = render::sdl_detail::get_glyph(tf, gi, px);
+            const ftface::GlyphBitmapPtr cg = ftface::get_glyph(tf, gi, px);
             if (cg) total += cg->advance_x;
             i += adv;
         }
@@ -185,7 +186,7 @@ void draw_text(SrSoftCanvas* canvas, const std::wstring& text, float x, float yT
     const float devpx = static_cast<float>(px * ds);
     // 行度量取自本线程字面（clone 与 canonical 的同号度量一致），不再全局持锁。
     float ascMetric = 0.0f;
-    render::sdl_detail::face_line_metrics(primary, devpx, &ascMetric, nullptr);
+    ftface::face_line_metrics(primary, devpx, &ascMetric, nullptr);
     const float ascent = ascMetric;
     const double baseline = canvas->mapY(yTop) + ascent;
     double penX = canvas->mapX(x);
@@ -202,8 +203,8 @@ void draw_text(SrSoftCanvas* canvas, const std::wstring& text, float x, float yT
             else if ((c & 0xE0) == 0xC0 && i+1 < len) { cp=((c&0x1Fu)<<6)|(data[i+1]&0x3Fu); adv=2; }
             else if ((c & 0xF0) == 0xE0 && i+2 < len) { cp=((c&0x0Fu)<<12)|((data[i+1]&0x3Fu)<<6)|(data[i+2]&0x3Fu); adv=3; }
             else if ((c & 0xF8) == 0xF0 && i+3 < len) { cp=((c&0x07u)<<18)|((data[i+1]&0x3Fu)<<12)|((data[i+2]&0x3Fu)<<6)|(data[i+3]&0x3Fu); adv=4; }
-            FT_UInt gi = render::sdl_detail::char_index(tf, cp);
-            const render::sdl_detail::CachedGlyphPtr cg = render::sdl_detail::get_glyph(tf, gi, devpx);
+            FT_UInt gi = ftface::char_index(tf, cp);
+            const ftface::GlyphBitmapPtr cg = ftface::get_glyph(tf, gi, devpx);
             if (cg && cg->valid) {
                 canvas->blendCoverage(cg->bitmap.data(), cg->width, cg->rows, cg->pitch,
                     static_cast<int>(std::lround(penX)) + cg->bitmap_left,
@@ -222,7 +223,7 @@ float text_height(const wxFont& f)
     FT_Face tf = primary_typeface(f.face_, f.weight_, f.italic_);
     if (!tf) return px * 1.2f;
     float asc = 0.0f, desc = 0.0f;
-    if (!render::sdl_detail::face_line_metrics(tf, px, &asc, &desc)) return px * 1.2f;
+    if (!ftface::face_line_metrics(tf, px, &asc, &desc)) return px * 1.2f;
     return asc - desc;
 }
 

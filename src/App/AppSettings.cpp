@@ -7,10 +7,12 @@
 // B7：平台守卫 / 宽路径收敛到 plat 适配层。
 
 #include "../Core/SettingsFile.h"
+#include "../Core/Breadcrumbs.h"   // S2：坏配置留档留痕（obs::crumb）
 #include "../Platform/Platform.h"
 #include <toml.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -661,6 +663,30 @@ namespace {
         }
     }
 
+    // S2：坏设置留档。解析失败时把文件改名成 setting.toml.bad-<微秒时间戳>，
+    // 让「回默认」不销毁原始内容（前一天那种「设置全丢且无痕」就是原地留着又被
+    // 下一次 save_global 覆盖掉的）。改名失败退化为复制；两者都失败才只剩日志。
+    void quarantine_settings_file(const std::string& file8, const char* why)
+    {
+        const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                            std::chrono::system_clock::now().time_since_epoch()).count();
+        const std::string kept8 = file8 + ".bad-" + std::to_string(us);
+        std::error_code ec;
+        const auto src = plat::fs_path_from_utf8(file8);
+        const auto dst = plat::fs_path_from_utf8(kept8);
+        fs::rename(src, dst, ec);
+        bool moved = !ec;
+        if (!moved) {
+            ec.clear();
+            fs::copy_file(src, dst, fs::copy_options::none, ec);
+            moved = !ec;
+        }
+        std::fprintf(stderr, "[settings] parse failed (%s); defaults used, bad file -> %s\n",
+                     why ? why : "unknown", moved ? kept8.c_str() : "<quarantine failed>");
+        obs::crumb("settings", std::string("corrupt config quarantined: ") +
+                                   (moved ? kept8.substr(kept8.find_last_of("/\\") + 1) : std::string("failed")));
+    }
+
 } // anonymous namespace
 
 void AppSettings::load_global()
@@ -681,8 +707,11 @@ void AppSettings::load_global()
             doc = toml::parse(text);
             have_doc = true;
         }
-        catch (const std::exception&) {
-            // 配置损坏：保留字段默认值，不覆盖文件（便于人工修复）
+        catch (const std::exception& e) {
+            // S2：配置损坏 → 回默认 + 坏文件改名留档 + 留痕。此前只回默认、把文件原样
+            // 留在原地：下一次 save_global 会用它覆盖，坏内容连同人工修复的机会一起消失，
+            // 表现为「设置全丢」而日志里一个字都没有。
+            quarantine_settings_file(toml_file8, e.what());
         }
     }
 

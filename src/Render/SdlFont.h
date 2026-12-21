@@ -21,6 +21,7 @@
 
 #include "litehtml.h"
 #include "../Platform/MemoryBudget.h"   // mem::CacheSnapshot（字形缓存统计）
+#include "../Platform/FreeTypeFaceApi.h"   // D6：下层共用的字体原语接口
 
 namespace render {
 namespace sdl_detail {
@@ -203,16 +204,11 @@ bool has_usable_font();
 void clear_width_cache();
 
 // 字形位图缓存：避免同一 (字面,字形,字号) 重复 FT_Load_Glyph 栅格化。
-struct CachedGlyph {
-    std::vector<std::uint8_t> bitmap;   // 灰度覆盖
-    int width = 0, rows = 0, pitch = 0;
-    int bitmap_left = 0, bitmap_top = 0;
-    float advance_x = 0.0f;             // 设备像素
-    bool valid = false;
-};
+// D6：位图结构与下层共用一份定义（Platform/FreeTypeFaceApi.h），避免两处漂移。
+using CachedGlyph = ftface::GlyphBitmap;
 // 位图所有权交给缓存，调用方拿 shared_ptr：淘汰（LRU 满/换书）时手上的这份仍然
 // 有效，不会像裸指针那样悬垂（CREW：缓存不得返回容器内指针）。
-using CachedGlyphPtr = std::shared_ptr<const CachedGlyph>;
+using CachedGlyphPtr = ftface::GlyphBitmapPtr;
 CachedGlyphPtr get_glyph(FT_Face face, FT_UInt glyph, float px);
 // 清空字形位图缓存（release_all 释放字面之前必须调用；测试也用它验证重取一致性）。
 void clear_glyph_cache();

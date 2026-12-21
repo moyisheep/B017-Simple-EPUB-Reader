@@ -10,7 +10,7 @@
 
 #include <lunasvg.h>
 
-#include "../Render/SdlFont.h"
+#include "../Platform/FreeTypeFaceApi.h"   // D6：只经下层接口取字体原语
 
 // stb_image_write 实现由后端 TU 提供（避免 LNK2005）；此处仅声明 to_mem。
 #if defined(__has_include)
@@ -66,7 +66,7 @@ inline void blend(Buf& b, int x, int y, int a, uint8_t r, uint8_t g, uint8_t bl)
 // 画一个字形（缓存位图），返回 advance。baseline 为基线 y。
 float blit_glyph(Buf& b, FT_Face face, FT_UInt gi, float px, float penx, float baseline,
                  uint8_t r, uint8_t g, uint8_t bl) {
-    const render::sdl_detail::CachedGlyphPtr cg = render::sdl_detail::get_glyph(face, gi, px);
+    const ftface::GlyphBitmapPtr cg = ftface::get_glyph(face, gi, px);
     if (!cg) return 0.0f;
     if (!cg->valid) return cg->advance_x;
     const int gx = static_cast<int>(std::lround(penx)) + cg->bitmap_left;
@@ -97,7 +97,7 @@ float draw_text(Buf& b, FT_Face face, const std::string& text, float px,
         else if ((c & 0xE0) == 0xC0 && i+1 < n) { cp = ((c&0x1Fu)<<6)|(text[i+1]&0x3Fu); adv=2; }
         else if ((c & 0xF0) == 0xE0 && i+2 < n) { cp=((c&0x0Fu)<<12)|((text[i+1]&0x3Fu)<<6)|(text[i+2]&0x3Fu); adv=3; }
         else if ((c & 0xF8) == 0xF0 && i+3 < n) { cp=((c&0x07u)<<18)|((text[i+1]&0x3Fu)<<12)|((text[i+2]&0x3Fu)<<6)|(text[i+3]&0x3Fu); adv=4; }
-        FT_UInt gi = render::sdl_detail::char_index(face, cp);
+        FT_UInt gi = ftface::char_index(face, cp);
         w += blit_glyph(b, face, gi, px, penx + w, baseline, r, g, bl);
         i += adv;
     }
@@ -152,7 +152,7 @@ bool raster_layout_png(const MathLayout& layout, uint32_t fg, std::string& data_
     FT_Face tfs[2][2];
     for (int bo = 0; bo < 2; ++bo)
         for (int it = 0; it < 2; ++it)
-            tfs[bo][it] = render::sdl_detail::math_face(bo != 0, it != 0);
+            tfs[bo][it] = ftface::math_face(bo != 0, it != 0);
 
     int minX = 0, minY = 0;
     for (const auto& op : layout.ops) {
@@ -205,7 +205,7 @@ bool raster_layout_png(const MathLayout& layout, uint32_t fg, std::string& data_
                 int ascPx = glyphFs;   // 近似 ascent
                 if (face) {
                     float asc = 0.0f;
-                    if (render::sdl_detail::face_line_metrics(face, fs, &asc, nullptr))
+                    if (ftface::face_line_metrics(face, fs, &asc, nullptr))
                         ascPx = static_cast<int>(std::ceil(asc/kSS));
                 }
                 draw_line(b, sx(stemX), sy(lineY), sx(op.x2), sy(lineY),

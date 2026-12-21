@@ -1324,3 +1324,33 @@ bool has_usable_font()
 
 } // namespace sdl_detail
 } // namespace render
+
+// ------------------------------------------------------------
+// D6：下层（Platform/Engine）入口。实现全部留在本文件（本次不搬迁实现，
+// 只把**声明**下沉到 Platform/FreeTypeFaceApi.h，让包含方向单向）。
+// ------------------------------------------------------------
+namespace ftface {
+
+FT_Face math_face(bool bold, bool italic) {
+    return render::sdl_detail::math_face(bold, italic);
+}
+FT_Face fallback_face_cp(std::uint32_t cp) { return render::sdl_detail::fallback_face_cp(cp); }
+FT_UInt char_index(FT_Face face, std::uint32_t cp) {
+    return render::sdl_detail::char_index(face, cp);
+}
+void set_face_size(FT_Face face, float px) { render::sdl_detail::set_face_size(face, px); }
+bool face_line_metrics(FT_Face face, float px, float* ascender, float* descender) {
+    return render::sdl_detail::face_line_metrics(face, px, ascender, descender);
+}
+GlyphBitmapPtr get_glyph(FT_Face face, FT_UInt glyph, float px) {
+    return render::sdl_detail::get_glyph(face, glyph, px);
+}
+bool match_system_face(const std::string& family, bool bold, bool italic,
+                       std::string& file, int& face_index) {
+    return render::sdl_detail::font_library().match_system(family, bold, italic, file, face_index);
+}
+FT_Face system_face(const std::string& file, int face_index) {
+    return render::sdl_detail::font_library().system_face(file, face_index);
+}
+
+} // namespace ftface
