@@ -370,6 +370,6 @@ target_include_directories(test_settings_recovery PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
     ${SR_TOMLPP_INCLUDE_DIR})
-target_link_libraries(test_settings_recovery PRIVATE platform ${SR_SQLITE_TARGET})
+target_link_libraries(test_settings_recovery PRIVATE core platform ${SR_SQLITE_TARGET})
 target_compile_features(test_settings_recovery PRIVATE cxx_std_17)
 add_test(NAME settings_recovery COMMAND test_settings_recovery)
