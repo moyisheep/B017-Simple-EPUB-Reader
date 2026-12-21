@@ -24,7 +24,7 @@ using golden::Image;
 
 namespace {
 
-// 产物只许落工作区内（CREW 硬边界：禁 %TEMP%）。用编译期注入的源码根拼 .build/_testtmp/。
+// 产物只许落工作区内（CREW 硬边界：禁用系统临时目录）。用编译期注入的源码根拼 .build/_testtmp/。
 fs::path golden_tmp_dir() {
 #ifdef SR_GOLDEN_SOURCE_DIR
     const fs::path dir = fs::path(SR_GOLDEN_SOURCE_DIR) / ".build" / "_testtmp" / "golden_diff";
