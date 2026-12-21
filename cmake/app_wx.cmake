@@ -214,6 +214,22 @@ if(SIMPLEADER_BUILD_WX)
         # dumpbin 目录（脚本模式下 file(GET_RUNTIME_DEPENDENCIES) 解析 PE 导入可能需要）。
         get_filename_component(SR_VC_BIN_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
         set(SR_DEPLOY_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/cmake/deploy_runtime_dlls.cmake")
+        # MSVC 运行库随包（便携包契约：不赌目标机装了 VC++ 运行库）。
+        # 由编译器路径退到 <VS>/VC，再取 Redist/MSVC/<ver>/x64/Microsoft.VC142.CRT。
+        string(REGEX REPLACE "/Tools/MSVC/.*$" "" SR_VS_VC_DIR "${CMAKE_CXX_COMPILER}")
+        file(GLOB SR_MSVC_CRT_CANDIDATES "${SR_VS_VC_DIR}/Redist/MSVC/*/x64/Microsoft.VC142.CRT")
+        list(SORT SR_MSVC_CRT_CANDIDATES)
+        list(LENGTH SR_MSVC_CRT_CANDIDATES _sr_crt_n)
+        if(_sr_crt_n GREATER 0)
+            math(EXPR _sr_crt_last "${_sr_crt_n}-1")
+            list(GET SR_MSVC_CRT_CANDIDATES ${_sr_crt_last} SR_MSVC_CRT_DIR)
+            message(STATUS "SR_MSVC_CRT_DIR ${SR_MSVC_CRT_DIR}")
+        else()
+            set(SR_MSVC_CRT_DIR "")
+            message(WARNING "未找到 MSVC 运行库目录（Redist/MSVC/*/x64/Microsoft.VC142.CRT）；"
+                            "便携包将缺少 vcruntime140/msvcp140，打包脚本会因此失败")
+        endif()
+        set(SR_DEPLOY_LICENSES_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/cmake/deploy_licenses.cmake")
         # pdfium.dll 是运行期 LoadLibrary 依赖（不在 PE 导入表），必须显式拷；
         # 是否启用由 cmake/pdfium.cmake 在配置期决定，禁用时这段命令整体不拼进来。
         set(_sr_pdf_copy_cmd "")
@@ -243,10 +259,15 @@ if(SIMPLEADER_BUILD_WX)
                     -DVCPKG_INSTALLED_DIR=${VCPKG_INSTALLED_DIR}
                     -DVCPKG_TARGET_TRIPLET=${VCPKG_TARGET_TRIPLET}
                     -DPDFIUM_DLL=${SR_PDFIUM_DLL}
+                    -DMSVC_CRT_DIR=${SR_MSVC_CRT_DIR}
                     -DDUMPBIN_DIR=${SR_VC_BIN_DIR}
                     -DCONFIG=$<CONFIG>
                     -P "${SR_DEPLOY_SCRIPT}"
-            COMMENT "Deploy lang/res/pdfium/app.ico + runtime dependency closure (app_wx)"
+            COMMAND ${CMAKE_COMMAND}
+                    -DOUT_DIR=$<TARGET_FILE_DIR:app_wx>
+                    -DSRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+                    -P "${SR_DEPLOY_LICENSES_SCRIPT}"
+            COMMENT "Deploy lang/res/pdfium/app.ico + runtime DLL closure + MSVC CRT + licenses (app_wx)"
         )
     else()
         # Linux / macOS：与 Windows 同源中性宿主（wx_portable_host）+ 光栅后端，

@@ -125,7 +125,8 @@ STIX General (STIXGeneral-Regular/Bold/Italic/BoldItalic.otf)
 
 Microsoft Visual C++ Runtime (vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll)
     Distributed with this package under the Microsoft Visual Studio redistributable
-    terms.
+    terms, which permit redistribution of these runtime files together with an
+    application.
 
 Windows SDK, DirectX/Direct2D, GDI+, WIC, MSVC standard library
     Microsoft proprietary; used at runtime only, not redistributed except as the

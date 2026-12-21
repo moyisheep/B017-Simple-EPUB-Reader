@@ -8,6 +8,8 @@
 #     [-DVCPKG_TARGET_TRIPLET=x64-windows]
 #     [-DVCPKG_BIN_DIRS=<dir1,dir2,...>]             # 可选，显式搜索目录（逗号/分号分隔，优先）
 #     -DPDFIUM_DLL=<pdfium.dll 绝对路径>              # 显式运行期 LoadLibrary 依赖（不在 PE 导入表）
+#     [-DMSVC_CRT_DIR=<.../Microsoft.VC142.CRT>]     # MSVC 运行库目录（随包分发；见下方说明）
+#     [-DMSVC_CRT_DLLS=vcruntime140.dll;vcruntime140_1.dll;msvcp140.dll]
 #     [-DDUMPBIN_DIR=<dumpbin.exe 所在目录>]
 #     [-DEXE_GLOB=*.exe]
 #     [-DCONFIG=Release]
@@ -19,6 +21,10 @@
 #    其余（C:\Windows\System32 等系统 DLL，含 kernel32/user32/系统 icu）-> 目标机自带，跳过。
 #  - pdfium.dll 由 src/Platform/DynamicLibWin32.cpp 的 LoadLibraryExW 运行期加载，
 #    不在 PE 导入表，必须显式拷贝。
+#  - MSVC 运行库（vcruntime140/vcruntime140_1/msvcp140）在 PE 导入表里，但解析结果落在
+#    System32 或 VS 工具目录 → 被归类成「系统 DLL」跳过。便携包的契约是「不赌目标机装了
+#    VC++ 运行库」（20261215 包自带这三个），所以从 -DMSVC_CRT_DIR 显式拷；目录缺失只报警
+#    不失败（合规断链由 cmake/deploy_licenses.cmake 与打包脚本的断言兜底）。
 #  - software 后端：app_wx.exe 不链接 skia，闭包自然不含 skia/icu；
 #    skia 后端：app_wx.exe 链接 skia，闭包自动包含 skia/skparagraph/skshaper/skunicode_*
 #    及其 icu 依赖。同一脚本对两种后端均正确，无需硬编码后端清单。
@@ -38,6 +44,13 @@ _sr_strip_quotes(VCPKG_INSTALLED_DIR)
 _sr_strip_quotes(VCPKG_TARGET_TRIPLET)
 _sr_strip_quotes(VCPKG_BIN_DIRS)
 _sr_strip_quotes(EXE_GLOB)
+_sr_strip_quotes(MSVC_CRT_DIR)
+_sr_strip_quotes(MSVC_CRT_DLLS)
+
+if(NOT MSVC_CRT_DLLS)
+    set(MSVC_CRT_DLLS "vcruntime140.dll;vcruntime140_1.dll;msvcp140.dll")
+endif()
+string(REPLACE "," ";" MSVC_CRT_DLLS "${MSVC_CRT_DLLS}")
 
 if(NOT OUT_DIR)
     message(FATAL_ERROR "deploy_runtime_dlls: OUT_DIR is required")
@@ -60,6 +73,41 @@ if(DUMPBIN_DIR AND EXISTS "${DUMPBIN_DIR}")
     file(TO_CMAKE_PATH "${DUMPBIN_DIR}" DUMPBIN_DIR)
     set(ENV{PATH} "${DUMPBIN_DIR};$ENV{PATH}")
 endif()
+
+# ---- MSVC 运行库：显式随包（不经 PE 闭包分类，见文件头说明）----
+set(_sr_msvc_names "")
+macro(_sr_deploy_msvc_crt)
+    set(_sr_msvc_names "")
+    if(NOT MSVC_CRT_DIR)
+        message(STATUS "SR_DEPLOY_MSVC_SKIP 未提供 MSVC_CRT_DIR（运行库按目标机系统依赖处理）")
+        return()
+    endif()
+    file(TO_CMAKE_PATH "${MSVC_CRT_DIR}" _sr_crt_dir)
+    string(REGEX REPLACE "/+$" "" _sr_crt_dir "${_sr_crt_dir}")
+    if(NOT IS_DIRECTORY "${_sr_crt_dir}")
+        message(WARNING "SR_DEPLOY_MSVC_SKIP 目录不存在: ${_sr_crt_dir}")
+        return()
+    endif()
+    foreach(_sr_crt IN LISTS MSVC_CRT_DLLS)
+        if(NOT EXISTS "${_sr_crt_dir}/${_sr_crt}")
+            message(WARNING "SR_DEPLOY_MSVC_MISSING ${_sr_crt} 不在 ${_sr_crt_dir}")
+            continue()
+        endif()
+        execute_process(
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_sr_crt_dir}/${_sr_crt}" "${OUT_DIR}/${_sr_crt}"
+            RESULT_VARIABLE _sr_crt_rc)
+        if(_sr_crt_rc EQUAL 0)
+            list(APPEND _sr_msvc_names "${_sr_crt}")
+        else()
+            message(WARNING "SR_DEPLOY_MSVC_COPY_FAIL ${_sr_crt} rc=${_sr_crt_rc}")
+        endif()
+    endforeach()
+    if(_sr_msvc_names)
+        message(STATUS "SR_DEPLOY_MSVC ${_sr_msvc_names}")
+    else()
+        message(WARNING "SR_DEPLOY_MSVC_EMPTY 一个运行库都没拷到（${_sr_crt_dir}）")
+    endif()
+endmacro()
 
 if(NOT EXE_GLOB)
     set(EXE_GLOB "*.exe")
@@ -157,6 +205,11 @@ if(_sr_can_key AND NOT _sr_can_key STREQUAL "OFF")
                 endif()
             elseif(_sr_src STREQUAL "@pdfium")
                 # 显式 LoadLibrary 依赖，下面统一处理。
+            elseif(_sr_src STREQUAL "@msvc")
+                # 显式随包的 MSVC 运行库，同在下面统一处理；只校验是否还在。
+                if(NOT EXISTS "${OUT_DIR}/${_sr_name}")
+                    set(_sr_need_full ON)
+                endif()
             else()
                 # 源与目标大小一致就跳过 copy_if_different：它要起一个子进程，
                 # 19 个 DLL 各起一次在这台机上要好几秒（命中路径必须廉价）。
@@ -196,6 +249,7 @@ if(_sr_cache_hit)
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${PDFIUM_DLL}" "${OUT_DIR}/pdfium.dll"
             RESULT_VARIABLE _sr_pdf_rc)
     endif()
+    _sr_deploy_msvc_crt()
     list(LENGTH _sr_exes _sr_exe_count)
     list(LENGTH _sr_cache_dlls _sr_dll_count)
     message(STATUS "SR_DEPLOY_CACHE_HIT exes=${_sr_exe_count} dlls_verified=${_sr_dll_count} key=${_sr_key}")
@@ -329,6 +383,13 @@ if(PDFIUM_DLL)
 else()
     message(STATUS "deploy_runtime_dlls: PDF 未启用（SR_SKIP_PDF），不部署 pdfium.dll")
 endif()
+
+# MSVC 运行库（显式随包）：拷完并入 _sr_names 与缓存清单。
+_sr_deploy_msvc_crt()
+foreach(_sr_crt IN LISTS _sr_msvc_names)
+    list(APPEND _sr_names "${_sr_crt}")
+    list(APPEND _sr_cache_entries "${_sr_crt}|@msvc")
+endforeach()
 
 list(SORT _sr_names)
 list(REMOVE_DUPLICATES _sr_names)

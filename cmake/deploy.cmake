@@ -24,16 +24,33 @@ if(WIN32 AND SIMPLEADER_BUILD_WX)
 
         get_filename_component(_sr_vc_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
 
+        # 与 app_wx.cmake 同一套推导：<VS>/VC/Redist/MSVC/<ver>/x64/Microsoft.VC142.CRT
+        string(REGEX REPLACE "/Tools/MSVC/.*$" "" _sr_vs_vc "${CMAKE_CXX_COMPILER}")
+        file(GLOB _sr_crt_dirs "${_sr_vs_vc}/Redist/MSVC/*/x64/Microsoft.VC142.CRT")
+        list(SORT _sr_crt_dirs)
+        list(LENGTH _sr_crt_dirs _sr_crt_n)
+        if(_sr_crt_n GREATER 0)
+            math(EXPR _sr_crt_last "${_sr_crt_n}-1")
+            list(GET _sr_crt_dirs ${_sr_crt_last} _sr_msvc_crt_dir)
+        else()
+            set(_sr_msvc_crt_dir "")
+        endif()
+
         add_custom_target(sr_deploy_runtime ALL
             COMMAND ${CMAKE_COMMAND}
                     -DOUT_DIR="$<TARGET_FILE_DIR:app_wx>"
                     -DVCPKG_INSTALLED_DIR="${VCPKG_INSTALLED_DIR}"
                     -DVCPKG_TARGET_TRIPLET="${VCPKG_TARGET_TRIPLET}"
                     -DPDFIUM_DLL="${SR_PDFIUM_DLL}"
+                    -DMSVC_CRT_DIR="${_sr_msvc_crt_dir}"
                     -DDUMPBIN_DIR="${_sr_vc_bin}"
                     -DCONFIG="$<CONFIG>"
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/deploy_runtime_dlls.cmake"
-            COMMENT "Deploy runtime DLL closure for all executables (sr_deploy_runtime)"
+            COMMAND ${CMAKE_COMMAND}
+                    -DOUT_DIR="$<TARGET_FILE_DIR:app_wx>"
+                    -DSRC_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/deploy_licenses.cmake"
+            COMMENT "Deploy runtime DLL closure + MSVC CRT + licenses for all executables (sr_deploy_runtime)"
             VERBATIM)
         add_dependencies(sr_deploy_runtime ${_sr_exe_targets})
     endif()
