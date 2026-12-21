@@ -57,6 +57,78 @@ static void poll_scrollbar_probe();   // 滚动条悬浮浮层探针（定义在
 
 void frame_rate_on_timer();
 
+namespace
+{
+    std::mutex                                g_css_cache_mtx;
+    std::shared_ptr<litehtml::css>            g_master_parsed;
+    std::shared_ptr<litehtml::css>            g_user_parsed;
+    std::string                               g_user_css_key;
+
+    // 用上游公开的 css 表面自己预解析一张样式表（全部 public：make_shared + set_cascade_scope
+    // + parse_css_stylesheet + sort_selectors，上游 pre_parsed_quirks_css() 同此写法）。
+    //
+    // 只有这两张表都不含 @font-face/@media/@import 时才允许脱离 document 预解析：
+    // - @font-face 分支直接解引用 doc（stylesheet.cpp `doc->container()->on_font_face(...)`，无判空）；
+    // - @media 会把 media list 登记到 doc。
+    // 命中任意一条就退回字符串重载，交给上游按文档解析（这本就是我们改之前的路径）。
+    //
+    // 与上游那一遍的唯一语义差别：无 doc 时选择器按 no_quirks_mode 解析，而 quirks 文档里
+    // class/id 选择器本应按 quirks 规则折大小写。master 与 build_user_css 产出的选择器全小写、
+    // 与 HTML 里的 class/id 同名，所以这条差异在本文库里不产生效果。
+    bool pre_parsable(const std::string& css)
+    {
+        std::string lower(css);
+        for(char& c : lower)
+        {
+            if(c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        }
+        return lower.find("@font-face") == std::string::npos && lower.find("@media") == std::string::npos &&
+               lower.find("@import") == std::string::npos;
+    }
+
+    std::shared_ptr<litehtml::css> parse_stylesheet(std::string_view text, std::uint32_t scope)
+    {
+        auto parsed = std::make_shared<litehtml::css>();
+        parsed->set_cascade_scope(scope);
+        parsed->parse_css_stylesheet(std::string(text), std::string(), nullptr);
+        parsed->sort_selectors();
+        return parsed;
+    }
+} // namespace
+
+litehtml::document::ptr create_document_cached(const litehtml::estring& html, litehtml::document_container* container,
+                                               const std::string& user_css)
+{
+    const std::string master_css_text(litehtml::master_css);
+    if(!pre_parsable(master_css_text) || !pre_parsable(user_css))
+    {
+        std::lock_guard<std::mutex> lock(g_css_cache_mtx);
+        g_master_parsed.reset();
+        g_user_parsed.reset();
+        g_user_css_key.clear();
+        return litehtml::document::createFromString(html, container, litehtml::master_css, user_css);
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_css_cache_mtx);
+        if(g_master_parsed && g_user_parsed && g_user_css_key == user_css)
+        {
+            // 复用已解析的两张表：本次建档只剩 HTML 解析 + 样式应用。
+            return litehtml::document::createFromString(html, container, g_master_parsed, g_user_parsed);
+        }
+    }
+    std::shared_ptr<litehtml::css> master_parsed = parse_stylesheet(master_css_text, litehtml::cascade_scope_user_agent);
+    std::shared_ptr<litehtml::css> user_parsed   = parse_stylesheet(user_css, litehtml::cascade_scope_author);
+    litehtml::document::ptr        doc = litehtml::document::createFromString(html, container, master_parsed, user_parsed);
+    if(doc)
+    {
+        std::lock_guard<std::mutex> lock(g_css_cache_mtx);
+        g_master_parsed = master_parsed;
+        g_user_parsed   = user_parsed;
+        g_user_css_key  = user_css;
+    }
+    return doc;
+}
+
 // B1：平滑滚动帧节拍已迁 HostScroll.cpp（声明见 HostInternal.h）。
 
 // UTF-8 字节串安全取文件名/扩展名/父目录：Windows 下 fs::path 窄构造按 ANSI(ACP)
