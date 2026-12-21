@@ -18,6 +18,14 @@
 
 #include <stb_image.h>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <psapi.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -389,6 +397,60 @@ static void section_real_sample(const fs::path& sample, const fs::path& out_dir)
     }
 }
 
+// ---------------- 第 2.1 节：按需随机读（整文件不再常驻） ----------------
+// 判据：打开一本多 MB 的 DjVu，常驻集增量必须显著小于文件本身（改前 = 整本读入）。
+// 反向自证两件：① 样本确实多 MB；② 打开后页码/HTML 拿得到（不是"没打开所以内存小"）。
+static long rss_kb_now() {
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS pmc{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc)))
+        return static_cast<long>(pmc.WorkingSetSize / 1024);
+    return -1;
+#else
+    std::FILE* f = std::fopen("/proc/self/status", "r");
+    if (!f) return -1;
+    char key[64];
+    long val = -1;
+    char line[256];
+    while (std::fgets(line, sizeof(line), f)) {
+        if (std::sscanf(line, "%63[^:]: %ld kB", key, &val) == 2 &&
+            std::strcmp(key, "VmRSS") == 0)
+            break;
+    }
+    std::fclose(f);
+    return val;
+#endif
+}
+
+static void section_random_access(const fs::path& sample) {
+    std::cout << "\n== [2.1] on-demand random access (no whole-file resident) ==\n";
+    if (!fs::exists(sample)) {
+        std::cout << "[SKIP] sample missing: " << sample.string() << "\n";
+        return;
+    }
+    std::error_code ec;
+    const uintmax_t file_bytes = fs::file_size(sample, ec);
+    const long rss_base = rss_kb_now();
+    DjVuBook book;
+    const bool loaded = book.load(sample.string());
+    const long rss_open = rss_kb_now();
+    const long long delta_kb = static_cast<long long>(rss_open) - static_cast<long long>(rss_base);
+    std::printf("  file=%.2fMB rss_base=%ldKB rss_open=%ldKB delta=%lldKB\n",
+                static_cast<double>(file_bytes) / 1048576.0, rss_base, rss_open, delta_kb);
+    check(loaded, "random-access: load real sample");
+    check(file_bytes > 3u * 1024u * 1024u,
+          "sample is a multi-MB book (" + std::to_string(file_bytes) + " bytes)");
+    // 预算 = 文件大小的 1/2：整本读入必然越界（改前 delta ≈ 文件大小），解析索引只占零头。
+    const long long budget_kb = static_cast<long long>(file_bytes / 1024 / 2);
+    check(delta_kb >= 0 && delta_kb < budget_kb,
+          "open RSS delta < file/2 (delta=" + std::to_string(delta_kb) + "KB, budget=" +
+              std::to_string(budget_kb) + "KB)");
+    // 反向自证：书真的解析了（否则"内存小"可能只是没打开）。
+    const std::string html = book.get_string("#page=2");
+    check(!html.empty() && html.find("djvu-page") != std::string::npos,
+          "book really parsed after random-access open (#page=2 html non-empty)");
+}
+
 // ---------------- 第 2.5 节：渐进解码计时 + 首块/全块像素一致性 ----------------
 // 冷页 get_binary → 预览图；再次 get_binary → 补全图。两图结构一致仅清晰度差。
 // 计时口径：test_djvu_decode 逐页 PNG 的 mtime 差与本节 TIMING 行互补。
@@ -624,6 +686,7 @@ int main(int argc, char** argv) {
     section_codec_robustness();
 
     fs::path sample = fs::path(testdata_dir) / kSampleName;
+    section_random_access(sample);
     section_real_sample(sample, out_dir);
     section_progressive_timing(sample, out_dir);
     section_corruption(sample, out_dir);

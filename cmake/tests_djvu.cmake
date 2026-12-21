@@ -17,6 +17,10 @@ target_include_directories(test_djvu_decode PRIVATE
     ${STB_INCLUDE_DIR}
 )
 target_link_libraries(test_djvu_decode PRIVATE core)
+if(WIN32)
+    # 按需随机读的判据要读常驻集（GetProcessMemoryInfo）
+    target_link_libraries(test_djvu_decode PRIVATE psapi)
+endif()
 target_compile_features(test_djvu_decode PRIVATE cxx_std_17)
 
 # 编译期注入绝对路径：CTest 工作目录为构建树，样本与导出目录均不依赖 cwd。

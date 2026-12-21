@@ -94,6 +94,8 @@ private:
     uint16_t read_be16(uint64_t off) const;
     uint32_t read_be32(uint64_t off) const;
     bool in_bounds(uint64_t off, uint64_t len) const;
+    // 按偏移整段取回（按需随机读；不保留整文件常驻缓冲）。
+    std::vector<uint8_t> read_range(uint64_t off, uint64_t len) const;
     std::string read_str(uint64_t off, uint32_t len) const;
     void extract_metadata(const std::string& sexpr);
     void build_package();

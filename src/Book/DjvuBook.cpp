@@ -93,6 +93,10 @@ namespace {
         std::vector<std::string> incl_ids;   // INCL 共享组件引用
         struct TextChunkRef { uint64_t off = 0; uint32_t size = 0; bool compressed = false; };
         std::vector<TextChunkRef> text_chunks;   // 惰性文本块位置（解码后清空）
+        // 本页 FORM:DJVU 的数据区（含全部块），解码时整段读进局部缓冲：
+        // chunk 偏移都落在此范围内，指针生命周期 = 一次解码。
+        uint64_t form_off = 0;
+        uint64_t form_size = 0;
 
         bool has_image_chunks() const {
             return !sjbz.empty() || !smmr.empty() || !bg44.empty() ||
@@ -280,7 +284,9 @@ struct DjVuBook::Internal {
     std::string language;
     std::string version = "DJVU/2.0";
 
-    std::vector<uint8_t> file_data;
+    // 仅按偏移随机读，不把整文件读进内存：峰值内存与书的大小解耦。
+    bookutil::RandomAccessFile file;
+    uint64_t file_size = 0;
     std::vector<DjVuPage> pages;
     std::vector<DjVuComponent> components;   // 共享组件（FORM:DJVI）
     std::vector<uint8_t> dirm_raw;           // DIRM 原始数据（如有）
@@ -328,7 +334,8 @@ struct DjVuBook::Internal {
         date.clear();
         language.clear();
         version = "DJVU/2.0";
-        file_data.clear();
+        file.close();
+        file_size = 0;
         pages.clear();
         components.clear();
         dirm_raw.clear();
@@ -361,25 +368,33 @@ DjVuBook::~DjVuBook() = default;
 // ==================== 安全读取工具 ====================
 
 bool DjVuBook::in_bounds(uint64_t off, uint64_t len) const {
-    return off <= impl->file_data.size() && len <= impl->file_data.size() - off;
+    return impl->file.range_ok(off, len);
+}
+
+// 按偏移取回一段到局部缓冲（越界/短读返回空）。整段读的用途：
+// ① 一次解码内被多次引用的块（页 FORM、组件 FORM）；② 需要连续字节的 BZZ 解压入口。
+std::vector<uint8_t> DjVuBook::read_range(uint64_t off, uint64_t len) const {
+    return impl->file.read_vec(off, len);
 }
 
 uint16_t DjVuBook::read_be16(uint64_t off) const {
-    if (!in_bounds(off, 2)) return 0;
-    const uint8_t* p = impl->file_data.data() + off;
-    return static_cast<uint16_t>((p[0] << 8) | p[1]);
+    uint8_t b[2] = { 0, 0 };
+    if (!impl->file.read_at(off, b, sizeof(b))) return 0;
+    return static_cast<uint16_t>((b[0] << 8) | b[1]);
 }
 
 uint32_t DjVuBook::read_be32(uint64_t off) const {
-    if (!in_bounds(off, 4)) return 0;
-    const uint8_t* p = impl->file_data.data() + off;
-    return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) |
-        (uint32_t(p[2]) << 8) | uint32_t(p[3]);
+    uint8_t b[4] = { 0, 0, 0, 0 };
+    if (!impl->file.read_at(off, b, sizeof(b))) return 0;
+    return (uint32_t(b[0]) << 24) | (uint32_t(b[1]) << 16) |
+        (uint32_t(b[2]) << 8) | uint32_t(b[3]);
 }
 
 std::string DjVuBook::read_str(uint64_t off, uint32_t len) const {
     if (len == 0 || !in_bounds(off, len)) return "";
-    return std::string(reinterpret_cast<const char*>(impl->file_data.data() + off), len);
+    std::string out(len, '\0');
+    if (!impl->file.read_at(off, &out[0], len)) return "";
+    return out;
 }
 
 // 注：DjVu 的 z 结尾块（TXTz/ANTz/METz/NAVM 及 DIRM 尾部）均为 BZZ 压缩，
@@ -406,35 +421,28 @@ bool DjVuBook::load(const bookio::Source& source) {
     impl->current_dir = (last_slash != std::string::npos)
         ? path8.substr(0, last_slash + 1) : "./";
 
-    // 一次性读入文件作为 IFF 随机访问 backing store；页面解码惰性触发且有 LRU 缓存，
-    // 故不设整文件 MB 上限（与 PDF 整读 + 页面按需渲染口径一致）。仅保留空文件与
-    // size_t 溢出防御（64 位下约 9EB，非实际功能阈值）。
+    // 只打开文件句柄做随机读：IFF 索引在 load 期定位，图像/文本块在解码时按偏移取。
+    // 进程驻留内存与书的大小解耦（DjVu 扫描书常见 14–37 MB，旧实现整本常驻）。
     // Win=宽路径 / POSIX=UTF-8 字节透传（窄构造按 ANSI 解释）。
-    std::ifstream file(bookutil::os_path(path8), std::ios::binary | std::ios::ate);
-    if (!file) {
+    // RandomAccessFile 入参即 UTF-8（内部走 plat::fopen_utf8），与 path8 口径一致。
+    if (!impl->file.open(path8)) {
         m_last_error = "无法打开文件（路径或权限问题）";
         m_last_error_kind = LoadErrorKind::NotFound;
         return false;
     }
-    std::streamsize fsize = file.tellg();
-    if (fsize < 16 || static_cast<uint64_t>(fsize) > size_t(-1) / 2) {
+    impl->file_size = impl->file.size();
+    if (impl->file_size < 16) {
+        impl->file.close();
+        impl->file_size = 0;
         m_last_error = "文件过小或尺寸异常，不是有效的 DjVu";
         m_last_error_kind = LoadErrorKind::Corrupt;
         return false;
     }
-    file.seekg(0, std::ios::beg);
-    impl->file_data.resize(static_cast<size_t>(fsize));
-    if (!file.read(reinterpret_cast<char*>(impl->file_data.data()), fsize) ||
-        file.gcount() != fsize) {
-        impl->file_data.clear();
-        m_last_error = "文件读取失败";
-        m_last_error_kind = LoadErrorKind::Io;
-        return false;
-    }
 
-    openstage::mark_unpacked();   // 解包段：整文件已读入 backing store，以下进入 IFF 解析
+    openstage::mark_unpacked();   // 解包段：文件句柄就绪（按需随机读），以下进入 IFF 索引解析
     if (!parse_buffer() || impl->pages.empty()) {
-        impl->file_data.clear();
+        impl->file.close();
+        impl->file_size = 0;
         m_last_error = "不是有效的 DjVu 文件（IFF 头解析失败或没有页面）";
         m_last_error_kind = LoadErrorKind::Corrupt;
         return false;
@@ -461,8 +469,8 @@ bool DjVuBook::parse_buffer() {
     uint64_t data_size = (form_size >= 4) ? form_size - 4 : 0;
     if (!in_bounds(data_off, data_size)) {
         // 声明大小超出文件：按实际可用范围解析（容错）
-        if (data_off > impl->file_data.size()) return false;
-        data_size = impl->file_data.size() - data_off;
+        if (data_off > impl->file_size) return false;
+        data_size = impl->file_size - data_off;
     }
 
     impl->version = (form_type == "DJVM") ? "DJVM/2.0" : "DJVU/2.0";
@@ -513,14 +521,12 @@ bool DjVuBook::walk_form(uint64_t off, uint64_t size, const std::string& /*form_
         }
         else if (id == "DIRM") {
             if (in_bounds(data_off, chunk_size)) {
-                impl->dirm_raw.assign(impl->file_data.data() + data_off,
-                                      impl->file_data.data() + data_off + chunk_size);
+                impl->dirm_raw = read_range(data_off, chunk_size);
             }
         }
         else if (id == "NAVM") {
             if (in_bounds(data_off, chunk_size)) {
-                impl->navm_raw.assign(impl->file_data.data() + data_off,
-                                      impl->file_data.data() + data_off + chunk_size);
+                impl->navm_raw = read_range(data_off, chunk_size);
             }
         }
         // INFO/NAVM 等顶层块在页面/文档层面另行处理
@@ -535,6 +541,8 @@ bool DjVuBook::parse_page_form(uint64_t off, uint64_t size, int depth) {
     if (depth > DJVU_MAX_DEPTH) return false;
     impl->pages.emplace_back();
     DjVuPage& page = impl->pages.back();
+    page.form_off = off;
+    page.form_size = size;
 
     uint64_t end = off + size;
     uint64_t pos = off;
@@ -631,7 +639,8 @@ void DjVuBook::parse_info_chunk(uint64_t off, uint32_t size) {
     //   dpi u16 @6（0xFFFF 表示缺省）, gamma u8 @8, flags u8 @9。
     // 旧实现从 @4 读 dpi、@6 读 version、@7 读 flags，整体错位（rotation 实为 dpi 高位）。
     if (!in_bounds(off, (std::min)(size, 10u))) return;
-    const uint8_t* b = impl->file_data.data() + off;
+    uint8_t b[10] = { 0 };
+    if (!impl->file.read_at(off, b, (std::min)(size, 10u))) return;
     page.width = read_be16(off);
     page.height = read_be16(off + 2);
     page.dpi = 300;
@@ -921,8 +930,10 @@ void DjVuBook::parse_text_chunk(size_t page_index, uint64_t off, uint32_t size, 
 
     if (compressed) {
         // DjVu 规范：z 结尾块用 BZZ 压缩（非 zlib）
+        std::vector<uint8_t> raw = read_range(off, size);
+        if (raw.empty()) return;
         try {
-            buf = djc::bzz_decode(impl->file_data.data() + off, size);
+            buf = djc::bzz_decode(raw.data(), raw.size());
         } catch (const std::exception&) {
             return;
         }
@@ -931,8 +942,10 @@ void DjVuBook::parse_text_chunk(size_t page_index, uint64_t off, uint32_t size, 
     }
     else {
         if (!in_bounds(off, size)) return;
-        data = impl->file_data.data() + off;
-        data_len = size;
+        buf = read_range(off, size);
+        if (buf.empty()) return;
+        data = buf.data();
+        data_len = buf.size();
     }
 
     if (data_len < 3) return;
@@ -1002,8 +1015,10 @@ void DjVuBook::parse_annotation_chunk(uint64_t off, uint32_t size, bool compress
     const uint8_t* data = nullptr;
     size_t data_len = 0;
     if (compressed) {
+        std::vector<uint8_t> raw = read_range(off, size);
+        if (raw.empty()) return;
         try {
-            buf = djc::bzz_decode(impl->file_data.data() + off, size);
+            buf = djc::bzz_decode(raw.data(), raw.size());
         } catch (const std::exception&) {
             return;
         }
@@ -1012,8 +1027,10 @@ void DjVuBook::parse_annotation_chunk(uint64_t off, uint32_t size, bool compress
     }
     else {
         if (!in_bounds(off, size)) return;
-        data = impl->file_data.data() + off;
-        data_len = size;
+        buf = read_range(off, size);
+        if (buf.empty()) return;
+        data = buf.data();
+        data_len = buf.size();
     }
     std::string ant(reinterpret_cast<const char*>(data), data_len);
     // 注释中可能内嵌 (metadata ...)
@@ -1025,8 +1042,10 @@ void DjVuBook::parse_metadata_chunk(uint64_t off, uint32_t size, bool compressed
     const uint8_t* data = nullptr;
     size_t data_len = 0;
     if (compressed) {
+        std::vector<uint8_t> raw = read_range(off, size);
+        if (raw.empty()) return;
         try {
-            buf = djc::bzz_decode(impl->file_data.data() + off, size);
+            buf = djc::bzz_decode(raw.data(), raw.size());
         } catch (const std::exception&) {
             return;
         }
@@ -1035,8 +1054,10 @@ void DjVuBook::parse_metadata_chunk(uint64_t off, uint32_t size, bool compressed
     }
     else {
         if (!in_bounds(off, size)) return;
-        data = impl->file_data.data() + off;
-        data_len = size;
+        buf = read_range(off, size);
+        if (buf.empty()) return;
+        data = buf.data();
+        data_len = buf.size();
     }
     std::string meta(reinterpret_cast<const char*>(data), data_len);
     extract_metadata(meta);
@@ -1069,7 +1090,9 @@ std::shared_ptr<djc::JB2Content> DjVuBook::resolve_shared_dict(size_t page_index
             auto dict = std::make_shared<djc::JB2Content>();
             const ChunkRef& c = page.djbz[0];
             if (in_bounds(c.off, c.len)) {
-                djc::jb2_decode_dict(impl->file_data.data() + c.off, c.len, *dict);
+                std::vector<uint8_t> raw = read_range(c.off, c.len);
+                if (raw.empty()) return nullptr;
+                djc::jb2_decode_dict(raw.data(), raw.size(), *dict);
                 return dict;
             }
         } catch (...) {
@@ -1124,15 +1147,23 @@ std::shared_ptr<djc::JB2Content> DjVuBook::resolve_shared_dict(size_t page_index
 // 遍历组件 FORM 数据区，解码其中的 Djbz
 void DjVuBook::decode_component_dict(const DjVuComponent& comp,
                                      djc::JB2Content& dict) const {
-    uint64_t end = comp.data_off + comp.data_size;
-    uint64_t pos = comp.data_off;
+    // 组件 FORM 整段读一次：字典块通常紧随其它块，逐块 seek 不如整段读，
+    // 且解码要的是连续字节（局部缓冲生命周期 = 本次解码）。
+    if (!(comp.data_size > 0 && comp.data_size <= DJVU_MAX_INFLATE)) {
+        throw djc::DjVuCodecError{ "component size out of range" };
+    }
+    std::vector<uint8_t> form = read_range(comp.data_off, comp.data_size);
+    if (form.size() != comp.data_size) throw djc::DjVuCodecError{ "component read failed" };
+    uint64_t end = form.size();
+    uint64_t pos = 0;
     while (pos + 8 <= end) {
-        std::string id = read_str(pos, 4);
-        uint32_t chunk_size = read_be32(pos + 4);
+        std::string id(reinterpret_cast<const char*>(form.data() + pos), 4);
+        uint32_t chunk_size = (uint32_t(form[pos + 4]) << 24) | (uint32_t(form[pos + 5]) << 16) |
+                              (uint32_t(form[pos + 6]) << 8) | uint32_t(form[pos + 7]);
         uint64_t data_off = pos + 8;
         if (data_off + chunk_size > end) break;
-        if (id == "Djbz" && in_bounds(data_off, chunk_size)) {
-            djc::jb2_decode_dict(impl->file_data.data() + data_off, chunk_size, dict);
+        if (id == "Djbz") {
+            djc::jb2_decode_dict(form.data() + data_off, chunk_size, dict);
             return;
         }
         pos = data_off + chunk_size;
@@ -1401,9 +1432,18 @@ std::vector<uint8_t> DjVuBook::render_page_png(size_t page_index, int iw44_slice
         h = (std::max)(1, int(double(h) * s));
     }
 
+    // 本页 FORM 整段读一次：JB2 字典解析与后续各层解码在**同一次解码内**反复取块，
+    // 所以局部缓冲必须活到整个解码结束（不是单次读取），且不能与「按需读」逐块 seek 混用。
+    if (!(page.form_size > 0 && page.form_size <= DJVU_MAX_INFLATE))
+        throw djc::DjVuCodecError{ "page form size out of range" };
+    std::vector<uint8_t> page_buf = read_range(page.form_off, page.form_size);
+    if (page_buf.size() != page.form_size)
+        throw djc::DjVuCodecError{ "page read failed" };
     auto chunk = [&](const ChunkRef& c) -> std::pair<const uint8_t*, size_t> {
-        if (!in_bounds(c.off, c.len)) throw djc::DjVuCodecError{ "chunk out of range" };
-        return { impl->file_data.data() + c.off, c.len };
+        if (c.off < page.form_off || c.len > page.form_size ||
+            c.off - page.form_off > page.form_size - c.len)
+            throw djc::DjVuCodecError{ "chunk out of range" };
+        return { page_buf.data() + (c.off - page.form_off), c.len };
     };
 
     djc::PageLayers layers;
