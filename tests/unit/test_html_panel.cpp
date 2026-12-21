@@ -10,6 +10,7 @@
 #include "../App/HtmlPanel.h"
 #include "../App/AboutPage.h"
 #include "../App/BookInfoPage.h"
+#include "../Platform/Platform.h"    // 关于页样本落盘：exe_dir / fs_path_from_utf8
 #include "../Book/Book.h"
 
 #include <algorithm>
@@ -340,6 +341,70 @@ static void test_about_page()
     CHECK(contains(en, "MIT License"));    // LICENSE 摘要
     CHECK(contains(en, "litehtml"));       // NOTICE 摘要
     CHECK(contains(en, "about-head"));     // 模板结构标记
+
+    // FreeType FTL 要求在「产品文档」里致谢：关于页本身必须带这句（第二处，
+    // 第一处在 NOTICE / licenses）。只放一处不算满足。
+    CHECK(contains(en, "Portions of this software are copyright"));
+    CHECK(contains(zh, "Portions of this software are copyright"));
+
+    // NOTICE 单一数据源：致谢块从 NOTICE 文本里抽，代码里不另抄一份。
+    const std::string notice_sample =
+        "NOTICE\n\n6. Required attribution text (verbatim)\n"
+        "================================================================================\n\n"
+        "Portions of this software are copyright (c) 1996-2024 The FreeType Project\n"
+        "(www.freetype.org). All rights reserved.\n\n"
+        "================================================================================\n";
+    const std::string attribution = aboutpage::attribution_from_notice_text(notice_sample);
+    CHECK(contains(attribution, "Portions of this software are copyright"));
+    CHECK(contains(attribution, "All rights reserved."));
+    CHECK(!contains(attribution, "==="));            // 分隔线不得混进致谢
+    // 阴性对照：没有标记时必须返回空串，不得编造一条致谢冒充合规。
+    CHECK(aboutpage::attribution_from_notice_text("NOTICE without the marker").empty());
+
+    // 文件读取这一段也验一遍（造样本 → 读回 → 抽取），不依赖部署状态。
+    const std::string sample_path = plat::exe_dir() + "notice_test_sample.txt";
+    {
+        std::ofstream out(plat::fs_path_from_utf8(sample_path), std::ios::binary);
+        CHECK(out.good());
+        out.write(notice_sample.data(), static_cast<std::streamsize>(notice_sample.size()));
+    }
+    const std::string from_disk = aboutpage::notice_text_from_path(sample_path);
+    CHECK(!from_disk.empty());                                        // 先证明样本真的读到了
+    CHECK(contains(aboutpage::attribution_from_notice_text(from_disk), "Portions of this software"));
+    std::error_code rm_ec;
+    std::filesystem::remove(plat::fs_path_from_utf8(sample_path), rm_ec);
+    CHECK(aboutpage::notice_text_from_path(sample_path).empty());      // 删掉后必须是空串
+
+    // ---- 组件清单单一数据源（B4 验收②③）----
+    // 真源是仓库根的 NOTICE（构建期由 SR_SOURCE_NOTICE_PATH 注入，见 cmake/tests_features.cmake）。
+    const std::string source_notice = aboutpage::notice_text_from_path(SR_SOURCE_NOTICE_PATH);
+    CHECK(!source_notice.empty());                       // 先证明样本读到了
+    const auto base_components = aboutpage::components_from_notice_text(source_notice);
+    std::printf("[ABOUT_NOTICE] entries=%zu bytes=%zu\n", base_components.size(), source_notice.size());
+    CHECK(base_components.size() >= 20);                 // 真实条目数下限（当前 23）
+    // 页面上的数字必须就是这个数，且名单来自同一次解析。
+    const std::string base_paragraph = aboutpage::notice_paragraph_from_notice_text(source_notice, true);
+    CHECK(contains(base_paragraph, std::to_string(base_components.size())));
+    CHECK(contains(base_paragraph, base_components.front().name));
+
+    // 反向自证：往 NOTICE 文本末尾加一条 → 解析数 +1，且渲染出的关于页里出现这一条。
+    std::string augmented = source_notice;
+    augmented += "\nZZTempProbe 9.9.9 ................................................ MIT\n";
+    const auto plus_components = aboutpage::components_from_notice_text(augmented);
+    CHECK(plus_components.size() == base_components.size() + 1);
+    CHECK(!plus_components.empty() && plus_components.back().name == "ZZTempProbe 9.9.9");
+    aboutpage::AboutVars probe_vars = aboutpage::make_vars(true);
+    probe_vars.notice = aboutpage::notice_paragraph_from_notice_text(augmented, true);
+    const std::string probe_page = aboutpage::about_page_html(probe_vars);
+    CHECK(contains(probe_page, "ZZTempProbe 9.9.9"));    // 页面上真的多出这一条
+    CHECK(contains(probe_page, std::to_string(plus_components.size())));
+    CHECK(!contains(probe_page, "{{"));
+
+    // 验收③：NOTICE 缺失时必须给明确提示，不许空白。
+    const std::string missing_en = aboutpage::notice_paragraph_from_notice_text("", true);
+    const std::string missing_zh = aboutpage::notice_paragraph_from_notice_text("", false);
+    CHECK(!missing_en.empty() && contains(missing_en, "NOTICE"));
+    CHECK(!missing_zh.empty() && contains(missing_zh, "NOTICE"));
 
     // PDF 支持开关的用户可见性：-DSR_SKIP_PDF=ON（SR_HAS_PDFIUM=0）时构建行末必须
     // 说一句"PDF 支持未启用"，启用时不得出现这句话。NOTICE 里的 "PDFium" 不算命中，

@@ -1010,7 +1010,13 @@ std::string esc(const char* s)
 // 关于页模板本身无 <a>，按接线约定在此追加 sr:// 快捷链接段（不改 AboutPage 组件）。
 std::string about_html_with_links()
 {
-    std::string html = aboutpage::about_page_html();
+    // 第三方组件段与 NOTICE 同源：组件数、名单、致谢串全部从 NOTICE 文本现算，
+    // 代码里不再手写第二份清单（手写过，结果漂了一次：漏 10 个、多列 3 个已删依赖）。
+    aboutpage::AboutVars vars = aboutpage::vars_from_lang();
+    const bool english = lang::current_code().rfind("zh", 0) != 0;
+    vars.notice = aboutpage::notice_paragraph_from_notice_text(
+        aboutpage::notice_text_from_file(), english);
+    std::string html = aboutpage::about_page_html(vars);
     const std::string marker = "</div></body></html>";
     const std::size_t pos = html.find(marker);
     if (pos == std::string::npos) return html;
@@ -1031,7 +1037,12 @@ void show_about_detail(const std::string& which)
     const aboutpage::AboutVars v = aboutpage::make_vars(english);
     const std::string title = (which == "license")
         ? esc("about.license") : esc("about.notice");
-    const std::string body  = (which == "license") ? v.license : v.notice;
+    // 「第三方组件」详情页显示 NOTICE 全文（此前是复述同一句摘要，等于给了个假入口）。
+    std::string body = (which == "license") ? v.license : v.notice;
+    if (which != "license") {
+        const std::string notice_text = aboutpage::notice_text_from_file();
+        if (!notice_text.empty()) body = notice_text;
+    }
     std::string html = ui_pages::render(ui_pages::load("about-detail"), "{{body}}", {
         {"lang", std::string(english ? lang::kEnUS : lang::kZhCN)},
         {"title", title},

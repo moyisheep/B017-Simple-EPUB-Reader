@@ -42,6 +42,10 @@ target_include_directories(test_html_panel PRIVATE
     ${STB_INCLUDE_DIR}
 )
 target_compile_definitions(test_html_panel PRIVATE SR_RENDER_BACKEND_SDL=1)
+# 关于页「组件清单单一数据源」用例要读仓库根的 NOTICE（页面运行时读的就是这份的部署副本），
+# 用绝对路径注入，避免测试依赖 cwd 或部署状态。
+target_compile_definitions(test_html_panel PRIVATE
+    SR_SOURCE_NOTICE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/NOTICE")
 target_link_libraries(test_html_panel PRIVATE core render platform)
 # 关于页模板为运行时资源（<exe>/ui/pages/*.html），测试同样按部署形态放置。
 add_custom_command(TARGET test_html_panel POST_BUILD
