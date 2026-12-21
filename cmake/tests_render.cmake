@@ -39,6 +39,7 @@ add_test(NAME golden_diff COMMAND test_golden_diff)
 # --font-px 改字号、--offset-px 挪版心，用来做「同一页重渲必绿 / 改 1px 必红」的反证。
 add_executable(golden_pages tests/tools/golden_pages.cpp)
 target_include_directories(golden_pages PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
