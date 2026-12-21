@@ -2,7 +2,6 @@
 # 方向：platform -> core(Book/Engine) -> render -> appcore -> app_wx；下层不得包含上层头。
 # 格式：<起点文件>:<行号> <被包含文件>  # <原因>
 # 只许减少：某条已不再复现时脚本会把它当失败（失效钉），逼着把条目删掉；增加条目等于放宽门槛。
-# 两条现有违规同一个根因：字形栅格工具头 src/Render/SdlFont.h 被下层当成「通用字体工具」用，
-# 修复方向与今天的 DebugLog.h 下沉同款——把它拆成 Platform 的文字度量/栅格接口 + Render 的绘制实现。
-src/Engine/MathRaster.cpp:11 src/Render/SdlFont.h  # core 直接用 SdlFont 做字形栅格（应下沉到 platform）
-src/Platform/SdlCompat/SdlCompatDraw.cpp:16 src/Render/SdlFont.h  # 兼容层绘制取字体度量（真倒置，等 SdlFont 拆分）
+# 2026-12-22：最后两条（MathRaster.cpp / SdlCompatDraw.cpp 直用 src/Render/SdlFont.h）已由
+# SIMP-4 的 D6 修掉——声明下沉到 src/Platform/FreeTypeFaceApi.h，实现仍在 Render/SdlFont.cpp
+# 转发，分层倒置消除。按本文件规矩（只许减少、失效钉判红），把两条条目删除，白名单现为空。
