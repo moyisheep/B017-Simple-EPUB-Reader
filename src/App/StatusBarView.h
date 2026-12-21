@@ -29,6 +29,8 @@
 #include <cstring>
 
 // 诊断开关（默认关）：`SR_STATUS_DIAG=1` 才计算「改前算法」对照（old_*）。
+// 那段曾在**每帧绘制**里跑一遍 bold 字体 + 逐字符 GetTextExtent —— 属「诊断代码进了
+// 产品路径」：不慢，但它让判据代码和被测量的绘制混在一起。默认关，取证时才开。
 inline bool status_diag_enabled()
 {
     static const bool on = [] {
