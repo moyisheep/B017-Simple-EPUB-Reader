@@ -2012,7 +2012,7 @@ static void poll_test_hooks_body()
                 const bool ok = uimenu::save_probe(shot.c_str());
                 std::ofstream rf(dir + "sr_test_rightclick_result.txt", std::ios::trunc);
                 rf << "opened=" << (uimenu_test_popup(false) ? 1 : 0)
-                   << " png=" << (ok ? 1 : 0) << "' + esc + '";
+                   << " png=" << (ok ? 1 : 0) << "\n";
                 rf.flush();
                 uimenu::close_all();
             }
