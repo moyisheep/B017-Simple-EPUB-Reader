@@ -15,7 +15,8 @@ public:
     CHMBook();
     ~CHMBook() override;
 
-    bool load(const std::string& utf8_path) override;
+    bool load(const bookio::Source& source) override;
+    using Book::load;   // 兼容糖可见：load(path) 走基类非虚转发
     std::vector<uint8_t> get_binary(std::string base_url, std::string url) override;
     std::string get_string(const std::string& path) override;
     std::string get_book_path() override;

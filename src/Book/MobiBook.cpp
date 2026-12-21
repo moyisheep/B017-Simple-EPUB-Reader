@@ -471,7 +471,13 @@ namespace mobi {
         return result;
     }
 
-    bool MobiBook::load(const std::string& mobi_path) {
+        bool MobiBook::load(const bookio::Source& source) {
+        if (!source.has_path()) {
+            m_load_error_kind = LoadErrorKind::UnsupportedInMemory;
+            return false;
+        }
+        const std::string& mobi_path = source.path();
+ {
         std::lock_guard<std::recursive_mutex> lk(mtx_);
         clear();
 

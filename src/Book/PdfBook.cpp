@@ -811,7 +811,13 @@ struct PDFBook::Impl {
 PDFBook::PDFBook() : impl(std::make_unique<Impl>()) {}
 PDFBook::~PDFBook() { clear(); }
 
-bool PDFBook::load(const std::string& path) {
+bool PDFBook::load(const bookio::Source& source) {
+    if (!source.has_path()) {
+        impl->set_error("PDF 只支持路径来源", LoadErrorKind::UnsupportedInMemory);
+        return false;
+    }
+    const std::string& path = source.path();
+ {
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     clear();
     const PdfiumApi& api = pdfium_api();

@@ -26,7 +26,8 @@ public:
     PDFBook();
     ~PDFBook() override;
 
-    bool load(const std::string& utf8_path) override;
+    bool load(const bookio::Source& source) override;
+    using Book::load;   // 兼容糖可见：load(path) 走基类非虚转发
     std::string get_error() override;   // load 失败细因（透传 last_error）
     LoadErrorKind load_error_kind() const override;   // B6：失败类别
     std::vector<uint8_t> get_binary(std::string base_url, std::string url) override;

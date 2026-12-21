@@ -24,7 +24,8 @@ public:
     DjVuBook();
     virtual ~DjVuBook();
 
-    virtual bool load(const std::string& utf8_path) override;
+    bool load(const bookio::Source& source) override;
+    using Book::load;   // 兼容糖可见：load(path) 走基类非虚转发
     virtual std::vector<uint8_t> get_binary(std::string base_url, std::string url) override;
     bool image_size_hint(const std::string& url, int& w, int& h) const override;
     virtual std::string get_string(const std::string& path) override;

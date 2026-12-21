@@ -16,7 +16,8 @@ public:
     TextBook();
     ~TextBook() override;
 
-    bool load(const std::string& utf8_path) override;
+    bool load(const bookio::Source& source) override;
+    using Book::load;   // 兼容糖可见：load(path) 走基类非虚转发
     std::string get_error() override;
     LoadErrorKind load_error_kind() const override;
     std::vector<uint8_t> get_binary(std::string base_url, std::string url) override;

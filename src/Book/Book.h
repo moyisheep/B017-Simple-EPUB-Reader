@@ -7,6 +7,7 @@
 #include <vector>
 #include "PageTextTypes.h"   // sel::PageTextLine（页族书划选，纯 stdlib）
 #include "LoadFailure.h"     // bookfail::LoadFailure（结构化失败记录，纯 stdlib）
+#include "BookSource.h"      // bookio::Source（路径 / 内存两种输入来源）
 #include "PlainText.h"       // booktext::from_html（取章纯文本的唯一口径）
 
 // -------------- 新增数据结构 --------------
@@ -135,7 +136,10 @@ enum class LoadErrorKind : int {
     Unsupported,  // 容器/编码等格式能力不支持
     Corrupt,      // 容器/结构损坏、解析失败
     Encrypted,    // DRM/内容加密，无法解密
-    Io            // 读取 IO/运行环境失败
+    Io,           // 读取 IO/运行环境失败
+    // 该解析器只支持路径来源（需要真实文件句柄），被要求从内存解析。
+    // 必须追加在末尾：open_event.result 存的是 10 + kind，中间插值会让历史记录整体漂移。
+    UnsupportedInMemory
 };
 
 class Book
@@ -147,9 +151,15 @@ public:
     // 基类必须提供虚析构函数，保证通过 Book* 删除派生类对象时行为正确
     virtual ~Book() = default;
 
+    // 唯一虚入口：输入来源可以是路径，也可以是内存缓冲（模糊测试/安全回归不落盘）。
+    // Source 按值拥有缓冲，生命周期由它自己保证，见 BookSource.h。
+    virtual bool load(const bookio::Source& source) = 0;
+
+    // 兼容糖（非虚，不是第二套公共面）：既有约 200 处 load(path) 调用点/探针/测试一行不改。
     // path 为 UTF-8 窄串；平台原生路径转换在 OS 文件 API 边界完成（TextUtil.h os_path）。
-    // 实现内部以 UTF-8 窄串保存（与 zip 内部名/OCF/SQLite 同域）。
-    virtual bool load(const std::string& utf8_path) = 0;
+    bool load(const std::string& utf8_path) {
+        return load(bookio::Source::from_path(utf8_path));
+    }
 
     // 最近一次 load() 失败的细粒度原因（UTF-8；空串 = 无细节，壳层回退通用文案）。
     virtual std::string get_error() { return ""; }

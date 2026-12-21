@@ -807,7 +807,13 @@ bool chapter_toc_trusted(const std::vector<HeadingLine>& lines) {
 
 } // anonymous namespace
 
-bool TextBook::load(const std::string& path) {
+bool TextBook::load(const bookio::Source& source) {
+    if (!source.has_path()) {
+        impl->error_kind = LoadErrorKind::UnsupportedInMemory;
+        return false;
+    }
+    const std::string& path = source.path();
+ {
     std::lock_guard<std::mutex> lk(impl->mtx);
     impl->clear();   // 已持 impl->mtx，直接清 Impl（公共 clear() 会重复加锁）
     if (path.empty()) {

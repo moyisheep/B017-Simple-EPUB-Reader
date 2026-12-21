@@ -120,7 +120,13 @@ CBZBook::~CBZBook() { clear(); }
 
 // ==================== 加载 ====================
 
-bool CBZBook::load(const std::string& path) {
+bool CBZBook::load(const bookio::Source& source) {
+    if (!source.has_path()) {
+        impl->error_kind = LoadErrorKind::UnsupportedInMemory;
+        return false;
+    }
+    const std::string& path = source.path();
+ {
     std::lock_guard<std::mutex> lk(impl->mtx);
     impl->clear();
     if (path.empty()) {

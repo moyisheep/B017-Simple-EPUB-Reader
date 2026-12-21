@@ -812,7 +812,8 @@ namespace mobi {
         virtual ~MobiBook() { clear(); }
 
         // Book接口实现
-        bool load(const std::string& utf8_path) override;
+        bool load(const bookio::Source& source) override;
+        using Book::load;   // 兼容糖可见：load(path) 走基类非虚转发
         std::vector<uint8_t> get_binary(std::string base_url, std::string url) override;
         std::vector<uint8_t> get_cover() override;   // F3：封面图原始字节
         std::string get_string(const std::string& path) override;

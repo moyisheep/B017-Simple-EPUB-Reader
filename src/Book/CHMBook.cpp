@@ -1561,7 +1561,14 @@ CHMBook::~CHMBook() = default;
 
 // ==================== 加载 ====================
 
-bool CHMBook::load(const std::string& path) {
+bool CHMBook::load(const bookio::Source& source) {
+    if (!source.has_path()) {
+        m_error = "CHM 只支持路径来源（需要真实文件句柄）";
+        m_errorKind = LoadErrorKind::UnsupportedInMemory;
+        return false;
+    }
+    const std::string& path = source.path();
+ {
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     impl->clear_state();
     m_error.clear();

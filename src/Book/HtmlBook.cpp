@@ -226,10 +226,18 @@ HtmlBook::~HtmlBook() = default;
 
 // ==================== 加载 ====================
 
-bool HtmlBook::load(const std::string& path) {
+bool HtmlBook::load(const bookio::Source& source) {
+    if (!source.has_path() && !source.has_memory()) {
+        impl->error = "Book 来源为空（既无路径也无内存缓冲）";
+        impl->error_kind = LoadErrorKind::NotFound;
+        return false;
+    }
+    // 内存来源：name_hint 只用于扩展名兜底；不解析外部子资源（无同名目录基址）。
+    const std::string path = source.has_path() ? source.path() : source.name_hint();
+ {
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     clear();
-    if (path.empty()) {
+    if (path.empty() && !source.has_memory()) {
         impl->error = "文件路径为空";
         impl->error_kind = LoadErrorKind::NotFound;
         return false;
@@ -237,24 +245,30 @@ bool HtmlBook::load(const std::string& path) {
     const std::string path8 = path;   // 入参即 UTF-8，内部统一 UTF-8 保存
     set_paths(path8);
 
-    std::ifstream f(bookutil::os_path(path8), std::ios::binary | std::ios::ate);   // Win=宽路径 / POSIX=UTF-8 字节透传
-    if (!f) {
-        impl->error = "无法打开 HTML 文件（不存在或没有读取权限）：" + path8;
-        impl->error_kind = LoadErrorKind::NotFound;
-        return false;
-    }
-    const std::streamsize sz = f.tellg();
-    if (sz < 0) {   // 整文件大小上限已取消（按需加载口径）；读取仍按实际大小分配
-        impl->error = "无法读取文件大小（文件可能被占用或读取失败）";
-        impl->error_kind = LoadErrorKind::Io;
-        return false;
-    }
-    f.seekg(0, std::ios::beg);
-    std::vector<uint8_t> raw(static_cast<size_t>(sz));
-    if (sz > 0 && !f.read(reinterpret_cast<char*>(raw.data()), sz)) {
-        impl->error = "读取 HTML 文件内容失败（IO 错误）";
-        impl->error_kind = LoadErrorKind::Io;
-        return false;
+    std::vector<uint8_t> raw;
+    if (source.has_memory()) {
+        // 内存来源：不落盘（模糊测试/安全回归主通道）。
+        raw.assign(source.data(), source.data() + source.size());
+    } else {
+        std::ifstream f(bookutil::os_path(path8), std::ios::binary | std::ios::ate);   // Win=宽路径 / POSIX=UTF-8 字节透传
+        if (!f) {
+            impl->error = "无法打开 HTML 文件（不存在或没有读取权限）：" + path8;
+            impl->error_kind = LoadErrorKind::NotFound;
+            return false;
+        }
+        const std::streamsize sz = f.tellg();
+        if (sz < 0) {   // 整文件大小上限已取消（按需加载口径）；读取仍按实际大小分配
+            impl->error = "无法读取文件大小（文件可能被占用或读取失败）";
+            impl->error_kind = LoadErrorKind::Io;
+            return false;
+        }
+        f.seekg(0, std::ios::beg);
+        raw.resize(static_cast<size_t>(sz));
+        if (sz > 0 && !f.read(reinterpret_cast<char*>(raw.data()), sz)) {
+            impl->error = "读取 HTML 文件内容失败（IO 错误）";
+            impl->error_kind = LoadErrorKind::Io;
+            return false;
+        }
     }
 
     std::string html;

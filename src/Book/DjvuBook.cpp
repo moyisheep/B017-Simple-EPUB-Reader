@@ -387,7 +387,14 @@ std::string DjVuBook::read_str(uint64_t off, uint32_t len) const {
 
 // ==================== 加载 ====================
 
-bool DjVuBook::load(const std::string& book_path) {
+bool DjVuBook::load(const bookio::Source& source) {
+    if (!source.has_path()) {
+        m_last_error = "DjVu 只支持路径来源";
+        m_last_error_kind = LoadErrorKind::UnsupportedInMemory;
+        return false;
+    }
+    const std::string& book_path = source.path();
+ {
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     clear();
     m_last_error.clear();

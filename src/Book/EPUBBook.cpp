@@ -940,7 +940,14 @@ std::string EPUBBook::get_string_locked(const std::string& path)
     return html;
 }
 
-bool EPUBBook::load(const std::string& epub_path)
+bool EPUBBook::load(const bookio::Source& source) {
+    if (!source.has_path()) {
+        m_error = "EPUB 只支持路径来源";
+        m_errorKind = LoadErrorKind::UnsupportedInMemory;
+        return false;
+    }
+    const std::string& epub_path = source.path();
+
 {
     // SR_DEBUG=1 时留痕（常驻排障通道，见 DebugLog.h）
     plat::debug_log("[EPUB load] enter: " + epub_path);

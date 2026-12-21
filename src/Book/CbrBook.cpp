@@ -526,7 +526,13 @@ CBRBook::~CBRBook() = default;
 
 // ==================== 加载 ====================
 
-bool CBRBook::load(const std::string& path) {
+bool CBRBook::load(const bookio::Source& source) {
+    if (!source.has_path()) {
+        impl->error_kind = LoadErrorKind::UnsupportedInMemory;
+        return false;
+    }
+    const std::string& path = source.path();
+ {
     std::lock_guard<std::mutex> lk(impl->mtx);
     impl->clear_state();
     if (path.empty()) {
