@@ -73,6 +73,24 @@ void menu_filter_release();
 // 与「点击顶栏切换菜单、悬停顶栏换菜单」互斥（弹层一开就被收起）。改用普通
 // wxPopupWindow，关闭时机全部自管：应用内左/右键落点判定（MenuKeyFilter）+
 // 顶栏委托 + 失活检测（OnFrameActivate）。
+namespace {
+
+// 菜单口径与目录 v9 对齐（用户定稿）：**同一字号、零 bold、单一行高**。
+// 改前是三套节奏——顶栏 30 DIP、弹层 28 DIP、目录 24 DIP，且菜单字号跟随系统
+// 默认（12/13/14 不定）。现在三处共用下面两个常量。
+constexpr int kMenuTextDip = 14;   // 与 v9 目录行同字号
+constexpr int kMenuRowDip  = 24;   // v9 目录单一行高（2.0em）
+
+wxFont menu_text_font(wxWindow* w)
+{
+    wxFont f = w ? w->GetFont() : wxFont();
+    const int px = w ? w->FromDIP(kMenuTextDip) : kMenuTextDip;
+    f.SetPixelSize(wxSize(0, px));
+    return f;
+}
+
+} // namespace
+
 class UiMenuPopup final : public wxPopupWindow {
 public:
     UiMenuPopup(wxWindow* anchor, wxMenu* menu, bool ownsMenu,
@@ -82,6 +100,7 @@ public:
           m_onClosed(std::move(onClosed)), m_hoverTimer(this)
     {
         SetBackgroundStyle(wxBG_STYLE_PAINT);
+        SetFont(menu_text_font(this));
         // 未首次绘制前窗口的擦除底色：与弹层背景一致，避免 Show 瞬间露出白底。
         SetBackgroundColour(rgba(theme::current().window_bg));
         Bind(wxEVT_PAINT, &UiMenuPopup::OnPaint, this);
@@ -258,8 +277,8 @@ private:
     {
         const int padX = dip(10);
         const int iconW = dip(22);
-        const int gap = dip(18);
-        const int itemH = dip(28);
+        const int gap = dip(14);
+        const int itemH = dip(kMenuRowDip);
         const int sepH = dip(9);
         wxScreenDC dc;
         dc.SetFont(GetFont());
@@ -468,7 +487,7 @@ private:
         dc.SetFont(GetFont());
         const int padX = dip(10);
         const int iconW = dip(22);
-        const int gap = dip(18);
+        const int gap = dip(14);
         const int arrowW = dip(16);
         const wxColour cText = chrome::fade(tk.text_primary);
         const wxColour cDim = chrome::fade(tk.text_secondary);
@@ -753,6 +772,7 @@ UiMenuBar::UiMenuBar(wxWindow* parent)
               wxBORDER_NONE | wxWANTS_CHARS)
 {
     SetBackgroundStyle(wxBG_STYLE_PAINT);
+    SetFont(menu_text_font(this));
     SetCanFocus(true);
     Bind(wxEVT_PAINT, &UiMenuBar::OnPaint, this);
     Bind(wxEVT_LEFT_DOWN, &UiMenuBar::OnDown, this);
@@ -764,7 +784,7 @@ UiMenuBar::UiMenuBar(wxWindow* parent)
 
 wxSize UiMenuBar::DoGetBestSize() const
 {
-    return wxSize(-1, FromDIP(30));
+    return wxSize(-1, FromDIP(kMenuRowDip));
 }
 
 void UiMenuBar::SetModel(wxMenuBar* bar)
@@ -787,7 +807,7 @@ void UiMenuBar::Rebuild()
             e.text = m_bar->GetMenuLabelText(i);
             e.mnemonic = uimenu::mnemonic_of(m_bar->GetMenuLabel(i));
             const wxSize ts = dc.GetTextExtent(e.text);
-            e.rect = wxRect(x, 0, ts.x + pad * 2, FromDIP(30));
+            e.rect = wxRect(x, 0, ts.x + pad * 2, FromDIP(kMenuRowDip));
             x += e.rect.width;
             m_entries.push_back(e);
         }
