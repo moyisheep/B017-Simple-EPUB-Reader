@@ -1955,6 +1955,15 @@ static void poll_test_hooks_body()
                 const int ch = g_host.canvas->GetClientSize().y;
                 ev.SetPosition(wxPoint(std::max(20, cw / 2), std::max(20, ch / 2)));
                 g_host.canvas->GetEventHandler()->ProcessEvent(ev);
+                // 右键菜单也是自绘弹层：同样只能从它自己的 client DC 合成取证。
+                wxTheApp->Yield(true);
+                const std::string shot = dir + "ctx_menu.png";
+                const bool ok = uimenu::save_probe(shot.c_str());
+                std::ofstream rf(dir + "sr_test_rightclick_result.txt", std::ios::trunc);
+                rf << "opened=" << (uimenu_test_popup(false) ? 1 : 0)
+                   << " png=" << (ok ? 1 : 0) << "' + esc + '";
+                rf.flush();
+                uimenu::close_all();
             }
         }
     }
