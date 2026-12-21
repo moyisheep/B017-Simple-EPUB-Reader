@@ -532,7 +532,6 @@ bool CBRBook::load(const bookio::Source& source) {
         return false;
     }
     const std::string& path = source.path();
- {
     std::lock_guard<std::mutex> lk(impl->mtx);
     impl->clear_state();
     if (path.empty()) {

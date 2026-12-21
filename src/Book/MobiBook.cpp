@@ -477,7 +477,6 @@ namespace mobi {
             return false;
         }
         const std::string& mobi_path = source.path();
- {
         std::lock_guard<std::recursive_mutex> lk(mtx_);
         clear();
 

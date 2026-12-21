@@ -817,7 +817,6 @@ bool PDFBook::load(const bookio::Source& source) {
         return false;
     }
     const std::string& path = source.path();
- {
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     clear();
     const PdfiumApi& api = pdfium_api();

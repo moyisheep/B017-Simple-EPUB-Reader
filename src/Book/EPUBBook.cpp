@@ -947,8 +947,6 @@ bool EPUBBook::load(const bookio::Source& source) {
         return false;
     }
     const std::string& epub_path = source.path();
-
-{
     // SR_DEBUG=1 时留痕（常驻排障通道，见 DebugLog.h）
     plat::debug_log("[EPUB load] enter: " + epub_path);
 

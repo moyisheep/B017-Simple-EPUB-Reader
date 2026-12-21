@@ -126,7 +126,6 @@ bool CBZBook::load(const bookio::Source& source) {
         return false;
     }
     const std::string& path = source.path();
- {
     std::lock_guard<std::mutex> lk(impl->mtx);
     impl->clear();
     if (path.empty()) {

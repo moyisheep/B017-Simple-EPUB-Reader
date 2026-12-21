@@ -234,7 +234,6 @@ bool HtmlBook::load(const bookio::Source& source) {
     }
     // 内存来源：name_hint 只用于扩展名兜底；不解析外部子资源（无同名目录基址）。
     const std::string path = source.has_path() ? source.path() : source.name_hint();
- {
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     clear();
     if (path.empty() && !source.has_memory()) {

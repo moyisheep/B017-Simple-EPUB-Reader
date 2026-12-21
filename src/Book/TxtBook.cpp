@@ -813,7 +813,6 @@ bool TextBook::load(const bookio::Source& source) {
         return false;
     }
     const std::string& path = source.path();
- {
     std::lock_guard<std::mutex> lk(impl->mtx);
     impl->clear();   // 已持 impl->mtx，直接清 Impl（公共 clear() 会重复加锁）
     if (path.empty()) {

@@ -399,7 +399,6 @@ bool MarkdownBook::load(const bookio::Source& source) {
     }
     // 内存来源：name_hint 只用于扩展名兜底，不代表真实路径（无同名目录可解析外部资源）。
     const std::string path = source.has_path() ? source.path() : source.name_hint();
- {
     clear();
     if (path.empty() && !source.has_memory()) {
         set_error("文件路径为空", LoadErrorKind::NotFound);

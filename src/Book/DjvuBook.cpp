@@ -394,7 +394,6 @@ bool DjVuBook::load(const bookio::Source& source) {
         return false;
     }
     const std::string& book_path = source.path();
- {
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     clear();
     m_last_error.clear();
