@@ -689,6 +689,41 @@ void imgview_script_step(const std::string& dir) {
         log_state("key " + k, sent);
         return;
     }
+    if (cmd == "click_img") {
+        // 走真实点击链路打开插图：按 src 子串找到 img 元素，取其盒中心派发真实鼠标事件。
+        std::string needle;
+        iss >> needle;
+        litehtml::element::ptr hit;
+        std::function<void(const litehtml::element::ptr&)> find =
+            [&](const litehtml::element::ptr& el) {
+                if (!el || hit) return;
+                if (std::strcmp(el->get_tagName(), "img") == 0) {
+                    const char* src = el->get_attr("src");
+                    if (src && std::string(src).find(needle) != std::string::npos) { hit = el; return; }
+                }
+                for (const auto& child : el->children()) find(child);
+            };
+        if (g_host.active && g_host.active->doc) find(g_host.active->doc->root());
+        bool sent = false;
+        int atX = -1, atY = -1;
+        if (hit && g_host.canvas) {
+            const litehtml::position pos = hit->get_placement();
+            const sel::Point cp = sel::doc_to_client(pos.x + pos.width / 2,
+                                                     pos.y + pos.height / 2,
+                                                     current_view_mapping());
+            atX = static_cast<int>(cp.x);
+            atY = static_cast<int>(cp.y);
+            auto* h = g_host.canvas->GetEventHandler();
+            wxMouseEvent mv(wxEVT_MOTION); mv.SetPosition(wxPoint(atX, atY)); h->ProcessEvent(mv);
+            wxMouseEvent down(wxEVT_LEFT_DOWN); down.SetPosition(wxPoint(atX, atY)); h->ProcessEvent(down);
+            wxMouseEvent up(wxEVT_LEFT_UP); up.SetPosition(wxPoint(atX, atY)); h->ProcessEvent(up);
+            sent = true;
+        }
+        os << "click_img " << needle << (sent ? " ok" : " miss") << " at=" << atX << "," << atY
+           << " " << imgview_state_line() << "\n";
+        os.flush();
+        return;
+    }
     if (cmd == "click" || cmd == "click_view") {
         int x = 0, y = 0;
         iss >> x >> y;
