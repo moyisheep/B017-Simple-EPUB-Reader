@@ -2437,9 +2437,14 @@ static void poll_test_hooks_body()
                     bar->OpenMenu(idx);
                     wxTheApp->Yield(true);
                     wxWindow* root = uimenu_test_popup(false);
+                    // 顺手把这一层弹层存成 PNG：弹层是独立顶层窗口，本机桌面抓图
+                    // 不可用，只能靠 uimenu::save_probe 从自己的 client DC 合成。
+                    const std::string png = dir + "menu_popup_" + std::to_string(idx) + ".png";
+                    const bool pngOk = root && uimenu::save_probe(png.c_str());
                     rf << "step" << step++ << " open=" << (bar->MenuOpen() ? 1 : 0)
                        << " root=" << (root ? 1 : 0)
-                       << " changed=" << (root && root != prev ? 1 : 0) << "\n";
+                       << " changed=" << (root && root != prev ? 1 : 0)
+                       << " png=" << (pngOk ? 1 : 0) << "\n";
                     rf.flush();
                     prev = root;
                 }

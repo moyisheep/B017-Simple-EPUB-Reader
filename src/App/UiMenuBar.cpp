@@ -6,10 +6,12 @@
 #include "UiMenuBar.h"
 
 #include "../Core/Theme.h"
+#include "../Platform/Platform.h"   // plat::ui_scale_factor：探针按设备像素分配位图
 #include "ChromeFade.h"
 
 #include <wx/dcbuffer.h>
 #include <wx/dcclient.h>
+#include <wx/dcmemory.h>
 #include <wx/dcscreen.h>
 #include <wx/display.h>
 #include <wx/event.h>
@@ -20,6 +22,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 
 namespace {
 
@@ -744,6 +747,37 @@ void popup(wxWindow* anchor, wxMenu* menu, const wxPoint& screenPos, bool takeOw
     }
     auto* p = new UiMenuPopup(anchor, menu, takeOwnership, true, nullptr);
     p->ShowAt(wxRect(screenPos, wxSize(0, 0)), false);
+}
+
+// 测试探针：弹层是独立顶层窗口，本机桌面级抓图不可用（PrintWindow / wxScreenDC
+// 都拿不到内容），只能像 TocListView::SaveHoverProbe 那样从自己的 client DC 合成。
+bool save_probe(const char* utf8Path)
+{
+    UiMenuPopup* p = UiMenuPopup::root_popup();
+    if (!p) return false;
+    while (UiMenuPopup* child = p->child_popup()) p = child;
+    const wxSize sz = p->GetClientSize();
+    if (sz.x <= 0 || sz.y <= 0) return false;
+
+    const double scale = plat::ui_scale_factor() > 0 ? plat::ui_scale_factor() : 1.0;
+    const int devW = static_cast<int>(std::lround(sz.x * scale));
+    const int devH = static_cast<int>(std::lround(sz.y * scale));
+    wxBitmap bmp(devW, devH, 24);
+    {
+        wxMemoryDC mem;
+        mem.SelectObject(bmp);
+        mem.SetContentScale(scale);
+        for (int i = 0; i < 3; ++i) {
+            p->Refresh(false);
+            p->Update();
+            if (wxTheApp) wxTheApp->Yield(true);
+            wxMilliSleep(20);
+        }
+        wxClientDC cdc(p);
+        mem.Blit(0, 0, sz.x, sz.y, &cdc, 0, 0);
+        mem.SelectObject(wxNullBitmap);
+    }
+    return bmp.SaveFile(wxString::FromUTF8(utf8Path));
 }
 
 void close_all()

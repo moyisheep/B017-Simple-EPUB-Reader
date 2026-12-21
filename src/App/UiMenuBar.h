@@ -34,6 +34,10 @@ void popup(wxWindow* anchor, wxMenu* menu, const wxPoint& screenPos,
 // 关闭当前打开的弹层（如弹层的菜单树即将被重建/销毁时调用）。
 void close_all();
 
+// 测试探针：把最深层弹层画到内存 DC 并存 PNG（本机桌面抓图不可用，
+// 弹层是独立顶层窗口，只能从自己的 client DC 合成）。返回是否写盘成功。
+bool save_probe(const char* utf8Path);
+
 } // namespace uimenu
 
 class UiMenuBar : public wxPanel {
