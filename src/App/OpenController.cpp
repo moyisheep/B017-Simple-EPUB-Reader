@@ -42,6 +42,29 @@ struct OpenBookJob {
     std::chrono::steady_clock::time_point tLoadEnd{};
 };
 
+// ---- 首帧优先门控（与 SR_TRACE 无关）----
+// 开书窗口内有两类非关键工作会排在首帧之前：状态栏/阅读特性同步（实测 124-143 ms）
+// 与邻居章装槽（约 100 ms）。这里给出「还在等首帧」的判据，让它们让路，
+// 首帧画完立即失效（见 prelayout_flush_deferred_neighbors）。
+static bool g_firstFramePending = false;
+static bool g_firstFrameContentReady = false;
+void open_first_frame_begin() {
+    g_firstFramePending = true;
+    g_firstFrameContentReady = false;
+}
+void open_first_frame_content_ready() {
+    if (g_firstFramePending) g_firstFrameContentReady = true;
+}
+bool open_first_frame_painted() {
+    if (g_firstFramePending && g_firstFrameContentReady) {
+        g_firstFramePending = false;
+        g_firstFrameContentReady = false;
+        return true;
+    }
+    return false;
+}
+bool open_first_frame_pending() { return g_firstFramePending; }
+
 // ---- C4：开书阶段 trace（SR_TRACE=open → stderr + settings 目录 open_trace.txt）----
 static bool open_trace_enabled() {
     static const bool on = [] {
@@ -262,6 +285,7 @@ bool open_book(const std::string& path) {
     job->gen = gen;
     job->path = path8;
     job->tSubmit = std::chrono::steady_clock::now();
+    open_first_frame_begin();
     job->tLoadEnd = job->tSubmit;
     open_span_reset();
     // A4：热切换命中驻留 Book（同路径且 size/mtime 未变）——跳过解析与统计。
@@ -947,7 +971,10 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     // 文档落地后的刷新负责首帧即可。已有 doc（页族书同步渲染/换章）仍立即出图。
     // 排版段先闭合再出图：Update() 是同步整帧绘制，若把打点放在它之后，
     // 这一帧会被判成「画的还是旧内容」而被跳过，首帧段永远等不到下一帧。
-    if (g_host.active->doc) open_trace_layout_done();   // 页族书同步出文档 → 排版段闭合
+    if (g_host.active->doc) {
+        open_trace_layout_done();
+        open_first_frame_content_ready();
+    }   // 页族书同步出文档 → 排版段闭合
     if (g_host.canvas && g_host.active->doc) g_host.canvas->Update();
     // batch16 遗留-3：窗口标题随书名更新（沿父链找 wxFrame；argv/菜单/拖放
     // 三种入口统一在此生效）

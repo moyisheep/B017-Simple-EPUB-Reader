@@ -476,6 +476,15 @@ bool status_page_span(int& first, int& last, int& total);
 std::string status_text_encoding(Book& book);
 // 开书四段计时：排版段闭合（首个 doc 就绪）与首帧段闭合（这一帧真正画完）。
 void open_trace_layout_done();
+// 首帧优先：提交开书 → 内容就绪 → 首帧画完。与 SR_TRACE 无关，供非关键工作让路。
+//   背景：开书窗口内 update_status_context() 实测 124-143 ms、邻居章装槽约 100 ms
+//   都排在首帧之前，用户看到正文被推迟约 250 ms。
+void open_first_frame_begin();
+void open_first_frame_content_ready();
+bool open_first_frame_painted();      // 本次 paint 就是首帧 → 返回 true（并清除门控）
+bool open_first_frame_pending();      // 仍在等首帧
+// 首帧让路期间挂起的邻居章装槽，首帧后统一补装（无挂起时为空操作）。
+void prelayout_flush_deferred_neighbors();
 void open_trace_paint_done();
 // SR_TRACE=open 是否开启（供排版 worker 等其它 TU 决定是否打细分点）。
 bool open_trace_on();

@@ -758,9 +758,19 @@ bool prelayout_adopt_current(std::shared_ptr<PrelaidDoc> res) {
     // C4：连续模式首个 worker 文档落地 = 排版段闭合（首帧等这一帧真正画完）。
     // 必须在 Refresh 之前闭合，否则本次出图会被判成「旧内容」而丢掉首帧。
     open_trace_layout_done();
+    open_first_frame_content_ready();
     if (g_host.canvas) g_host.canvas->Refresh(false);
-    reading_features_sync();
-    update_status_context();
+    // 首帧优先：状态栏/阅读特性同步会把首帧往后推（实测 124-143 ms）。
+    // 它们只影响状态栏与饰并，不影响正文；开书等首帧期间改成首帧画完再补。
+    if (open_first_frame_pending() && wxTheApp) {
+        wxTheApp->CallAfter([] {
+            reading_features_sync();
+            update_status_context();
+        });
+    } else {
+        reading_features_sync();
+        update_status_context();
+    }
     return true;
 }
 
@@ -906,6 +916,19 @@ bool prelayout_try_adopt_paged(int spine) {
     return true;
 }
 
+namespace {
+std::vector<int> g_deferredNeighborSpines;   // 首帧让路期间挂起的邻居章
+}  // namespace
+
+// 首帧后补装挂起的邻居章（无挂起时为空操作；每帧调一次保证不会永久挂起）。
+void prelayout_flush_deferred_neighbors() {
+    if (g_deferredNeighborSpines.empty()) return;
+    const std::vector<int> pending = std::move(g_deferredNeighborSpines);
+    g_deferredNeighborSpines.clear();
+    for (int spine : pending) prelayout_install_neighbor(spine);
+    if (g_host.canvas) g_host.canvas->Refresh(false);
+}
+
 void prelayout_on_ready(std::shared_ptr<PrelaidDoc> res) {
     if (!res || res->spine < 0) return;
     const int spine = res->spine;
@@ -958,6 +981,13 @@ void prelayout_on_ready(std::shared_ptr<PrelaidDoc> res) {
          (stream_scroll_active() &&
           std::abs(spine - g_host.active->cur_spine) <= kStreamWindowRadius))) {
         g_prelaidDocs[spine] = std::move(res);
+        // 首帧优先：邻居章装槽/剪裁会在这帧之前抢 UI 线程（实测 100 ms 量级）；
+        // 开书等首帧期间先挂起，首帧画完后统一补装。
+        if (open_first_frame_pending()) {
+            g_deferredNeighborSpines.push_back(spine);
+            prelayout_trim_caches();
+            return;
+        }
         prelayout_install_neighbor(spine);
         sync_nav();
         if (g_host.canvas) g_host.canvas->Refresh(false);
