@@ -1129,25 +1129,6 @@ static void poll_test_hooks_body()
             }
         }
     {
-        // 状态栏两区布局取证（缺陷②：章名压页码）：输出上一帧章名区间、元数据区间、
-        // 两个可用宽与 overlap（区间相交即 1）。overlap=0 且 meta 右端 <= 窗口宽才算修好。
-        if (std::filesystem::exists(dir + "sr_test_status.txt")) {
-            std::filesystem::remove(dir + "sr_test_status.txt", hookEc);
-            std::ofstream rf(dir + "sr_test_status_dump.txt", std::ios::trunc);
-            if (rf) {
-                if (g_host.statusRow) {
-                    g_host.statusRow->Refresh(false);
-                    g_host.statusRow->Update();
-                    rf << g_host.statusRow->LastDiag() << "\n";
-                    rf << "chapter=[" << g_host.statusRow->ChapterText() << "]\n";
-                } else {
-                    rf << "err=no_status_row\n";
-                }
-                rf.flush();
-            }
-        }
-    }
-    {
         // 小字渲染取证（缺陷③）：目录行 / 状态栏 / 正文 三处的字体面、字号（DIP 与设备像素）、
         // 基线落在设备像素的分数。同字号同面的三处只要 px 与分数一致，就说明没有「另一套
         // 字形路径」，观感差异来自小字号 + 非整数缩放；另外量出卷行现用的 0.85em+bold。
@@ -1926,6 +1907,9 @@ static void poll_test_hooks_body()
     }
     {
         // 取证钩子：转储状态栏显隐判定与标签内容（诊断状态栏/页码不可见）。
+        // 本块是 `sr_test_status.txt` 的**唯一**消费者：两区布局取证（缺陷②：章名压页码）
+        // 并入这里一次输出，`layout=[...]`。两处消费同一个请求文件会让后一处永远读不到
+        // 请求（`test_open_budget_ratio` 靠 `book=1` 判「书开了」，缺字段就被判成打不开）。
         if (std::filesystem::exists(dir + "sr_test_status.txt")) {
             std::filesystem::remove(dir + "sr_test_status.txt", hookEc);
             std::ofstream f(dir + "sr_test_status_dump.txt");
@@ -1933,11 +1917,19 @@ static void poll_test_hooks_body()
                 int zoomCalls = 0;
                 long long zoomTotalUs = 0, zoomMaxUs = 0;
                 zoom_perf_stats(zoomCalls, zoomTotalUs, zoomMaxUs);
+                // 两区布局取证要当前帧的绘制结果：先刷新一帧再读诊断串。
+                if (g_host.statusRow) {
+                    g_host.statusRow->Refresh(false);
+                    g_host.statusRow->Update();
+                }
                 f << "displayStatusBar=" << g_cfg.displayStatusBar
                   << " anyField=" << statusbar_any_field_visible()
                   << " rowShown=" << (g_host.statusRow ? g_host.statusRow->IsShown() : -1)
                   << " chapter=[" << (g_host.statusRow ? g_host.statusRow->ChapterText() : std::string()) << "]"
                   << " meta=[" << (g_host.statusRow ? g_host.statusRow->MetaText() : std::string()) << "]"
+                  // 两区布局：sz_x / chap_w / chap_shown_w / min_meta_w / meta_w /
+                  // chap_x..meta_x / overlap 全在这一串里（见 StatusBarView::LastDiag）。
+                  << " layout=[" << (g_host.statusRow ? g_host.statusRow->LastDiag() : std::string("no_status_row")) << "]"
                   << " doc_h=" << g_host.active->doc_h
                   << " spine=" << g_host.active->cur_spine
                   << " uiL=" << ui_layout_count()

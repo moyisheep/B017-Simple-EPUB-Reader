@@ -428,8 +428,61 @@ double cpuBusyOver(int ms) {
 #endif
 }
 
+// dump 字段齐全性：两个钩子消费同一个请求文件时，后消费者的字段会整批消失，而
+// `book=1` 缺失得让人读成「书没打开」（2026-12-21 真实事故：180 s 超时、
+// control-broken）。所以字段不齐**直接判红并报出缺哪些**，不允许演变成 open-timeout。
+// 存在即為存在：`book=0` 也算字段到位（判据是「字段存在」不是「值非空」）。
+struct DumpFields {
+    bool book = false;
+    bool doc_h = false;
+    bool spine = false;
+    bool pageMode = false;
+    bool sz_x = false;
+    bool chap_w = false;
+    bool meta_w = false;
+    bool overlap = false;
+
+    std::string missing() const {
+        std::string out;
+        const struct { bool ok; const char* name; } keys[] = {
+            {book, "book="},         {doc_h, "doc_h="},       {spine, "spine="},
+            {pageMode, "pageMode="}, {sz_x, "sz_x="},         {chap_w, "chap_w="},
+            {meta_w, "meta_w="},     {overlap, "overlap="},
+        };
+        for (const auto& k : keys) {
+            if (k.ok) continue;
+            if (!out.empty()) out += ",";
+            out += k.name ? k.name : "?";
+        }
+        return out;
+    }
+    bool complete() const { return missing().empty(); }
+};
+
+// 单一实现：真 dump 与自测合成 dump 走同一个扫描器，避免「自测用一套键、生产用另一套」的漂移。
+DumpFields scanDumpFields(const std::string& text) {
+    DumpFields f;
+    std::istringstream iss(text);
+    std::string tok;
+    while (iss >> tok) {
+        const size_t eq = tok.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string key = tok.substr(0, eq);
+        if (key == "book") f.book = true;
+        else if (key == "doc_h") f.doc_h = true;
+        else if (key == "spine") f.spine = true;
+        else if (key == "pageMode") f.pageMode = true;
+        else if (key == "sz_x") f.sz_x = true;
+        else if (key == "chap_w") f.chap_w = true;
+        else if (key == "meta_w") f.meta_w = true;
+        else if (key == "overlap") f.overlap = true;
+    }
+    return f;
+}
+
 struct Status {
     bool valid = false;   // 真的读到并解析了 dump（读失败 vs 状态未变必须分得清）
+    DumpFields fields;
     bool book = false;
     double docH = 0.0;
     double vhDoc = 0.0;
@@ -448,6 +501,7 @@ Status readStatus(const fs::path& dir) {
     std::string text;
     if (!readFile(dump, text)) return st;
     st.valid = !text.empty();
+    st.fields = scanDumpFields(text);   // 字段到位性：与下面的取值解析互不影响
     std::istringstream iss(text);
     std::string tok;
     while (iss >> tok) {
@@ -463,6 +517,19 @@ Status readStatus(const fs::path& dir) {
         else if (key == "pgNo") st.pageNo = val;
     }
     return st;
+}
+
+// 反向自证：字段检测必须能抵达「少一个就报少」，否则它只是一串恒真的
+// `true`。用两个合成 dump 自测：完整的必须完整，抽掉 `book=` 的必须报「少 book=」。
+bool dumpFieldsSelfCheck() {
+    const std::string full =
+        "spine=0 doc_h=1000 pageMode=0 book=0 sz_x=1024 chap_w=39 meta_w=907 overlap=0";
+    const std::string noBook =
+        "spine=0 doc_h=1000 pageMode=0 sz_x=1024 chap_w=39 meta_w=907 overlap=0";
+    const DumpFields a = scanDumpFields(full);
+    if (!a.complete()) return false;
+    const DumpFields b = scanDumpFields(noBook);
+    return !b.complete() && b.missing().find("book=") != std::string::npos;
 }
 
 #if defined(_WIN32)
@@ -673,6 +740,16 @@ Sample measureOne(const Config& cfg, const fs::path& exe, const fs::path& root,
         killApp(app);
         return s;
     }
+    // 字段齐全性在这里就检：动作已生效（dump 真读到了），
+    // 缺字段仍然要红——不能演变成后面那个让人猜的 open-timeout。
+    {
+        Status st = readStatus(settings);
+        if (st.valid && !st.fields.complete()) {
+            s.problem = "status-dump-fields-missing:" + st.fields.missing();
+            killApp(app);
+            return s;
+        }
+    }
 
     const auto tOpen = Clock::now();
     if (!writeFile(settings / "sr_test_open.txt", book.u8string() + "\n")) {
@@ -865,6 +942,11 @@ double median(std::vector<double> v) {
 int main(int argc, char** argv) {
     // 逐行不缓冲：探针崩掉/被强杀时，已得结论不能丢在缓冲里（队规：诊断输出逐行 flush）。
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+    // 自检先于一切：字段检测自己坏掉了，后面所有「字段齐」结论都不可信。
+    if (!dumpFieldsSelfCheck()) {
+        std::printf("OPEN-BUDGET | verdict=FAIL | reason=field-scan-selfcheck\n");
+        return 1;
+    }
     std::string configPath = envOr("SR_OPEN_BUDGET_CONFIG", SR_OPEN_BUDGET_CONFIG);
     int roundsOverride = 0;
     std::string csvPath;
