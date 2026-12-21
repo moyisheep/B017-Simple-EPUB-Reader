@@ -1,4 +1,5 @@
 #include "HtmlBook.h"
+#include <string_view>
 
 #include <cstdlib>
 #include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
@@ -107,7 +108,7 @@ namespace {
     }
 
     // 去掉内嵌标签并解码实体，得到标题纯文本
-    std::string heading_text(const std::string& inner) {
+    std::string heading_text(std::string_view inner) {
         std::string out;
         out.reserve(inner.size());
         bool in_tag = false;
@@ -137,7 +138,7 @@ namespace {
         return cached;
     }
 
-    void collect_headings(const std::string& body, std::vector<HtmlHeading>& out,
+    void collect_headings(std::string_view body, std::vector<HtmlHeading>& out,
                           bool* hitCap) {
         if (hitCap) *hitCap = false;
         const size_t kMaxHeadings = heading_cap();
@@ -195,6 +196,9 @@ struct HtmlBook::Impl {
     // load_from_html() 成功置位；clear()/load 失败复位。format_info() 据此拒绝
     // 在未成功 load 的实例上拼装派生数据，避免返回"看似有效"的默认信息。
     bool loaded = false;
+    // 脚本标记：分块成功后会释放整册 html（见 load_from_html 末尾），此后
+    // format_info()/has_script() 无法再扫全文，故加载时算一次并存下。
+    bool script_found = false;
     // 线程安全（debt-s2 P1-5）：UI 线程查询与 worker 线程加载/取块可能并发访问
     // 同一实例；递归锁允许 load() 持锁后调用 clear()/set_paths()/load_from_html()。
     std::recursive_mutex mtx;
@@ -212,6 +216,7 @@ struct HtmlBook::Impl {
         package = OCFPackage();
         spine.clear();
         headings_truncated = false;
+        script_found = false;
         error.clear();
         error_kind = LoadErrorKind::None;
         total_words = 0;
@@ -334,6 +339,10 @@ bool HtmlBook::load_from_html(std::string html_utf8, const std::string& display_
         }
     }
 
+    // 脚本标记：全文扫一次，结果给 format_info()/has_script() 复用（分块后整册不再保留）。
+    impl->script_found = impl->html.find("<script") != std::string::npos ||
+                         impl->html.find("<SCRIPT") != std::string::npos;
+
     // 标题：<title> 回退 display_name（去扩展名）
     impl->title = extract_title(impl->html);
     if (impl->title.empty()) {
@@ -375,7 +384,9 @@ bool HtmlBook::load_from_html(std::string html_utf8, const std::string& display_
     std::vector<HtmlHeading> headings;
     std::vector<size_t> chunk_starts;     // 每块在 body 内的起点（升序，含 0）
     {
-        const std::string& doc = impl->html;
+        // 视图而非副本：整册 body 曾被 substr 复制一份（21 MB 文档 = +21 MB 峰值），
+        // 而下面的扫描/切块只需要读，不需要所有权。
+        const std::string_view doc = impl->html;
         const size_t bs = doc.find("<body");
         size_t body_start = std::string::npos;
         if (bs != std::string::npos) {
@@ -385,8 +396,8 @@ bool HtmlBook::load_from_html(std::string html_utf8, const std::string& display_
         const size_t body_end = doc.rfind("</body>");
         if (body_start != std::string::npos && body_end != std::string::npos &&
             body_start < body_end) {
-            const std::string head_part = doc.substr(0, body_start);
-            const std::string body = doc.substr(body_start, body_end - body_start);
+            const std::string head_part(doc.substr(0, body_start));
+            const std::string_view body = doc.substr(body_start, body_end - body_start);
             collect_headings(body, headings, &impl->headings_truncated);
             size_t section_count = 0;
             for (const auto& h : headings) if (h.level <= 2) ++section_count;
@@ -445,7 +456,17 @@ bool HtmlBook::load_from_html(std::string html_utf8, const std::string& display_
                         }
                     }
                 }
-                std::vector<std::string> chunk_bodies;
+                // 不再经 chunk_bodies 中转：原来 body.substr → chunk_bodies → html_chunks
+                // 是同一段字节的三次拷贝，这里按下标区间直接拼进目标字符串（每块只拷一次）。
+                static constexpr char kChunkTail[] = "</body></html>";
+                auto push_chunk = [&](size_t from, size_t upto) {
+                    std::string& dst = impl->html_chunks.emplace_back();
+                    const size_t len = upto - from;
+                    dst.reserve(head_part.size() + len + sizeof(kChunkTail) - 1);
+                    dst.append(head_part);
+                    if (len) dst.append(body.data() + from, len);
+                    dst.append(kChunkTail, sizeof(kChunkTail) - 1);
+                };
                 const size_t target = 256 * 1024;
                 const size_t section_min = 2 * 1024;
                 size_t start = 0;
@@ -454,14 +475,12 @@ bool HtmlBook::load_from_html(std::string html_utf8, const std::string& display_
                     if (pt.pos <= start) continue;
                     if (pt.pos - start >= target ||
                         (pt.section && pt.pos - start >= section_min)) {
-                        chunk_bodies.push_back(body.substr(start, pt.pos - start));
+                        push_chunk(start, pt.pos);
                         start = pt.pos;
                         chunk_starts.push_back(start);
                     }
                 }
-                chunk_bodies.push_back(body.substr(start));
-                for (auto& cb : chunk_bodies)
-                    impl->html_chunks.push_back(head_part + cb + "</body></html>");
+                push_chunk(start, body.size());
 
                 // 每块标题 = 块起点处的小节标题（没有则回退书名）
                 size_t hi = 0;
@@ -475,6 +494,11 @@ bool HtmlBook::load_from_html(std::string html_utf8, const std::string& display_
             }
         }
     }
+
+    // 分块成功后不再保留整册副本：spine 指向 #cN，整册字符串没有任何读者
+    // （get_total_words / get_chapter_text_sizes 在 chunks 非空时都走块）。
+    // 原来不分块才需要它，分块后留着等于稳态常驻两份整册。
+    if (!impl->html_chunks.empty()) std::string().swap(impl->html);
 
     if (impl->html_chunks.empty()) {
         OCFRef ref;
@@ -552,7 +576,9 @@ std::vector<uint8_t> HtmlBook::get_binary(std::string base_url, std::string url)
 std::string HtmlBook::get_string(const std::string& path) {
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     // 任意 "#..." 锚点都返回整份文档（单文档书）
-    // "#cN" → 第 N 块分块文档（大文档拆分渲染）；其余 "#..." → 整册（单文档书）
+    // "#cN" → 第 N 块分块文档（大文档拆分渲染）；其余 "#..." → 整册（单文档书）。
+    // 注意：大文档分块成功后整册副本会被释放（见 load_from_html），此时非 "#cN"
+    // 锚点返回空串——spine 里全是 "#cN"，没有调用方走这条路。
     if (path.compare(0, 2, "#c") == 0) {
         const std::string num = path.substr(2);
         if (!num.empty() && num.find_first_not_of("0123456789") == std::string::npos) {
@@ -631,8 +657,7 @@ BookFormatInfo HtmlBook::format_info() const {
     info.format_name = "HTML";
     info.features.push_back(bookfmt::kTextLayer);
     info.features.push_back(bookfmt::kReflow);
-    const bool script = impl->html.find("<script") != std::string::npos ||
-                        impl->html.find("<SCRIPT") != std::string::npos;
+    const bool script = impl->script_found;
     if (script) info.features.push_back(bookfmt::kScript);
     size_t css_count = 0;
     for (const auto& m : impl->package.manifest)
@@ -675,6 +700,5 @@ std::string HtmlBook::resolve_path(std::string base_url, std::string href) {
 
 bool HtmlBook::has_script() {
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);
-    return impl->html.find("<script") != std::string::npos ||
-           impl->html.find("<SCRIPT") != std::string::npos;
+    return impl->script_found;
 }

@@ -347,20 +347,20 @@ namespace {
             bounds.push_back(0);
             for (size_t c : plan.cuts) bounds.push_back(c);
             bounds.push_back(md.size());
-            std::vector<std::string> parts(bounds.size() - 1);
+            // 逐片渲染后立即拼进 out 并释放该片：原实现先攒一个 parts 向量再整体
+            // 拼一遍，等同把整册 HTML 多留一份（20 MB 文档 = +21 MB 峰值）。
             chunked_ok = true;
-            for (size_t i = 0; i < parts.size(); ++i) {
-                if (!md_render_range(md, bounds[i], bounds[i + 1], plan.refs, parts[i])) {
+            out.clear();
+            out.reserve(md.size());
+            for (size_t i = 0; i + 1 < bounds.size(); ++i) {
+                std::string part;
+                if (!md_render_range(md, bounds[i], bounds[i + 1], plan.refs, part)) {
                     chunked_ok = false;
+                    out.clear();
+                    out.shrink_to_fit();
                     break;
                 }
-            }
-            if (chunked_ok) {
-                size_t total = 0;
-                for (const auto& s : parts) total += s.size();
-                out.clear();
-                out.reserve(total);
-                for (const auto& s : parts) out += s;
+                out += part;
             }
         }
         if (cfg.stats) {
@@ -463,14 +463,26 @@ bool MarkdownBook::load(const bookio::Source& source) {
     std::string heading = md_first_heading(md);
     const std::string display = !heading.empty() ? heading : name;
 
-    // 包一层完整文档（缩进/字体交给全局样式）
-    std::string full =
+    // 包一层完整文档（缩进/字体交给全局样式）。
+    // 内存所有权两点：① md 此后无人再读，先释放，避免与整册副本同时驻留；
+    // ② 用 reserve + append 拼装，原文 `"…" + html + "…"` 会额外产生两次临时串
+    //    （20 MB 文档 = 多两趟拷贝），拼完立刻释放 html。
+    static constexpr char kHead[] =
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>"
         "body{margin:1em auto;}"   // max-width 由用户设置决定，见 build_user_css
         "table{border-collapse:collapse;}th,td{border:1px solid #999;padding:4px 8px;}"
         "code{background:#f4f4f4;padding:0 3px;}"
         "pre code{display:block;background:#f4f4f4;padding:8px;}"
-        "</style></head><body>" + html + "</body></html>";
+        "</style></head><body>";
+    static constexpr char kTail[] = "</body></html>";
+    std::string().swap(md);
+
+    std::string full;
+    full.reserve(sizeof(kHead) - 1 + html.size() + sizeof(kTail) - 1);
+    full.append(kHead, sizeof(kHead) - 1);
+    full.append(html);
+    std::string().swap(html);
+    full.append(kTail, sizeof(kTail) - 1);
 
     return load_from_html(std::move(full), display);
 }
