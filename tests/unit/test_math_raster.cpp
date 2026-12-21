@@ -141,8 +141,10 @@ static void math_golden_check(bool update, const std::string& name, const srmath
     }
     fs::remove(scratch, rmec);
     if (!fs::exists(ref)) {
-        std::printf("[SKIP] golden-math %s: 无 %s（--update-golden 生成）\n",
+        // 缺基线算失败：SKIP 会让样本永久「看起来是绿的」。
+        std::printf("[GOLDEN-MISSING] golden-math %s: 无 %s（--update-golden 生成）\n",
                     name.c_str(), ref.string().c_str());
+        FAIL_MSG("math golden 缺基线 " + name);
         return;
     }
     if (!load_ppm(ref, rw, rh, base)) { FAIL_MSG("math golden parse " + name); return; }

@@ -190,6 +190,36 @@ struct Tally {
     std::string line() const; // "golden: PASS=5 LAYOUT-CHANGE=1 REGRESSION=0"
 };
 
+// ---- 版式不变式（可读 JSON golden） ----
+// 与「两张图互比」并行的一条通道：把一页的版式摘要落成 JSON 基线，默认**逐字段精确比较**
+// （0 容差）。这样「整页挪 1 DIP」「字号改 1px」都会改到行数/行首缩进/行高/墨迹包围盒里的
+// 至少一项而报红，而同一页重渲一次是完全相同的。抗锯齿差异只影响像素层，不进这张表。
+struct LayoutGolden {
+    std::string sample;            // 样本名（也是 JSON 文件名）
+    int width = 0;
+    int height = 0;
+    int line_count = 0;
+    int first_indent_px = 0;       // 首行墨迹左边界（版心左边界 + 首行缩进）
+    int line_height_px = 0;        // 行高中位
+    int ink_bbox[4] = {0, 0, 0, 0};// 墨迹包围盒 x0,y0,x1,y1
+    std::uint64_t dhash = 0;
+    std::uint64_t ahash = 0;
+    std::string md5;
+};
+
+LayoutGolden layout_fingerprint(const Image& image, const Criteria& criteria,
+                                const std::string& sample);
+std::string layout_json(const LayoutGolden& golden);
+// 解析失败返回 false 并给出可读原因（不静默）。
+bool parse_layout_json(const std::string& text, LayoutGolden& out, std::string& error);
+
+struct LayoutDiff {
+    bool equal = true;
+    std::vector<std::string> reasons; // 逐字段差异，人话
+};
+LayoutDiff compare_layout(const LayoutGolden& golden, const LayoutGolden& current,
+                          const Criteria& criteria);
+
 // 文本报告（人能读，也便于贴进报告）；max_lines 限制行级清单条数。
 std::string format_text(const std::string& name_a, const std::string& name_b, const Report& report,
                         const Criteria& criteria, int max_lines = 12);

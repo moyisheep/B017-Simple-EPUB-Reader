@@ -217,8 +217,10 @@ void golden_check(const fs::path& testdata, const char* platform, bool update,
         return;
     }
     if (!fs::exists(ref)) {
-        std::cout << "[GOLDEN-SKIP] " << name << ": 无 " << ref.string()
-                  << " 基线（运行 --update-golden 生成）\n";
+        // 缺基线算失败，不算跳过：跳过会让这个样本永久「看起来是绿的」。
+        std::cout << "[GOLDEN-MISSING] " << name << ": 无 " << ref.string()
+                  << " 基线（用 test_skia_render --update-golden 生成并随代码同批提交/交付）\n";
+        check(false, "golden " + name + " 缺基线");
         return;
     }
     golden::Image baseline, current;

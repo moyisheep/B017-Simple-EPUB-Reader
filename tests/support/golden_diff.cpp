@@ -888,6 +888,186 @@ std::string Tally::line() const {
     return fmt("golden: PASS=%d LAYOUT-CHANGE=%d REGRESSION=%d", pass, layout_change, regression);
 }
 
+
+// ============================================================
+// 版式不变式（可读 JSON golden）
+// ============================================================
+
+LayoutGolden layout_fingerprint(const Image& image, const Criteria& criteria,
+                               const std::string& sample) {
+    LayoutGolden golden;
+    golden.sample = sample;
+    if (!image.valid()) return golden;
+    golden.width = image.width;
+    golden.height = image.height;
+    golden.md5 = md5_hex(image.rgb.data(), image.rgb.size());
+    golden.dhash = dhash_of(image);
+    golden.ahash = ahash_of(image);
+
+    const Structure structure = analyze(image, criteria);
+    golden.line_count = structure.line_count;
+    golden.line_height_px = structure.line_height_median;
+    // 首行缩进用「首行墨迹左边界」而不是「版心左边界」：缩进/对齐/1 DIP 横移都会改它。
+    golden.first_indent_px = structure.lines.empty() ? -1 : structure.lines.front().left;
+
+    int x0 = image.width, y0 = image.height, x1 = -1, y1 = -1;
+    for (const TextLine& line : structure.lines) {
+        x0 = std::min(x0, line.left);
+        x1 = std::max(x1, line.right);
+        y0 = std::min(y0, line.top);
+        y1 = std::max(y1, line.bottom);
+    }
+    golden.ink_bbox[0] = x0;
+    golden.ink_bbox[1] = y0;
+    golden.ink_bbox[2] = std::max(x1, x0);
+    golden.ink_bbox[3] = std::max(y1, y0);
+    return golden;
+}
+
+std::string layout_json(const LayoutGolden& golden) {
+    std::ostringstream out;
+    out << "{\n";
+    out << "  \"sample\": \"" << golden.sample << "\",\n";
+    out << "  \"size\": [" << golden.width << ", " << golden.height << "],\n";
+    out << "  \"line_count\": " << golden.line_count << ",\n";
+    out << "  \"first_indent_px\": " << golden.first_indent_px << ",\n";
+    out << "  \"line_height_px\": " << golden.line_height_px << ",\n";
+    out << "  \"ink_bbox\": [" << golden.ink_bbox[0] << ", " << golden.ink_bbox[1] << ", "
+        << golden.ink_bbox[2] << ", " << golden.ink_bbox[3] << "],\n";
+    out << "  \"dhash\": \"" << fmt("%016llx", static_cast<unsigned long long>(golden.dhash))
+        << "\",\n";
+    out << "  \"ahash\": \"" << fmt("%016llx", static_cast<unsigned long long>(golden.ahash))
+        << "\",\n";
+    out << "  \"md5\": \"" << golden.md5 << "\"\n";
+    out << "}\n";
+    return out.str();
+}
+
+namespace {
+
+// 极简取值：本文件自己生成的 JSON，格式固定；解析失败一律返回 false + 原因，不猜。
+bool json_scalar(const std::string& text, const char* key, std::string& value) {
+    const std::string needle = std::string("\"") + key + "\"";
+    const std::size_t key_pos = text.find(needle);
+    if (key_pos == std::string::npos) return false;
+    const std::size_t colon = text.find(':', key_pos + needle.size());
+    if (colon == std::string::npos) return false;
+    std::size_t begin = text.find_first_not_of(" \t\r\n", colon + 1);
+    if (begin == std::string::npos) return false;
+    std::size_t end = begin;
+    if (text[begin] == '"') {
+        begin += 1;
+        end = text.find('"', begin);
+    } else if (text[begin] == '[') {
+        end = text.find(']', begin);
+        if (end != std::string::npos) end += 1;
+    } else {
+        end = text.find_first_of(",}\r\n", begin);
+    }
+    if (end == std::string::npos) return false;
+    value = text.substr(begin, end - begin);
+    return true;
+}
+
+bool json_int(const std::string& text, const char* key, int& out) {
+    std::string value;
+    if (!json_scalar(text, key, value)) return false;
+    try {
+        std::size_t used = 0;
+        out = std::stoi(value, &used);
+        return used == value.size();
+    } catch (...) {
+        return false;
+    }
+}
+
+bool json_ints(const std::string& text, const char* key, std::vector<int>& out) {
+    std::string value;
+    if (!json_scalar(text, key, value)) return false;
+    if (value.size() < 2 || value.front() != '[' || value.back() != ']') return false;
+    const std::string inner = value.substr(1, value.size() - 2);
+    std::istringstream stream(inner);
+    std::string item;
+    out.clear();
+    while (std::getline(stream, item, ',')) {
+        try {
+            out.push_back(std::stoi(trim(item)));
+        } catch (...) {
+            return false;
+        }
+    }
+    return !out.empty();
+}
+
+bool json_hash(const std::string& text, const char* key, std::uint64_t& out) {
+    std::string value;
+    if (!json_scalar(text, key, value)) return false;
+    try {
+        out = std::stoull(value, nullptr, 16);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+} // namespace
+
+bool parse_layout_json(const std::string& text, LayoutGolden& out, std::string& error) {
+    if (!json_scalar(text, "sample", out.sample)) { error = "缺 sample 字段"; return false; }
+    if (!json_int(text, "line_count", out.line_count)) { error = "line_count 缺失或不是整数"; return false; }
+    if (!json_int(text, "first_indent_px", out.first_indent_px)) { error = "first_indent_px 缺失或不是整数"; return false; }
+    if (!json_int(text, "line_height_px", out.line_height_px)) { error = "line_height_px 缺失或不是整数"; return false; }
+    std::vector<int> bbox;
+    if (!json_ints(text, "ink_bbox", bbox) || bbox.size() != 4) {
+        error = "ink_bbox 缺失或不是四个整数";
+        return false;
+    }
+    for (int i = 0; i < 4; ++i) out.ink_bbox[i] = bbox[static_cast<std::size_t>(i)];
+    std::vector<int> size;
+    if (!json_ints(text, "size", size) || size.size() != 2) {
+        error = "size 缺失或不是两个整数";
+        return false;
+    }
+    out.width = size[0];
+    out.height = size[1];
+    if (!json_hash(text, "dhash", out.dhash)) { error = "dhash 缺失或不是十六进制"; return false; }
+    if (!json_hash(text, "ahash", out.ahash)) { error = "ahash 缺失或不是十六进制"; return false; }
+    std::string md5;
+    if (json_scalar(text, "md5", md5)) out.md5 = md5;
+    return true;
+}
+
+LayoutDiff compare_layout(const LayoutGolden& golden, const LayoutGolden& current,
+                          const Criteria& criteria) {
+    LayoutDiff diff;
+    auto note = [&](const std::string& reason) {
+        diff.equal = false;
+        diff.reasons.push_back(reason);
+    };
+    if (golden.width != current.width || golden.height != current.height)
+        note(fmt("渲染尺寸 %dx%d → %dx%d", golden.width, golden.height, current.width,
+                 current.height));
+    if (golden.line_count != current.line_count)
+        note(fmt("行数 %d → %d", golden.line_count, current.line_count));
+    if (golden.first_indent_px != current.first_indent_px)
+        note(fmt("首行缩进 %d → %d px（整页横移 1 DIP 就会改它）", golden.first_indent_px,
+                 current.first_indent_px));
+    if (golden.line_height_px != current.line_height_px)
+        note(fmt("行高 %d → %d px（字号改 1px 就会改它）", golden.line_height_px,
+                 current.line_height_px));
+    for (int i = 0; i < 4; ++i) {
+        if (golden.ink_bbox[i] != current.ink_bbox[i])
+            note(fmt("墨迹包围盒 %s %d → %d px", i < 2 ? (i == 0 ? "x0" : "y0") : (i == 2 ? "x1" : "y1"),
+                     golden.ink_bbox[i], current.ink_bbox[i]));
+    }
+    const int dhash_distance = popcount64(golden.dhash ^ current.dhash);
+    const int ahash_distance = popcount64(golden.ahash ^ current.ahash);
+    if (dhash_distance > criteria.dhash_max_distance || ahash_distance > criteria.ahash_max_distance)
+        note(fmt("指纹偏离 dHash=%d aHash=%d（上限 %d/%d）", dhash_distance, ahash_distance,
+                 criteria.dhash_max_distance, criteria.ahash_max_distance));
+    return diff;
+}
+
 const char* Verdict::label() const {
     switch (kind) {
     case Pass: return "PASS";

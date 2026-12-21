@@ -472,8 +472,10 @@ void golden_check(const fs::path& testdata, bool update, const std::string& name
         return;
     }
     if (!fs::exists(ref)) {
-        std::printf("[GOLDEN-SKIP] %s：无 %s 基线（--update-golden 生成）\n",
+        // 缺基线算失败：SKIP 会让样本永久「看起来是绿的」。
+        std::printf("[GOLDEN-MISSING] %s：无 %s 基线（--update-golden 生成）\n",
                     name.c_str(), ref.string().c_str());
+        expect_true("golden " + name + " 缺基线", false);
         return;
     }
     golden::Image baseline, current;

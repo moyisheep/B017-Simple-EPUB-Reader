@@ -8,7 +8,6 @@
 //
 // 合成样本的版面刻意做成「等宽字块 + 固定行距」，这样行数、行首、行末、墨块数都是
 // 解析可算的，断言不依赖渲染栈，跑得也快（整套 < 1 s）。
-#include "../../src/Platform/OutputDir.h"   // plat::output_dir（产物落临时目录）
 #include "../support/golden_diff.h"
 
 #include <algorithm>
@@ -24,6 +23,18 @@ namespace fs = std::filesystem;
 using golden::Image;
 
 namespace {
+
+// 产物只许落工作区内（CREW 硬边界：禁 %TEMP%）。用编译期注入的源码根拼 .build/_testtmp/。
+fs::path golden_tmp_dir() {
+#ifdef SR_GOLDEN_SOURCE_DIR
+    const fs::path dir = fs::path(SR_GOLDEN_SOURCE_DIR) / ".build" / "_testtmp" / "golden_diff";
+#else
+    const fs::path dir = fs::path(".build/_testtmp/golden_diff");
+#endif
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    return dir;
+}
 
 int g_fail = 0;
 int g_pass = 0;
@@ -273,7 +284,7 @@ int main() {
 
     // ---- 12. 参数来自配置文件（不是硬编码） ----
     {
-        const fs::path out = plat::output_dir("golden-diff");
+        const fs::path out = golden_tmp_dir();
         const fs::path ini = out / "criteria-loose.ini";
         {
             std::ofstream file(ini, std::ios::trunc);
@@ -312,24 +323,55 @@ int main() {
               "断行点哈希：第 3 行断行点差 3 字 → 哈希不同");
     }
 
-    // ---- 14. 真实样本（可选）：.build 下的圆角抗锯齿对照 ----
-    // 不给路径就跳过，不把工作区外的 .build 路径写死进用例。
-    if (const char* dir = std::getenv("SR_GOLDEN_DIFF_RRECT_DIR")) {
-        const fs::path root(dir);
-        for (const char* name : {"card", "button", "input", "thumb"}) {
-            for (const char* scale : {"x0", "x1"}) {
-                golden::Image before, after;
-                const fs::path legacy = root / (std::string(name) + "_legacy_" + scale + ".ppm");
-                const fs::path modern = root / (std::string(name) + "_new_" + scale + ".ppm");
-                if (!golden::load_ppm(legacy.string(), before) || !golden::load_ppm(modern.string(), after)) continue;
-                const golden::Report report = golden::compare(before, after, criteria);
-                check(report.verdict.kind == golden::Verdict::Pass,
-                      std::string("真实圆角抗锯齿样本 ") + name + "_" + scale + " → PASS");
-            }
-        }
-    } else {
-        std::printf("[SKIP] 真实圆角抗锯齿样本：未设置 SR_GOLDEN_DIFF_RRECT_DIR（合成样本已覆盖同类差异）\n");
+    // ---- 14. 版式不变式 JSON golden：1 DIP 位移 / 字号 +1px 必须红，重算必须绿 ----
+    {
+        const golden::LayoutGolden golden_base = golden::layout_fingerprint(base, criteria, "page");
+        check(golden_base.line_count == spec.lines && golden_base.first_indent_px == spec.start_x &&
+                  golden_base.line_height_px == spec.glyph_h,
+              "版式指纹：行数 / 首行缩进 / 行高与构造一致");
+
+        golden::LayoutGolden parsed;
+        std::string parse_error;
+        const bool parsed_ok = golden::parse_layout_json(golden::layout_json(golden_base), parsed, parse_error);
+        check(parsed_ok && parsed.line_count == golden_base.line_count &&
+                  parsed.first_indent_px == golden_base.first_indent_px &&
+                  parsed.line_height_px == golden_base.line_height_px &&
+                  parsed.ink_bbox[0] == golden_base.ink_bbox[0] && parsed.dhash == golden_base.dhash &&
+                  parsed.md5 == golden_base.md5,
+              "版式指纹 JSON 往返一致（含 dhash / md5）");
+
+        const golden::LayoutDiff same = golden::compare_layout(
+            golden_base, golden::layout_fingerprint(base, criteria, "page"), criteria);
+        check(same.equal, "同一页重算 → 版式不变式自动通过");
+
+        // 「挪 1 DIP」在 scale=1 下就是整页横移 1px：包围盒与首行缩进都必须变。
+        const golden::LayoutDiff shifted = golden::compare_layout(
+            golden_base, golden::layout_fingerprint(shift(base, 1), criteria, "page"), criteria);
+        check(!shifted.equal, "整页挪 1px（=1 DIP @scale 1）→ 版式不变式报红");
+        bool named_field = false;
+        for (const std::string& reason : shifted.reasons)
+            if (contains(reason, "首行缩进") || contains(reason, "墨迹包围盒")) named_field = true;
+        check(named_field, "1px 位移的理由指到具体字段（首行缩进 / 包围盒），不是「图不同」");
+
+        // 「字号改 1px」：字块高度 11 → 12，行高随之变化。
+        PageSpec taller = spec;
+        taller.glyph_h = spec.glyph_h + 1;
+        const golden::LayoutDiff bigger = golden::compare_layout(
+            golden_base, golden::layout_fingerprint(make_page(taller), criteria, "page"), criteria);
+        check(!bigger.equal, "字号 +1px（字块高 11→12）→ 版式不变式报红");
+        bool named_height = false;
+        for (const std::string& reason : bigger.reasons)
+            if (contains(reason, "行高")) named_height = true;
+        check(named_height, "字号变化的理由指到「行高」");
+
+        golden::LayoutGolden junk;
+        std::string junk_error;
+        check(!golden::parse_layout_json("{\"sample\": \"x\"}", junk, junk_error) && !junk_error.empty(),
+              "坏 JSON → 解析失败并给出原因（不静默）");
     }
+
+    // 真实样本（.build 下的圆角抗锯齿对照）不进 ctest：它依赖另一个线程的构建产物，
+    // 缺了就只能是 SKIP，而 SKIP 在本队算失败。同类差异已由第 6 组合成用例覆盖。
 
     std::printf("\n==== golden_diff: %d passed, %d failed ====\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

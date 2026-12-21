@@ -28,9 +28,25 @@ target_compile_features(golden_diff PRIVATE cxx_std_17)
 
 # 判据自身的方向性用例（有意改动要过、真回归要红），纯合成样本，无渲染栈依赖。
 add_executable(test_golden_diff tests/unit/test_golden_diff.cpp)
+target_compile_definitions(test_golden_diff PRIVATE
+    SR_GOLDEN_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"   # 产物落 <源码根>/.build/_testtmp/（禁 %TEMP%）
+    SR_GOLDEN_CRITERIA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/golden")
 target_link_libraries(test_golden_diff PRIVATE golden_support)
 target_compile_features(test_golden_diff PRIVATE cxx_std_17)
 add_test(NAME golden_diff COMMAND test_golden_diff)
+
+# 版式不变式 golden 的样本页探针（非 CTest）：三页（纯文本/带图/目录），
+# --font-px 改字号、--offset-px 挪版心，用来做「同一页重渲必绿 / 改 1px 必红」的反证。
+add_executable(golden_pages tests/tools/golden_pages.cpp)
+target_include_directories(golden_pages PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Engine
+    ${STB_INCLUDE_DIR}
+)
+target_compile_definitions(golden_pages PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(golden_pages PRIVATE core render lunasvg::lunasvg golden_support)
+target_compile_features(golden_pages PRIVATE cxx_std_17)
 
 add_executable(test_headless_render
     tests/unit/test_headless_render.cpp

@@ -6,6 +6,9 @@
 //     --json              输出 JSON（集成线聚合用）
 //     --max-lines <n>     文本报告里行级清单最多几条（默认 12）
 //     --fingerprint <img> 只打印该图的结构指纹（不含比对），用于给报告留证据
+//   golden_diff --update --golden <dir> [--sample <名>] <img.ppm>   重录版式不变式 JSON 基线
+//   golden_diff --golden <dir> [--sample <名>] <img.ppm>            与 JSON 基线逐字段精确比对
+//   （版式不变式 0 容差：整页挪 1 DIP / 字号改 1px 都会改到行数/首行缩进/行高/墨迹包围盒之一）
 //     --quiet             只输出判定行
 //
 // 退出码：0 PASS；1 REGRESSION（或严格模式下 LayoutChange）；2 LAYOUT-CHANGE（版式变化，
@@ -16,6 +19,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <sstream>
 #include <string>
 
 namespace {
@@ -47,6 +52,9 @@ void print_fingerprint(const golden::Image& image, const golden::Structure& stru
 int main(int argc, char** argv) {
     const char* criteria_file = nullptr;
     const char* fingerprint = nullptr;
+    const char* golden_dir = nullptr;
+    const char* sample_name = nullptr;
+    bool update = false;
     bool json = false;
     bool quiet = false;
     int max_lines = 12;
@@ -60,6 +68,9 @@ int main(int argc, char** argv) {
         else if (std::strcmp(arg, "--quiet") == 0) quiet = true;
         else if (std::strcmp(arg, "--max-lines") == 0 && i + 1 < argc) max_lines = std::atoi(argv[++i]);
         else if (std::strcmp(arg, "--fingerprint") == 0 && i + 1 < argc) fingerprint = argv[++i];
+        else if (std::strcmp(arg, "--golden") == 0 && i + 1 < argc) golden_dir = argv[++i];
+        else if (std::strcmp(arg, "--sample") == 0 && i + 1 < argc) sample_name = argv[++i];
+        else if (std::strcmp(arg, "--update") == 0) update = true;
         else if (std::strcmp(arg, "-h") == 0 || std::strcmp(arg, "--help") == 0) return usage();
         else if (arg[0] == '-') {
             std::fprintf(stderr, "未知选项: %s\n", arg);
@@ -86,6 +97,82 @@ int main(int argc, char** argv) {
         print_fingerprint(image, golden::analyze(image, criteria));
         return 0;
     }
+    // ---- 版式不变式通道：与落盘的 JSON golden 比对（或 --update 重录） ----
+    if (golden_dir) {
+        if (image_count != 1) return usage();
+        golden::Image image;
+        if (!golden::load_ppm(images[0], image)) {
+            std::fprintf(stderr, "读不到图像: %s\n", images[0]);
+            return 3;
+        }
+        std::string sample = sample_name ? std::string(sample_name) : std::string();
+        if (sample.empty()) {
+            const std::string path = images[0];
+            const std::size_t slash = path.find_last_of("/\\");
+            sample = (slash == std::string::npos) ? path : path.substr(slash + 1);
+            const std::size_t dot = sample.find_last_of('.');
+            if (dot != std::string::npos) sample = sample.substr(0, dot);
+        }
+        const std::string golden_path = std::string(golden_dir) + "/" + sample + ".json";
+        const golden::LayoutGolden current = golden::layout_fingerprint(image, criteria, sample);
+        if (update) {
+            std::ofstream out(golden_path, std::ios::binary | std::ios::trunc);
+            if (!out) {
+                std::fprintf(stderr, "写不了基线: %s\n", golden_path.c_str());
+                return 3;
+            }
+            out << golden::layout_json(current);
+            std::printf("[golden-update] %s → %s（行数 %d 首行缩进 %d 行高 %d 墨迹 (%d,%d)-(%d,%d)）\n",
+                        sample.c_str(), golden_path.c_str(), current.line_count, current.first_indent_px,
+                        current.line_height_px, current.ink_bbox[0], current.ink_bbox[1],
+                        current.ink_bbox[2], current.ink_bbox[3]);
+            return 0;
+        }
+        std::ifstream in(golden_path, std::ios::binary);
+        if (!in) {
+            std::fprintf(stderr, "没有基线: %s（先跑 --update 生成）\n", golden_path.c_str());
+            return 3;
+        }
+        std::ostringstream buffer;
+        buffer << in.rdbuf();
+        golden::LayoutGolden expected;
+        std::string error;
+        if (!golden::parse_layout_json(buffer.str(), expected, error)) {
+            std::fprintf(stderr, "基线解析失败 %s: %s\n", golden_path.c_str(), error.c_str());
+            return 3;
+        }
+        const golden::LayoutDiff diff = golden::compare_layout(expected, current, criteria);
+        if (json) {
+            std::printf("{\"sample\":\"%s\",\"equal\":%s,\"reasons\":[", sample.c_str(),
+                        diff.equal ? "true" : "false");
+            for (std::size_t i = 0; i < diff.reasons.size(); ++i)
+                std::printf("%s\"%s\"", i ? "," : "", diff.reasons[i].c_str());
+            std::printf("]}\n");
+        } else if (!diff.equal) {
+            std::printf("[golden-layout] %s  →  REGRESSION（版式不变式 %d 处不符）\n", sample.c_str(),
+                        static_cast<int>(diff.reasons.size()));
+            std::printf("  基线    行数 %d 首行缩进 %d 行高 %d 墨迹 (%d,%d)-(%d,%d) md5 %s\n",
+                        expected.line_count, expected.first_indent_px, expected.line_height_px,
+                        expected.ink_bbox[0], expected.ink_bbox[1], expected.ink_bbox[2],
+                        expected.ink_bbox[3], expected.md5.c_str());
+            std::printf("  当前    行数 %d 首行缩进 %d 行高 %d 墨迹 (%d,%d)-(%d,%d) md5 %s\n",
+                        current.line_count, current.first_indent_px, current.line_height_px,
+                        current.ink_bbox[0], current.ink_bbox[1], current.ink_bbox[2],
+                        current.ink_bbox[3], current.md5.c_str());
+            for (const std::string& reason : diff.reasons)
+                std::printf("  判据    %s\n", reason.c_str());
+        } else {
+            std::printf("[golden-layout] %s  →  PASS（行数 %d 首行缩进 %d 行高 %d 墨迹 (%d,%d)-(%d,%d)）\n",
+                        sample.c_str(), current.line_count, current.first_indent_px,
+                        current.line_height_px, current.ink_bbox[0], current.ink_bbox[1],
+                        current.ink_bbox[2], current.ink_bbox[3]);
+        }
+        if (!quiet)
+            std::printf("golden: PASS=%d LAYOUT-CHANGE=0 REGRESSION=%d\n", diff.equal ? 1 : 0,
+                        diff.equal ? 0 : 1);
+        return diff.equal ? 0 : 1;
+    }
+
     if (image_count != 2) return usage();
 
     golden::Image baseline, current;
