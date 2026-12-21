@@ -2,6 +2,7 @@
 #include "TocModel.h"
 
 #include <algorithm>
+#include <cstdint>
 
 namespace toc_model {
 
@@ -318,10 +319,6 @@ namespace {
 
 // 只折叠 ASCII 大小写：UTF-8 多字节序列的每个字节都 >= 0x80，逐字节折叠不会
 // 把一个汉字拆成两半去比较，也不需要解码（目录标签是 UTF-8）。
-char ascii_fold(char c)
-{
-    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
-}
 
 void kept_dfs(const Model& m, const std::vector<char>& keep, int node, std::vector<Row>& out)
 {
@@ -334,15 +331,94 @@ void kept_dfs(const Model& m, const std::vector<char>& keep, int node, std::vect
 
 } // namespace
 
+namespace {
+
+// 过滤归一化用的一小撮码点工具（纯标准库，不引 ICU）：
+//   1) 全角 ASCII（U+FF01..U+FF5E）折成半角，`ＦＥＮＧＱＩ` 与 `FENGQI` 视为同一个词；
+//   2) ASCII 大写折小写；
+//   3) 所有空白（半角空格 / 制表 / 换行 / NBSP U+00A0 / 表意空格 U+3000）直接丢弃，
+//      「风 起」与「风起」因此等价。
+// 只做这三件——**拼音不在此列**（全拼/首字母要表或库，属新依赖，另议）。
+struct NormChar {
+    uint32_t cp = 0;
+    size_t byte_off = 0;   // 该码点在原串里的字节下标（高亮要用回原串）
+};
+
+bool is_space_cp(uint32_t cp)
+{
+    return cp == 0x20 || cp == 0x09 || cp == 0x0A || cp == 0x0D || cp == 0x0B ||
+           cp == 0x0C || cp == 0x00A0 || cp == 0x3000;
+}
+
+uint32_t fold_cp(uint32_t cp)
+{
+    if (cp >= 'A' && cp <= 'Z') return cp - 'A' + 'a';
+    if (cp >= 0xFF01 && cp <= 0xFF5E) {
+        const uint32_t half = cp - 0xFEE0;
+        return (half >= 'A' && half <= 'Z') ? half - 'A' + 'a' : half;
+    }
+    return cp;
+}
+
+// 解一个 UTF-8 码点；非法字节按单字节原样前进（不吞数据、不死循环）。
+uint32_t utf8_next(const std::string& s, size_t& i)
+{
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    auto cont = [&](size_t k) {
+        return i + k < s.size() &&
+               (static_cast<unsigned char>(s[i + k]) & 0xC0) == 0x80;
+    };
+    if (c < 0x80) { ++i; return c; }
+    if ((c & 0xE0) == 0xC0 && cont(1)) {
+        const uint32_t cp = ((c & 0x1Fu) << 6) |
+                            (static_cast<unsigned char>(s[i + 1]) & 0x3Fu);
+        i += 2;
+        return cp;
+    }
+    if ((c & 0xF0) == 0xE0 && cont(1) && cont(2)) {
+        const uint32_t cp = ((c & 0x0Fu) << 12) |
+                            ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 6) |
+                            (static_cast<unsigned char>(s[i + 2]) & 0x3Fu);
+        i += 3;
+        return cp;
+    }
+    if ((c & 0xF8) == 0xF0 && cont(1) && cont(2) && cont(3)) {
+        const uint32_t cp = ((c & 0x07u) << 18) |
+                            ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 12) |
+                            ((static_cast<unsigned char>(s[i + 2]) & 0x3Fu) << 6) |
+                            (static_cast<unsigned char>(s[i + 3]) & 0x3Fu);
+        i += 4;
+        return cp;
+    }
+    ++i;
+    return c;
+}
+
+void normalize(const std::string& s, std::vector<NormChar>& out)
+{
+    out.clear();
+    out.reserve(s.size());
+    size_t i = 0;
+    while (i < s.size()) {
+        const size_t at = i;
+        const uint32_t cp = utf8_next(s, i);
+        if (is_space_cp(cp)) continue;
+        out.push_back(NormChar{fold_cp(cp), at});
+    }
+}
+
+} // namespace
+
 size_t find_match(const std::string& label, const std::string& query)
 {
-    if (query.empty() || query.size() > label.size()) return std::string::npos;
-    for (size_t i = 0; i + query.size() <= label.size(); ++i) {
+    std::vector<NormChar> l, q;
+    normalize(label, l);
+    normalize(query, q);
+    if (q.empty() || q.size() > l.size()) return std::string::npos;
+    for (size_t i = 0; i + q.size() <= l.size(); ++i) {
         size_t j = 0;
-        while (j < query.size() &&
-               ascii_fold(label[i + j]) == ascii_fold(query[j]))
-            ++j;
-        if (j == query.size()) return i;
+        while (j < q.size() && l[i + j].cp == q[j].cp) ++j;
+        if (j == q.size()) return l[i].byte_off;   // 返回原串字节下标（高亮按原串画）
     }
     return std::string::npos;
 }

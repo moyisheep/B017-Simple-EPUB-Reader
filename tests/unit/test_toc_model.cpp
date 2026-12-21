@@ -344,10 +344,23 @@ int main()
         CHECK(toc_model::find_match("Chapter 5 Tide", "chapter") == 0);
         CHECK(toc_model::find_match("chapter 5 tide", "CHAPTER") == 0);
         CHECK(toc_model::find_match("第九章 风起", "风起") == 10);   // 3 个汉字 ×3B + 空格
-        CHECK(toc_model::find_match("第九章 风起", "风 起") == std::string::npos);
+        // 语义变更（2026-12-21，Captain 派）：过滤改成「归一化 + 空白容忍」，
+        // 「风 起」现在**必须命中**「风起」（旧语义是 npos）。
+        CHECK(toc_model::find_match("第九章 风起", "风 起") == 10);   // 3 个汉字 ×3B + 空格
+        // **不做拼音**：全拼/首字母要表或库，未引入依赖，所以仍为 npos。
         CHECK(toc_model::find_match("第九章 风起", "fengqi") == std::string::npos);
         CHECK(toc_model::find_match("A", "a") == 0);   // 单字符边界
         CHECK(toc_model::find_match("abc", "") == std::string::npos);
+        // 归一化四组正向 + 一组反向自证（均为「字面量与期望写死」，不从同一个源计算）。
+        CHECK(toc_model::find_match("FENGQI", "ＦＥＮＧＱＩ") == 0);      // 全角 → 半角
+        CHECK(toc_model::find_match("feng qi", "ＦＥＮＧＱＩ") == 0);  // 全角 + 标签含空格
+        CHECK(toc_model::find_match("feng qi", "fengqi") == 0);                      // 标签含空格，查询无空格
+        CHECK(toc_model::find_match("风　起", "风起") == 0);                       // 表意空格 U+3000
+        CHECK(toc_model::find_match("风 起", "风起") == 0);                       // NBSP U+00A0
+        CHECK(toc_model::find_match("风　起", "  风  起  ") == 0);                // 查询多余空白
+        CHECK(toc_model::find_match("abc", "   ") == std::string::npos);             // 全空白查询 ≠ 全部命中
+        CHECK(toc_model::find_match("风起", "fengqix") == std::string::npos);                 // 反向：带多余字符不得命中
+        CHECK(toc_model::find_match("风起", "fengqi") == std::string::npos);                  // 反向：拼音未支持
     }
 
     // v9 行栅格（用户定稿）：缩进 L1 0 / L2 +12 / L3 +24 / L4 +36，**L4 封顶**；

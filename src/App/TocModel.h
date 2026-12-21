@@ -178,8 +178,12 @@ FilterPlan filter_nodes(const Model& m, const std::string& query, int current_no
 //（过滤生效时命中的深层项必须看得见，否则等于没找到）。
 void visible_rows_kept(const Model& m, const std::vector<char>& keep, std::vector<Row>& out);
 
-// 不区分大小写的子串查找；返回命中处字节偏移，未命中返回 std::string::npos。
-// query 为空恒返回 npos（空串不算命中，避免"清空过滤=全部命中"的歧义）。
+// 子串查找，命中返回**原串**的字节偏移（高亮按原串画），未命中 npos。
+// 比对前两侧都归一化：ASCII 大小写折叠、全角 ASCII（U+FF01..FF5E）折半角、
+// **所有空白一律丢弃**（半角空格/制表/换行/NBSP U+00A0/表意空格 U+3000），
+// 所以「风 起」与「风起」等价、「ＦＥＮＧＱＩ」与「fengqi」等价。
+// **不做拼音**（全拼/首字母需表或库，属新依赖，未引入）。
+// query 为空（或只有空白）恒返回 npos，避免"清空过滤=全部命中"。
 size_t find_match(const std::string& label, const std::string& query);
 
 } // namespace toc_model
