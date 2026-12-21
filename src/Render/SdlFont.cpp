@@ -1102,9 +1102,22 @@ std::vector<FontSegment> plan_segments(const SdlFontRec& rec, const char* text,
             // 无歧义全角区：正常西文里不出现，直接跟随汉字字面。
             face = han_face_of();
         } else if (is_ambiguous_punct(cp)) {
-            // … — “ ” ‘ ’：任一侧是 CJK 才跟随汉字；英文书里保持西文字形。
-            const std::uint32_t prev = (k > 0) ? cps[k - 1].cp : 0;
-            const std::uint32_t next = (k + 1 < cps.size()) ? cps[k + 1].cp : 0;
+            // … — “ ” ‘ ’：**最近的非空白邻居**是 CJK 才跟随汉字；英文书里保持西文字形。
+            // 跳过空白是必须的：`他说 “good”` 的开引号左邻是空格，按字节邻接判定会漏掉
+            // 中文上下文，引号退成半角（实测 8.2 px 而不是 1 em）。
+            std::uint32_t prev = 0, next = 0;
+            for (std::size_t j = k; j-- > 0;) {
+                const std::uint32_t c = cps[j].cp;
+                if (c == ' ' || c == '\t' || c == '\n' || c == 0x00A0) continue;
+                prev = c;
+                break;
+            }
+            for (std::size_t j = k + 1; j < cps.size(); ++j) {
+                const std::uint32_t c = cps[j].cp;
+                if (c == ' ' || c == '\t' || c == '\n' || c == 0x00A0) continue;
+                next = c;
+                break;
+            }
             if (is_cjk_char(prev) || is_cjk_char(next)) face = han_face_of();
         }
         // 汉字字面缺该字形时退回常规回退（绝不为了统一字面把标点画成空白）。
