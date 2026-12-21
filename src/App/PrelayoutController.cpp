@@ -5,6 +5,7 @@
 #include "JobQueue.h"
 
 #include <atomic>
+#include <cstdio>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -762,14 +763,30 @@ bool prelayout_adopt_current(std::shared_ptr<PrelaidDoc> res) {
     if (g_host.canvas) g_host.canvas->Refresh(false);
     // 首帧优先：状态栏/阅读特性同步会把首帧往后推（实测 124-143 ms）。
     // 它们只影响状态栏与饰并，不影响正文；开书等首帧期间改成首帧画完再补。
-    if (open_first_frame_pending() && wxTheApp) {
-        wxTheApp->CallAfter([] {
+    // 取证开关（默认关，风格同 SR_TEST_NO_CSS_CACHE）：SR_NO_F1=1 退回「首帧前同步
+    // 执行」的老行为，用于首帧时刻的 A/B；SR_F1_AB=1 单独设时只打点、不改行为。
+    // 两种臂都在 stderr 打 `[f1] status_ctx when=<before-paint|after-paint> ms=<n>`，
+    // 只在设了上面任一变量时才打，默认路径不做任何额外 I/O。
+    {
+        const bool abTrace = std::getenv("SR_NO_F1") != nullptr ||
+                             std::getenv("SR_F1_AB") != nullptr;
+        auto runStatus = [abTrace](const char* when) {
+            const auto t0 = std::chrono::steady_clock::now();
             reading_features_sync();
             update_status_context();
-        });
-    } else {
-        reading_features_sync();
-        update_status_context();
+            const double ms = std::chrono::duration<double, std::milli>(
+                                  std::chrono::steady_clock::now() - t0).count();
+            if (abTrace) {
+                std::fprintf(stderr, "[f1] status_ctx when=%s ms=%.1f\n", when, ms);
+                std::fflush(stderr);
+            }
+        };
+        const bool noF1 = std::getenv("SR_NO_F1") != nullptr;
+        if (!noF1 && open_first_frame_pending() && wxTheApp) {
+            wxTheApp->CallAfter([runStatus] { runStatus("after-paint"); });
+        } else {
+            runStatus("before-paint");
+        }
     }
     return true;
 }
