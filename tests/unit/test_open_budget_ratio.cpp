@@ -465,9 +465,14 @@ DumpFields scanDumpFields(const std::string& text) {
     std::istringstream iss(text);
     std::string tok;
     while (iss >> tok) {
-        const size_t eq = tok.find('=');
-        if (eq == std::string::npos) continue;
-        const std::string key = tok.substr(0, eq);
+        // 带壳字段：dump 里布局写成 `layout=[sz_x=1024 …]`，逐词取到的是
+        // `layout=[sz_x=1024`，直接用第一个 `=` 会得到键 `layout=[sz_x` —— 字段明明
+        // 写着、扫描器却看不见（与「证据通道被吃掉」同一类）。这里穿透外壳。
+        size_t beg = tok.find("layout=[");
+        beg = (beg == std::string::npos) ? 0 : beg + 8;
+        const size_t eq = tok.find('=', beg);
+        if (eq == std::string::npos || eq <= beg) continue;
+        const std::string key = tok.substr(beg, eq - beg);
         if (key == "book") f.book = true;
         else if (key == "doc_h") f.doc_h = true;
         else if (key == "spine") f.spine = true;
@@ -522,14 +527,20 @@ Status readStatus(const fs::path& dir) {
 // 反向自证：字段检测必须能抵达「少一个就报少」，否则它只是一串恒真的
 // `true`。用两个合成 dump 自测：完整的必须完整，抽掉 `book=` 的必须报「少 book=」。
 bool dumpFieldsSelfCheck() {
-    const std::string full =
-        "spine=0 doc_h=1000 pageMode=0 book=0 sz_x=1024 chap_w=39 meta_w=907 overlap=0";
+    // 样本形状必须与生产一致：真 dump 的布局字段包在 `layout=[…]` 壳里。早先这里用裸写
+    // 的合成串，于是「壳让扫描器看不见字段」这种缺陷自测抓不到——自测通过、生产失败。
+    const std::string full = "spine=0 doc_h=1000 pageMode=0 book=0 chapter=[x] meta=[y] layout=[sz_x=1024 chap_w=39 chap_shown_w=39 min_meta_w=87 meta_w=907 overlap=0] spine=1";
     const std::string noBook =
-        "spine=0 doc_h=1000 pageMode=0 sz_x=1024 chap_w=39 meta_w=907 overlap=0";
+        "spine=0 doc_h=1000 pageMode=0 layout=[sz_x=1024 chap_w=39 meta_w=907 overlap=0]";
+    // 反向自证之二：壳在、但壳里少一个字段（少 overlap=）→ 必须报缺 overlap。
+    const std::string noOverlap =
+        "book=1 doc_h=1000 spine=0 pageMode=0 layout=[sz_x=1024 chap_w=39 meta_w=907]";
     const DumpFields a = scanDumpFields(full);
     if (!a.complete()) return false;
     const DumpFields b = scanDumpFields(noBook);
-    return !b.complete() && b.missing().find("book=") != std::string::npos;
+    if (b.complete() || b.missing().find("book=") == std::string::npos) return false;
+    const DumpFields c = scanDumpFields(noOverlap);
+    return !c.complete() && c.missing() == "overlap=";
 }
 
 #if defined(_WIN32)
