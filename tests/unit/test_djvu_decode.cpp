@@ -470,7 +470,7 @@ static void section_page_rgba(const fs::path& sample, const fs::path& out_dir) {
     {
         std::vector<uint8_t> rgba;
         int w = 0, h = 0;
-        const bool ok = book.page_rgba("#page=1", rgba, w, h);
+        const bool ok = book.page_rgba("#page=1", 0, rgba, w, h);
         check(ok, "page_rgba page1 returns pixels");
         if (ok) {
             direct.w = w;
@@ -506,7 +506,7 @@ static void section_page_rgba(const fs::path& sample, const fs::path& out_dir) {
     {
         std::vector<uint8_t> rgba;
         int w = 0, h = 0;
-        const bool ok = book.page_rgba("#page=2", rgba, w, h);
+        const bool ok = book.page_rgba("#page=2", 0, rgba, w, h);
         DecodedImg text_page;
         if (ok) {
             text_page.w = w;
@@ -526,14 +526,40 @@ static void section_page_rgba(const fs::path& sample, const fs::path& out_dir) {
         }
     }
 
+    // 按需尺寸：目标 900 时长边≈900、宽高比不变、墨迹量不为 0（不是空图冒充）。
+    {
+        std::vector<uint8_t> rgba;
+        int w = 0, h = 0;
+        const bool ok = book.page_rgba("#page=2", 900, rgba, w, h);
+        DecodedImg scaled;
+        if (ok) {
+            scaled.w = w;
+            scaled.h = h;
+            scaled.rgba = std::move(rgba);
+        }
+        const int long_side = std::max(scaled.w, scaled.h);
+        check(ok && std::abs(long_side - 900) <= 1,
+              "target 900 gives long side ~900 (observed " + std::to_string(long_side) + ")");
+        check(ok && scaled.w < direct.w && scaled.h < via_png.h,
+              "target 900 smaller than default size (" + std::to_string(scaled.w) + "x" +
+                  std::to_string(scaled.h) + ")");
+        const double ar_default = double(via_png.w) / double(via_png.h);
+        const double ar_small = double(scaled.w) / double(scaled.h);
+        check(ok && std::abs(ar_default - ar_small) < 0.01,
+              "aspect ratio preserved at target 900 (" + std::to_string(ar_small) + ")");
+        const PixelStats scaled_stats = analyze(scaled);
+        check(ok && scaled_stats.dark > 100,
+              "target-900 page2 still has ink (dark=" + std::to_string(scaled_stats.dark) + ")");
+    }
+
     // 反向自证：越界页号与非页 URL 必须被拒（不能拿上一页像素冒充）。
     {
         std::vector<uint8_t> rgba;
         int w = 0, h = 0;
-        const bool bad_page = book.page_rgba("#page=99999", rgba, w, h);
+        const bool bad_page = book.page_rgba("#page=99999", 0, rgba, w, h);
         check(!bad_page && rgba.empty() && w == 0 && h == 0,
               "page_rgba rejects out-of-range page (#page=99999)");
-        const bool not_page = book.page_rgba("#chapter=1", rgba, w, h);
+        const bool not_page = book.page_rgba("#chapter=1", 0, rgba, w, h);
         check(!not_page && rgba.empty(), "page_rgba rejects non-page url (#chapter=1)");
     }
 
@@ -550,7 +576,7 @@ static void section_page_rgba(const fs::path& sample, const fs::path& out_dir) {
             int w = 0, h = 0;
             // 冷掉两条通道的缓存：用不同页交替顺序，先测直出，再测 PNG 往返。
             const auto t0 = std::chrono::steady_clock::now();
-            const bool ok_direct = book.page_rgba(url, rgba, w, h);
+            const bool ok_direct = book.page_rgba(url, 0, rgba, w, h);
             const auto t1 = std::chrono::steady_clock::now();
             const std::vector<uint8_t> png = book.get_binary("", url);
             const auto t2 = std::chrono::steady_clock::now();

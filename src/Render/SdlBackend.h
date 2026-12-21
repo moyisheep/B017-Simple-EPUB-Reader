@@ -36,6 +36,8 @@ public:
 
     void set_transform_scale(float sx, float sy, float origin_x, float origin_y) override;
     void set_raster_scale(float sx, float sy) override;
+    // 图片解码目标用：当前内容倍率 = transform × raster（两者相乘才是「1 CSS px 画几个设备像素」）。
+    float paint_scale() const override { return sx_ * rsx_; }
     // 汉字 ↔ 拉丁字母/数字 之间的额外间隙（CSS px，0 = 关）。
     // 只影响绘制笔位，不进入版式测量：开启后换行结果与关闭时完全一致，
     // 代价是行末最多累积「边界数 × 间隙」的溢出（默认 0 时无任何影响）。

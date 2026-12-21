@@ -227,8 +227,28 @@ public:
         int w = 0;
         int h = 0;
         std::vector<std::uint8_t> rgba;   // 空 = 仅头信息（像素在首次绘制时解码）
+        // 像素面的来源尺寸：>0 = 按该目标长边向 Book 直接取的像素（页族按需解码）；
+        // 0 = 通用解码（字节流解码出的源分辨率，无法再取更大的版本）。
+        int decoded_target = 0;
         std::list<std::string>::iterator lru_it{};   // img_order_ 中的位置（O(1) touch）
     };
+
+    // 当前绘制倍率（zoom × 光栅缩放，CSS px → 设备像素），取自正在绘制的后端：
+    // 用于把「图片在屏幕上实际占多长」换算成页族解码目标（按需读，不做 2400 一刀切）。
+    float paint_scale() const { return rt_ ? rt_->paint_scale() : 1.0f; }
+    // 最近一次绘制请求过的目标长边：预取 worker 没有盒子上下文，沿用它保持同尺寸。
+    int last_page_target_ = 0;
+    // 绘制盒长边（CSS px）→ 解码目标长边（设备像素，钳在 [512, 2400]）。
+    static int page_target_for_box(const litehtml::position& box, float scale) {
+        const double longest = static_cast<double>((std::max)(box.width, box.height));
+        if (longest <= 0.0) return 0;
+        constexpr int kMinSide = 512;
+        constexpr int kMaxSide = 2400;
+        int t = static_cast<int>(longest * static_cast<double>(scale) + 0.5);
+        if (t < kMinSide) t = kMinSide;
+        if (t > kMaxSide) t = kMaxSide;
+        return t;
+    }
 
     // 缓存双重上限：条目数（头信息条目很便宜，可多留）+ RGBA 总字节（防大图常驻）。
     // 字节上限随全局内存预算缩放：预算开启取额度 8%，关闭时回到改前 192MB。
@@ -421,15 +441,18 @@ public:
 
     // 按需整图解码（布局阶段只取了头信息）：成功后缓存像素并计入字节预算。
 
-    bool decode_full(DecodedImg& img, const char* baseurl, const std::string& src) {
-        // 页族格式：直接取像素面，省掉「编码成字节再解回」这一趟（DjVu 实测单页一半耗时）。
-        if (book_) {
+    bool decode_full(DecodedImg& img, const char* baseurl, const std::string& src,
+                     int want_long_side = 0) {
+        // 页族格式：按目标显示长边直接取像素面，省掉「编码成字节再解回」的往返。
+        if (book_ && want_long_side > 0) {
             std::vector<std::uint8_t> rgba;
             int pw = 0, ph = 0;
-            if (book_->page_rgba(src, rgba, pw, ph) && pw > 0 && ph > 0 && !rgba.empty()) {
+            if (book_->page_rgba(src, want_long_side, rgba, pw, ph) && pw > 0 && ph > 0 &&
+                !rgba.empty()) {
                 img_bytes_ -= img.rgba.size();
                 img.w = pw;
                 img.h = ph;
+                img.decoded_target = (std::max)(pw, ph);
                 img.rgba = std::move(rgba);
                 img_bytes_ += img.rgba.size();
                 return true;
@@ -467,19 +490,30 @@ public:
         img_bytes_ -= img.rgba.size();
         img.w    = w;
         img.h    = h;
+        img.decoded_target = 0;
         img.rgba = std::move(rgba);
         img_bytes_ += img.rgba.size();
         return true;
     }
+    // 已缓存的像素面是否够本次绘制用：页族按目标长边取过像素的，目标再大就需要重取
+    // （放大变清晰）；通用解码的源分辨率已是上限，不去反复重试。
+    static bool image_is_enough(const DecodedImg& img, int want_long_side) {
+        if (want_long_side <= 0) return true;
+        if (img.decoded_target <= 0) return true;
+        if (img.decoded_target >= want_long_side) return true;
+        return want_long_side <= img.decoded_target + img.decoded_target / 4;
+    }
     // key = "base|src"（与 load_image/draw_image 同源）。
-    bool ensure_image_full(const std::string& key) {
+    bool ensure_image_full(const std::string& key, int want_long_side = 0) {
         SegScope seg(g_segDecode);
         auto it = img_cache_.find(key);
         if (it == img_cache_.end()) return false;
-        if (!it->second.rgba.empty()) return true;
+        if (!it->second.rgba.empty() && image_is_enough(it->second, want_long_side))
+            return true;
         const size_t bar = key.rfind('|');
         if (bar == std::string::npos) return false;
-        return decode_full(it->second, key.substr(0, bar).c_str(), key.substr(bar + 1));
+        return decode_full(it->second, key.substr(0, bar).c_str(), key.substr(bar + 1),
+                           want_long_side);
     }
 
     // ---- 下一页图片预解码（后台线程 → 暂存 → 绘制时取走）----
@@ -491,6 +525,7 @@ public:
         std::atomic<bool> alive{true};
         std::unordered_map<std::string, std::vector<std::uint8_t>> ready;
         std::unordered_map<std::string, std::pair<int, int>> dims;
+        std::unordered_map<std::string, int> targets;   // 该图取像素时的目标长边（0=通用解码）
         std::deque<std::string> ready_order;   // FIFO：暂存满时淘汰最旧一张
         std::unordered_set<std::string> queued;
     };
@@ -504,7 +539,9 @@ public:
         {
             std::lock_guard<std::mutex> lk(pf_->mtx);
             auto cit = img_cache_.find(key);
-            if (cit != img_cache_.end() && !cit->second.rgba.empty()) return;
+            if (cit != img_cache_.end() && !cit->second.rgba.empty() &&
+                image_is_enough(cit->second, last_page_target_))
+                return;
             if (pf_->inflight.load(std::memory_order_relaxed) >= 2) return;
             if (pf_->queued.count(key) || pf_->ready.count(key)) return;
             pf_->queued.insert(key);
@@ -514,39 +551,63 @@ public:
         auto state = pf_;
         auto book = book_;
         const uint64_t gen = state->gen.load();
+        // 预取与绘制同一目标尺寸：预取到的若是 2400 而当前只能画 900，等于白解 7 倍像素；
+        // 反之若预取尺寸过小，绘制时还得同步重解一次，预取也就白做。
+        // 开书期第一批预取可能早于第一次绘制（last_page_target_ 还是 0）：页族书的页
+        // 基本铺满视口，用视口长边兜底，别让第一批预取退回 2400。
+        int want_long_side = last_page_target_;
+        if (want_long_side <= 0 && book_ && book_->is_paged()) {
+            litehtml::position vp{ 0.0f, 0.0f, static_cast<litehtml::pixel_t>(w_),
+                                   static_cast<litehtml::pixel_t>(h_) };
+            want_long_side = page_target_for_box(vp, paint_scale());
+        }
         try {
-            std::thread([state, book, base, src = std::string(src), key, gen] {
-                std::vector<std::uint8_t> bin;
-                if (book) {
-                    std::vector<std::uint8_t> du;
-                    if (srmath::decode_data_uri(src, du)) bin = std::move(du);
-                    else bin = book->get_binary(base, src);
-                }
-                int w = 0, h = 0, comp = 0;
+            std::thread([state, book, base, src = std::string(src), key, gen, want_long_side] {
+                int decoded_target = 0;
+                int w = 0, h = 0;
                 std::vector<std::uint8_t> rgba;
-                if (!bin.empty()) {
-                    std::string low = src;
-                    for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                    const bool ext_svg = (low.size() >= 4 && low.compare(low.size() - 4, 4, ".svg") == 0);
-                    if (ext_svg || looks_like_svg(bin)) {
-                        // 预取线程里只做栅格化：<image xlink:href> 的相对路径内联需要 book_，
-                        // 而线程刻意不持有容器指针（容器可能已被销毁），data URI 本身也没有相对路径。
-                        int sw = 0, sh = 0;
-                        std::vector<std::uint8_t> srgb;
-                        if (rasterize_svg(std::string(bin.begin(), bin.end()), sw, sh, srgb)) {
-                            w    = sw;
-                            h    = sh;
-                            rgba = std::move(srgb);
-                        } else {
-                            make_svg_placeholder(w, h, rgba);
-                        }
-                    } else {
-                        unsigned char* data = stbi_load_from_memory(bin.data(), static_cast<int>(bin.size()),
-                                                                    &w, &h, &comp, 4);
-                        if (data && w > 0 && h > 0)
-                            rgba.assign(data, data + static_cast<std::size_t>(w) * h * 4);
-                        if (data) stbi_image_free(data);
+                if (book && want_long_side > 0) {
+                    if (book->page_rgba(src, want_long_side, rgba, w, h) && w > 0 && h > 0 &&
+                        !rgba.empty())
+                        decoded_target = (std::max)(w, h);
+                    else
+                        rgba.clear();
+                }
+                if (rgba.empty()) {
+                    std::vector<std::uint8_t> bin;
+                    if (book) {
+                        std::vector<std::uint8_t> du;
+                        if (srmath::decode_data_uri(src, du)) bin = std::move(du);
+                        else bin = book->get_binary(base, src);
                     }
+                    int comp = 0;
+                    w = 0;
+                    h = 0;
+                    if (!bin.empty()) {
+                        std::string low = src;
+                        for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                        const bool ext_svg = (low.size() >= 4 && low.compare(low.size() - 4, 4, ".svg") == 0);
+                        if (ext_svg || looks_like_svg(bin)) {
+                            // 预取线程里只做栅格化：<image xlink:href> 的相对路径内联需要 book_，
+                            // 而线程刻意不持有容器指针（容器可能已被销毁），data URI 本身也没有相对路径。
+                            int sw = 0, sh = 0;
+                            std::vector<std::uint8_t> srgb;
+                            if (rasterize_svg(std::string(bin.begin(), bin.end()), sw, sh, srgb)) {
+                                w    = sw;
+                                h    = sh;
+                                rgba = std::move(srgb);
+                            } else {
+                                make_svg_placeholder(w, h, rgba);
+                            }
+                        } else {
+                            unsigned char* data = stbi_load_from_memory(
+                                bin.data(), static_cast<int>(bin.size()), &w, &h, &comp, 4);
+                            if (data && w > 0 && h > 0)
+                                rgba.assign(data, data + static_cast<std::size_t>(w) * h * 4);
+                            if (data) stbi_image_free(data);
+                        }
+                    }
+                    decoded_target = 0;
                 }
                 std::lock_guard<std::mutex> lk(state->mtx);
                 state->inflight.fetch_sub(1, std::memory_order_relaxed);
@@ -559,8 +620,10 @@ public:
                     state->ready_order.pop_front();
                     state->ready.erase(old);
                     state->dims.erase(old);
+                    state->targets.erase(old);
                 }
                 state->dims[key] = { w, h };
+                state->targets[key] = decoded_target;
                 state->ready[key] = std::move(rgba);
                 state->ready_order.push_back(key);
                 plat::debug_log("[pf] ready " + key);
@@ -578,12 +641,15 @@ public:
         if (!pf_) return false;
         std::vector<std::uint8_t> rgba;
         int w = 0, h = 0;
+        int target = 0;
         {
             std::lock_guard<std::mutex> lk(pf_->mtx);
             auto r = pf_->ready.find(key);
             if (r == pf_->ready.end()) return false;
             auto d = pf_->dims.find(key);
             if (d != pf_->dims.end()) { w = d->second.first; h = d->second.second; }
+            auto t = pf_->targets.find(key);
+            if (t != pf_->targets.end()) { target = t->second; pf_->targets.erase(t); }
             rgba = std::move(r->second);
             pf_->ready.erase(r);
             if (d != pf_->dims.end()) pf_->dims.erase(d);
@@ -595,6 +661,7 @@ public:
         DecodedImg img;
         img.w = w;
         img.h = h;
+        img.decoded_target = target;
         img.rgba = std::move(rgba);
         img_put(key, std::move(img));
         img_evict();
@@ -689,17 +756,25 @@ public:
         const std::string base = (baseurl && *baseurl) ? baseurl : resource_base();
         const std::string key = base + "|" + src;
         auto it = img_cache_.find(key);
-        if (it == img_cache_.end() && book_) {
-            // 尺寸提示（如 DjVu #page=N）不需要同步解码整页；这里先落一条“仅尺寸”
-            // 缓存，首次绘制再由 ensure_image_full 取一次像素，避免布局+绘制各解码一次。
+        if (book_) {
+            // 尺寸提示（如 DjVu #page=N）是**版式口径**：页的固有尺寸。
+            // 缓存里的 w/h 是「按显示尺寸解出来的像素面大小」，随缩放变化；用它做版式会让
+            // 放大后整页重新排版。所以只要格式给得出提示，就一律以提示为准。
             int hw = 0, hh = 0;
             if (book_->image_size_hint(src, hw, hh) && hw > 0 && hh > 0) {
-                DecodedImg img;
-                img.w = hw;
-                img.h = hh;
-                img_put(key, std::move(img));
-                img_evict();
-                it = img_cache_.find(key);
+                if (it == img_cache_.end()) {
+                    // 不需要同步解码整页；先落一条“仅尺寸”缓存，首次绘制再取像素。
+                    DecodedImg img;
+                    img.w = hw;
+                    img.h = hh;
+                    img_put(key, std::move(img));
+                    img_evict();
+                    it = img_cache_.find(key);
+                }
+                img_touch(key);
+                sz.width = static_cast<litehtml::pixel_t>(hw);
+                sz.height = static_cast<litehtml::pixel_t>(hh);
+                return;
             }
         }
         if (it == img_cache_.end()) {
@@ -736,13 +811,27 @@ public:
         }
         if (it == img_cache_.end() || it->second.w <= 0 || it->second.h <= 0)
             return;
+        // 页族书按「这一张在屏幕上实际画多长」决定解码尺寸：放大时才会重解更大的一版，
+        // 缩小/常规视口不再白解 2400px。
+        const int want_long_side = page_target_for_box(layer.border_box, paint_scale());
+        if (want_long_side > 0) last_page_target_ = want_long_side;
         // 头信息命中但像素未解码：先取后台预解码结果，未命中再同步解。
         if (it->second.rgba.empty()) {
             if (take_prefetched(key)) {
                 it = img_cache_.find(key);
-            } else if (!ensure_image_full(key)) {
-                return;
             }
+            if (it != img_cache_.end() &&
+                (it->second.rgba.empty() ||
+                 !image_is_enough(it->second, want_long_side))) {
+                if (!ensure_image_full(key, want_long_side)) {
+                    it = img_cache_.find(key);
+                    if (it == img_cache_.end() || it->second.rgba.empty()) return;
+                }
+            }
+            if (it == img_cache_.end() || it->second.rgba.empty()) return;
+        } else if (!image_is_enough(it->second, want_long_side)) {
+            if (!ensure_image_full(key, want_long_side)) return;
+            it = img_cache_.find(key);
             if (it == img_cache_.end() || it->second.rgba.empty()) return;
         }
         img_touch(key);

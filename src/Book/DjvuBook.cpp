@@ -1414,13 +1414,13 @@ std::string DjVuBook::render_page_html(size_t page_index) const {
 // 解码并合成页面 → PNG 字节（行序与缩放由 DjVuCodec 处理）
 std::vector<uint8_t> DjVuBook::render_page_png(size_t page_index, int iw44_slices) const {
     int w = 0, h = 0;
-    std::vector<uint8_t> rgba = render_page_rgba(page_index, iw44_slices, w, h);
+    std::vector<uint8_t> rgba = render_page_rgba(page_index, -1, iw44_slices, w, h);
     return djc::rgba_to_png(rgba, w, h, DJVU_PNG_MAX_DIM);
 }
 
 // 解码并合成页面 → RGBA 像素面（page_rgba 直通路径；合成之后不再编码）
-std::vector<uint8_t> DjVuBook::render_page_rgba(size_t page_index, int iw44_slices,
-                                                int& out_w, int& out_h) const {
+std::vector<uint8_t> DjVuBook::render_page_rgba(size_t page_index, int target_long_side,
+                                                int iw44_slices, int& out_w, int& out_h) const {
     const auto t_start = std::chrono::steady_clock::now();
     const DjVuPage& page = impl->pages[page_index];
     int w = int(page.width), h = int(page.height);
@@ -1435,7 +1435,9 @@ std::vector<uint8_t> DjVuBook::render_page_rgba(size_t page_index, int iw44_slic
     // 渐进预览（iw44_slices>=0）走半分辨率：PNG 编码按像素数线性下降，
     // 首显瓶颈在编码而非解码；补全时仍按全分辨率输出。
     constexpr int kPreviewMax = 1200;
-    const int kOutMax = (iw44_slices >= 0) ? kPreviewMax : DJVU_PNG_MAX_DIM;
+    int kOutMax = (iw44_slices >= 0) ? kPreviewMax : DJVU_PNG_MAX_DIM;
+    // 调用方给了显示尺寸就按它解（只缩不放：目标大于原生尺寸时仍按原生）。
+    if (target_long_side > 0) kOutMax = (std::min)(kOutMax, target_long_side);
     if (w > kOutMax || h > kOutMax) {
         const double s = (std::min)(double(kOutMax) / w, double(kOutMax) / h);
         w = (std::max)(1, int(double(w) * s));
@@ -1596,9 +1598,10 @@ std::vector<uint8_t> DjVuBook::render_page_rgba(size_t page_index, int iw44_slic
             return std::chrono::duration<double, std::milli>(b - a).count();
         };
         std::fprintf(stderr,
-            "[DJVU] page %zu render %dx%d jb2=%d mmr=%d bg=%dx%d fg=%dx%d rgba=%zu "
+            "[DJVU] page %zu render %dx%d tgt=%d jb2=%d mmr=%d bg=%dx%d fg=%dx%d rgba=%zu "
             "ms jb2=%.1f mask=%.1f bg=%.1f fg=%.1f compose=%.1f total=%.1f\n",
-            page_index + 1, w, h, layers.jb2 ? 1 : 0, layers.mmr_mask ? 1 : 0,
+            page_index + 1, w, h, target_long_side, layers.jb2 ? 1 : 0,
+            layers.mmr_mask ? 1 : 0,
             layers.bg_w, layers.bg_h, layers.fg_w, layers.fg_h, rgba.size(),
             dur(t_start, t_jb2), dur(t_jb2, t_mask), dur(t_mask, t_bg), dur(t_bg, t_fg),
             dur(t_fg, t_compose), dur(t_start, t_compose));
@@ -1712,7 +1715,8 @@ bool DjVuBook::image_size_hint(const std::string& url, int& w, int& h) const
 
 // 像素面直通：与 get_binary 同一页索引解析，但合成后直接返回 RGBA（不经 PNG 编码/解码）。
 // 无图像块的空白页按原比例输出白底。
-bool DjVuBook::page_rgba(const std::string& url, std::vector<uint8_t>& rgba, int& w, int& h) {
+bool DjVuBook::page_rgba(const std::string& url, int target_long_side,
+                         std::vector<uint8_t>& rgba, int& w, int& h) {
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     rgba.clear();
     w = 0;
@@ -1733,7 +1737,7 @@ bool DjVuBook::page_rgba(const std::string& url, std::vector<uint8_t>& rgba, int
 
     if (page.has_image_chunks()) {
         try {
-            rgba = render_page_rgba(idx, -1, w, h);
+            rgba = render_page_rgba(idx, target_long_side, -1, w, h);
         } catch (const std::exception& e) {
             fprintf(stderr, "DjVu: page %zu decode failed: %s\n", idx + 1, e.what());
             rgba.clear();
@@ -1749,8 +1753,10 @@ bool DjVuBook::page_rgba(const std::string& url, std::vector<uint8_t>& rgba, int
     if (page.width == 0 || page.height == 0) return false;
     int bw = int(page.width), bh = int(page.height);
     constexpr int kBlankMax = 1200;
-    if (bw > kBlankMax || bh > kBlankMax) {
-        const double s = (std::min)(double(kBlankMax) / bw, double(kBlankMax) / bh);
+    int cap = kBlankMax;
+    if (target_long_side > 0) cap = (std::min)(cap, target_long_side);
+    if (bw > cap || bh > cap) {
+        const double s = (std::min)(double(cap) / bw, double(cap) / bh);
         bw = (std::max)(1, int(double(bw) * s));
         bh = (std::max)(1, int(double(bh) * s));
     }

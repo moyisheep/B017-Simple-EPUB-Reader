@@ -5065,6 +5065,14 @@ static void paged_prefetch_neighbors() {
         if (k >= 0) back.push_back(b->get_spine()[static_cast<size_t>(k)].href);
     }
     if (fwd.empty() && back.empty()) return;
+    // 页族书：交给容器自己的预取通道。它按「显示尺寸」解并且把像素放回**同一份**图片缓存
+    // （key = base|src），绘制时直接取走；直接 get_binary 只会填 DjVu 层那份 PNG 字节缓存，
+    // 而绘制路径（page_rgba 像素面直通）根本不读它 —— 等于白解一次。
+    if (auto* pc = active_doc_container()) {
+        for (const auto& h : fwd) pc->prefetch_image(h.c_str());
+        for (const auto& h : back) pc->prefetch_image(h.c_str());
+        return;
+    }
     // 在途上限：已有 ≥2 组预取在跑时跳过本次（近邻已被前一批覆盖）。
     // 先原子置 2 再起线程，避免线程提前完成导致计数下溢。
     int expected = 0;
