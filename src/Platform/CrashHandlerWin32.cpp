@@ -204,8 +204,18 @@ void install_crash_handler(CrashMetaProvider provider, const std::string& crash_
 
     // 先压制 GP 错误框 / 关键错误框，避免 WER 抢占。
     SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
-    AddVectoredExceptionHandler(1, &veh_handler);
-    SetUnhandledExceptionFilter(&uef_handler);
+    // ASan 运行时（`clang_rt.asan*`）在场时**整套让位**：两个通道都会把 ASan 的结论吃掉。
+    //   * uef_handler 返回 EXCEPTION_EXECUTE_HANDLER → 故障就地消化，ASan 来不及打印；
+    //   * veh_handler 在异常上下文里走 MiniDumpWriteDump，实测在 ASan 进程里挂死
+    //     （dmp 恒 0 字节、进程永久僵住），连「崩在哪」都拿不到。
+    // 让位后由 ASan 自己的处理器打印报告。未插桩的正式构建里 clang_rt.asan* 不存在，
+    // 本分支不生效，行为与历史一致。
+    const bool asan_present = GetModuleHandleA("clang_rt.asan_dynamic-x86_64.dll") != nullptr ||
+                              GetModuleHandleA("clang_rt.asan_dbg_dynamic-x86_64.dll") != nullptr;
+    if (!asan_present) {
+        AddVectoredExceptionHandler(1, &veh_handler);
+        SetUnhandledExceptionFilter(&uef_handler);
+    }
     g_installed = true;
 }
 

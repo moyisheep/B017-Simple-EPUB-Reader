@@ -572,6 +572,32 @@ static void poll_test_hooks_body()
         std::filesystem::remove(dir + "sr_test_close_tab.txt", hookEc);
     }
     {
+        // 优雅退出钩子（ASan 覆盖退出期路径用）：外部投放 sr_test_quit.txt 后，
+        // 走真实关闭链 wxFrame::Close(true) → wxEVT_CLOSE_WINDOW（record_flush_now /
+        // destroy_host / 回写窗口与全局设置）→ 主循环正常结束 → 静态析构。
+        // 外部 taskkill（不带 /F = WM_CLOSE）在这套 wx 兼容壳上不生效、CloseMainWindow
+        // 也拿不到主窗口句柄，进程只能被 /F 杀掉，退出期析构因此进不了 ASan；
+        // 本钩子是那条路径唯一的进程内入口。
+        // 必须经 CallAfter 延到本轮定时器回调之外：本函数正跑在 wx 定时器栈上，
+        // 直接 Close 会在回调栈未退时拆掉宿主对象。
+        if (std::filesystem::exists(dir + "sr_test_quit.txt", hookEc)) {
+            std::filesystem::remove(dir + "sr_test_quit.txt", hookEc);
+            wxFrame* frame = parent_frame();
+            std::ofstream rf(dir + "sr_test_quit_done.txt", std::ios::trunc);
+            // 留证：证明钩子真的进了，且记下关闭前宿主状态（无 tab = 错误页/首页路径）。
+            rf << "quit requested tabs=" << g_host.tabStates.size()
+               << " active=" << (g_host.active ? 1 : 0)
+               << " book=" << (g_host.active && g_host.active->book ? 1 : 0)
+               << " frame=" << (frame ? 1 : 0) << std::endl;
+            rf.close();
+            if (frame) {
+                wxTheApp->CallAfter([frame]() { frame->Close(true); });
+            } else if (wxTheApp) {
+                wxTheApp->ExitMainLoop();
+            }
+        }
+    }
+    {
         // 条带复用自检闸门：把「条带合成出来的基帧」与「同一状态整帧重绘」逐字节
         // 比较。两者相等 ⇒ 条带复用没有留下任何旧行/鬼影；不等 ⇒ 输出首个差异 offset。
         if (std::filesystem::exists(dir + "sr_test_strip_gate.txt")) {
@@ -2826,6 +2852,13 @@ static void poll_test_hooks_body()
         // 仅测试钩子通道使用；release 下 volatile 阻止空指针写被优化消除。
         if (std::filesystem::exists(dir + "sr_test_crash.txt")) {
             std::filesystem::remove(dir + "sr_test_crash.txt", hookEc);
+            // 留证：证明钩子被消费过（否则「没落 dmp」与「钩子没跑」不可区分）。
+            {
+                std::ofstream rf(dir + "sr_test_crash_armed.txt", std::ios::trunc);
+                rf << "armed=1 tabs=" << g_host.tabStates.size()
+                   << " active=" << (g_host.active ? 1 : 0)
+                   << " book=" << (g_host.active && g_host.active->book ? 1 : 0) << std::endl;
+            }
             obs::crumb("test", "forced crash via sr_test_crash.txt");
             volatile int* bad = nullptr;
             *bad = 0x29;
