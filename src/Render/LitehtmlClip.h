@@ -13,11 +13,12 @@ class ScopedClip
 public:
     ScopedClip(IRenderTarget* rt, const litehtml::clipping* clip) : rt_(rt)
     {
-        litehtml::clipping::apply(clip,
-            [this](const litehtml::position& p, const litehtml::border_radiuses& r) {
-                rt_->push_clip(p, r);
-                ++depth_;
-            });
+        // 上游 97a0c1ba 起回调收整条 clipping 节点（含 clips_x/clips_y 与变换深度），
+        // 不再是 (position, border_radiuses) 两个参数。
+        litehtml::clipping::apply(clip, [this](const litehtml::clipping& c) {
+            rt_->push_clip(c.pos(), c.radius());
+            ++depth_;
+        });
     }
     ~ScopedClip()
     {

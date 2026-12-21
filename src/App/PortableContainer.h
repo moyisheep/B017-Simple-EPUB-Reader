@@ -142,12 +142,10 @@ public:
     litehtml::pixel_t text_width(const char* text, litehtml::uint_ptr hFont) override {
         return m_->text_width(text, hFont);
     }
-    void draw_text(litehtml::uint_ptr, const char* text, litehtml::uint_ptr hFont,
-                   litehtml::web_color color, const litehtml::position& pos,
-                   const litehtml::clipping* clip) override {
-        render::ScopedClip clip_scope(rt_, clip);
+    void draw_text(litehtml::uint_ptr, const char* text, const litehtml::draw_text_opt& opt) override {
+        render::ScopedClip clip_scope(rt_, opt.clip);
         // N2：夜间文字色经亮度反转（色相保持）；图片不走此通道。
-        rt_->draw_text(hFont, text, map_color(color), pos);
+        rt_->draw_text(opt.font, text, map_color(opt.color), opt.pos);
     }
     litehtml::pixel_t pt_to_px(float pt) const override { return m_->pt_to_px(pt); }
     litehtml::pixel_t get_default_font_size() const override {
@@ -170,7 +168,7 @@ public:
         // 该行 x-height 的中线（大写字高在基线之上，行盒中线比它高约 0.2em，CJK 字体更明显）。
         // 这里按字面度量把标记中线移到 x-height 中线；有序编号由 litehtml 按基线定位，不动。
         const bool bullet = marker.marker_type < litehtml::list_style_type_armenian;
-        if (bullet && marker.image.empty()) {
+        if (bullet && !marker.image_id.has_value()) {
             render::FontMetrics fm;
             if (render::query_font_metrics(marker.font, fm)) {
                 const float x_height = fm.x_height > 0.0f ? fm.x_height : fm.size * 0.52f;
@@ -188,13 +186,13 @@ public:
         }
         // A2-6：image marker——经 img_cache_ 取解码位图，按 marker.pos 直绘；
         // 未命中/无图时回落圆点/序号符号通道。
-        if (!marker.image.empty() && book_) {
-            const std::string base = (marker.baseurl && *marker.baseurl)
-                ? marker.baseurl : resource_base();
-            const std::string key = base + "|" + marker.image;
+        if (marker.image_id.has_value() && book_) {
+            // 上游 97a0c1ba 起 list_marker 带的是 image_id，键仍是 "base|src"。
+            const std::string key = image_key(*marker.image_id);
+            if (key.empty()) { rt_->draw_list_marker(m); return; }
             auto it = img_cache_.find(key);
             if (it == img_cache_.end()) {
-                load_image(marker.image.c_str(), marker.baseurl, false);
+                load_image_impl(key_src(key).c_str(), key_base(key).c_str());
                 it = img_cache_.find(key);
             }
             if (it != img_cache_.end() && it->second.w > 0 && it->second.h > 0 &&
@@ -467,7 +465,7 @@ public:
         return true;
     }
 
-    void load_image(const char* src, const char* baseurl, bool /*redraw*/) override {
+    void load_image_impl(const char* src, const char* baseurl) {
         if (!src || !*src) return;
         if (!book_ && !is_data_uri(src)) return;
         const std::string base = (baseurl && *baseurl) ? baseurl : resource_base();
@@ -567,7 +565,7 @@ public:
         img_evict();
     }
 
-    void get_image_size(const char* src, const char* baseurl, litehtml::size& sz) override {
+    void get_image_size_impl(const char* src, const char* baseurl, litehtml::size& sz) {
         sz = { 0, 0 };
         if (!src || !*src) return;
         if (!book_ && !is_data_uri(src)) return;
@@ -588,7 +586,7 @@ public:
             }
         }
         if (it == img_cache_.end()) {
-            load_image(src, baseurl, false);
+            load_image_impl(src, baseurl);
             it = img_cache_.find(key);
         }
         if (it != img_cache_.end()) {
@@ -607,9 +605,8 @@ public:
         return render::ScaleContext::InlinePhoto;
     }
 
-    void draw_image(litehtml::uint_ptr, const litehtml::background_layer& layer,
-                    const std::string& url, const std::string& base_url,
-                    const litehtml::clipping* clip) override {
+    void draw_image_impl(const litehtml::background_layer& layer, const std::string& url,
+                         const std::string& base_url, const litehtml::clipping* clip) {
         render::ScopedClip clip_scope(rt_, clip);
         if (url.empty()) return;
         if (!book_ && !is_data_uri(url.c_str())) return;
@@ -617,7 +614,7 @@ public:
         const std::string key = base + "|" + url;
         auto it = img_cache_.find(key);
         if (it == img_cache_.end() || it->second.w <= 0 || it->second.h <= 0) {
-            load_image(url.c_str(), base_url.c_str(), false);
+            load_image_impl(url.c_str(), base_url.c_str());
             it = img_cache_.find(key);
         }
         if (it == img_cache_.end() || it->second.w <= 0 || it->second.h <= 0)
@@ -639,6 +636,29 @@ public:
                         static_cast<std::size_t>(it->second.w) * 4,
                         it->second.w, it->second.h, image_scale_context(it->second));
     }
+    // 上游 97a0c1ba 起图片走 id：load_image 返回 id，尺寸/绘制收 id。
+    // id ↔ "base|src" 的映射在 LitehtmlContainerBase（锁内取值），真实解码/缓存在 impl 里不变。
+    litehtml::uint_ptr load_image(const std::string& src, const std::string& baseurl,
+                                  bool /*redraw*/) override {
+        if (src.empty()) return 0;
+        load_image_impl(src.c_str(), baseurl.c_str());
+        return register_image(make_image_key(src, baseurl));
+    }
+
+    void get_image_size(litehtml::uint_ptr id, litehtml::size& sz) override {
+        sz = { 0, 0 };
+        const std::string key = image_key(id);
+        if (key.empty()) return;
+        get_image_size_impl(key_src(key).c_str(), key_base(key).c_str(), sz);
+    }
+
+    void draw_image(litehtml::uint_ptr, const litehtml::background_layer& layer, litehtml::uint_ptr id,
+                    const litehtml::clipping* clip) override {
+        const std::string key = image_key(id);
+        if (key.empty()) return;
+        draw_image_impl(layer, key_src(key), key_base(key), clip);
+    }
+
     void draw_solid_fill(litehtml::uint_ptr, const litehtml::background_layer& layer,
                          const litehtml::web_color& color,
                          const litehtml::clipping* clip) override {
@@ -704,12 +724,13 @@ public:
             p.mode = L.mode;
             p.composite = L.composite;
             p.source = &L.source;
-            if (L.source.type == litehtml::image::type_url && !L.source.url.empty()) {
-                const std::string base = L.base_url.empty() ? resource_base() : L.base_url;
-                const std::string key = base + "|" + L.source.url;
+            if (L.source.type == litehtml::image::type_url && L.source.image_id.has_value()) {
+                // 上游 97a0c1ba 起遮罩图给的是 image_id（与 background 同一条 load_image 注册表）。
+                const std::string key = image_key(*L.source.image_id);
+                if (key.empty()) { return; }
                 auto it = img_cache_.find(key);
                 if (it == img_cache_.end()) {
-                    load_image(L.source.url.c_str(), L.base_url.c_str(), false);
+                    load_image_impl(key_src(key).c_str(), key_base(key).c_str());
                     it = img_cache_.find(key);
                 }
                 if (it != img_cache_.end() && it->second.w > 0 && it->second.h > 0) {
@@ -798,7 +819,8 @@ public:
     // 夜间亮度重映射（黑图标在深底上需反色）。
     render::IRenderTarget* svg_target() override { return rt_; }
     void svg_draw(litehtml::uint_ptr, litehtml::uint_ptr id, const litehtml::position& pos,
-                  const litehtml::web_color& color, const litehtml::clipping* clip) override {
+                  const litehtml::web_color& color, const litehtml::svg_paint& /*fill*/,
+                  const litehtml::clipping* clip) override {
         render::ScopedClip clip_scope(rt_, clip);
         // 夜间模式与其它文本/图形一致做亮度重映射（否则黑图标在深底上不可见）。
         const litehtml::web_color c = map_color(color);

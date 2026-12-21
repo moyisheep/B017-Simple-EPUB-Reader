@@ -35,11 +35,9 @@ public:
     litehtml::pixel_t text_width(const char* text, litehtml::uint_ptr hFont) override {
         return m_->text_width(text, hFont);
     }
-    void draw_text(litehtml::uint_ptr, const char* text, litehtml::uint_ptr hFont,
-                   litehtml::web_color color, const litehtml::position& pos,
-                   const litehtml::clipping* clip) override {
-        render::ScopedClip clip_scope(rt_, clip);
-        rt_->draw_text(hFont, text, color, pos);
+    void draw_text(litehtml::uint_ptr, const char* text, const litehtml::draw_text_opt& opt) override {
+        render::ScopedClip clip_scope(rt_, opt.clip);
+        rt_->draw_text(opt.font, text, opt.color, opt.pos);
     }
     litehtml::pixel_t pt_to_px(float pt) const override { return m_->pt_to_px(pt); }
     litehtml::pixel_t get_default_font_size() const override { return m_->get_default_font_size(); }
@@ -51,25 +49,33 @@ public:
     }
     // 图片三回调接线：字节由 provider 注入，解码/缓存在 SkiaRenderTarget（get_image），
     // 绘制走 IRenderTarget::draw_image cover-fit。
-    void load_image(const char* src, const char* /*baseurl*/, bool /*redraw_on_ready*/) override {
+    // 上游 97a0c1ba 起图片走 id（load_image 返回 id，尺寸/绘制收 id）；键仍是 "base|src"，
+    // 解码缓存照旧在 rt_->get_image(key)。id 表在 LitehtmlContainerBase（锁内取值）。
+    litehtml::uint_ptr load_image(const std::string& src, const std::string& baseurl,
+                                  bool /*redraw_on_ready*/) override {
+        if (src.empty()) return 0;
+        const std::string key = make_image_key(src, baseurl);
         // 预热解码缓存（离屏同步，无异步通道）；失败静默（get_image 占位防重拉）
-        if (src && *src) (void)rt_->get_image(src);
+        (void)rt_->get_image(key);
+        return register_image(key);
     }
-    void get_image_size(const char* src, const char* /*baseurl*/, litehtml::size& sz) override {
+
+    void get_image_size(litehtml::uint_ptr id, litehtml::size& sz) override {
         sz = { 0, 0 };
-        if (src && *src) {
-            if (const ImageT* im = rt_->get_image(src))
-                sz = { litehtml::pixel_t(static_cast<float>(im->width)),
-                       litehtml::pixel_t(static_cast<float>(im->height)) };
-        }
+        const std::string key = image_key(id);
+        if (key.empty()) return;
+        if (const ImageT* im = rt_->get_image(key))
+            sz = { litehtml::pixel_t(static_cast<float>(im->width)),
+                   litehtml::pixel_t(static_cast<float>(im->height)) };
     }
-    void draw_image(litehtml::uint_ptr, const litehtml::background_layer& layer,
-                    const std::string& url, const std::string& /*base_url*/,
+
+    void draw_image(litehtml::uint_ptr, const litehtml::background_layer& layer, litehtml::uint_ptr id,
                     const litehtml::clipping* clip) override {
         render::ScopedClip clip_scope(rt_, clip);
-        if (url.empty()) return;
-        if (const ImageT* im = rt_->get_image(url))
-            rt_->draw_image(layer, url, im->rgba.data(),
+        const std::string key = image_key(id);
+        if (key.empty()) return;
+        if (const ImageT* im = rt_->get_image(key))
+            rt_->draw_image(layer, key, im->rgba.data(),
                             static_cast<std::size_t>(im->width) * 4, im->width, im->height);
     }
     // 原生内联 SVG：离屏快照/测试同口径走 LitehtmlContainerBase。

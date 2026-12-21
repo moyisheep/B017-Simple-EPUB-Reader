@@ -33,6 +33,7 @@
 #include "../App/AppSettings.h"
 #include "../Core/Theme.h"
 #include "../Book/TextUtil.h"
+#include "ImageIdTable.h"
 
 #include <stb_image.h>
 #include <lunasvg.h>
@@ -122,10 +123,8 @@ public:
     litehtml::pixel_t text_width(const char* text, litehtml::uint_ptr hFont) override {
         return m_->text_width(text, hFont);
     }
-    void draw_text(litehtml::uint_ptr, const char* text, litehtml::uint_ptr hFont,
-                   litehtml::web_color color, const litehtml::position& pos,
-                          const litehtml::clipping* /*clip*/) override {
-        rt_->draw_text(hFont, text, color, pos);
+    void draw_text(litehtml::uint_ptr, const char* text, const litehtml::draw_text_opt& opt) override {
+        rt_->draw_text(opt.font, text, opt.color, opt.pos);
     }
     litehtml::pixel_t pt_to_px(float pt) const override { return m_->pt_to_px(pt); }
     litehtml::pixel_t get_default_font_size() const override {
@@ -137,7 +136,7 @@ public:
         rt_->draw_list_marker(marker);
     }
 
-    void load_image(const char* src, const char* baseurl, bool) override {
+    void load_image_impl(const char* src, const char* baseurl) {
         if (!src || !*src || !book_) return;
         const std::string base = (baseurl && *baseurl) ? baseurl : book_->get_current_dir();
         const std::string key = base + "|" + src;
@@ -172,14 +171,14 @@ public:
         img_cache_.emplace(key, std::move(img));
     }
 
-    void get_image_size(const char* src, const char* baseurl, litehtml::size& sz) override {
+    void get_image_size_impl(const char* src, const char* baseurl, litehtml::size& sz) {
         sz = { 0, 0 };
         if (!src || !*src || !book_) return;
         const std::string base = (baseurl && *baseurl) ? baseurl : book_->get_current_dir();
         const std::string key = base + "|" + src;
         auto it = img_cache_.find(key);
         if (it == img_cache_.end()) {
-            load_image(src, baseurl, false);
+            load_image_impl(src, baseurl);
             it = img_cache_.find(key);
         }
         if (it != img_cache_.end()) {
@@ -188,9 +187,8 @@ public:
         }
     }
 
-    void draw_image(litehtml::uint_ptr, const litehtml::background_layer& layer,
-                    const std::string& url, const std::string& base_url,
-                          const litehtml::clipping* /*clip*/) override {
+    void draw_image_impl(const litehtml::background_layer& layer, const std::string& url,
+                         const std::string& base_url, const litehtml::clipping* /*clip*/) {
         if (url.empty() || !book_) return;
         const std::string base = !base_url.empty() ? base_url : book_->get_current_dir();
         const std::string key = base + "|" + url;
@@ -201,6 +199,29 @@ public:
                         static_cast<std::size_t>(it->second.w) * 4,
                         it->second.w, it->second.h);
     }
+    // 上游 97a0c1ba 起图片走 id；键仍是 "base|src"。
+    litehtml::uint_ptr load_image(const std::string& src, const std::string& baseurl, bool) override {
+        if (src.empty()) return 0;
+        load_image_impl(src.c_str(), baseurl.c_str());
+        return image_ids_.id_for(baseurl + "|" + src);
+    }
+    void get_image_size(litehtml::uint_ptr id, litehtml::size& sz) override {
+        sz = { 0, 0 };
+        const std::string key = image_ids_.key_of(id);
+        if (key.empty()) return;
+        const std::size_t bar = key.find('|');
+        get_image_size_impl(key.c_str() + (bar == std::string::npos ? 0 : bar + 1),
+                            bar == std::string::npos ? "" : key.substr(0, bar).c_str(), sz);
+    }
+    void draw_image(litehtml::uint_ptr, const litehtml::background_layer& layer, litehtml::uint_ptr id,
+                    const litehtml::clipping* clip) override {
+        const std::string key = image_ids_.key_of(id);
+        if (key.empty()) return;
+        const std::size_t bar = key.find('|');
+        draw_image_impl(layer, key.c_str() + (bar == std::string::npos ? 0 : bar + 1),
+                        bar == std::string::npos ? "" : key.substr(0, bar), clip);
+    }
+
     void draw_solid_fill(litehtml::uint_ptr, const litehtml::background_layer& layer,
                          const litehtml::web_color& color,
                           const litehtml::clipping* /*clip*/) override {
@@ -270,6 +291,7 @@ private:
     render::IRenderTarget* rt_;
     std::shared_ptr<Book> book_;
     std::unordered_map<std::string, DecodedImg> img_cache_;
+    testutil::ImageIdTable image_ids_;
     int w_, h_;
 };
 

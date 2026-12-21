@@ -14,7 +14,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 
 namespace render {
 
@@ -109,7 +111,8 @@ public:
     }
 
     void svg_draw(litehtml::uint_ptr, litehtml::uint_ptr id, const litehtml::position& pos,
-                  const litehtml::web_color& color, const litehtml::clipping* clip) override
+                  const litehtml::web_color& color, const litehtml::svg_paint& /*fill*/,
+                  const litehtml::clipping* clip) override
     {
         IRenderTarget* rt = svg_target();
         if (!rt) return;
@@ -126,9 +129,52 @@ public:
     }
 
 protected:
+    // 图片 id 表：上游 97a0c1ba 起 load_image() 返回 uint_ptr id，get_image_size()/draw_image()
+    // 收 id 而不是 (src, baseurl)。键与既有图片缓存同源（"base|src"），锁内取值保证跨线程安全。
+    litehtml::uint_ptr register_image(const std::string& key)
+    {
+        std::lock_guard<std::mutex> lk(image_mutex_);
+        auto it = image_ids_.find(key);
+        if (it != image_ids_.end()) return it->second;
+        const litehtml::uint_ptr id = image_next_id_++;
+        image_ids_.emplace(key, id);
+        image_urls_.emplace(id, key);
+        return id;
+    }
+
+    std::string image_key(litehtml::uint_ptr id) const
+    {
+        std::lock_guard<std::mutex> lk(image_mutex_);
+        auto it = image_urls_.find(id);
+        return it == image_urls_.end() ? std::string() : it->second;
+    }
+
+    // 图片键：与各容器既有的 "base|src" 缓存键一致。
+    static std::string make_image_key(const std::string& src, const std::string& baseurl)
+    {
+        return (baseurl.empty() ? std::string() : baseurl) + "|" + src;
+    }
+
+    static std::string key_src(const std::string& key)
+    {
+        const std::size_t bar = key.find('|');
+        return bar == std::string::npos ? key : key.substr(bar + 1);
+    }
+
+    static std::string key_base(const std::string& key)
+    {
+        const std::size_t bar = key.find('|');
+        return bar == std::string::npos ? std::string() : key.substr(0, bar);
+    }
+
     virtual IRenderTarget* svg_target() = 0;
 
     SvgCache svg_cache_;
+
+    mutable std::mutex                                   image_mutex_;
+    std::unordered_map<std::string, litehtml::uint_ptr>  image_ids_;
+    std::unordered_map<litehtml::uint_ptr, std::string>  image_urls_;
+    litehtml::uint_ptr                                   image_next_id_ = 1;
 };
 
 } // namespace render

@@ -567,7 +567,8 @@ int main(int argc, char** argv) {
 
         // 列表符号：disc 实心圆 / circle 环 / square 方块（AA 下角点/环带放宽）
         litehtml::list_marker mk;
-        mk.baseurl = nullptr;
+        // 上游 97a0c1ba：list_marker 的图片位改为 std::optional<uint_ptr> image_id，
+        // 纯符号标记（disc/circle/square）不设它即走符号通道。
         mk.index = 0;
         mk.font = 0;
         mk.color = litehtml::web_color(0, 0, 0, 255);

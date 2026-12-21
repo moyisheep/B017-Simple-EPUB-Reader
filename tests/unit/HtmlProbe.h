@@ -64,16 +64,20 @@ public:
     litehtml::pixel_t get_default_font_size() const override { return metrics_->get_default_font_size(); }
     const char* get_default_font_name() const override { return metrics_->get_default_font_name(); }
 
-    void draw_text(litehtml::uint_ptr, const char*, litehtml::uint_ptr, litehtml::web_color,
-                   const litehtml::position&, const litehtml::clipping*) override { ++draw_calls; }
+    void draw_text(litehtml::uint_ptr, const char*, const litehtml::draw_text_opt&) override { ++draw_calls; }
     void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker&,
                           const litehtml::clipping*) override { ++draw_calls; }
-    void load_image(const char* src, const char*, bool) override {
-        if (src) images_.emplace(src, Size{0, 0});
+    // 上游 97a0c1ba 起图片走 id：探针只记 src 与尺寸，键为 "base|src"。
+    litehtml::uint_ptr load_image(const std::string& src, const std::string& baseurl, bool) override {
+        if (src.empty()) return 0;
+        const std::string key = make_image_key(src, baseurl);
+        images_.emplace(src, Size{0, 0});
+        return register_image(key);
     }
-    void get_image_size(const char* src, const char*, litehtml::size& sz) override {
+    void get_image_size(litehtml::uint_ptr id, litehtml::size& sz) override {
         sz = {0, 0};
-        if (!src) return;
+        const std::string src = key_src(image_key(id));
+        if (src.empty()) return;
         auto it = images_.find(src);
         if (it == images_.end()) return;
         sz.width = static_cast<litehtml::pixel_t>(it->second.w);
@@ -85,8 +89,8 @@ public:
                                           const std::shared_ptr<litehtml::document>&) override {
         return nullptr;
     }
-    void draw_image(litehtml::uint_ptr, const litehtml::background_layer&, const std::string&,
-                    const std::string&, const litehtml::clipping*) override { ++draw_calls; }
+    void draw_image(litehtml::uint_ptr, const litehtml::background_layer&, litehtml::uint_ptr,
+                    const litehtml::clipping*) override { ++draw_calls; }
     void draw_solid_fill(litehtml::uint_ptr, const litehtml::background_layer&,
                          const litehtml::web_color&, const litehtml::clipping*) override { ++draw_calls; }
     void draw_linear_gradient(litehtml::uint_ptr, const litehtml::background_layer&,

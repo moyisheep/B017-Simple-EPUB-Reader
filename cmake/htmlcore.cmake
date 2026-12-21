@@ -69,6 +69,7 @@ set(HTMLCORE_LITEHTML_SOURCES
 # mask/clipping 等源文件。上游为超集，无删除项。
 list(APPEND HTMLCORE_LITEHTML_SOURCES
     third_party/litehtml/src/control_text_layout.cpp
+    third_party/litehtml/src/svg_paint.cpp
     third_party/litehtml/src/css_grid.cpp
     third_party/litehtml/src/el_button.cpp
     third_party/litehtml/src/el_form.cpp

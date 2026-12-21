@@ -329,9 +329,12 @@ void el_math::draw(litehtml::uint_ptr hdc, litehtml::pixel_t x, litehtml::pixel_
     const litehtml::web_color color = css().get_color();
     if (fallback_) {
         const FontRec f = font_rec(root_fs_, false, false);
-        const litehtml::position tp(pos.x, pos.y, litehtml::pixel_t(0),
-                                    litehtml::pixel_t(f.asc + f.desc));
-        cont->draw_text(hdc, alt_.c_str(), f.h, color, tp, clip_chain);
+        litehtml::draw_text_opt opt;
+        opt.font = f.h;
+        opt.color = color;
+        opt.pos = litehtml::position(pos.x, pos.y, litehtml::pixel_t(0), litehtml::pixel_t(f.asc + f.desc));
+        opt.clip = clip_chain;
+        cont->draw_text(hdc, alt_.c_str(), opt);
         return;
     }
 
@@ -378,8 +381,12 @@ void el_math::draw(litehtml::uint_ptr hdc, litehtml::pixel_t x, litehtml::pixel_
             const litehtml::position tp(pos.x + op.x, pos.y + op.y - f.asc,
                                         litehtml::pixel_t(0),
                                         litehtml::pixel_t(f.asc + f.desc));
-            cont->draw_text(hdc, (merged.empty() ? op.text : merged).c_str(), f.h,
-                            op_color(color, op), tp, clip_chain);
+            litehtml::draw_text_opt op_opt;
+            op_opt.font  = f.h;
+            op_opt.color = op_color(color, op);
+            op_opt.pos   = tp;
+            op_opt.clip  = clip_chain;
+            cont->draw_text(hdc, (merged.empty() ? op.text : merged).c_str(), op_opt);
             opIndex = next;
             continue;
         }
@@ -408,7 +415,12 @@ void el_math::draw(litehtml::uint_ptr hdc, litehtml::pixel_t x, litehtml::pixel_
                 const litehtml::position tp(pos.x + op.x, pos.y + op.y2 - f.asc,
                                             litehtml::pixel_t(0),
                                             litehtml::pixel_t(f.asc + f.desc));
-                cont->draw_text(hdc, "\xE2\x88\x9A", f.h, rc, tp, clip_chain);
+                litehtml::draw_text_opt sqrt_opt;
+                sqrt_opt.font  = f.h;
+                sqrt_opt.color = rc;
+                sqrt_opt.pos   = tp;
+                sqrt_opt.clip  = clip_chain;
+                cont->draw_text(hdc, "\xE2\x88\x9A", sqrt_opt);
                 glyphW = std::max(glyphW,
                                   static_cast<int>(cont->text_width("\xE2\x88\x9A", f.h)));
             }

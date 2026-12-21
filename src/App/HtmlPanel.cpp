@@ -123,21 +123,19 @@ public:
     const char* get_default_font_name() const override {
         return metrics_->get_default_font_name();
     }
-    void draw_text(litehtml::uint_ptr, const char* text, litehtml::uint_ptr hFont,
-                   litehtml::web_color color, const litehtml::position& pos,
-                   const litehtml::clipping* clip) override {
+    void draw_text(litehtml::uint_ptr, const char* text, const litehtml::draw_text_opt& opt) override {
         if (runs_ && text && *text) {
             TextRun run;
             run.text = text;
-            run.x = static_cast<float>(pos.x);
-            run.y = static_cast<float>(pos.y);
-            run.w = static_cast<float>(pos.width);
-            run.h = static_cast<float>(pos.height);
-            run.font = hFont;
+            run.x = static_cast<float>(opt.pos.x);
+            run.y = static_cast<float>(opt.pos.y);
+            run.w = static_cast<float>(opt.pos.width);
+            run.h = static_cast<float>(opt.pos.height);
+            run.font = opt.font;
             runs_->push_back(std::move(run));
         }
-        render::ScopedClip clip_scope(target_, clip);
-        target_->draw_text(hFont, text, color, pos);
+        render::ScopedClip clip_scope(target_, opt.clip);
+        target_->draw_text(opt.font, text, opt.color, opt.pos);
     }
 
     // ---- 图片：外部 provider 解码 → IRenderTarget::draw_image（无具体类型耦合）----
@@ -158,23 +156,29 @@ public:
             entry->image.rgba.empty()) return nullptr;
         return &entry->image;
     }
-    void load_image(const char* src, const char*, bool) override {
-        if (src && *src) (void)get_image(src);
+    // 上游 97a0c1ba 起图片走 id：键为 "base|src"，id 表在 LitehtmlContainerBase。
+    litehtml::uint_ptr load_image(const std::string& src, const std::string& baseurl,
+                                  bool /*redraw*/) override {
+        if (src.empty()) return 0;
+        const std::string key = make_image_key(src, baseurl);
+        (void)get_image(key);
+        return register_image(key);
     }
-    void get_image_size(const char* src, const char*, litehtml::size& sz) override {
+    void get_image_size(litehtml::uint_ptr id, litehtml::size& sz) override {
         sz = { 0, 0 };
-        if (!src || !*src) return;
-        if (const DecodedImage* im = get_image(src))
+        const std::string key = image_key(id);
+        if (key.empty()) return;
+        if (const DecodedImage* im = get_image(key))
             sz = { litehtml::pixel_t(static_cast<float>(im->width)),
                    litehtml::pixel_t(static_cast<float>(im->height)) };
     }
-    void draw_image(litehtml::uint_ptr, const litehtml::background_layer& layer,
-                    const std::string& url, const std::string&,
+    void draw_image(litehtml::uint_ptr, const litehtml::background_layer& layer, litehtml::uint_ptr id,
                     const litehtml::clipping* clip) override {
         render::ScopedClip clip_scope(target_, clip);
-        if (url.empty()) return;
-        if (const DecodedImage* im = get_image(url))
-            target_->draw_image(layer, url, im->rgba.data(),
+        const std::string key = image_key(id);
+        if (key.empty()) return;
+        if (const DecodedImage* im = get_image(key))
+            target_->draw_image(layer, key, im->rgba.data(),
                                 static_cast<std::size_t>(im->width) * 4,
                                 im->width, im->height);
     }
