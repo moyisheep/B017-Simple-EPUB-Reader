@@ -57,6 +57,29 @@ int main()
     check(same_font("fonts/serif.ttf", 1000, "fonts/serif.ttf", 1000),
           "同一字面被不同字号/weight 引用时仍只登记一次（weight/size 不进面身份）");
 
+    // ---- 5b) 百分号编码：《东周列国志》实测的失效形态（manifest 未编码 / CSS 编码）----
+    // 正例：两条 href 只差 `%XX` 编码，必须判为同一字面（否则每容器登记两遍，字节翻倍）。
+    check(same_font("OEBPS/Fonts/*|*:*|*|:_**:::|:***.ttf", 6544,
+                    "../Fonts/%2A%7C%2A%3A%2A%7C%2A%7C%3A_%2A%2A%3A%3A%3A%7C%3A%2A%2A%2A.ttf", 6544),
+          "百分号编码：manifest 未编码 + CSS 编码指向同一字面必须合并");
+    check(key_of("../Fonts/%2A%2A_%7C%3A%2A%3A%3A%7C_%2A%2A%3A_%2A%2A%7C%7C%2A.ttf") ==
+              key_of("OEBPS/Fonts/**_|:*::|_**:_**||*.ttf"),
+          "key_of 对编码/未编码两条路径给出同一个键");
+    // 反向：解码不得改变「不同名」判定。
+    check(!same_font("../Fonts/%41.ttf", 100, "OEBPS/Fonts/B.ttf", 100),
+          "编码解码后仍不同名：不得合并");
+    // 反向（阴性对照）：把解码拿掉，两条路径的键必然不同 —— 这条锁住「解码这行真的在起作用」。
+    {
+        const std::string raw_a = "*|*:*|*|:_**:::|:***.ttf";
+        const std::string raw_b = "%2A%7C%2A%3A%2A%7C%2A%7C%3A_%2A%2A%3A%3A%3A%7C%3A%2A%2A%2A.ttf";
+        check(raw_a != raw_b && key_of(raw_a) != raw_b,
+              "阴性对照：未解码的编码串与明文名不同（解码缺失时键必然失配）");
+    }
+    // 边界：非法转义与尾部孤 `%` 原样保留，不吞字符。
+    check(fontdedup::percent_decode("a%zz.ttf") == "a%zz.ttf", "非法转义 %zz 原样保留");
+    check(fontdedup::percent_decode("a%2") == "a%2", "尾部孤 %2 原样保留");
+    check(fontdedup::percent_decode("%41.TTF") == "A.TTF", "合法转义 %41 → A");
+
     // ---- 6) 登记量不变量 check_bound（两臂实测数各喂一组，与 app 侧 trace 同源）----
     // 去重臂《东周列国志》实测：unique=11、containers=11、resets=9、add_calls=187。
     check(fontdedup::check_bound(11, 11, 9, 187),

@@ -24,11 +24,40 @@
 
 namespace fontdedup {
 
-// 文件名词干（去掉目录、统一小写）。空 href 返回空串。
+// URL 百分号解码：`%2A` → `*`。非法转义原样保留（不吞字符，便于排障）。
+inline std::string percent_decode(const std::string& s)
+{
+    auto hexv = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    std::string out;
+    out.reserve(s.size());
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '%' && i + 2 < s.size()) {
+            const int hi = hexv(s[i + 1]);
+            const int lo = hexv(s[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                out.push_back(static_cast<char>(hi * 16 + lo));
+                i += 2;
+                continue;
+            }
+        }
+        out.push_back(s[i]);
+    }
+    return out;
+}
+
+// 文件名词干（去掉目录、URL 解码、统一小写）。空 href 返回空串。
+// 解码这一步是必需的：manifest 给包内绝对路径 `OEBPS/Fonts/a.ttf`，CSS 的 @font-face
+// 给相对 url `../Fonts/%2A%7C…ttf`；中文/符号文件名在 CSS 里必然被百分号编码，不解码
+// 两个键就永远不同——去重失效，同一字面每容器登记两遍（实测 5.6 MB 字面常驻 11.3 MB）。
 inline std::string key_of(const std::string& href)
 {
     const std::size_t cut = href.find_last_of("/\\");
-    std::string name = (cut == std::string::npos) ? href : href.substr(cut + 1);
+    std::string name = percent_decode((cut == std::string::npos) ? href : href.substr(cut + 1));
     for (char& c : name) {
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
     }

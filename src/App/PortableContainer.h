@@ -111,7 +111,9 @@ public:
         // 新容器有自己的后端私有字面表：`memory_ok` 是「**本容器**已登记」的标记，
         // 原样继承会让 worker 跳过后端登记、族名解析落到系统回退字面上（版式会变）。
         for (auto& pf : pending_fonts_) pf.memory_ok = false;
-        font_seen_.clear();          // 本容器的去重表重新建立
+        // 去重表必须跟着 pending_fonts_ 一起继承：只清空会让本容器后续的 @font-face
+        // 把已经拷进来的同一批字面再登记一遍（实测 11 → 22 条、字面字节多收一份）。
+        font_seen_ = src.font_seen_;
         privateFontsDirty_ = true;   // 本容器后端还没有这些字面
         syncedAliasEntries_ = 0;
         syncedLocalEntries_ = 0;
