@@ -10,6 +10,7 @@
 
 #include "WxPortableHost.h"
 #include "HostInternal.h"   // E1 阅读体验：reading_toggle_*/reading_features_sync/autoscroll_sync/g_host（只读声明）
+#include <chrono>           // 最近书目缓存：steady_clock 计时
 #include "AccelDefs.h"      // A4-9：可配置快捷键默认表
 #include "GotoCommands.h"   // Ctrl+G：快速跳转条（外壳接线）
 #include "UiMenuBar.h"      // 静墨：自绘菜单栏 + 主题化弹层
@@ -997,10 +998,37 @@ private:
                !ui_portable::g_host.active->homeActive);
     }
 
-    // 重建"最近书目"子菜单：stats_load 按 lastOpenUs 倒序取前 10；动态 ID 映射到路径表。
+    // 最近书目缓存：TTL 30 秒。stats_load 会同步读盘（stats_model::load），
+    // 原来每展开一次菜单就打一次盘。
+    static constexpr int kRecentCacheTtlMs = 30000;
+
+    void WarmRecentCache()
+    {
+        ui_portable::StatsData sd;
+        ui_portable::stats_load(sd);
+        m_recentCache.books = sd.books;
+        m_recentCache.todayNum = sd.todayNum;
+        m_recentCache.stamp = std::chrono::steady_clock::now();
+        m_recentCache.valid = true;
+    }
+
+    bool RecentCacheStale() const
+    {
+        if (!m_recentCache.valid) return true;
+        const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - m_recentCache.stamp).count();
+        return age > kRecentCacheTtlMs;
+    }
+
+    // 重建"最近书目"子菜单。**只读缓存，不读盘**：缓存永远是「上一次成功读取的
+    // 快照」，过期就在后台刷一次，菜单这次仍用旧快照——宁可列表旧 30 秒，也不
+    // 让展开菜单这一帧被磁盘 IO 拖住。缓存从未建立（启动首帧）才同步读一次。
     void RebuildRecentMenu()
     {
         if (!m_recentMenu) return;
+        const bool coldStart = !m_recentCache.valid;
+        if (coldStart) WarmRecentCache();
+
         // wxMenu 无 DeleteAllItems：逐条销毁既有条目后重建。
         wxMenuItemList& items = m_recentMenu->GetMenuItems();
         while (!items.IsEmpty()) {
@@ -1009,9 +1037,8 @@ private:
         }
         m_recentPaths.clear();
 
-        ui_portable::StatsData sd;
-        ui_portable::stats_load(sd);
-        std::vector<ui_portable::BookStat> books = sd.books;
+        std::vector<ui_portable::BookStat> books = m_recentCache.books;
+        const int todayNum = m_recentCache.todayNum;
         std::sort(books.begin(), books.end(),
                   [](const ui_portable::BookStat& a, const ui_portable::BookStat& b) {
                       return a.lastOpenUs > b.lastOpenUs;
@@ -1025,7 +1052,7 @@ private:
             // 菜单是原生 wx 控件：home_meta_line 带 HTML 实体，不适合直接用；
             // 这里取原始格式化结果拼纯文本，& 转义为 wx 助记符字面量 &&。
             std::string meta;
-            const std::string rel = ui_portable::stats_fmt_relative(b.lastOpenUs, sd.todayNum);
+            const std::string rel = ui_portable::stats_fmt_relative(b.lastOpenUs, todayNum);
             const std::string dur = ui_portable::stats_fmt_duration(b.totalSec);
             if (!b.author.empty()) meta = b.author;
             if (!rel.empty()) meta += (meta.empty() ? "" : " · ") + rel;
@@ -1049,6 +1076,14 @@ private:
                 wxID_ANY,
                 wxString::FromUTF8(std::string(lang::tr_or("home.recent.empty", "（暂无最近书目）")).c_str()));
             if (empty) empty->Enable(false);
+        }
+
+        // 过期就排一次后台刷新：CallAfter 在本帧事件之后执行，不阻塞任何一帧。
+        // 刷新只更缓存、不重建正在展开的子菜单（重建会销毁条目，弹层仍持有旧指针）。
+        if (!coldStart && RecentCacheStale()) {
+            CallAfter([this] {
+                if (RecentCacheStale()) WarmRecentCache();
+            });
         }
     }
 
@@ -1232,6 +1267,15 @@ private:
     wxMenuBar* m_bar = nullptr;
     UiMenuBar* m_uiBar = nullptr;       // 自绘顶栏（原生 m_bar 仅作数据源）
     wxMenu* m_recentMenu = nullptr;     // 文件菜单"最近书目"动态子菜单
+    // 「最近书目」缓存：展开「文件 → 最近阅读」原来每次都 stats_load() 同步读盘。
+    // 现在打开菜单只读缓存；缓存过期在后台刷（CallAfter 一次，不阻塞那一帧）。
+    struct RecentCache {
+        bool valid = false;
+        std::chrono::steady_clock::time_point stamp{};
+        std::vector<ui_portable::BookStat> books;
+        int todayNum = 0;
+    };
+    RecentCache m_recentCache;
     std::vector<std::string> m_recentPaths;  // 动态 ID → 书籍路径（与子菜单条目同序）
     std::unique_ptr<wxLocale> m_locale; // B7：启动期本地化对象（随 App 存活）
 };
