@@ -100,7 +100,11 @@ litehtml::document::ptr create_document_cached(const litehtml::estring& html, li
                                                const std::string& user_css)
 {
     const std::string master_css_text(litehtml::master_css);
-    if(!pre_parsable(master_css_text) || !pre_parsable(user_css))
+    // 取证开关：SR_TEST_NO_CSS_CACHE=1 时一律走字符串重载（每章重解析），用于在同一份
+    // 二进制上对照「缓存与逐文档解析」的版式/耗时差异（章高快照 A/B 靠它）。
+    const char* no_cache = std::getenv("SR_TEST_NO_CSS_CACHE");
+    if((no_cache && no_cache[0] && std::string(no_cache) != "0") || !pre_parsable(master_css_text) ||
+       !pre_parsable(user_css))
     {
         std::lock_guard<std::mutex> lock(g_css_cache_mtx);
         g_master_parsed.reset();
