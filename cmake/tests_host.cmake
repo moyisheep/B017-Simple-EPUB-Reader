@@ -24,7 +24,7 @@ target_include_directories(test_settings_toml PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
     ${SR_TOMLPP_INCLUDE_DIR}
 )
-target_link_libraries(test_settings_toml PRIVATE platform ${SR_SQLITE_TARGET})
+target_link_libraries(test_settings_toml PRIVATE core platform ${SR_SQLITE_TARGET})
 target_compile_features(test_settings_toml PRIVATE cxx_std_17)
 add_test(NAME settings_toml COMMAND test_settings_toml)
 
