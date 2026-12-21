@@ -17,6 +17,21 @@
 #include "ChromeFade.h"
 #include "StatusFields.h"
 
+#include <cstdlib>
+#include <cstring>
+
+// 诊断开关（默认关）：`SR_STATUS_DIAG=1` 才计算「改前算法」对照（old_*）。
+// 那段曾在**每帧绘制**里跑一遍 bold 字体 + 逐字符 GetTextExtent —— 属「诊断代码进了
+// 产品路径」：不慢，但它让判据代码和被测量的绘制混在一起。默认关，取证时才开。
+inline bool status_diag_enabled()
+{
+    static const bool on = [] {
+        const char* env = std::getenv("SR_STATUS_DIAG");
+        return env && *env && std::strcmp(env, "0") != 0;
+    }();
+    return on;
+}
+
 class StatusBarView : public wxPanel {
 public:
     explicit StatusBarView(wxWindow* parent)
@@ -190,10 +205,14 @@ private:
         // 「改前算法」对照（同一帧实测宽度，仅换回旧公式）：旧代码用章名**全宽**算
         // availMeta，页码永不被丢弃，左起点被夹回 kPadX —— 这里把它算出来，作为
         // 缺陷②「改前确实重叠」的状态量证据，而不是只靠截图。
-        const int oldAvailMeta = sz.x - kPadX * 2 - chapW - kGap;
-        const int oldMetaLeft = std::max(kPadX, sz.x - kPadX - metaW);
+        // 只在 `SR_STATUS_DIAG=1` 时算：这是取证代码，不该每帧跑在产品路径上。
+        const bool diag = status_diag_enabled();
+        int oldAvailMeta = 0;
+        int oldMetaLeft = 0;
         int oldChapW = 0;
-        {
+        if (diag) {
+            oldAvailMeta = sz.x - kPadX * 2 - chapW - kGap;
+            oldMetaLeft = std::max(kPadX, sz.x - kPadX - metaW);
             wxString shownOld = chap;
             const int oldAvailChap = std::max(0, oldMetaLeft - kPadX - kGap);
             wxFont oldFont = GetFont();
@@ -216,11 +235,13 @@ private:
                      std::to_string(metaLeft + metaW) + " avail_meta=" +
                      std::to_string(availMeta) + " chap_max_w=" + std::to_string(chapMaxW) +
                      " overlap=" + (((chapShownW > 0) && (kPadX + chapShownW > metaLeft)) ? "1"
-                                                                                            : "0") +
-                     " old_avail_meta=" + std::to_string(oldAvailMeta) +
-                     " old_meta_left=" + std::to_string(oldMetaLeft) +
-                     " old_chap_w=" + std::to_string(oldChapW) + " old_overlap=" +
-                     (((oldChapW > 0) && (kPadX + oldChapW > oldMetaLeft)) ? "1" : "0");
+                                                                                            : "0");
+        if (diag) {
+            m_lastDiag += " old_avail_meta=" + std::to_string(oldAvailMeta) +
+                          " old_meta_left=" + std::to_string(oldMetaLeft) +
+                          " old_chap_w=" + std::to_string(oldChapW) + " old_overlap=" +
+                          (((oldChapW > 0) && (kPadX + oldChapW > oldMetaLeft)) ? "1" : "0");
+        }
     }
 
 public:
