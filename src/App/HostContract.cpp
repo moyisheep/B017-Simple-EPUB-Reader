@@ -13,6 +13,8 @@
 #include "ScrollMarks.h"       // 轨道上的章节分隔刻度（纯几何）
 #include "UiMenuBar.h"          // 自绘菜单顶栏 + 主题化右键菜单弹层
 #include "ImageViewer.h"        // 插图查看器（点图打开覆盖层查看）
+#include "AccelDefs.h"          // 右键菜单回显快捷键：与加速器表同源
+#include "GotoCommands.h"       // Ctrl+G 跳转（右键「跳转…」）
 #include "../Core/Lang.h"    // 语言切换（set_preferred / reload）
 #include "../Core/CustomTheme.h"       // 设置页：自定义三色派生
 #include "../Core/SystemAppearance.h"  // 设置页：跟随系统深浅色
@@ -51,6 +53,24 @@
 #include "../Render/SdlFont.h"       // has_usable_font：字体全不可用时的降级判定
 
 namespace ui_portable {
+
+// 右键菜单带快捷键回显：手势只从 accel::table 取（含用户自定义覆盖），
+// 不在菜单里手写第二份快捷键——否则改一处忘一处。
+wxString menu_label_with_gesture(const char* langKey, const char* actionKey)
+{
+    wxString label = tr_label(langKey);
+    for (std::size_t i = 0; i < accel::count(); ++i) {
+        const accel::Def& d = accel::table()[i];
+        if (std::string(d.key) != actionKey) continue;
+        const auto it = g_cfg.keys.find(d.key);
+        const std::string gesture =
+            (it != g_cfg.keys.end()) ? it->second : std::string(d.def);
+        if (!gesture.empty()) label += wxString::FromUTF8("	") + wxString::FromUTF8(gesture.c_str());
+        break;
+    }
+    return label;
+}
+
 
 #if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
 static void poll_scrollbar_probe();   // 滚动条悬浮浮层探针（定义在本文件末）
@@ -3559,14 +3579,17 @@ wxWindow* create_host(wxWindow* parent) {
         static constexpr int idFindFull = wxID_HIGHEST + 16;
         static constexpr int idAuto  = wxID_HIGHEST + 17;
         static constexpr int idSmooth = wxID_HIGHEST + 18;
+        static constexpr int idZoomIn = wxID_HIGHEST + 19;
+        static constexpr int idZoomOut = wxID_HIGHEST + 20;
+        static constexpr int idZoomReset = wxID_HIGHEST + 21;
+        static constexpr int idFontUp = wxID_HIGHEST + 22;
+        static constexpr int idFontDn = wxID_HIGHEST + 23;
+        static constexpr int idGoto  = wxID_HIGHEST + 24;
 
+        // 组序与菜单栏一致：复制 → 视图开关 → 缩放与字号 → 检索与跳转 → 文档。
+        // 「同一动作在两处位置一致」比「少一项」重要，用户靠位置记忆。
         wxMenuItem* miCopy = menu->Append(idCopy, tr_label("menu.ctx.copy"));
         miCopy->Enable(text_selection_active() || !g_host.active->selection.empty());
-        menu->AppendSeparator();
-        wxMenuItem* miFind = menu->Append(idFind, tr_label("menu.find"));
-        wxMenuItem* miFindFull = menu->Append(idFindFull, tr_label("menu.find_full"));
-        miFind->Enable(inBook);
-        miFindFull->Enable(inBook);
         menu->AppendSeparator();
         wxMenuItem* miToc = menu->AppendCheckItem(idToc, tr_label("menu.view.toc"));
         miToc->Check(g_cfg.displayTOC);
@@ -3575,6 +3598,21 @@ wxWindow* create_host(wxWindow* parent) {
         wxMenuItem* miAuto = menu->AppendCheckItem(idAuto, tr_label("menu.autoscroll"));
         miAuto->Check(g_cfg.autoscroll_px > 0);
         miAuto->Enable(inBook);
+        menu->AppendSeparator();
+        // 缩放与字号：命令早已存在，改前只藏在菜单栏三级菜单里，右键读的时候够不着。
+        menu->Append(idZoomIn, tr_label("menu.cmd.zoom_up"));
+        menu->Append(idZoomOut, tr_label("menu.cmd.zoom_down"));
+        menu->Append(idZoomReset, tr_label("menu.cmd.zoom_reset"));
+        menu->Append(idFontUp, menu_label_with_gesture("menu.cmd.font_bigger", "font_bigger"));
+        menu->Append(idFontDn, menu_label_with_gesture("menu.cmd.font_smaller", "font_smaller"));
+        menu->AppendSeparator();
+        wxMenuItem* miFind = menu->Append(idFind, menu_label_with_gesture("menu.find", "find"));
+        wxMenuItem* miFindFull =
+            menu->Append(idFindFull, menu_label_with_gesture("menu.find_full", "find_full"));
+        wxMenuItem* miGoto = menu->Append(idGoto, menu_label_with_gesture("menu.tools.goto", "goto"));
+        miFind->Enable(inBook);
+        miFindFull->Enable(inBook);
+        miGoto->Enable(inBook);
         menu->AppendSeparator();
         menu->Append(idOpen,  tr_label("menu.file.open"));
         menu->Append(idHome,  tr_label("palette.shell.home"));
@@ -3592,8 +3630,14 @@ wxWindow* create_host(wxWindow* parent) {
             case idSmooth:   cmds::execute(cmds::Cmd::ToggleScrollAnimation); return;
             case idAuto:     cmds::execute(cmds::Cmd::AutoscrollToggle);
                              reading_features_sync(); return;
+            case idZoomIn:   cmds::execute(cmds::Cmd::ZoomBigger);  return;
+            case idZoomOut:  cmds::execute(cmds::Cmd::ZoomSmaller); return;
+            case idZoomReset: cmds::execute(cmds::Cmd::ZoomReset);  return;
+            case idFontUp:   cmds::execute(cmds::Cmd::FontBigger);  return;
+            case idFontDn:   cmds::execute(cmds::Cmd::FontSmaller); return;
             case idFind:     open_find_bar();       return;
             case idFindFull: open_find_full();      return;
+            case idGoto:     goto_open();            return;
             case idInfo:     show_book_info_page(); return;
             }
         });
@@ -3683,10 +3727,17 @@ wxWindow* create_host(wxWindow* parent) {
         }
 
         auto* menu = new wxMenu();
+        static constexpr int idGotoNode    = wxID_HIGHEST + 5;
         static constexpr int idExpandAll   = wxID_HIGHEST + 1;
         static constexpr int idCollapseAll = wxID_HIGHEST + 2;
         static constexpr int idCopyTitle   = wxID_HIGHEST + 3;
         static constexpr int idCopyLink    = wxID_HIGHEST + 4;
+        // 命中条目时第一条就是主动作（等价回车）；没有它，右键菜单只能做
+        // 批量展开与复制，最想做的「跳过去」反而要自己回车。
+        if (hasNode) {
+            menu->Append(idGotoNode, tr_label("menu.toc.goto"));
+            menu->AppendSeparator();
+        }
         menu->Append(idExpandAll,   tr_label("menu.toc.expand_all"));
         menu->Append(idCollapseAll, tr_label("menu.toc.collapse_all"));
         menu->Enable(idExpandAll, !m.nodes.empty());
@@ -3696,7 +3747,7 @@ wxWindow* create_host(wxWindow* parent) {
         menu->Append(idCopyLink,  tr_label("menu.toc.copy_link"));
         menu->Enable(idCopyTitle, hasNode);
         menu->Enable(idCopyLink,  hasNode && !href.empty());
-        menu->Bind(wxEVT_MENU, [label, href](wxCommandEvent& ev) {
+        menu->Bind(wxEVT_MENU, [label, href, node, hasNode](wxCommandEvent& ev) {
             auto copy = [](const std::string& text) {
                 if (text.empty()) return;
                 if (wxTheClipboard->Open()) {
@@ -3707,6 +3758,9 @@ wxWindow* create_host(wxWindow* parent) {
                     tr_label("ui.link.copied"), static_cast<int>(text.size())).utf8_str()));
             };
             switch (ev.GetId()) {
+            case idGotoNode:
+                if (hasNode && g_host.toc->OnActivate) g_host.toc->OnActivate(node);
+                break;
             case idExpandAll:   g_host.toc->ExpandAll(); break;
             case idCollapseAll: g_host.toc->CollapseAll(); break;
             case idCopyTitle:   copy(label); break;
@@ -3740,7 +3794,7 @@ wxWindow* create_host(wxWindow* parent) {
         static constexpr int idOthers = wxID_HIGHEST + 2;
         static constexpr int idRight = wxID_HIGHEST + 3;
         static constexpr int idCopy = wxID_HIGHEST + 4;
-        menu->Append(idClose, tr_label("tab.close"));
+        menu->Append(idClose, menu_label_with_gesture("tab.close", "tab_close"));
         menu->Append(idOthers, tr_label("tab.close_others"));
         menu->Append(idRight, tr_label("tab.close_right"));
         menu->Enable(idOthers, n > 1);

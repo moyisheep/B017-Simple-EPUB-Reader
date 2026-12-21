@@ -39,6 +39,9 @@ inline const Def* table()
         { "palette",      "Ctrl+K",          "dlg.prefs.keys.palette",       19016, cmds::Cmd::NightMode },
         { "goto",         "Ctrl+G",          "dlg.prefs.keys.goto",          19021, cmds::Cmd::NightMode },
         { "prefs",        "Ctrl+,",          "dlg.prefs.keys.prefs",         19007, cmds::Cmd::NightMode },
+        { "toc",          "Ctrl+B",          "dlg.prefs.keys.toc",           5121, cmds::Cmd::ToggleToc },
+        { "statusbar",    "Ctrl+J",          "dlg.prefs.keys.statusbar",     5122, cmds::Cmd::ToggleStatusBar },
+        { "image",        "Ctrl+I",          "dlg.prefs.keys.image",         19005, cmds::Cmd::NightMode },
         { "paged",        "Ctrl+P",          "dlg.prefs.keys.paged",          -1,   cmds::Cmd::ViewPaged },
         { "autoscroll_toggle", "F8",             "dlg.prefs.keys.autoscroll_toggle", -1, cmds::Cmd::AutoscrollToggle },
         { "autoscroll_faster", "Ctrl+Alt+Down",  "dlg.prefs.keys.autoscroll_faster", -1, cmds::Cmd::AutoscrollFaster },
@@ -50,7 +53,7 @@ inline const Def* table()
 inline std::size_t count()
 {
     // 与上表条目数保持一致。
-    return 19;
+    return 22;
 }
 
 } // namespace accel

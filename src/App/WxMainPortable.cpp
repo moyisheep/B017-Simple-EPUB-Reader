@@ -773,9 +773,9 @@ private:
         menuFile->AppendSeparator();
         menuFile->Append(IDM_PORT_EXIT, tr_wx("menu.file.exit"));
 
-        // 阅读：排版（调整 / 选项）→ 页面布局 → 滚动（平滑滚动 / 自动滚屏组）。
+        // 阅读：重排 → 排版（调整 / 选项 / 布局 / 平滑滚动）→ 自动滚屏组。
         auto* menuReading = new wxMenu();
-        // 排版调整：显式白名单 12 项 + 重排（按字号 / 行距 / 宽度 / 缩放分组）。
+        // 排版调整：显式白名单 12 项（按字号 / 行距 / 宽度 / 缩放分组）。
         auto* menuAdjust = new wxMenu();
         static const CmdEntry kAdjustEntries[] = {
             { 5001, cmds::Cmd::FontBigger },       { 5002, cmds::Cmd::FontSmaller },
@@ -791,8 +791,6 @@ private:
             if (i > 0 && i % 3 == 0) menuAdjust->AppendSeparator();
             menuAdjust->Append(kAdjustEntries[i].id, view_label(kAdjustEntries[i].cmd));
         }
-        menuAdjust->AppendSeparator();
-        menuAdjust->Append(5013, view_label(cmds::Cmd::Reload));
         menuReading->AppendSubMenu(menuAdjust, tr_wx("menu.reading.adjust"));
         // D7 排版二级子菜单：段距 / 首行缩进 / 两端对齐 / 字号覆盖 / 字体覆盖。
         auto* menuTypeset = new wxMenu();
@@ -817,8 +815,10 @@ private:
         menuLayout->AppendCheckItem(IDM_PORT_COMIC_RTL, tr_wx("menu.comic_rtl"));
         menuLayout->AppendCheckItem(IDM_PORT_COMIC_FIT, tr_wx("menu.comic_fit_width"));
         menuReading->AppendSubMenu(menuLayout, tr_wx("menu.reading.layout"));
-        // 滚动：平滑滚动开关 + 自动滚屏（开关 / 暂停 / 加•减速）。
-        menuReading->AppendSeparator();
+        // 重排（F5）从「排版调整」三级提到一级：它是阅读中最常按的一个动作，
+        // 埋在二级菜单的末项等于没有入口。
+        menuReading->Append(5013, view_label(cmds::Cmd::Reload));
+        // 平滑滚动属于显示行为，与页面布局同组；旧版被两条分隔线夹成孤岛。
         menuReading->AppendCheckItem(5147, tr_wx("menu.reading.smooth_scroll"));
         menuReading->AppendSeparator();
         menuReading->AppendCheckItem(IDM_PORT_AUTOSCROLL, tr_wx("menu.autoscroll"));

@@ -479,6 +479,9 @@ ui.palette.none|No matching commands
 dlg.prefs.keys.palette|Command palette
 dlg.prefs.keys.goto|Go to
 dlg.prefs.keys.prefs|Preferences
+dlg.prefs.keys.toc|Table of contents
+dlg.prefs.keys.statusbar|Status bar
+dlg.prefs.keys.image|Image window
 ui.goto.hint|Go to chapter or page: 12 / ch.12 / 35%
 ui.goto.none|Type a chapter, page, or percent
 ui.goto.empty|Nothing to jump to (no book open?)
@@ -546,6 +549,7 @@ menu.reading.continuous|Continuous
 menu.reading.typeset|Typography Options
 menu.reading.layout|Page layout
 palette.cmd.continuous|Continuous
+menu.toc.goto|Go to this entry
 menu.toc.expand_all|Expand All
 menu.toc.collapse_all|Collapse All
 menu.toc.copy_title|Copy Title

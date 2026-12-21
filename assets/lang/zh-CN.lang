@@ -479,6 +479,9 @@ ui.palette.none|无匹配命令
 dlg.prefs.keys.palette|命令面板
 dlg.prefs.keys.goto|跳转
 dlg.prefs.keys.prefs|偏好设置
+dlg.prefs.keys.toc|目录栏
+dlg.prefs.keys.statusbar|状态栏
+dlg.prefs.keys.image|图片窗
 ui.goto.hint|跳到章或页：12 / 第12章 / 35%
 ui.goto.none|输入章号、页码或百分比
 ui.goto.empty|没有可跳转的目标（书还没打开？）
@@ -544,6 +547,7 @@ menu.reading.continuous|连续显示
 menu.reading.typeset|排版选项
 menu.reading.layout|页面布局
 palette.cmd.continuous|连续显示
+menu.toc.goto|跳到此条目
 menu.toc.expand_all|展开全部
 menu.toc.collapse_all|折叠全部
 menu.toc.copy_title|复制标题
