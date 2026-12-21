@@ -95,18 +95,35 @@ GUI 自测 `tabs_orchestrator` 的断言全过，但进程在写完成绩后的�
 
 
 ### 使用到的第三方库
-| 库名称       | 许可证            | 简介                  | 源码地址 |
-|---------------|--------------------|------------------------------|--------|
-| [miniz](https://github.com/richgel999/miniz) | MIT | ZIP compression | [GitHub](https://github.com/richgel999/miniz) |
-| [tinyxml2](https://github.com/leethomason/tinyxml2) | MIT | XML parsing | [GitHub](https://github.com/leethomason/tinyxml2) |
-| [LunaSVG](https://github.com/sammycage/lunasvg) | MIT | SVG rendering | [GitHub](https://github.com/sammycage/lunasvg) |
-| [litehtml](https://github.com/litehtml/litehtml) | BSD 3-Clause | HTML rendering | [GitHub](https://github.com/litehtml/litehtml) |
-| [Gumbo](https://github.com/google/gumbo-parser) | Apache 2.0 | HTML5 parsing | [GitHub](https://github.com/google/gumbo-parser) |
-| [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) | CC0 1.0 or Apache 2.0 | Cryptographic hashing | [GitHub](https://github.com/BLAKE3-team/BLAKE3) |
-| [stb_image](https://github.com/nothings/stb) | Public Domain/MIT | Image loading | [GitHub](https://github.com/nothings/stb) |
-| [FreeType](https://www.freetype.org/) | FTL (FreeType License) | Font rendering | [Website](https://www.freetype.org/) |
-| [SQLite](https://www.sqlite.org/) | Public Domain | Embedded database | [Website](https://www.sqlite.org/) |
-| [Boost.Algorithm](https://www.boost.org/) | Boost Software License 1.0 | String utilities | [Website](https://www.boost.org/) |
+（版本与许可证的权威来源是 [third_party/README.md](third_party/README.md)；本表只做概览）
+
+| 库名称 | 版本 | 许可证 | 简介 | 源码地址 |
+|---|---|---|---|---|
+| [miniz](https://github.com/richgel999/miniz) | 3.1.0 | MIT | ZIP 压缩 | GitHub |
+| [tinyxml2](https://github.com/leethomason/tinyxml2) | 11.0.0 | **zlib** | XML 解析 | GitHub |
+| [LunaSVG](https://github.com/sammycage/lunasvg) | 3.4.0 | MIT | SVG 渲染 | GitHub |
+| [PlutoVG](https://github.com/sammycage/plutovg) | 1.3.0 | MIT | 2D 路径光栅化（LunaSVG 依赖） | GitHub |
+| [litehtml](https://github.com/litehtml/litehtml) | vendored | BSD 3-Clause | HTML/CSS 排版 | GitHub |
+| [Gumbo](https://github.com/google/gumbo-parser) | 0.14.1 | Apache 2.0 | HTML5 解析（litehtml 内嵌） | GitHub |
+| [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) | 1.8.1 | CC0 1.0（本项目采用）/ Apache 2.0 | 哈希 | GitHub |
+| [stb_image](https://github.com/nothings/stb) | 2024-07-29 | Public Domain / MIT | 图像解码 | GitHub |
+| [FreeType](https://www.freetype.org/) | 2.13.3 | FTL | 字形光栅化 | 官网 |
+| [HarfBuzz](https://github.com/harfbuzz/harfbuzz) | 11.3.3 | Old MIT | 文本整形 | GitHub |
+| [fontconfig](https://www.freedesktop.org/wiki/Software/fontconfig/) | 2.15.0 | MIT 式 | 系统字体枚举 | 官网 |
+| [Expat](https://github.com/libexpat/libexpat) | 2.7.1 | MIT | XML 解析（fontconfig 依赖） | GitHub |
+| [SQLite](https://www.sqlite.org/) | 3.50.4 | Public Domain | 嵌入式数据库 | 官网 |
+| [SDL3](https://github.com/libsdl-org/SDL) | 3.2.22 | zlib | 窗口/事件/文件抽象 | GitHub |
+| [cmark-gfm](https://github.com/github/cmark-gfm) | 0.29.0.13 | BSD 2-Clause | Markdown 解析 | GitHub |
+| [toml++](https://github.com/marzer/tomlplusplus) | 3.4.0 | MIT | 配置解析 | GitHub |
+| [Boost.Algorithm](https://www.boost.org/) | 1.88.0 | Boost Software License 1.0 | 字符串工具（头文件） | 官网 |
+| [libpng](http://www.libpng.org/) | 1.6.50 | libpng-2.0 | PNG 解码（FreeType 依赖） | 官网 |
+| [zlib](https://zlib.net/) | 1.3.1 | zlib | 压缩（FreeType 依赖） | 官网 |
+| [bzip2](https://sourceware.org/bzip2/) | 1.0.8 | bzip2-1.0.6 | 压缩（FreeType 依赖） | 官网 |
+| [Brotli](https://github.com/google/brotli) | 1.1.0 | MIT | WOFF2 解压（FreeType 依赖） | GitHub |
+| [PDFium](https://pdfium.googlesource.com/pdfium/) | 160.0.8165.0 | BSD 3-Clause | PDF 渲染（含 18 份捆绑件声明） | Gerrit |
+
+> 已移除：Skia（2026-12-17 移除，改 SDL/FreeType 软件光栅）、wxWidgets（同日由 SDL3 + 兼容层替换）、
+> ICU（当前不经任何依赖进入二进制）。
 
 ### 使用到的Windows库
 | 库名称              | 许可证       | 简介                  |
@@ -126,7 +143,9 @@ GUI 自测 `tabs_orchestrator` 的断言全过，但进程在写完成绩后的�
 ## 许可证
 See [LICENSE](LICENSE) for details.
 
-Third-party library licenses are listed in [NOTICE](NOTICE).
+Third-party library licenses are listed in [NOTICE](NOTICE);
+per-component versions, obligations and the verbatim license texts live in
+[third_party/README.md](third_party/README.md) and `third_party/licenses/`.
 
 *最后更新时间: 2026-11-18*
 
