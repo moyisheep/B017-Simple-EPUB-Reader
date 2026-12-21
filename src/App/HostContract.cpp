@@ -3524,7 +3524,31 @@ wxWindow* create_host(wxWindow* parent) {
     });
     // #5：画布右键上下文菜单。静墨 IA：选择 → 查找 → 视图开关（目录/滚屏，
     // 与菜单栏同源勾选态）→ 文档动作 → 书籍信息。夜间模式不入右键。
+    // 主页与书内是两套 IA：主页只有「打开 / 统计 / 偏好」，阅读菜单在主页上会
+    // 有 5 项恒置灰（复制/查找/全书查找/自动滚屏/书籍特性），看起来像坏掉的菜单。
     g_host.canvas->Bind(wxEVT_RIGHT_DOWN, [](wxMouseEvent& e) {
+        const bool inBook = g_host.active->book && !g_host.active->homeActive;
+        if (!inBook) {
+            static constexpr int idHomeOpen  = wxID_HIGHEST + 30;
+            static constexpr int idHomeStats = wxID_HIGHEST + 31;
+            static constexpr int idHomePrefs = wxID_HIGHEST + 32;
+            auto* homeMenu = new wxMenu();
+            homeMenu->Append(idHomeOpen, tr_label("menu.file.open"));
+            homeMenu->AppendSeparator();
+            homeMenu->Append(idHomeStats, tr_label("menu.settings.stats"));
+            homeMenu->Append(idHomePrefs, tr_label("menu.settings.preferences"));
+            homeMenu->Bind(wxEVT_MENU, [](wxCommandEvent& ev) {
+                switch (ev.GetId()) {
+                case idHomeOpen:  open_file_dialog();             return;
+                case idHomeStats: show_stats_dialog();            return;
+                case idHomePrefs: show_preferences_dialog(0);     return;
+                default: return;
+                }
+            });
+            uimenu::popup(g_host.canvas, homeMenu,
+                          g_host.canvas->ClientToScreen(e.GetPosition()), true);
+            return;
+        }
         auto* menu = new wxMenu();
         static constexpr int idCopy  = wxID_HIGHEST + 10;
         static constexpr int idOpen  = wxID_HIGHEST + 11;
@@ -3539,7 +3563,6 @@ wxWindow* create_host(wxWindow* parent) {
         wxMenuItem* miCopy = menu->Append(idCopy, tr_label("menu.ctx.copy"));
         miCopy->Enable(text_selection_active() || !g_host.active->selection.empty());
         menu->AppendSeparator();
-        const bool inBook = g_host.active->book && !g_host.active->homeActive;
         wxMenuItem* miFind = menu->Append(idFind, tr_label("menu.find"));
         wxMenuItem* miFindFull = menu->Append(idFindFull, tr_label("menu.find_full"));
         miFind->Enable(inBook);

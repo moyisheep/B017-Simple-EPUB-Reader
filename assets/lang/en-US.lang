@@ -24,7 +24,7 @@ menu.file.open|&Open...	Ctrl+O
 menu.file.exit|E&xit
 menu.file.about|&About SimpleReader
 menu.settings|&Settings
-menu.settings.preferences|&Preferences...	Ctrl+,
+menu.settings.preferences|&Preferences...
 menu.settings.advanced|Advanced settings (edit settings.toml)…
 menu.settings.epub_fonts|Load EPUB Embedded Fonts
 menu.settings.scroll_animation|Enable Scroll Animation
@@ -478,6 +478,7 @@ ui.palette.hint|Type a command to filter, Enter to run
 ui.palette.none|No matching commands
 dlg.prefs.keys.palette|Command palette
 dlg.prefs.keys.goto|Go to
+dlg.prefs.keys.prefs|Preferences
 ui.goto.hint|Go to chapter or page: 12 / ch.12 / 35%
 ui.goto.none|Type a chapter, page, or percent
 ui.goto.empty|Nothing to jump to (no book open?)

@@ -22,7 +22,7 @@ menu.file.open|打开(&O)...	Ctrl+O
 menu.file.exit|退出(&X)
 menu.file.about|关于 SimpleReader(&A)
 menu.settings|设置
-menu.settings.preferences|偏好设置(&P)...	Ctrl+,
+menu.settings.preferences|偏好设置(&P)...
 menu.settings.advanced|高级设置（编辑 settings.toml）...
 menu.settings.epub_fonts|加载 EPUB 自带字体
 menu.settings.scroll_animation|启用 滚动动画
@@ -478,6 +478,7 @@ ui.palette.hint|输入命令名过滤，回车执行
 ui.palette.none|无匹配命令
 dlg.prefs.keys.palette|命令面板
 dlg.prefs.keys.goto|跳转
+dlg.prefs.keys.prefs|偏好设置
 ui.goto.hint|跳到章或页：12 / 第12章 / 35%
 ui.goto.none|输入章号、页码或百分比
 ui.goto.empty|没有可跳转的目标（书还没打开？）

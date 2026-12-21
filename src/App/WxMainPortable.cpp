@@ -833,12 +833,13 @@ private:
         menuView->AppendCheckItem(5124, tr_wx("menu.view.scrollbar"));
         menuView->AppendCheckItem(5123, tr_wx("menu.view.menubar"));
         menuView->AppendSeparator();
+        // 主题是互斥状态：单选项 + 勾选态由 RefreshMenuChecks 按 theme::id() 同步。
         auto* menuTheme = new wxMenu();
-        menuTheme->Append(5101, tr_wx("theme.light"));
-        menuTheme->Append(5102, tr_wx("theme.sepia"));
-        menuTheme->Append(5103, tr_wx("theme.dark"));
-        menuTheme->Append(5104, tr_wx("theme.green"));
-        menuTheme->Append(5105, tr_wx("theme.contrast"));
+        menuTheme->AppendRadioItem(5101, tr_wx("theme.light"));
+        menuTheme->AppendRadioItem(5102, tr_wx("theme.sepia"));
+        menuTheme->AppendRadioItem(5103, tr_wx("theme.dark"));
+        menuTheme->AppendRadioItem(5104, tr_wx("theme.green"));
+        menuTheme->AppendRadioItem(5105, tr_wx("theme.contrast"));
         menuView->AppendSubMenu(menuTheme, tr_wx("menu.view.theme"));
         menuView->AppendSeparator();
         auto* menuTabs = new wxMenu();
@@ -865,10 +866,11 @@ private:
         auto* menuSettings = new wxMenu();
         menuSettings->Append(IDM_PORT_PREFS, tr_wx("menu.settings.preferences"));
         menuSettings->Append(IDM_PORT_FONT, tr_wx("menu.settings.choose_font"));
+        // 语言同样互斥：单选项 + 勾选态按 g_cfg.ui_lang（0/1/2）同步。
         auto* menuLang = new wxMenu();
-        menuLang->Append(5111, tr_wx("menu.settings.lang_auto"));
-        menuLang->Append(5112, tr_wx("menu.settings.lang_zh"));
-        menuLang->Append(5113, tr_wx("menu.settings.lang_en"));
+        menuLang->AppendRadioItem(5111, tr_wx("menu.settings.lang_auto"));
+        menuLang->AppendRadioItem(5112, tr_wx("menu.settings.lang_zh"));
+        menuLang->AppendRadioItem(5113, tr_wx("menu.settings.lang_en"));
         menuSettings->AppendSubMenu(menuLang, tr_wx("menu.settings.language"));
         menuSettings->AppendSeparator();
         menuSettings->Append(IDM_PORT_ADVANCED, tr_wx("menu.settings.advanced"));
@@ -982,6 +984,17 @@ private:
         check(IDM_PORT_TABS_TOGGLE, g_cfg.enable_tabs);
         enable(IDM_PORT_TAB_NEXT, g_cfg.enable_tabs);
         enable(IDM_PORT_TAB_PREV, g_cfg.enable_tabs);
+        // 主题（5101..）与语言（5111..）单选组：按当前生效值回填，否则用户看不出
+        // 现在是哪一套主题 / 哪一种语言（改前这两组是普通项，永远没有勾）。
+        // 单选组必须先全清再置一：wx 的 Check() 不会像用户点击那样自动取消同组
+        // 其他项，只置一会在切换两次之后出现两个勾。
+        for (int i = 0; i < 5; ++i) check(5101 + i, 5101 + i == 5101 + theme::id());
+        for (int i = 0; i < 3; ++i) check(5111 + i, 5111 + i == 5111 + g_cfg.ui_lang);
+        // 「书籍特性」只在有书时可用——与画布右键的 inBook 判据保持一致；无书
+        // 打开只会得到一张空白展示页。
+        enable(IDM_PORT_BOOKINFO,
+               ui_portable::g_host.active && ui_portable::g_host.active->book &&
+               !ui_portable::g_host.active->homeActive);
     }
 
     // 重建"最近书目"子菜单：stats_load 按 lastOpenUs 倒序取前 10；动态 ID 映射到路径表。
