@@ -818,6 +818,14 @@ private:
         for (size_t i = 0; i < sizeof(kAdjustEntries) / sizeof(kAdjustEntries[0]); ++i) {
             if (i > 0 && i % 3 == 0) menuAdjust->AppendSeparator();
             menuAdjust->Append(kAdjustEntries[i].id, view_label(kAdjustEntries[i].cmd));
+            if (kAdjustEntries[i].cmd == cmds::Cmd::LineHeightReset) {
+                // 行距档位紧跟连续调节：加/减/复位与紧凑/标准/宽松是同一件事的两种操作
+                // 方式，放同一个子菜单里才不会「点了档位再按加号，两个入口各说一套」。
+                // 下面紧跟的 Separator 会断开 radio 组，不会和宽度组串成一串。
+                menuAdjust->AppendRadioItem(5151, tr_wx("layout.line_compact"));
+                menuAdjust->AppendRadioItem(5152, tr_wx("layout.line_normal"));
+                menuAdjust->AppendRadioItem(5153, tr_wx("layout.line_loose"));
+            }
         }
         menuReading->AppendSubMenu(menuAdjust, tr_wx("menu.reading.adjust"));
         // D7 排版二级子菜单：段距 / 首行缩进 / 两端对齐 / 字号覆盖 / 字体覆盖。
@@ -827,11 +835,8 @@ private:
         menuTypeset->AppendCheckItem(5143, tr_wx("layout.justify"));
         menuTypeset->AppendCheckItem(5144, tr_wx("layout.override_size"));
         menuTypeset->AppendCheckItem(5145, tr_wx("layout.override_font"));
-        // 排版预设（单选组）：「标准」= 1.50 倍行距、「中」= 16px 边距，与改前完全一致。
-        menuTypeset->AppendSeparator();
-        menuTypeset->AppendRadioItem(5151, tr_wx("layout.line_compact"));
-        menuTypeset->AppendRadioItem(5152, tr_wx("layout.line_normal"));
-        menuTypeset->AppendRadioItem(5153, tr_wx("layout.line_loose"));
+        // 页边距三档（单选组）：「中」= 16px = 旧硬编码值，与改前完全一致。
+        // 行距三档不在这里——它跟「行距 +/−/复位」放在「排版调整」里。
         menuTypeset->AppendSeparator();
         menuTypeset->AppendRadioItem(5161, tr_wx("layout.margin_narrow"));
         menuTypeset->AppendRadioItem(5162, tr_wx("layout.margin_medium"));
