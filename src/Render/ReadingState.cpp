@@ -189,6 +189,9 @@ std::string layout_canonical(const ReadingValues& v)
     s += "|fi=" + std::to_string(quantize_x1000(v.first_line_indent_em));
     s += "|ju=" + std::string(v.justify ? "1" : "0");
     s += "|pc=" + std::string(v.punct_compress ? "1" : "0");
+    // 中西文间隙会改变步进与断行，必须进版式键：否则改设置后 layout_key 不变、
+    // 版式缓存命中而不重排，效果位却已宣告必须重排（SIMP-20 在集成树上抓到的漏项）。
+    s += "|cg=" + std::to_string(quantize_x1000(v.cjk_latin_spacing_em));
     s += "|lm=" + std::to_string(v.layout_mode);
     s += "|vt=" + std::string(v.vertical ? "1" : "0");
     s += "|ct=" + std::string(v.continuous ? "1" : "0");

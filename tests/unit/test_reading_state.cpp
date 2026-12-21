@@ -398,15 +398,21 @@ int main(int argc, char** argv)
         check(reading::fields_of(reading::kEffectRelayout) != 0, "有字段需要重排");
         check(reading::fields_of(reading::kEffectMeasure) != 0, "有字段需要清度量缓存");
         check(reading::fields_of(reading::kEffectTheme) != 0, "有字段需要重画主题");
-        check(reading::fields_of(reading::kEffectRepaint) != 0, "有字段只需要重绘");
+        // Repaint-only 这一类目前为空：唯一一个纯绘制字段（中西文间隙）已迁到
+        // Measure|Relayout（间隙现在进测量口径，会改断行）。这里不为满足判据硬造字段，
+        // 只记录现状——将来若新增真正的纯重绘字段，它会自然非空。
+        (void)reading::fields_of(reading::kEffectRepaint);
         check(reading::fields_of(reading::kEffectView) != 0, "有字段需要重组视图");
 
-        // 中西文间隙只许重绘：它绝不能进重排（换行结果必须与关闭时一致）。
+        // 中西文间隙**必须**触发重排与清度量：它进 advance_sum_css 后改变版式宽与断行。
+        // 旧契约是「只改笔位、不重排」，代价是开启后盒宽不含间隙而笔位含间隙，
+        // 行末按 gap×边界数累积右移、命中/选区与字错开（SIMP-4 实测 8 px / 2 边界）。
+        // 同源判据（版式宽 == 绘制笔位和，差 0）由 test_mixed_script_layout 负责。
         const auto gapMask = reading::field_bit(reading::StateField::CjkLatinSpacing);
-        check(!reading::has_effect(gapMask, reading::kEffectRelayout),
-              "中西文间隙不触发重排（只改笔位）");
-        check(reading::has_effect(gapMask, reading::kEffectRepaint),
-              "中西文间隙触发重绘");
+        check(reading::has_effect(gapMask, reading::kEffectRelayout),
+              "中西文间隙触发重排（间隙计入版式宽）");
+        check(reading::has_effect(gapMask, reading::kEffectMeasure),
+              "中西文间隙触发清度量缓存");
     }
 
     // ------------------------------------------------------------
