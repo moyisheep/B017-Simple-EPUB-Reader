@@ -11,6 +11,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -659,7 +662,10 @@ static void test_reading_state_persistence()
     std::printf("[READING_STATE_PERSISTENCE] %s\n", g_fail == 0 ? "OK" : "FAIL");
 }
 
-int main(int /*argc*/, char** /*argv*/)
+namespace {
+
+// 用例本体。**注意它不自己清理目录**：清理与断言在父进程做，见 main()。
+int run_suite()
 {
     test_roundtrip();
     test_defaults();
@@ -672,9 +678,106 @@ int main(int /*argc*/, char** /*argv*/)
     test_reading_state_persistence();   // SIMP-29 书内覆盖层 + 状态值映射
     test_effective_data_dir();   // 置于最后：用例内清空 SR_SETTINGS_DIR（沙盒让位默认根）
     std::printf("TEST_SETTINGS_TOML: %s (failures=%d)\n", g_fail == 0 ? "ALL PASS" : "FAIL", g_fail);
-    if (!sr_test::cleanup_temp("settings_toml", "test_settings_toml")) {
-        std::printf("FAIL: temp artifacts not cleaned\n");
-        ++g_fail;
-    }
     return g_fail == 0 ? 0 : 1;
+}
+
+// 跑子进程并把它的 stdout/stderr 收进 log（父进程超时/失败时原样打印出来）。
+// 为什么要管超时：卡住的子进程会让父进程永远等下去，而"永远等"在 CI 上表现成
+// 一条挂死的用例——与"通过"不可区分，所以超时也是 FAIL。
+int run_child(const std::string& exe, const std::string& log, bool& timed_out)
+{
+    namespace fs = std::filesystem;
+    timed_out = false;
+#if defined(_WIN32)
+    const std::string cmd = "\"" + exe + "\" > \"" + log + "\" 2>&1";
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    SetEnvironmentVariableA("SR_TOML_IN_CHILD", "1");
+    const BOOL ok = CreateProcessA(nullptr, const_cast<char*>(cmd.c_str()), nullptr, nullptr,
+                                   FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    SetEnvironmentVariableA("SR_TOML_IN_CHILD", nullptr);
+    if (!ok) return -1;
+    const DWORD waited = WaitForSingleObject(pi.hProcess, 60000);
+    if (waited == WAIT_TIMEOUT) {
+        timed_out = true;
+        TerminateProcess(pi.hProcess, 99);
+        WaitForSingleObject(pi.hProcess, 5000);
+    }
+    DWORD code = 0;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return static_cast<int>(code);
+#else
+    setenv("SR_TOML_IN_CHILD", "1", 1);
+    const std::string cmd =
+        "timeout 60 \"" + exe + "\" > \"" + log + "\" 2>&1";
+    const int rc = std::system(cmd.c_str());
+    unsetenv("SR_TOML_IN_CHILD");
+    timed_out = (rc == 124);   // GNU timeout 的超时退出码
+    return rc;
+#endif
+}
+
+void dump_child_log(const std::string& log)
+{
+    std::ifstream f(log);
+    if (!f) { std::printf("[child log] (no output captured at %s)\n", log.c_str()); return; }
+    std::printf("[child log begin] %s\n", log.c_str());
+    std::string line;
+    int n = 0;
+    while (std::getline(f, line) && n++ < 200) std::printf("  | %s\n", line.c_str());
+    std::printf("[child log end]\n");
+}
+
+}  // namespace
+
+// 句柄时序（不是判据放宽）：AppSettings 内部的 UI 状态库是**进程级静态单例**
+// （`UiStateStore::get()` → State.db，WAL），其 SQLite 句柄活到进程退出。若在同一进程里
+// `remove_all`，会撞 `ERROR_SHARING_VIOLATION`（ec=32）——那是"句柄还没释放"，不是
+// "测试没清干净"，把它判红属假红（2026-12-21 S1 树上连跑两次稳定复现）。
+// 因此：用例本体放进子进程跑，父进程等它退出（OS 回收句柄）再删目录并断言 gone=1。
+// `SR_TEST_HOLD_HANDLE=1` 是这条判据的反面自证：父进程故意留一个未关句柄，
+// 自清断言必须失败，用来证明它没有退化成恒真。
+int main(int argc, char** argv)
+{
+    if (std::getenv("SR_TOML_IN_CHILD") == nullptr) {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        const std::string exe = fs::absolute(fs::path(argc > 0 ? argv[0] : "test_settings_toml.exe"), ec).string();
+        const std::string child_log =
+            (sr_test::temp_root("settings_toml") / "child_stdout.txt").string();
+        bool timed_out = false;
+        const int rc = run_child(exe, child_log, timed_out);
+        std::printf("test_settings_toml: child rc=%d timed_out=%d (用例本体在子进程跑，句柄随进程退出释放)\n",
+                    rc, timed_out ? 1 : 0);
+        if (timed_out) {
+            dump_child_log(child_log);
+            std::printf("FAIL: 子进程超时（60 s）\n");
+            return 1;
+        }
+        if (rc != 0) {
+            dump_child_log(child_log);
+            std::printf("FAIL: 子进程用例失败 rc=%d\n", rc);
+            return 1;
+        }
+        dump_child_log(child_log);
+        std::FILE* held = nullptr;
+        if (const char* hv = std::getenv("SR_TEST_HOLD_HANDLE"); hv && hv[0] == '1') {
+            const std::string hp =
+                (sr_test::temp_root("settings_toml") / "held_handle.txt").string();
+            held = std::fopen(hp.c_str(), "wb");
+            if (held) { std::fputs("held", held); std::fflush(held); }
+            std::printf("[SELF-CHECK] holding %s open across cleanup (expect FAIL)\n", hp.c_str());
+        }
+        const bool clean = sr_test::cleanup_temp("settings_toml", "test_settings_toml");
+        if (held) std::fclose(held);
+        if (!clean) {
+            std::printf("FAIL: temp artifacts not cleaned\n");
+            return 1;
+        }
+        return 0;
+    }
+    return run_suite();
 }

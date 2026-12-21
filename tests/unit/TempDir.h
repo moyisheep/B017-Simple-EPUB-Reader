@@ -1,5 +1,7 @@
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <thread>
 #include <filesystem>
 #include <string>
 #include <system_error>
@@ -71,10 +73,29 @@ inline bool cleanup_temp(const char* case_name, const char* test_name) {
     const fs::path root = temp_root(case_name);
     std::error_code ec;
     const bool existed = fs::exists(root, ec);
-    fs::remove_all(root, ec);
+    // 有界重试只针对"句柄释放的时序"（会话收尾/索引器/子进程退出与会话交错），
+    // 不是给判据放水：判定仍是"目录必须消失"，重试次数与最后一次 ec 全部进日志。
+    int attempts = 0;
+    for (; attempts < 3; ++attempts) {
+        ec.clear();
+        fs::remove_all(root, ec);
+        if (!fs::exists(root)) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
     const bool gone = !fs::exists(root);
-    std::printf("%s: temp root %s existed=%d gone=%d ec=%d\n",
-                test_name, root.string().c_str(), existed ? 1 : 0, gone ? 1 : 0, ec.value());
+    std::printf("%s: temp root %s existed=%d gone=%d ec=%d attempts=%d\n",
+                test_name, root.string().c_str(), existed ? 1 : 0, gone ? 1 : 0, ec.value(),
+                attempts + 1);
+    if (!gone) {
+        // 没删干净时把残留打出来：ec=32 是 ERROR_SHARING_VIOLATION（句柄没关），
+        // 与 ec=0 却仍在（逻辑错误）必须能一眼分开。
+        int shown = 0;
+        std::error_code lec;
+        for (const auto& e : fs::recursive_directory_iterator(root, lec)) {
+            if (shown++ >= 10) { std::printf("  (more...)\n"); break; }
+            std::printf("  leftover: %s\n", e.path().string().c_str());
+        }
+    }
     std::fflush(stdout);
     return gone;
 }
