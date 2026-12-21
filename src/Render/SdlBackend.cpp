@@ -169,6 +169,9 @@ void SdlRenderTarget::set_raster_scale(float sx, float sy)
 void SdlRenderTarget::set_cjk_latin_spacing(float css_px)
 {
     cjk_latin_px_ = css_px > 0.0f ? css_px : 0.0f;
+    // 同一份值也进测量口径（advance_sum_css 读进程级单值）：盒宽与笔位必须同源，
+    // 否则开启间隙后整行右移、行末超出行盒，命中/选区按盒算会与字错开。
+    sdl_detail::set_cjk_latin_gap_px(cjk_latin_px_);
 }
 void SdlRenderTarget::reset_transform() { sx_ = sy_ = 1.0f; ox_ = oy_ = 0.0f; }
 void SdlRenderTarget::set_dpi(float dx, float dy) { dpi_x_ = dx; dpi_y_ = dy; }
@@ -426,7 +429,7 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
         // 283.6）。位图仍用 px 下的 hinted 栅格（字形要清晰）。
         const float step = sdl_detail::glyph_step_css(face, glyph, rec->size,
                                                       rec->letter_spacing, prevCp, cp,
-                                                      cjk_latin_px_) * kx;
+                                                      sdl_detail::cjk_latin_gap_px()) * kx;
         prevCp = cp;
         if (!cg) { penx += step; return; }
         if (!cg->valid) { penx += step; return; }
@@ -617,7 +620,7 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
                 const FT_UInt gi = sdl_detail::char_index(face, cp);
                 const float advPx = sdl_detail::glyph_step_css(face, gi, rec->size,
                                                                rec->letter_spacing, prevCp, cp,
-                                                               cjk_latin_px_) * kx;
+                                                               sdl_detail::cjk_latin_gap_px()) * kx;
                 prevCp = cp;
                 const bool ws = cp == 0x20 || cp == 0x09 || cp == 0x0A || cp == 0x0D ||
                                 cp == 0xA0 || cp == 0x3000;

@@ -184,6 +184,11 @@ float shape_width(FT_Face face, const char* text, std::size_t n, float px);
 float glyph_step_css(FT_Face face, FT_UInt glyph, float css_px, float letter_spacing_css,
                      std::uint32_t prev_cp, std::uint32_t cp, float pair_gap_css);
 
+// 中西文间隙（CSS px，0 = 关）。**进程级单值，测量与绘制共用**：它进 advance_sum_css，
+// 因此会改变版式宽与断行；改值即改版式（ReadingState 的效果位是 Measure|Relayout）。
+void set_cjk_latin_gap_px(float px);
+float cjk_latin_gap_px();
+
 // 唯一的逐字形步进口径：CSS px 下**未 hinting** 的线性 advance。
 // 测量的盒宽与绘制的笔位都必须乘这一份数（绘制侧再乘光栅缩放），否则在
 // css×dsf 非整数时两侧会按 1/字号系统性错开，表现为行末累积偏移与选区错位。

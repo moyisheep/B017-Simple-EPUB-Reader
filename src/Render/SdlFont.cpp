@@ -309,6 +309,15 @@ bool is_fullwidth_cp(std::uint32_t cp)
     return (cp >= 0x3000 && cp <= 0x303F) || (cp >= 0xFF00 && cp <= 0xFFEF);
 }
 
+namespace {
+// 中西文间隙（CSS px，进程级；0 = 关）。只在这里存一份：测量（advance_sum_css）与绘制
+// （SdlBackend）都读它，避免「盒宽不含间隙、笔位含间隙」的两套口径。
+float g_cjk_latin_gap_px = 0.0f;
+// 间隙的键标签（百分位取整，如 "g0000"）。进 width_key：键必须覆盖所有影响步进的参数，
+// 否则改设置后旧宽度会被复用，「属性生效但版式不动」。
+std::string g_gap_tag = "g0000";
+} // namespace
+
 // 一次 fontconfig 覆盖匹配。families 非空时把族名与（CJK 码点的）lang=zh-cn 作 hint：
 // 只给 FC_CHARSET 时 fontconfig 返回「覆盖该字符的系统默认字面」，与请求的族无关，
 // 于是汉字恒定落到同一个字面（衬线/无衬线设置对中文失效）。hint 只改变「选哪个覆盖
@@ -723,6 +732,16 @@ float glyph_step_css(FT_Face face, FT_UInt glyph, float css_px, float letter_spa
         step += pair_gap_css;                               // 中西文间隙（条件性加）
     return step;
 }
+
+void set_cjk_latin_gap_px(float px)
+{
+    const float v = px > 0.0f ? px : 0.0f;
+    if (std::fabs(v - g_cjk_latin_gap_px) < 1e-4f) return;
+    g_cjk_latin_gap_px = v;
+    g_gap_tag = "g" + std::to_string(static_cast<int>(v * 100.0f + 0.5f));
+}
+
+float cjk_latin_gap_px() { return g_cjk_latin_gap_px; }
 
 float shape_width(FT_Face face, const char* text, std::size_t n, float px)
 {
@@ -1172,7 +1191,8 @@ float advance_sum_css(FT_Face face, const char* text, std::size_t n, float px,
                 adv = 4;
             }
         }
-        total += glyph_step_css(face, char_index(face, cp), px, letter_spacing, prev_cp, cp, 0.0f);
+        total += glyph_step_css(face, char_index(face, cp), px, letter_spacing, prev_cp, cp,
+                                g_cjk_latin_gap_px);
         prev_cp = cp;
         i += adv;
     }
@@ -1223,6 +1243,8 @@ std::string width_key(const SdlFontRec& rec, const char* text, std::size_t n)
         key = std::to_string(reinterpret_cast<std::uintptr_t>(rec.base)) + '|' + std::to_string(rec.size) +
               '|' + std::to_string(static_cast<int>(rec.letter_spacing * 64.0f + 0.5f));
     }
+    key.push_back('|');
+    key.append(g_gap_tag);        // 中西文间隙：影响步进，必须进键
     key.push_back('|');
     key.append(text, n);
     return key;

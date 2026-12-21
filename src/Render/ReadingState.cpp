@@ -65,9 +65,11 @@ unsigned effect_of(StateField f)
     // 度量 + 重绘：挤压不改 CSS，但改步进 → 断行与章高都要重算。
     case StateField::PunctCompress:
         return kEffectMeasure | kEffectRelayout;
-    // 纯绘制：只影响笔位，绝不影响断行（换行结果必须与关闭时一致）。
+    // 度量 + 重排：间隙进 advance_sum_css 后**会改变版式宽与断行**（Captain 2026-12-21 定：
+    // 宁可重排，也不让盒宽与笔位不一致）。旧口径「只改笔位、不重排」的代价是开启后
+    // 行末按 gap×边界数累积右移、命中/选区与字错开。
     case StateField::CjkLatinSpacing:
-        return kEffectRepaint;
+        return kEffectMeasure | kEffectRelayout;
     case StateField::Theme:
         return kEffectTheme;
     // 视图模式：文档需要按新模式重建，槽位/滚动口径也要重组。
