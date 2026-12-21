@@ -35,6 +35,7 @@
 #include "../Render/FontConfig.h"        // 启动期按 setting.toml [fonts] 生成 fontconfig 配置
 
 #include <wx/wx.h>
+#include <cmath>   // 排版预设档位比对（std::fabs）
 #include <wx/cmdline.h>
 #include <wx/filedlg.h>
 #include <wx/intl.h>
@@ -187,6 +188,13 @@ static const CmdEntry kCmdEntries[] = {
     { 5143, cmds::Cmd::LayoutJustify },
     { 5144, cmds::Cmd::LayoutOverride },
     { 5145, cmds::Cmd::LayoutOverrideFont },
+    // 排版预设：行距三档 / 页边距三档（5151-5153、5161-5163 为本次新增）。
+    { 5151, cmds::Cmd::LineSpacingCompact },
+    { 5152, cmds::Cmd::LineSpacingNormal },
+    { 5153, cmds::Cmd::LineSpacingLoose },
+    { 5161, cmds::Cmd::PageMarginNarrow },
+    { 5162, cmds::Cmd::PageMarginMedium },
+    { 5163, cmds::Cmd::PageMarginWide },
 };
 
 // 语言包文案 → wx 宽串（菜单标签共用；tr 未命中返回 key 本身）。
@@ -819,6 +827,15 @@ private:
         menuTypeset->AppendCheckItem(5143, tr_wx("layout.justify"));
         menuTypeset->AppendCheckItem(5144, tr_wx("layout.override_size"));
         menuTypeset->AppendCheckItem(5145, tr_wx("layout.override_font"));
+        // 排版预设（单选组）：「标准」= 1.50 倍行距、「中」= 16px 边距，与改前完全一致。
+        menuTypeset->AppendSeparator();
+        menuTypeset->AppendRadioItem(5151, tr_wx("layout.line_compact"));
+        menuTypeset->AppendRadioItem(5152, tr_wx("layout.line_normal"));
+        menuTypeset->AppendRadioItem(5153, tr_wx("layout.line_loose"));
+        menuTypeset->AppendSeparator();
+        menuTypeset->AppendRadioItem(5161, tr_wx("layout.margin_narrow"));
+        menuTypeset->AppendRadioItem(5162, tr_wx("layout.margin_medium"));
+        menuTypeset->AppendRadioItem(5163, tr_wx("layout.margin_wide"));
         menuReading->AppendSubMenu(menuTypeset, tr_wx("menu.reading.typeset"));
         // 页面布局：四单选（互斥）→ 竖排 / FXL 双页 / 连续 → 分页 / 漫画。
         auto* menuLayout = new wxMenu();
@@ -974,6 +991,13 @@ private:
         check(5143, g_cfg.text_align_justify);
         check(5144, g_cfg.body_font_override);
         check(5145, g_cfg.body_font_family_override);
+        // 排版预设：按当前值反推档位；值不在档位上时全不勾（不谎报当前档）。
+        check(5151, std::fabs(g_cfg.line_height - 1.30f) < 0.005f);
+        check(5152, std::fabs(g_cfg.line_height - 1.50f) < 0.005f);
+        check(5153, std::fabs(g_cfg.line_height - 1.80f) < 0.005f);
+        check(5161, g_cfg.body_margin_px == 8);
+        check(5162, g_cfg.body_margin_px == 16);
+        check(5163, g_cfg.body_margin_px == 28);
         // E1 阅读视图三模式 + A4 页布局单选组：优先取当前标签的内存态（按书分节、关标签
         // 才落盘），否则读磁盘持久态（启动期宿主未建）。旧实现只读磁盘，点击后勾选态
         // 常常不跟着变。漫画 RTL·适宽仅在漫画模式可用（其余置灰）。

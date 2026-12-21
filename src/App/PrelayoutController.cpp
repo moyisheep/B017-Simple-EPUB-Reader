@@ -397,7 +397,10 @@ std::string build_user_css(bool body_margin_zero) {
     // 单页/连续各路径（含 worker 预排版）必须同一口径。
     const bool pageBook = g_host.active && g_host.active->book &&
                           (g_host.active->book->is_paged() || g_host.active->book->is_fxl());
-    const std::string bodyMargin = (body_margin_zero || pageBook) ? "0" : "16px";
+    // 流式边距来自设置（默认 16px = 旧硬编码值）；页族书/FXL 恒贴边。
+    const std::string bodyMargin = (body_margin_zero || pageBook)
+                                       ? "0"
+                                       : std::to_string(g_cfg.body_margin_px) + "px";
     // SIMP-29：正文样式（字号/行距/字体族/覆盖开关/段距/缩进/对齐）由
     // reading::build_typography_css 单点生成。测试里的「每个设置项一条生效断言」
     // 用的是同一个函数，因此「测试绿但产品不生效」不可能发生。

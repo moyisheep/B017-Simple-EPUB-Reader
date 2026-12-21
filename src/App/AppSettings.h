@@ -66,6 +66,9 @@ struct AppSettings {
 
     int font_size = 16;
     float line_height = 1.5f; //倍数
+    // 流式正文档心边距（CSS px）。页族书（分页/FXL）恒贴边，不使用此值。
+    // 默认 16 = 旧硬编码值，老用户升级后版式逐像素不变。
+    int   body_margin_px = 16;
     int document_width = 600;
     // 界面缩放（DPI 倍率）：0 = 跟随系统，其余为 100/125/150/175/200。
     // 只决定「1 CSS px 折多少设备像素」，不参与字号/版心计算（不重排）。

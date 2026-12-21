@@ -305,6 +305,7 @@ namespace {
         toml::table typ;
         typ.insert_or_assign("font_size", s.font_size);
         typ.insert_or_assign("line_height_x100", static_cast<int>(s.line_height * 100.0f + 0.5f));
+        typ.insert_or_assign("body_margin_px", s.body_margin_px);
         typ.insert_or_assign("document_width", s.document_width);
         typ.insert_or_assign("tooltip_width", s.tooltip_width);
         typ.insert_or_assign("font_name", s.font_name);
@@ -464,6 +465,8 @@ namespace {
         const auto typ = doc["typography"];
         s.font_size      = std::clamp(typ["font_size"].value_or<int>(16), 8, 72);
         s.line_height    = std::clamp(typ["line_height_x100"].value_or<int>(150) / 100.0f, 1.0f, 3.0f);
+        // 缺键 = 16px（旧硬编码值）：老 setting.toml 没有这个键，版式必须与改前一致。
+        s.body_margin_px = std::clamp(typ["body_margin_px"].value_or<int>(16), 0, 64);
         s.document_width = std::clamp(typ["document_width"].value_or<int>(600), 300, 2000);
         s.tooltip_width  = typ["tooltip_width"].value_or<int>(500);
         s.font_name      = typ["font_name"].value_or<std::string>("Georgia");

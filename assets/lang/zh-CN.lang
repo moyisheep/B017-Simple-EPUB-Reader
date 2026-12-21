@@ -231,6 +231,12 @@ layout.indent|首行缩进（开/关）
 layout.justify|两端对齐
 layout.override_size|正文字号覆盖（忽略书内字号）
 layout.override_font|正文字体覆盖（忽略书内字体）
+layout.line_compact|行距：紧凑
+layout.line_normal|行距：标准
+layout.line_loose|行距：宽松
+layout.margin_narrow|页边距：窄
+layout.margin_medium|页边距：中
+layout.margin_wide|页边距：宽
 
 # ---------- 主页（AppBootstrap.cpp build_homepage 程序化生成） ----------
 home.title|Simple Reader

@@ -33,6 +33,10 @@ struct Contract {
     std::function<void()>          font_size_reset;
     std::function<void(float)>     line_height_step;
     std::function<void()>          line_height_reset;
+    // 排版预设（三档）：行距倍数 / 流式正文档心边距（px）。档位值写在宿主实现里，
+    // 命令层只传目标值，避免两边各存一份预设表。
+    std::function<void(float)>     line_spacing_preset;
+    std::function<void(int)>       page_margin_preset;
     std::function<void(float)>     doc_width_step;
     std::function<void()>          doc_width_reset;
     std::function<void(float)>     zoom_step;
@@ -97,6 +101,14 @@ inline void line_height_step(float delta)
 inline void line_height_reset()
 {
     if (contract_ref().line_height_reset) contract_ref().line_height_reset();
+}
+inline void line_spacing_preset(float multiple)
+{
+    if (contract_ref().line_spacing_preset) contract_ref().line_spacing_preset(multiple);
+}
+inline void page_margin_preset(int px)
+{
+    if (contract_ref().page_margin_preset) contract_ref().page_margin_preset(px);
 }
 inline void doc_width_step(float delta)
 {

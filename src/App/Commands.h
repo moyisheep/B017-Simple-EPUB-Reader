@@ -43,6 +43,9 @@ enum class Cmd {
     // 排版微调（RenderHost 命令面直通）
     FontBigger, FontSmaller, FontReset,
     LineHeightUp, LineHeightDown, LineHeightReset,
+    // 排版预设（阅读 → 排版）：行距三档 + 页边距三档。三档「标准」= 旧默认值。
+    LineSpacingCompact, LineSpacingNormal, LineSpacingLoose,
+    PageMarginNarrow, PageMarginMedium, PageMarginWide,
     WidthBigger, WidthSmaller, WidthReset,
     ZoomBigger, ZoomSmaller, ZoomReset,
     // 背景预设

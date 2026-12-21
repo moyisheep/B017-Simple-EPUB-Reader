@@ -2360,6 +2360,16 @@ void register_portable_contract()
         g_cfg.line_height = g_cfg.default_line_height;
         reading_state_commit_and_redraw();
     };
+    // 行距三档：1.30 / 1.50（= 旧默认，标准档必须与改前一致）/ 1.80。
+    c.line_spacing_preset = [](float multiple) {
+        g_cfg.line_height = std::clamp(multiple, 1.0f, 3.0f);
+        reading_state_commit_and_redraw();
+    };
+    // 页边距三档：8 / 16（= 旧硬编码，中档必须与改前一致）/ 28 px。
+    c.page_margin_preset = [](int px) {
+        g_cfg.body_margin_px = std::clamp(px, 0, 64);
+        reading_state_commit_and_redraw();
+    };
     c.doc_width_step = [](float delta) {
         g_cfg.document_width = std::clamp(g_cfg.document_width + static_cast<int>(delta), 300, 2000);
         reading_state_commit_and_redraw();
