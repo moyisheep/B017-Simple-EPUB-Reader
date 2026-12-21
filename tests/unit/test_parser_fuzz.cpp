@@ -196,14 +196,8 @@ int main(int argc, char** argv) {
     check(mutated > 0 || true, "mutation stage ran (skipped if no seeds)");
 
     // ---------- 5. 临时产物自清 + 断言 ----------
-    {
-        namespace fs = std::filesystem;
-        const std::string dir = sr_test::temp_root("parser_fuzz").string();
-        std::error_code ec;
-        fs::remove_all(dir, ec);
-        std::printf("test_parser_fuzz: temp dir %s removed ec=%d\n", dir.c_str(), ec.value());
-        check(!fs::exists(dir), "temp artifacts cleaned (dir gone, nothing left behind)");
-    }
+    check(sr_test::cleanup_temp("parser_fuzz", "test_parser_fuzz"),
+          "temp artifacts cleaned (dir gone, nothing left behind)");
 
     if (g_fail) { std::printf("test_parser_fuzz: %d FAILED\n", g_fail); return 1; }
     std::printf("test_parser_fuzz: %d checks passed\n", g_pass);

@@ -123,14 +123,8 @@ int main() {
     }
 
     // ---------- 临时产物自清 + 断言 ----------
-    {
-        namespace fs = std::filesystem;
-        const std::string dir = sr_test::temp_root("parser_security").string();
-        std::error_code ec;
-        fs::remove_all(dir, ec);
-        std::printf("test_parser_security: temp dir %s removed ec=%d\n", dir.c_str(), ec.value());
-        check(!fs::exists(dir), "temp artifacts cleaned (dir gone, nothing left behind)");
-    }
+    check(sr_test::cleanup_temp("parser_security", "test_parser_security"),
+          "temp artifacts cleaned (dir gone, nothing left behind)");
 
     if (g_fail) { std::printf("test_parser_security: %d FAILED\n", g_fail); return 1; }
     std::printf("test_parser_security: %d checks passed\n", g_pass);
