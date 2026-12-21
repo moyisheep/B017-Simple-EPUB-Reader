@@ -39,6 +39,14 @@
 // 争用检测：每轮取**本轮** cpu_busy（不跨轮），超 contended_cpu_percent 时打印
 // ADVISORY-CONTENDED —— 只提示绝对值不可比（判据只看比值），不改变判定。
 //
+// 两条「样本不可用」规则（2026-12-21 追加，阈值见 open-budget.json）：
+//   * 同一轮内对照书与目标书的 cpu_busy 差 > round_cpu_match_percent(12) 个百分点 →
+//     该目标该轮作废：比值是两个不同负载的数相除，不是测量结果；
+//   * 同一 session 内同目标的最大/最小比值 > session_ratio_spread(1.5) 倍 → 整份 session
+//     判 RATIO-UNSTABLE-NOT-MEASURED（退出码 1，不算绿）。实测同一个 48MP 样本在一份
+//     session 里报过 6.19 / 4.46 / 1.39（方向都能反转）——那个量在 95%+ 负载下不可用，
+//     这不是「阈值该放宽」而是「这份数据不能用」。
+//
 // 落图等待的原因码（2026-12-21 拆分，勿再合并）：
 //   png-timeout   —— 等到 60 s 结果文件**从未出现**：钩子没被消费或产品真卡住；
 //   png-transient —— 文件出现过但始终读不到非空内容（应用 trunc 建文件与写内容之间的
@@ -108,6 +116,8 @@ struct Config {
     double contendedCpu = 60.0;      // 只做 ADVISORY 提示
     double startGateCpu = 85.0;      // 开场闸门：超过就不测（没测 ≠ 通过）
     double voidCpu = 95.0;           // 跑中作废：超过本轮不计入分母
+    double roundCpuMatch = 12.0;     // 同轮内对照书与目标书 cpu_busy 允许差（个百分点）
+    double sessionRatioSpread = 1.5; // 同 session 内同目标的最大/最小比值允许倍数
     double minNonWhite = 0.01;
     double minInkWidth = 0.5;
     double minInkHeight = 0.3;
@@ -890,6 +900,10 @@ int main(int argc, char** argv) {
         cfg.startGateCpu = v->number_or(85.0);
     if (const Json* v = root.find("void_cpu_percent"))
         cfg.voidCpu = v->number_or(95.0);
+    if (const Json* v = root.find("round_cpu_match_percent"))
+        cfg.roundCpuMatch = v->number_or(12.0);
+    if (const Json* v = root.find("session_ratio_spread"))
+        cfg.sessionRatioSpread = v->number_or(1.5);
     if (const Json* v = root.find("min_nonwhite_fraction"))
         cfg.minNonWhite = v->number_or(0.01);
     if (const Json* v = root.find("min_ink_width_fraction"))
@@ -1045,6 +1059,8 @@ int main(int argc, char** argv) {
         Sample control;
         std::vector<Sample> targets;
         std::vector<bool> targetPass;
+        std::vector<bool> targetVoid;   // 该目标本轮两侧负载不匹配：不计入分母、不判 FAIL
+        std::vector<double> targetRatio; // 该目标本轮 open 比值（判 session 内离散度用）
         bool controlOk = false;
         bool voided = false;   // 本轮 CPU 忙率超过 void 阈值：不计入分母、不判 FAIL
         double busy = 0.0;
@@ -1089,6 +1105,8 @@ int main(int argc, char** argv) {
         if (!row.controlOk) print_fail_detail(row.control, row.ctlReadyBudget);
 
         row.targetPass.assign(runnable.size(), false);
+        row.targetVoid.assign(runnable.size(), false);
+        row.targetRatio.assign(runnable.size(), 0.0);
         if (!row.controlOk) {
             // 对照书自己塌了 → 这一轮没有任何 target 能被验证，按「没验到 = 不过」计入本轮失败。
             for (auto& [target, path] : runnable) {
@@ -1128,6 +1146,23 @@ int main(int argc, char** argv) {
                             pass ? "PASS" : (s.ok ? "FAIL-ratio" : "FAIL-frame"),
                             s.sparseFrame ? " (sparse-frame)" : "",
                             s.transientWhite ? " (transient-white)" : "");
+                // 同轮两侧负载不匹配时，这个比值是两个不同负载的数相除，不能当测量结果。
+                // 先照常打印（证据要留），再单独作废该目标本轮：不进分母、也不判 FAIL。
+                const double cpuGap = std::fabs(s.cpuBusy - row.control.cpuBusy);
+                if (cpuGap > cfg.roundCpuMatch) {
+                    row.targetVoid[ti] = true;
+                    row.targetRatio[ti] = openRatio;
+                    std::printf("OPEN-BUDGET | attempt-void | attempt=%d | tag=%s | "
+                                "reason=cpu-mismatch | ctl_cpu=%.1f%% tgt_cpu=%.1f%% | "
+                                "diff=%.1f > %.0f | ratio_open=%.2f 该轮作废：两侧负载不同，"
+                                "比值是两个不同负载的数相除\n",
+                                attempt, s.tag.c_str(), row.control.cpuBusy, s.cpuBusy, cpuGap,
+                                cfg.roundCpuMatch, openRatio);
+                    row.targetPass[ti] = false;
+                    row.targets.push_back(s);
+                    continue;
+                }
+                row.targetRatio[ti] = openRatio;
                 if (!s.ok) print_fail_detail(s, row.ctlReadyBudget);
                 else if (badOpen || badReady)
                     std::printf("OPEN-BUDGET | fail | attempt=%d | tag=%s | reason=ratio-over-budget "
@@ -1162,6 +1197,7 @@ int main(int argc, char** argv) {
             for (const AttemptRow& ar : attempts) {
                 if (ar.voided) continue;   // 作废轮不进分母
                 if (ti >= ar.targetPass.size()) continue;
+                if (ti < ar.targetVoid.size() && ar.targetVoid[ti]) continue;  // 该目标本轮作废
                 if (ar.targetPass[ti]) ++pass; else ++fail;
             }
             if (fail >= needed) anyFailed = true;
@@ -1187,14 +1223,21 @@ int main(int argc, char** argv) {
 
     int counted = countedRuns, voided = totalRuns - countedRuns;
     int failures = 0;
+    bool anyUnstable = false;   // 某目标在同 session 内比值离散过大 → 整份 session 不算测量
     for (std::size_t ti = 0; ti < runnable.size(); ++ti) {
         const Target& target = runnable[ti].first;
         int pass = 0, fail = 0;
+        int countedTi = 0;   // 这个目标**自己**有效轮数（整轮作废或该目标本轮作废都不算）
         std::string lastFail;
         std::vector<double> pngMs;
+        std::vector<double> ratios;
         for (const AttemptRow& ar : attempts) {
             if (ar.voided) continue;
             if (ti >= ar.targetPass.size()) continue;
+            if (ti < ar.targetVoid.size() && ar.targetVoid[ti]) continue;
+            ++countedTi;
+            if (ti < ar.targetRatio.size() && ar.targetRatio[ti] > 0.0)
+                ratios.push_back(ar.targetRatio[ti]);
             if (ar.targetPass[ti]) {
                 ++pass;
                 if (ti < ar.targets.size()) pngMs.push_back(ar.targets[ti].pngMs);
@@ -1204,17 +1247,30 @@ int main(int argc, char** argv) {
                     lastFail = ar.targets[ti].problem;
             }
         }
-        // 有效轮不足 need_pass：没验到，不给绿灯也不给红灯。
-        const bool okTarget = pass >= needed;
-        const bool notMeasured = counted < needed;
+        // 同 session 内同目标的比值离散过大（实测同一 48MP 样本在 95%+ 负载下报过
+        // 6.19 / 4.46 / 1.39，方向都能反转）→ 这个量在本次采样里不可用，整份 session 作废。
+        double spread = 0.0;
+        if (ratios.size() >= 2) {
+            const auto mm = std::minmax_element(ratios.begin(), ratios.end());
+            if (*mm.first > 0.0) spread = *mm.second / *mm.first;
+        }
+        const bool unstable = spread > cfg.sessionRatioSpread;
+        if (unstable) anyUnstable = true;
+        // 有效轮不足 need_pass：没验到，不给绿灯也不给红灯。用的是**该目标自己**的有效轮数
+        // ——整轮作废或该目标因两侧负载不匹配作废的轮，都不能算「它验过一轮」。
+        const bool okTarget = pass >= needed && !unstable;
+        const bool notMeasured = countedTi < needed || unstable;
+        std::string failNote;
+        if (!unstable && !notMeasured && !okTarget && !lastFail.empty())
+            failNote = " | last_reason=" + lastFail;
         std::printf("OPEN-BUDGET | verdict | target=%s | attempts=%d pass=%d fail=%d | need_pass=%d "
-                    "| png_p50=%.1f ms | FINAL=%s%s%s\n",
+                    "| ratio_spread=%.2fx (max %.2fx) | png_p50=%.1f ms | FINAL=%s%s\n",
                     target.name.c_str(), static_cast<int>(attempts.size()), pass, fail, needed,
-                    median(pngMs),
-                    notMeasured ? "NOT-MEASURED" : (okTarget ? "PASS" : "FAIL"),
-                    (okTarget || notMeasured) ? "" : " | last_reason=",
-                    (okTarget || notMeasured) ? "" : lastFail.c_str());
-        if (!okTarget) ++failures;
+                    spread, cfg.sessionRatioSpread, median(pngMs),
+                    unstable ? "UNSTABLE-NOT-MEASURED"
+                             : (notMeasured ? "NOT-MEASURED" : (okTarget ? "PASS" : "FAIL")),
+                    failNote.c_str());
+        if (!okTarget && !unstable) ++failures;
     }
 
     int sparse = 0, transient = 0;
@@ -1226,11 +1282,14 @@ int main(int argc, char** argv) {
         std::printf("OPEN-BUDGET | ADVISORY-FRAME-CONTENT | sparse=%d transient_white=%d | two-stage blank rule passed (ink after page turn), not a failure\n",
                     sparse, transient);
     }
-    const bool measured = counted >= needed;
+    const bool measured = counted >= needed && !anyUnstable;
     std::printf("OPEN-BUDGET | verdict=%s | failures=%d | attempts=%d counted=%d voided=%d "
-                "| need_pass=%d\n",
-                !measured ? "CONTENDED-NOT-MEASURED" : (failures ? "FAIL" : "PASS"), failures,
-                static_cast<int>(attempts.size()), counted, voided, needed);
+                "| need_pass=%d%s\n",
+                !measured ? (anyUnstable ? "RATIO-UNSTABLE-NOT-MEASURED"
+                                         : "CONTENDED-NOT-MEASURED")
+                          : (failures ? "FAIL" : "PASS"),
+                failures, static_cast<int>(attempts.size()), counted, voided, needed,
+                anyUnstable ? " | 比值离散过大：本次 session 不作为测量结果" : "");
     std::fflush(stdout);
     // 「没测」不许是绿：CONTENDED-NOT-MEASURED 与 FAIL 同为退出码 1，只有真测过且过才是 0。
     return (failures || !measured) ? 1 : 0;

@@ -30,5 +30,7 @@
     }
   ],
   "start_gate_cpu_percent": 85,
-  "void_cpu_percent": 95
+  "void_cpu_percent": 95,
+  "round_cpu_match_percent": 12,
+  "session_ratio_spread": 1.5
 }
