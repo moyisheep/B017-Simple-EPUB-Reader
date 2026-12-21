@@ -55,8 +55,9 @@ public:
                                   bool /*redraw_on_ready*/) override {
         if (src.empty()) return 0;
         const std::string key = make_image_key(src, baseurl);
-        // 预热解码缓存（离屏同步，无异步通道）；失败静默（get_image 占位防重拉）
-        (void)rt_->get_image(key);
+        // 预热解码缓存（离屏同步，无异步通道）；失败静默（get_image 占位防重拉）。
+        // 离屏图片提供者按「解析后的 URL」索引（测试与产线同口径），复合键只用于 id 映射。
+        (void)rt_->get_image(src);
         return register_image(key);
     }
 
@@ -64,7 +65,7 @@ public:
         sz = { 0, 0 };
         const std::string key = image_key(id);
         if (key.empty()) return;
-        if (const ImageT* im = rt_->get_image(key))
+        if (const ImageT* im = rt_->get_image(key_src(key)))
             sz = { litehtml::pixel_t(static_cast<float>(im->width)),
                    litehtml::pixel_t(static_cast<float>(im->height)) };
     }
@@ -74,8 +75,9 @@ public:
         render::ScopedClip clip_scope(rt_, clip);
         const std::string key = image_key(id);
         if (key.empty()) return;
-        if (const ImageT* im = rt_->get_image(key))
-            rt_->draw_image(layer, key, im->rgba.data(),
+        const std::string src = key_src(key);
+        if (const ImageT* im = rt_->get_image(src))
+            rt_->draw_image(layer, src, im->rgba.data(),
                             static_cast<std::size_t>(im->width) * 4, im->width, im->height);
     }
     // 原生内联 SVG：离屏快照/测试同口径走 LitehtmlContainerBase。

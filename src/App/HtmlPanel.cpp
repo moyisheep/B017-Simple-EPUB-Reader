@@ -161,14 +161,14 @@ public:
                                   bool /*redraw*/) override {
         if (src.empty()) return 0;
         const std::string key = make_image_key(src, baseurl);
-        (void)get_image(key);
+        (void)get_image(src);   // provider 按解析后的 URL 索引；复合键只用于 id 映射
         return register_image(key);
     }
     void get_image_size(litehtml::uint_ptr id, litehtml::size& sz) override {
         sz = { 0, 0 };
         const std::string key = image_key(id);
         if (key.empty()) return;
-        if (const DecodedImage* im = get_image(key))
+        if (const DecodedImage* im = get_image(key_src(key)))
             sz = { litehtml::pixel_t(static_cast<float>(im->width)),
                    litehtml::pixel_t(static_cast<float>(im->height)) };
     }
@@ -177,8 +177,9 @@ public:
         render::ScopedClip clip_scope(target_, clip);
         const std::string key = image_key(id);
         if (key.empty()) return;
-        if (const DecodedImage* im = get_image(key))
-            target_->draw_image(layer, key, im->rgba.data(),
+        const std::string src = key_src(key);
+        if (const DecodedImage* im = get_image(src))
+            target_->draw_image(layer, src, im->rgba.data(),
                                 static_cast<std::size_t>(im->width) * 4,
                                 im->width, im->height);
     }
