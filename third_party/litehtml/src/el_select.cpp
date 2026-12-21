@@ -1,8 +1,6 @@
 #include "el_select.h"
 #include "document.h"
 #include "document_container.h"
-#include "el_optgroup.h"
-#include "el_option.h"
 #include "html_microsyntaxes.h"
 #include "render_control.h"
 #include <algorithm>
@@ -43,13 +41,13 @@ namespace litehtml
             return el.get_document()->get_font(descr, nullptr);
         }
 
-        void collect_options(const element::ptr& parent, std::vector<el_option*>& options)
+        void collect_options(const element::ptr& parent, std::vector<element*>& options)
         {
             for(const auto& child : parent->children())
             {
-                if(auto* option = dynamic_cast<el_option*>(child.get()))
+                if(child->get_option_data())
                 {
-                    options.push_back(option);
+                    options.push_back(child.get());
                 }
                 collect_options(child, options);
             }
@@ -134,18 +132,13 @@ namespace litehtml
         select_group_data* group       = nullptr;
 
         const auto add_option = [&](const element::ptr& child) {
-            auto* option = dynamic_cast<el_option*>(child.get());
-            if(!option)
+            auto option_data = child->get_option_data();
+            if(!option_data)
             {
                 return;
             }
-            select_option_data option_data;
-            option_data.value    = option->value();
-            option_data.label    = option->label_text();
-            option_data.index    = index++;
-            option_data.disabled = option->is_disabled();
-            option_data.selected = option->selected();
-            group->options.push_back(option_data);
+            option_data->index = index++;
+            group->options.push_back(*option_data);
         };
 
         for(const auto& child : m_children)
@@ -153,13 +146,7 @@ namespace litehtml
             if(child->tag() == _optgroup_)
             {
                 select_group_data optgroup;
-                if(auto* optgroup_el = dynamic_cast<el_optgroup*>(child.get()))
-                {
-                    optgroup.label = optgroup_el->label_text();
-                } else
-                {
-                    optgroup.label = child->get_attr("label", "");
-                }
+                optgroup.label    = child->get_option_group_label();
                 optgroup.disabled = child->get_attr("disabled") != nullptr;
                 data.groups.push_back(optgroup);
                 group       = &data.groups.back();
@@ -193,11 +180,11 @@ namespace litehtml
 
     void el_select::normalize_selection()
     {
-        std::vector<el_option*> options;
+        std::vector<element*> options;
         collect_options(shared_from_this(), options);
 
         const bool has_selected =
-            std::any_of(options.begin(), options.end(), [](const el_option* option) { return option->selected(); });
+            std::any_of(options.begin(), options.end(), [](const element* option) { return option->is_checked(); });
         // Only a one-line dropdown selects its first option automatically. A listbox starts unselected.
         if(has_selected || is_listbox())
         {
@@ -222,7 +209,7 @@ namespace litehtml
             return false;
         }
 
-        std::vector<el_option*> options;
+        std::vector<element*> options;
         collect_options(shared_from_this(), options);
 
         bool changed = false;
@@ -239,7 +226,7 @@ namespace litehtml
                 {
                     continue;
                 }
-                if(option->selected() != option_data.selected)
+                if(option->is_checked() != option_data.selected)
                 {
                     option->set_selected(option_data.selected);
                     changed = true;
@@ -482,7 +469,8 @@ namespace litehtml
         const auto& selection_fg = focused ? web_color::white : text;
         const auto  bold_font    = select_bold_font(*this);
 
-        clipping listbox_clipping(pos, border_radiuses{}, clip_chain);
+        clipping listbox_clipping(pos, border_radiuses{}, clip_chain, true, true,
+                                  get_document()->paint_transform_depth());
 
         pixel_t y = pos.y - m_scroll_pos;
         for(const auto& row : rows)
@@ -503,8 +491,12 @@ namespace litehtml
                 {
                     position text_pos(pos.x + listbox_option_padding, y,
                                       std::max(0_px, pos.width - listbox_option_padding), line_h);
-                    container->draw_text(hdc, row.label.c_str(), bold_font ? bold_font : font,
-                                         row.disabled ? listbox_disabled_color : text, text_pos, &listbox_clipping);
+                    draw_text_opt opt;
+                    opt.font  = bold_font ? bold_font : font;
+                    opt.color = row.disabled ? listbox_disabled_color : text;
+                    opt.pos   = text_pos;
+                    opt.clip  = &listbox_clipping;
+                    container->draw_text(hdc, row.label.c_str(), opt);
                 }
             } else
             {
@@ -517,9 +509,12 @@ namespace litehtml
                     const auto indent = row.grouped ? listbox_optgroup_padding : listbox_option_padding;
                     position   text_pos(pos.x + indent, y, std::max(0_px, pos.width - indent - listbox_option_padding),
                                         line_h);
-                    container->draw_text(hdc, row.label.c_str(), font,
-                                         row.selected ? selection_fg : (row.disabled ? listbox_disabled_color : text),
-                                         text_pos, &listbox_clipping);
+                    draw_text_opt opt;
+                    opt.font  = font;
+                    opt.color = row.selected ? selection_fg : (row.disabled ? listbox_disabled_color : text);
+                    opt.pos   = text_pos;
+                    opt.clip  = &listbox_clipping;
+                    container->draw_text(hdc, row.label.c_str(), opt);
                 }
                 if(focused && !row.selected && row.option_index == m_active_option)
                 {
@@ -574,7 +569,7 @@ namespace litehtml
 
     void el_select::reset()
     {
-        std::vector<el_option*> options;
+        std::vector<element*> options;
         collect_options(shared_from_this(), options);
         for(auto* option : options)
         {
@@ -583,6 +578,14 @@ namespace litehtml
         m_scroll_pos    = 0_px;
         m_active_option = -1;
         normalize_selection();
+    }
+
+    void el_select::append_form_fields(std::vector<form_field>& fields, bool /*submitted*/)
+    {
+        for(const auto& field : form_fields())
+        {
+            fields.push_back(field);
+        }
     }
 
     void el_select::get_content_size(size& sz, pixel_t /*max_width*/)
@@ -671,10 +674,16 @@ namespace litehtml
         position   text_pos(pos.x, pos.y + std::max(0_px, (pos.height - line_h) / 2_px),
                             std::max(0_px, pos.width - arrow_w - 2_px), line_h);
 
-        clipping select_clipping(pos, border_radiuses{}, clip_chain);
+        clipping select_clipping(pos, border_radiuses{}, clip_chain, true, true,
+                                 get_document()->paint_transform_depth());
         if(!text.empty())
         {
-            container->draw_text(hdc, text.c_str(), font, css().get_color(), text_pos, &select_clipping);
+            draw_text_opt opt;
+            opt.font  = font;
+            opt.color = css().get_color();
+            opt.pos   = text_pos;
+            opt.clip  = &select_clipping;
+            container->draw_text(hdc, text.c_str(), opt);
         }
 
         // The marker is drawn by the container, so it does not depend on the control font having

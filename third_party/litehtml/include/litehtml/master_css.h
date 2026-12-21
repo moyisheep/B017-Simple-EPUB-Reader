@@ -7,6 +7,9 @@ namespace litehtml
 
 html {
 	display: block;
+	scrollbar-color: #7f7f7f #c0c0c0;
+	-litehtml-thin-width: 4px;
+	-litehtml-default-width: 12px;
 }
 
 head {
@@ -148,14 +151,6 @@ q {
 	display:inline;
 }
 
-/* ruby 注音：引擎没有 ruby 布局，注音与括号不能进正文字流。
-   书源 HTML 在 Book 层已把 <ruby> 改写成「基字 + 上方小字」的两行内联块
-   （见 src/Book/RubyMarkup.cpp），走到这里的 <rt>/<rp> 只可能是失衡或缺改写，
-   一律隐藏 —— 不显示注音远好过把注音混进正文。 */
-rt, rp {
-	display:none;
-}
-
 q::before {
 	content: open-quote;
 }
@@ -200,6 +195,7 @@ table {
 	border-bottom-color:black;
 	border-right-color:black;
 	box-sizing: border-box;
+	text-align: initial;
 }
 
 tbody {
@@ -276,6 +272,40 @@ table[align=center] {
    margin-right: auto;
 }
 
+/* HTML alignment containers (WHATWG HTML 15.3.9): center/right/left align direct
+   block children when author styles do not override horizontal margins. */
+center > table:not([align]),
+td[align=center] > table:not([align]),
+th[align=center] > table:not([align]),
+div[align=center] > table:not([align]),
+center > div,
+td[align=center] > div,
+th[align=center] > div,
+div[align=center] > div {
+	margin-left: auto;
+	margin-right: auto;
+}
+
+td[align=right] > table:not([align]),
+th[align=right] > table:not([align]),
+div[align=right] > table:not([align]),
+td[align=right] > div,
+th[align=right] > div,
+div[align=right] > div {
+	margin-left: auto;
+	margin-right: 0;
+}
+
+td[align=left] > table:not([align]),
+th[align=left] > table:not([align]),
+div[align=left] > table:not([align]),
+td[align=left] > div,
+th[align=left] > div,
+div[align=left] > div {
+	margin-left: 0;
+	margin-right: auto;
+}
+
 /* The legacy `rules` attribute (HTML 4.01 11.2.6) draws the inner borders of a table through the
    collapsing border model. The table's own border is hidden so that it loses the collapsed-border
    conflict against the cell borders, including on the outer edges. */
@@ -346,7 +376,7 @@ ul, menu, dir {
 	margin-bottom: 1em;
 	margin-left: 0;
 	margin-right: 0;
-	padding-left: 40px
+	padding-inline-start: 40px
 }
 
 ol {
@@ -356,7 +386,7 @@ ol {
 	margin-bottom: 1em;
 	margin-left: 0;
 	margin-right: 0;
-	padding-left: 40px
+	padding-inline-start: 40px
 }
 
 li {
@@ -438,6 +468,10 @@ input, textarea, keygen, select, button, isindex {
 	display: inline-block;
 }
 
+button, input, select, textarea {
+	font: 13.333333px Arial;
+}
+
 input[type="hidden"] {
 	display: none;
 }
@@ -505,7 +539,6 @@ input[type="radio"]:checked {
 	border-color: #0b5ed7;
 }
 
-button,
 input[type="button"],
 input[type="submit"],
 input[type="reset"] {
@@ -521,7 +554,6 @@ input[type="reset"] {
 	cursor: default;
 }
 
-button:hover,
 input[type="button"]:hover,
 input[type="submit"]:hover,
 input[type="reset"]:hover {
@@ -529,7 +561,26 @@ input[type="reset"]:hover {
 }
 
 button {
+	appearance: button;
+	box-sizing: border-box;
+	width: auto;
+	height: auto;
+	padding: 2px 7px;
+	border: 1px solid #767676;
+	border-radius: 3px;
+	background-color: #efefef;
+	color: #000;
 	text-align: center;
+	cursor: default;
+}
+
+button:hover {
+	background-color: #e5e5e5;
+	border-color: #4f4f4f;
+}
+
+button:active {
+	background-color: #f5f5f5;
 }
 
 input[type="image"] {
@@ -570,11 +621,16 @@ select {
 
 input:disabled,
 textarea:disabled,
-select:disabled,
-button:disabled {
+select:disabled {
 	color: #999;
 	background-color: #f2f2f2;
 	border-color: #c0c0c0;
+}
+
+button:disabled {
+	color: rgba(16, 16, 16, 0.3);
+	background-color: rgba(239, 239, 239, 0.3);
+	border-color: rgba(118, 118, 118, 0.3);
 }
 
 :focus-visible {
@@ -629,6 +685,11 @@ figcaption {
 	display: block;
 }
 
+/* Default text selection highlight; author ::selection rules override it. */
+::selection {
+	background-color: #b4d5ff;
+}
+
 )##";
 
     // Quirks mode only (see document::finalize_from_external_root). Browsers keep the font of the
@@ -642,5 +703,5 @@ table, caption {
 	font-variant: normal;
 }
 )##";
-}
+} // namespace litehtml
 #endif // LITEHTML_MASTER_CSS_H

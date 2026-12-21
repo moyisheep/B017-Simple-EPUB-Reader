@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <string_view>
 
 #include "html.h"
 #include "document.h"
@@ -21,11 +22,13 @@ namespace litehtml
     litehtml::html_tag::html_tag(const std::shared_ptr<document>& doc) :
         element(doc)
     {
+        m_attr_style.m_cascade_scope = cascade_scope_presentational_hints;
     }
 
     litehtml::html_tag::html_tag(const element::ptr& parent, const std::string& style) :
         element(parent->get_document())
     {
+        m_attr_style.m_cascade_scope = cascade_scope_presentational_hints;
         litehtml::style st;
         st.add(style);
         add_style(st);
@@ -42,26 +45,6 @@ namespace litehtml
             return true;
         }
         return false;
-    }
-
-    bool litehtml::html_tag::insertBefore(const element::ptr& el, const element::ptr& ref)
-    {
-        if(!el)
-        {
-            return false;
-        }
-        if(!ref)
-        {
-            return appendChild(el);
-        }
-        auto it = std::find(m_children.begin(), m_children.end(), ref);
-        if(it == m_children.end())
-        {
-            return false;
-        }
-        el->parent(shared_from_this());
-        m_children.insert(it, el);
-        return true;
     }
 
     bool litehtml::html_tag::removeChild(const element::ptr& el)
@@ -113,7 +96,15 @@ namespace litehtml
             std::string name = lowcase(_name);
             // m_attrs has all attribute values, including class and id, in their original case
             // because in attribute selector values are matched case-sensitively even in quirks mode
-            m_attrs[name] = _val;
+            auto attr =
+                std::find_if(m_attrs.begin(), m_attrs.end(), [&name](const auto& item) { return item.first == name; });
+            if(attr != m_attrs.end())
+            {
+                attr->second = _val;
+            } else
+            {
+                m_attrs.emplace_back(name, _val);
+            }
 
             if(name == "class")
             {
@@ -149,7 +140,9 @@ namespace litehtml
             return;
         }
         std::string name = lowcase(_name);
-        m_attrs.erase(name);
+        m_attrs.erase(
+            std::remove_if(m_attrs.begin(), m_attrs.end(), [&name](const auto& item) { return item.first == name; }),
+            m_attrs.end());
         if(name == "class")
         {
             m_str_classes.clear();
@@ -162,10 +155,15 @@ namespace litehtml
 
     const char* html_tag::get_attr(const char* name, const char* def) const
     {
-        auto attr = m_attrs.find(name);
-        if(attr != m_attrs.end())
+        if(name)
         {
-            return attr->second.c_str();
+            for(const auto& attr : m_attrs)
+            {
+                if(attr.first == name)
+                {
+                    return attr.second.c_str();
+                }
+            }
         }
         return def;
     }
@@ -226,31 +224,21 @@ namespace litehtml
 
     void litehtml::html_tag::apply_stylesheet(const litehtml::css& stylesheet)
     {
-        for(const auto& sel : stylesheet.selectors())
-        {
-            // optimization
+        const auto apply_selection_selector = [this](const css_selector::ptr& sel) {
+            bool matched = false;
+            if(sel->is_media_valid())
             {
-                const auto& r = sel->m_right;
-                if(r.m_tag != star_id && r.m_tag != m_tag)
-                {
-                    continue;
-                }
-
-                if(!r.m_attrs.empty())
-                {
-                    const auto& attr = r.m_attrs[0];
-                    if(attr.type == select_class && !(attr.name in m_classes))
-                    {
-                        continue;
-                    }
-                }
+                matched = apply_selection_rule(*sel);
             }
+            m_selection_used_styles.emplace_back(sel, matched);
+        };
 
+        const auto apply_selector = [this](const css_selector::ptr& sel) {
             uint32_t apply = select(*sel, false);
 
             if(apply != select_no_match)
             {
-                used_selector::ptr us = std::make_unique<used_selector>(sel, false);
+                used_selector us(sel, false);
 
                 if(sel->is_media_valid())
                 {
@@ -288,7 +276,7 @@ namespace litehtml
                                 add_style(*sel->m_style);
                             }
                         }
-                        us->m_used = true;
+                        us.m_used = true;
                     };
 
                     if(apply & select_match_with_placeholder)
@@ -296,7 +284,7 @@ namespace litehtml
                         if(!(apply & select_match_pseudo_class) || select(*sel, true))
                         {
                             apply_placeholder_style(*sel->m_style);
-                            us->m_used = true;
+                            us.m_used = true;
                         }
                     } else if(apply & select_match_pseudo_class)
                     {
@@ -308,7 +296,7 @@ namespace litehtml
                             } else
                             {
                                 add_style(*sel->m_style);
-                                us->m_used = true;
+                                us.m_used = true;
                             }
                         }
                     } else if((apply & (select_match_with_after | select_match_with_before)))
@@ -317,10 +305,58 @@ namespace litehtml
                     } else
                     {
                         add_style(*sel->m_style);
-                        us->m_used = true;
+                        us.m_used = true;
                     }
                 }
                 m_used_styles.push_back(std::move(us));
+            }
+        };
+
+        const selector_lookup& lookup = stylesheet.lookup();
+        if(!lookup.built())
+        {
+            // The stylesheet was not sorted, so there is no lookup to use; fall back to the linear scan.
+            for(const auto& sel : stylesheet.selectors())
+            {
+                // optimization
+                const auto& r = sel->m_right;
+                if(r.m_tag != star_id && r.m_tag != m_tag)
+                {
+                    continue;
+                }
+                if(!r.m_attrs.empty())
+                {
+                    const auto& attr = r.m_attrs[0];
+                    if(attr.type == select_class && !(attr.name in m_classes))
+                    {
+                        continue;
+                    }
+                }
+                if(has_selection_pseudo_element(r))
+                {
+                    // Universal ::selection rules are collected once by the document; the scoped ones
+                    // (for example p::selection) are kept per element.
+                    if(!is_universal_selection_selector(*sel))
+                    {
+                        apply_selection_selector(sel);
+                    }
+                    continue;
+                }
+                apply_selector(sel);
+            }
+        } else
+        {
+            const css_selector::vector& selectors = stylesheet.selectors();
+            for(const std::uint32_t index : lookup.selection_selectors())
+            {
+                apply_selection_selector(selectors[index]);
+            }
+
+            thread_local selector_lookup::index_vector candidates;
+            lookup.candidates(m_tag, m_id, m_classes, m_attrs, candidates);
+            for(const std::uint32_t index : candidates)
+            {
+                apply_selector(selectors[index]);
             }
         }
 
@@ -358,36 +394,32 @@ namespace litehtml
            (m_css->get_list_style_type() != list_style_type_none || m_css->get_list_style_image() != ""))
         {
             clipping marker_clipping;
-            if(m_css->get_overflow() > overflow_visible)
-            {
-                position border_box  = pos;
-                border_box          += ri->get_paddings();
-                border_box          += ri->get_borders();
-
-                border_radiuses bdr_radius =
-                    m_css->get_borders().radius.calc_percents(border_box.width, border_box.height);
-
-                bdr_radius -= ri->get_borders();
-                bdr_radius -= ri->get_paddings();
-
-                marker_clipping = clipping(pos, bdr_radius, clip_chain);
-                clip_chain      = &marker_clipping;
-            }
-
+            clip_chain = ri->make_children_clipping(x, y, clip_chain, marker_clipping);
             draw_list_marker(hdc, pos, clip_chain, ri);
         }
     }
 
     bool html_tag::get_custom_property(string_id name, css_token_vector& result) const
     {
-        const property_value& value = m_style.get_property(name);
-
-        if(value.is<css_token_vector>())
+        if(const property_value* value = m_style.find_property(name))
         {
-            result = value.get<css_token_vector>();
-            return true;
+            if(value->is<invalid>())
+            {
+                return false;
+            }
+            if(value->is<css_token_vector>())
+            {
+                const auto& tokens = value->get<css_token_vector>();
+                // The guaranteed-invalid initial value blocks inheritance and selects var()'s fallback.
+                if(tokens.size() == 1 && tokens[0].ident() == "initial")
+                {
+                    return false;
+                }
+                result = tokens;
+                return true;
+            }
         }
-        if(auto _parent = dynamic_cast<html_tag*>(parent().get()))
+        if(auto _parent = parent())
         {
             return _parent->get_custom_property(name, result);
         }
@@ -404,7 +436,7 @@ namespace litehtml
             }
             // `inherit`, or a declaration that is invalid at computed-value time, takes the parent's value.
         }
-        if(auto parent_tag = dynamic_cast<const html_tag*>(parent().get()))
+        if(auto parent_tag = parent())
         {
             return parent_tag->get_quotes();
         }
@@ -418,12 +450,22 @@ namespace litehtml
 
         if(style)
         {
-            m_style.add(style, "", doc->container());
+            // Element-attached styles are sorted after all style rules of the same importance, including the
+            // !important declarations of cascade layers.
+            litehtml::style inline_style;
+            inline_style.m_cascade_scope = cascade_scope_inline;
+            inline_style.add(style, "", doc->container(), doc->mode());
+            m_style.combine(inline_style);
         }
 
         m_style.subst_vars(this);
+        m_selection_style.subst_vars(this);
 
         m_css->compute(this, doc);
+
+        const element::ptr el_parent = parent();
+        m_in_display_none_subtree =
+            m_css->get_display() == display_none || (el_parent && el_parent->is_in_display_none_subtree());
 
         if(recursive)
         {
@@ -541,6 +583,14 @@ namespace litehtml
     int litehtml::html_tag::select(const css_element_selector& selector, bool apply_pseudo)
     {
         if(selector.m_tag != star_id && selector.m_tag != m_tag)
+        {
+            return select_no_match;
+        }
+
+        // Generated boxes are not DOM elements and must not match ordinary selectors.
+        if(is_one_of(m_tag, __tag_before_, __tag_after_) &&
+           std::none_of(selector.m_attrs.begin(), selector.m_attrs.end(),
+                        [](const css_attribute_selector& attr) { return attr.type == select_pseudo_element; }))
         {
             return select_no_match;
         }
@@ -885,22 +935,36 @@ namespace litehtml
             return select_no_match;
         }
 
-        std::string attr_value = sel.caseless_match ? lowcase(sz_attr_value) : sz_attr_value;
+        if(sel.matcher == attribute_exists)
+        {
+            return select_match;
+        }
+
+        // The value is compared in place; copying it here used to allocate for every attribute selector checked on
+        // every element. Only a case-insensitive match needs the lowercase copy.
+        std::string            lowcase_value;
+        std::string_view       attr_value(sz_attr_value);
+        const std::string_view expected(sel.value);
+        if(sel.caseless_match)
+        {
+            lowcase_value = lowcase(sz_attr_value);
+            attr_value    = lowcase_value;
+        }
 
         switch(sel.matcher)
         {
-        case attribute_exists:
-            return select_match;
+        case attribute_exists: // handled above
+            break;
 
         case attribute_equals:
-            if(attr_value == sel.value)
+            if(attr_value == expected)
             {
                 return select_match;
             }
             break;
 
         case attribute_contains_string: // *=
-            if(sel.value != "" && contains(attr_value, sel.value))
+            if(!expected.empty() && attr_value.find(expected) != std::string_view::npos)
             {
                 return select_match;
             }
@@ -908,14 +972,15 @@ namespace litehtml
 
         // Attribute value is a whitespace-separated list of words, one of which is exactly sel.value
         case attribute_contains_word: // ~=
-            if(sel.value != "" && contains(split_string(attr_value), sel.value))
+            if(!expected.empty() && contains(split_string(std::string(attr_value)), sel.value))
             {
                 return select_match;
             }
             break;
 
         case attribute_starts_with_string: // ^=
-            if(sel.value != "" && match(attr_value, 0, sel.value))
+            if(!expected.empty() && attr_value.size() >= expected.size() &&
+               attr_value.compare(0, expected.size(), expected) == 0)
             {
                 return select_match;
             }
@@ -924,14 +989,17 @@ namespace litehtml
         // Attribute value is either equals sel.value or begins with sel.value immediately followed by "-".
         case attribute_starts_with_string_hyphen: // |=
             // Note: no special treatment for sel.value == ""
-            if(attr_value == sel.value || match(attr_value, 0, sel.value + '-'))
+            if(attr_value == expected ||
+               (attr_value.size() > expected.size() && attr_value.compare(0, expected.size(), expected) == 0 &&
+                attr_value[expected.size()] == '-'))
             {
                 return select_match;
             }
             break;
 
         case attribute_ends_with_string: // $=
-            if(sel.value != "" && match(attr_value, -static_cast<int>(sel.value.size()), sel.value))
+            if(!expected.empty() && attr_value.size() >= expected.size() &&
+               attr_value.compare(attr_value.size() - expected.size(), expected.size(), expected) == 0)
             {
                 return select_match;
             }
@@ -967,6 +1035,14 @@ namespace litehtml
 
     void litehtml::html_tag::parse_attributes()
     {
+        if(const char* dir = get_attr("dir"))
+        {
+            const auto value = lowcase(dir);
+            if(is_one_of(value, "ltr", "rtl"))
+            {
+                add_attr_property(_direction_, {css_token(IDENT, value)});
+            }
+        }
         for(auto& el : m_children)
         {
             el->parse_attributes();
@@ -1241,7 +1317,7 @@ namespace litehtml
             slice_window += margins{reach, reach, first ? reach : 0_px, last ? reach : 0_px};
         }
         slice_window.round();
-        clipping slice_clip(slice_window, {}, clip_chain);
+        clipping slice_clip(slice_window, {}, clip_chain, true, true, get_document()->paint_transform_depth());
         if(sliced_box)
         {
             clip_chain = &slice_clip;
@@ -1416,8 +1492,83 @@ namespace litehtml
             box.round();
             get_document()->container()->draw_borders(hdc, b, box, false, clip_chain);
         }
-        draw_outline(hdc, box, bdr.radius.calc_percents(box.width, box.height), inline_box ? first : true,
-                     inline_box ? last : true, clip_chain);
+        if(inline_box)
+        {
+            draw_outline(hdc, box, bdr.radius.calc_percents(box.width, box.height), first, last, clip_chain);
+        }
+    }
+
+    void litehtml::html_tag::draw_outline(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip,
+                                          const clipping* clip_chain, const std::shared_ptr<render_item>& ri)
+    {
+        const css_border& outline = m_css->get_outline();
+        if(outline.style <= border_style_hidden || outline.width.val() <= 0 || outline.color.alpha == 0)
+        {
+            return;
+        }
+        // Inline boxes paint their outline with each line fragment in draw_background/draw_inline_box_background.
+        if(ri->for_inline_boxes([](const position&, bool, bool) { return false; }))
+        {
+            return;
+        }
+
+        const margins border_widths = ri->paint_border_widths();
+        position      border_box    = ri->pos();
+        border_box.x += x;
+        border_box.y += y;
+        const pixel_t v_offset = ri->get_draw_vertical_offset();
+        border_box.y += v_offset;
+        border_box.height -= v_offset;
+        border_box.height -= ri->get_draw_vertical_bottom_offset();
+        border_box += ri->get_paddings();
+        border_box += border_widths;
+
+        if(clip)
+        {
+            const pixel_t extent = m_css->outline_extent();
+            position      reach  = border_box;
+            reach.x -= extent;
+            reach.y -= extent;
+            reach.width += extent * 2_px;
+            reach.height += extent * 2_px;
+            if(!reach.does_intersect(clip))
+            {
+                return;
+            }
+        }
+
+        const auto&             radius_src = m_css->get_borders().radius;
+        const position::vector& fragments  = ri->fragment_boxes();
+        if(fragments.empty())
+        {
+            draw_outline(hdc, border_box, radius_src.calc_percents(border_box.width, border_box.height), true, true,
+                         clip_chain);
+            return;
+        }
+        const pixel_t origin_x = ri->pos().x + x;
+        const pixel_t origin_y = ri->pos().y + y;
+        for(size_t i = 0; i < fragments.size(); i++)
+        {
+            position box = fragments[i];
+            box.x += origin_x;
+            box.y += origin_y;
+            css_border_radius radius;
+            if(i == 0)
+            {
+                radius.top_left_x  = radius_src.top_left_x;
+                radius.top_left_y  = radius_src.top_left_y;
+                radius.top_right_x = radius_src.top_right_x;
+                radius.top_right_y = radius_src.top_right_y;
+            }
+            if(i + 1 == fragments.size())
+            {
+                radius.bottom_left_x  = radius_src.bottom_left_x;
+                radius.bottom_left_y  = radius_src.bottom_left_y;
+                radius.bottom_right_x = radius_src.bottom_right_x;
+                radius.bottom_right_y = radius_src.bottom_right_y;
+            }
+            draw_outline(hdc, box, radius.calc_percents(box.width, box.height), true, true, clip_chain);
+        }
     }
 
     void litehtml::html_tag::draw_background(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip,
@@ -1459,10 +1610,10 @@ namespace litehtml
             });
         }
         pixel_t inline_offset    = 0_px;
-        auto inline_processed = ri->for_inline_boxes([&](const position& box_, bool first, bool last) {
-            position box  = box_;
-            box.x        += x;
-            box.y        += y;
+        auto    inline_processed = ri->for_inline_boxes([&](const position& box_, bool first, bool last) {
+            position box       = box_;
+            box.x             += x;
+            box.y             += y;
             position unbroken  = box;
             unbroken.x        -= inline_offset;
             unbroken.width     = inline_width;
@@ -1481,7 +1632,7 @@ namespace litehtml
 
             // Table captions sit outside the table box; the table's own box is painted below the
             // top captions and above the bottom ones (CSS 2.1 17.4).
-            const pixel_t v_offset = ri->get_draw_vertical_offset();
+            const pixel_t v_offset  = ri->get_draw_vertical_offset();
             border_box.y           += v_offset;
             border_box.height      -= v_offset;
             border_box.height      -= ri->get_draw_vertical_bottom_offset();
@@ -1496,8 +1647,8 @@ namespace litehtml
             } else
             {
                 // A box split across columns is painted once per fragment.
-                const pixel_t origin_x = ri->pos().x + x;
-                const pixel_t origin_y = ri->pos().y + y;
+                const pixel_t origin_x     = ri->pos().x + x;
+                const pixel_t origin_y     = ri->pos().y + y;
                 pixel_t       total_height = 0_px;
                 for(const auto& fragment : fragments)
                 {
@@ -1506,9 +1657,9 @@ namespace litehtml
                 pixel_t offset = 0_px;
                 for(size_t i = 0; i < fragments.size(); i++)
                 {
-                    position box  = fragments[i];
-                    box.x        += origin_x;
-                    box.y        += origin_y;
+                    position box       = fragments[i];
+                    box.x             += origin_x;
+                    box.y             += origin_y;
                     position unbroken  = box;
                     unbroken.y        -= offset;
                     unbroken.height    = total_height;
@@ -1540,6 +1691,62 @@ namespace litehtml
                 }
             }
         }
+    }
+
+    // Paints only one per-line fragment of an inline box, so an inline formatting context can
+    // paint fragments in line-box order (CSS 2.1 E.2 step 7.2).
+    void litehtml::html_tag::draw_inline_box_background(uint_ptr hdc, size_t box_index, pixel_t x, pixel_t y,
+                                                          const position* clip, const clipping* clip_chain,
+                                                          const std::shared_ptr<render_item>& ri)
+    {
+        const bool paint_own_borders =
+            m_css->get_border_collapse() != border_collapse_collapse ||
+            !(is_one_of(m_css->get_display(), display_table_row, display_table_row_group, display_table_header_group,
+                        display_table_footer_group, display_table_column, display_table_column_group) ||
+              (is_one_of(m_css->get_display(), display_table, display_inline_table) && ri->paints_collapsed_borders()));
+
+        const margins border_widths = ri->paint_border_widths();
+        position      part_box;
+        const bool    has_part_box = ri->background_origin_box(part_box);
+        if(has_part_box)
+        {
+            part_box.x += x;
+            part_box.y += y;
+        }
+
+        pixel_t inline_width = 0_px;
+        size_t  inline_count = 0;
+        const bool slice_inline = m_css->get_display() == display_inline && !has_part_box &&
+                                  m_css->get_box_decoration_break() == box_decoration_break_slice;
+        if(slice_inline)
+        {
+            ri->for_inline_boxes([&](const position& box, bool, bool) {
+                inline_width += box.width;
+                ++inline_count;
+                return true;
+            });
+        }
+
+        pixel_t inline_offset = 0_px;
+        size_t  current       = 0;
+        ri->for_inline_boxes([&](const position& box_, bool first, bool last) {
+            if(current == box_index)
+            {
+                position box = box_;
+                box.x        += x;
+                box.y        += y;
+                position unbroken = box;
+                unbroken.x        -= inline_offset;
+                unbroken.width     = inline_width;
+                draw_background_box(hdc, box, first, last, /*inline_box=*/true, clip, clip_chain, ri, border_widths,
+                                    paint_own_borders, has_part_box ? &part_box : nullptr,
+                                    slice_inline && inline_count > 1 ? &unbroken : nullptr);
+                return false;
+            }
+            inline_offset += box_.width;
+            ++current;
+            return true;
+        });
     }
 
     bool litehtml::html_tag::set_pseudo_class(string_id cls, bool add)
@@ -1617,14 +1824,10 @@ namespace litehtml
         list_marker lm;
 
         size img_size;
-        if(css().get_list_style_image() != "")
+        lm.image_id = css().get_list_style_image_id();
+        if(lm.image_id)
         {
-            lm.image   = css().get_list_style_image();
-            lm.baseurl = css().get_list_style_image_baseurl().c_str();
-            get_document()->container()->get_image_size(lm.image.c_str(), lm.baseurl, img_size);
-        } else
-        {
-            lm.baseurl = nullptr;
+            get_document()->container()->get_image_size(*lm.image_id, img_size);
         }
 
         pixel_t ln_height = css().line_height().computed_value;
@@ -1664,7 +1867,8 @@ namespace litehtml
             lm.pos.height = img_size.height;
         }
 
-        if(m_css->get_list_style_position() == list_style_position_outside)
+        const bool outside = m_css->get_list_style_position() == list_style_position_outside;
+        if(outside)
         {
             if(m_css->get_list_style_type() >= list_style_type_armenian)
             {
@@ -1687,6 +1891,22 @@ namespace litehtml
             lm.pos.x -= ri->get_paddings().left + ri->get_borders().left;
         }
 
+        const bool rtl = m_css->get_direction() == css_direction_rtl;
+        if(rtl)
+        {
+            // Marker boxes are laid out from the inline-start edge: outside markers against the
+            // border box and inside markers against the content box. Mirror the finished box for
+            // RTL so the same distance is measured from the right edge.
+            pixel_t frame_left  = pos.x;
+            pixel_t frame_right = pos.right();
+            if(outside)
+            {
+                frame_left  -= ri->get_paddings().left + ri->get_borders().left;
+                frame_right += ri->get_paddings().right + ri->get_borders().right;
+            }
+            lm.pos.x = frame_left + frame_right - lm.pos.x - lm.pos.width;
+        }
+
         if(m_css->get_list_style_type() >= list_style_type_armenian)
         {
             auto marker_text = get_list_marker_text(lm.index);
@@ -1700,11 +1920,32 @@ namespace litehtml
                     marker_text   += '.';
                     auto tw        = get_document()->container()->text_width(marker_text.c_str(), lm.font);
                     auto text_pos  = lm.pos;
-                    text_pos.move_to(text_pos.right() - tw, text_pos.y);
+                    // An inside marker is the first inline box, aligned to the content box's
+                    // inline-start edge; an outside marker keeps its gap to the principal box.
+                    if(outside)
+                    {
+                        if(!rtl)
+                        {
+                            text_pos.move_to(text_pos.right() - tw, text_pos.y);
+                        }
+                    } else if(rtl)
+                    {
+                        text_pos.move_to(pos.right() - tw, text_pos.y);
+                    } else
+                    {
+                        text_pos.move_to(pos.x, text_pos.y);
+                    }
                     text_pos.width = tw;
                     text_pos.round();
-                    get_document()->container()->draw_text(hdc, marker_text.c_str(), lm.font, lm.color, text_pos,
-                                                           clip_chain);
+                    draw_text_opt opt;
+                    opt.font      = lm.font;
+                    opt.color     = lm.color;
+                    opt.pos       = text_pos;
+                    opt.clip      = clip_chain;
+                    // The trailing dot is a neutral character, so the marker text must be shaped with
+                    // the item's direction: RTL renders "1." as ".1".
+                    opt.direction = m_css->get_direction();
+                    get_document()->container()->draw_text(hdc, marker_text.c_str(), opt);
                 }
             }
         } else
@@ -1764,7 +2005,8 @@ namespace litehtml
         int idx = 1;
         for(const auto& child : m_children)
         {
-            if(child->css().get_display() != display_inline_text)
+            if(child->css().get_display() != display_inline_text &&
+               !is_one_of(child->tag(), __tag_before_, __tag_after_))
             {
                 if((!of_type && selector_list.empty()) || (of_type && child->tag() == el->tag()) ||
                    child->select(selector_list))
@@ -1801,7 +2043,8 @@ namespace litehtml
         int idx = 1;
         for(auto child = m_children.rbegin(); child != m_children.rend(); child++)
         {
-            if((*child)->css().get_display() != display_inline_text)
+            if((*child)->css().get_display() != display_inline_text &&
+               !is_one_of((*child)->tag(), __tag_before_, __tag_after_))
             {
                 if((!of_type && selector_list.empty()) || (of_type && (*child)->tag() == el->tag()) ||
                    (*child)->select(selector_list))
@@ -1910,7 +2153,8 @@ namespace litehtml
         int child_count = 0;
         for(const auto& child : m_children)
         {
-            if(child->css().get_display() != display_inline_text)
+            if(child->css().get_display() != display_inline_text &&
+               !is_one_of(child->tag(), __tag_before_, __tag_after_))
             {
                 if(!of_type || (of_type && el->tag() == child->tag()))
                 {
@@ -1982,6 +2226,22 @@ namespace litehtml
         handle_counter_properties();
     }
 
+    bool litehtml::html_tag::apply_selection_rule(const css_selector& selector)
+    {
+        css_selector stripped = selector_without_selection_pseudo_element(selector);
+        if(select(stripped, true) == select_no_match)
+        {
+            return false;
+        }
+        m_selection_style.combine(*selector.m_style, is_selection_property);
+        return true;
+    }
+
+    const litehtml::style* litehtml::html_tag::get_selection_style() const
+    {
+        return m_selection_style.empty() ? nullptr : &m_selection_style;
+    }
+
     void litehtml::html_tag::apply_placeholder_style(const style& /*style*/) {}
 
     void litehtml::html_tag::refresh_styles(bool recursive)
@@ -1995,6 +2255,7 @@ namespace litehtml
         }
 
         m_style.clear();
+        m_selection_style.clear();
 
         // Presentational hints must be applied after the UA rules and before the author rules, the
         // same position they had when parse_attributes() ran.
@@ -2016,73 +2277,82 @@ namespace litehtml
             }
             ++used_index;
 
-            usel->m_used = false;
+            usel.m_used = false;
 
-            if(usel->m_selector->is_media_valid())
+            if(usel.m_selector->is_media_valid())
             {
-                int apply = select(*usel->m_selector, false);
+                int apply = select(*usel.m_selector, false);
 
                 if(apply != select_no_match)
                 {
                     if(apply & select_match_with_placeholder)
                     {
-                        if(!(apply & select_match_pseudo_class) || select(*usel->m_selector, true))
+                        if(!(apply & select_match_pseudo_class) || select(*usel.m_selector, true))
                         {
-                            apply_placeholder_style(*usel->m_selector->m_style);
-                            usel->m_used = true;
+                            apply_placeholder_style(*usel.m_selector->m_style);
+                            usel.m_used = true;
                         }
                     } else if(apply & select_match_pseudo_class)
                     {
-                        if(select(*usel->m_selector, true))
+                        if(select(*usel.m_selector, true))
                         {
                             if(apply & select_match_with_after)
                             {
-                                element::ptr el = get_element_after(*usel->m_selector->m_style, false);
+                                element::ptr el = get_element_after(*usel.m_selector->m_style, false);
                                 if(el)
                                 {
-                                    el->add_style(*usel->m_selector->m_style);
+                                    el->add_style(*usel.m_selector->m_style);
                                 }
-                                usel->m_used = true;
+                                usel.m_used = true;
                             } else if(apply & select_match_with_before)
                             {
-                                element::ptr el = get_element_before(*usel->m_selector->m_style, false);
+                                element::ptr el = get_element_before(*usel.m_selector->m_style, false);
                                 if(el)
                                 {
-                                    el->add_style(*usel->m_selector->m_style);
+                                    el->add_style(*usel.m_selector->m_style);
                                 }
-                                usel->m_used = true;
+                                usel.m_used = true;
                             } else
                             {
-                                add_style(*usel->m_selector->m_style);
-                                usel->m_used = true;
+                                add_style(*usel.m_selector->m_style);
+                                usel.m_used = true;
                             }
                         }
                     } else if(apply & select_match_with_after)
                     {
-                        element::ptr el = get_element_after(*usel->m_selector->m_style, false);
+                        element::ptr el = get_element_after(*usel.m_selector->m_style, false);
                         if(el)
                         {
-                            el->add_style(*usel->m_selector->m_style);
+                            el->add_style(*usel.m_selector->m_style);
                         }
-                        usel->m_used = true;
+                        usel.m_used = true;
                     } else if(apply & select_match_with_before)
                     {
-                        element::ptr el = get_element_before(*usel->m_selector->m_style, false);
+                        element::ptr el = get_element_before(*usel.m_selector->m_style, false);
                         if(el)
                         {
-                            el->add_style(*usel->m_selector->m_style);
+                            el->add_style(*usel.m_selector->m_style);
                         }
-                        usel->m_used = true;
+                        usel.m_used = true;
                     } else
                     {
-                        add_style(*usel->m_selector->m_style);
-                        usel->m_used = true;
+                        add_style(*usel.m_selector->m_style);
+                        usel.m_used = true;
                     }
                 }
             }
         }
 
         apply_hints();
+
+        for(auto& usel : m_selection_used_styles)
+        {
+            usel.m_used = false;
+            if(usel.m_selector->is_media_valid() && apply_selection_rule(*usel.m_selector))
+            {
+                usel.m_used = true;
+            }
+        }
     }
 
     const litehtml::background* litehtml::html_tag::get_background(bool own_only)
@@ -2150,16 +2420,6 @@ namespace litehtml
         // Keep the hint in the current style as well; refresh_styles() rebuilds m_style and
         // re-applies the hint at m_attr_style_position.
         m_style.add_property(prop_name, tokens);
-    }
-
-    void html_tag::add_attr_property(string_id prop_name, const std::string& value, document_container* container)
-    {
-        if(m_attr_style.empty())
-        {
-            m_attr_style_position = m_used_styles.size();
-        }
-        m_attr_style.add_property(prop_name, value, "", false, container);
-        m_style.add_property(prop_name, value, "", false, container);
     }
 
     void html_tag::map_to_pixel_length_property(string_id prop_name, const std::string& attr_value)

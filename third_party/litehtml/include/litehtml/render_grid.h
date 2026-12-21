@@ -7,15 +7,9 @@ namespace litehtml
 {
     class render_item_grid : public render_item_flex
     {
-        struct inherited_axis
-        {
-            std::vector<pixel_t> sizes;
-            grid_track_list      names;
-            pixel_t              gap = 0_px;
-        };
-        std::optional<inherited_axis> m_inherited_columns;
-        std::optional<inherited_axis> m_inherited_rows;
-        std::vector<grid_area>        m_placed_areas;
+        std::optional<grid_inherited_axis> m_inherited_columns;
+        std::optional<grid_inherited_axis> m_inherited_rows;
+        std::vector<grid_area>             m_placed_areas;
 
         struct positioned_axis
         {
@@ -27,6 +21,7 @@ namespace litehtml
         };
         std::optional<positioned_axis> m_positioned_columns;
         std::optional<positioned_axis> m_positioned_rows;
+        std::optional<pixel_t>         m_first_baseline;
 
         std::optional<position> positioned_grid_area(const std::shared_ptr<render_item>& el,
                                                      const position&                     padding_box) const override;
@@ -35,6 +30,22 @@ namespace litehtml
                                 formatting_context* fmt_ctx) override;
 
       public:
+        bool is_subgrid(bool columns) const override
+        {
+            return (columns ? css().get_grid_template_columns() : css().get_grid_template_rows()).is_subgrid();
+        }
+        void set_grid_axes(const std::function<grid_inherited_axis(bool)>& make_axis) override
+        {
+            m_inherited_columns = make_axis(true);
+            m_inherited_rows    = make_axis(false);
+        }
+        const std::vector<grid_area>* subgrid_row_areas() const override
+        {
+            return is_subgrid(false) ? &m_placed_areas : nullptr;
+        }
+
+        pixel_t get_last_baseline() override;
+
         explicit render_item_grid(std::shared_ptr<element> src_el) :
             render_item_flex(std::move(src_el))
         {

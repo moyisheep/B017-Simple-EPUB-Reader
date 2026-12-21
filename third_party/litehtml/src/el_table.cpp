@@ -57,7 +57,7 @@ namespace litehtml
         str = get_attr("bgcolor");
         if(str)
         {
-            add_attr_property(_background_color_, str, get_document()->container());
+            m_style.add_property(_background_color_, str, "", false, get_document()->container());
         }
 
         html_tag::parse_attributes();

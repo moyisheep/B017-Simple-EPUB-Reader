@@ -74,6 +74,9 @@ namespace litehtml
         // Resolves the collapsed borders and gives the table the half of the outer ones that its box
         // holds (CSS 2.1 17.6.2); restores the style's borders in the separated model.
         void update_collapsed_borders();
+        // Gives every cell the outlines of its style again; the previous layout left the cells with
+        // the collapsed halves of their borders, which the table's width measurement does not expect.
+        void reset_cell_outlines();
         // Sets the box a part's background is positioned in and the cell areas it is painted over
         // (CSS 2.1 17.5.1).
         void fill_part_paint_boxes(const part_paint_area& area, pixel_t top_offset);
@@ -81,6 +84,8 @@ namespace litehtml
         // background are drawn and its area is transparent down to the table background
         // (CSS 2.1 17.5.1 point 6, 17.6.1.1).
         bool cell_is_transparent(const table_cell& cell) const;
+        // True when every grid column the cell covers is collapsed (visibility: collapse).
+        bool cell_in_collapsed_columns(int col, int colspan) const;
         void draw_part_background(uint_ptr hdc, const part_paint_area& area, const position& pos, const position* clip,
                                   const clipping* cur_clipping);
         // The borders of the columns and their groups, one entry per column.
@@ -100,7 +105,7 @@ namespace litehtml
         }
         void draw_children(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip, draw_flag flag, int zindex,
                            const render_item* stacking_context = nullptr, const clipping* cur_clipping = nullptr,
-                           const clipping* abs_clipping = nullptr) override;
+                           const clipping* abs_clipping = nullptr, const clipping* fixed_clipping = nullptr) override;
         std::shared_ptr<element> get_child_by_point(
             pixel_t x, pixel_t y, pixel_t client_x, pixel_t client_y, pixel_t doc_x, pixel_t doc_y, draw_flag flag,
             int zindex, const std::function<bool(const std::shared_ptr<render_item>&)>& check,

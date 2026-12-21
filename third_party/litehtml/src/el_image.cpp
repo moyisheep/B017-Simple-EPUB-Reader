@@ -1,6 +1,7 @@
 #include "el_image.h"
 #include "render_image.h"
 #include "document_container.h"
+#include "image_fit.h"
 
 litehtml::el_image::el_image(const document::ptr& doc) :
     html_tag(doc)
@@ -10,7 +11,11 @@ litehtml::el_image::el_image(const document::ptr& doc) :
 
 void litehtml::el_image::get_content_size(size& sz, pixel_t /*max_width*/)
 {
-    get_document()->container()->get_image_size(m_src.c_str(), nullptr, sz);
+    sz = {};
+    if(m_image_id)
+    {
+        get_document()->container()->get_image_size(*m_image_id, sz);
+    }
 }
 
 bool litehtml::el_image::is_replaced() const
@@ -20,6 +25,7 @@ bool litehtml::el_image::is_replaced() const
 
 void litehtml::el_image::parse_attributes()
 {
+    html_tag::parse_attributes();
     m_src = get_attr("src", "");
 
     // https://html.spec.whatwg.org/multipage/rendering.html#attributes-for-embedded-content-and-images:the-img-element-5
@@ -48,18 +54,25 @@ void litehtml::el_image::draw(uint_ptr hdc, pixel_t x, pixel_t y, const position
     // draw image as background
     if(pos.does_intersect(clip))
     {
-        if(pos.width > 0_px && pos.height > 0_px)
+        if(pos.width > 0_px && pos.height > 0_px && m_image_id)
         {
+            const auto fit = css().get_object_fit();
             background_layer layer;
-            layer.clip_box    = pos;
-            layer.origin_box  = pos;
-            layer.border_box  = pos;
+            layer.clip_box   = pos;
+            layer.origin_box = pos;
+            if(fit != object_fit_fill)
+            {
+                size intrinsic_size;
+                get_document()->container()->get_image_size(*m_image_id, intrinsic_size);
+                layer.origin_box = calc_object_fit_box(pos, intrinsic_size, fit, css().get_object_position());
+            }
+            layer.border_box = pos;
             layer.border_box += ri->get_paddings();
             layer.border_box += ri->get_borders();
             layer.repeat      = background_repeat_no_repeat;
             layer.border_radius =
                 css().get_borders().radius.calc_percents(layer.border_box.width, layer.border_box.height);
-            get_document()->container()->draw_image(hdc, layer, m_src, {}, clip_chain);
+            get_document()->container()->draw_image(hdc, layer, *m_image_id, clip_chain);
         }
     }
 }
@@ -68,14 +81,15 @@ void litehtml::el_image::compute_styles(bool recursive)
 {
     html_tag::compute_styles(recursive);
 
+    m_image_id.reset();
     if(!m_src.empty())
     {
         if(!css().get_height().is_predefined() && !css().get_width().is_predefined())
         {
-            get_document()->container()->load_image(m_src.c_str(), nullptr, true);
+            m_image_id = get_document()->container()->load_image(m_src, {}, true);
         } else
         {
-            get_document()->container()->load_image(m_src.c_str(), nullptr, false);
+            m_image_id = get_document()->container()->load_image(m_src, {}, false);
         }
     }
 }

@@ -5,7 +5,6 @@
 #include "flex_item.h"
 #include "flex_line.h"
 #include "types.h"
-#include "render_block_context.h"
 
 bool litehtml::flex_item::can_reuse_layout() const
 {
@@ -13,7 +12,7 @@ bool litehtml::flex_item::can_reuse_layout() const
     return el->css().get_height().is_auto_or_none() && el->src_el()->is_block_formatting_context() &&
            !el->src_el()->is_replaced() && el->src_el()->get_document()->mode() == no_quirks_mode &&
            !is_one_of(el->css().get_display(), display_table, display_inline_table, display_table_cell) &&
-           !(dynamic_cast<const render_item_block_context*>(el.get()) && el->collapse_bottom_margin());
+           !el->height_affects_margin_collapse();
 }
 
 void litehtml::flex_item::render(pixel_t x, pixel_t y, const containing_block_context& size,
@@ -28,8 +27,11 @@ void litehtml::flex_item::render(pixel_t x, pixel_t y, const containing_block_co
     if(m_last_layout && can_reuse_layout() && (size.size_mode & containing_block_context::size_mode_exact_height) != 0)
     {
         const auto& previous = *m_last_layout;
-        reuse = (previous.size_mode & ~containing_block_context::size_mode_exact_height) ==
-                    (size.size_mode & ~containing_block_context::size_mode_exact_height) &&
+        constexpr uint32_t reused_mode =
+            ~(containing_block_context::size_mode_exact_height |
+              containing_block_context::size_mode_indefinite_height);
+        reuse = (previous.size_mode & reused_mode) == (size.size_mode & reused_mode) &&
+                previous.height_indefinite == size.height_indefinite &&
                 same_value(previous.width, size.width) && same_value(previous.render_width, size.render_width) &&
                 previous.unclamped_render_width == size.unclamped_render_width &&
                 same_value(previous.min_width, size.min_width) && same_value(previous.max_width, size.max_width) &&
@@ -116,7 +118,7 @@ bool litehtml::flex_item::is_stretched_in_single_line() const
 {
     auto parent = el->parent();
     return ((align & 0xFF) == flex_align_items_stretch || (align & 0xFF) == flex_align_items_normal) && parent &&
-           parent->css().get_flex_wrap() == flex_wrap_nowrap;
+           parent->css().get_flex_wrap() == flex_wrap_nowrap && !auto_margin_cross_start && !auto_margin_cross_end;
 }
 
 void litehtml::flex_item::place(flex_line& ln, pixel_t main_pos, const containing_block_context& self_size,
@@ -130,7 +132,7 @@ void litehtml::flex_item::place(flex_line& ln, pixel_t main_pos, const containin
     apply_main_size(self_size, fmt_ctx);
     apply_main_auto_margins();
     set_main_position(main_pos);
-    if(!apply_cross_auto_margins(ln.cross_size))
+    if(!apply_cross_auto_margins(ln))
     {
         switch(align & 0xFF)
         {
@@ -148,7 +150,8 @@ void litehtml::flex_item::place(flex_line& ln, pixel_t main_pos, const containin
             }
             break;
         case flex_align_items_end:
-            set_cross_position(ln.cross_start + ln.cross_size - get_el_cross_size());
+            set_cross_position(ln.cross_start +
+                               (ln.logical_cross_reverse ? 0_px : ln.cross_size - get_el_cross_size()));
             break;
         case flex_align_items_center:
             set_cross_position(ln.cross_start + ln.cross_size / 2_px - get_el_cross_size() / 2_px);
@@ -163,8 +166,17 @@ void litehtml::flex_item::place(flex_line& ln, pixel_t main_pos, const containin
             }
             break;
         case flex_align_items_start:
-            set_cross_position(ln.cross_start);
+            set_cross_position(ln.cross_start +
+                               (ln.logical_cross_reverse ? ln.cross_size - get_el_cross_size() : 0_px));
             break;
+        case flex_align_items_self_start:
+        case flex_align_items_self_end:
+            {
+                const bool self_reverse = ln.cross_is_horizontal && el->css().get_direction() == css_direction_rtl;
+                const bool align_right  = ((align & 0xFF) == flex_align_items_self_start) == self_reverse;
+                set_cross_position(ln.cross_start + (align_right ? ln.cross_size - get_el_cross_size() : 0_px));
+                break;
+            }
         default:
             align_stretch(ln, self_size, fmt_ctx);
             break;
@@ -221,8 +233,8 @@ void litehtml::flex_item_row_direction::direction_specific_init(const litehtml::
     }
     const auto& width       = el->css().get_width();
     const auto  width_value = [&](const css_length& value) {
-        return value.is_intrinsic_sizing() ? el->resolve_intrinsic_width(value, self_size.width)
-                                           : value.calc_percent(self_size.width);
+        return value.is_intrinsic_sizing() ? el->resolve_intrinsic_width(value, self_size.render_width)
+                                           : value.calc_percent(self_size.render_width);
     };
     if(!el->css().get_max_width().is_auto_or_none())
     {
@@ -231,6 +243,9 @@ void litehtml::flex_item_row_direction::direction_specific_init(const litehtml::
     if(!el->css().get_min_width().is_auto_or_none())
     {
         min_size = width_value(el->css().get_min_width()) + el->render_offset_width();
+    } else if(is_scrollable_overflow(el->css().get_overflow_x()))
+    {
+        min_size = el->content_offset_width();
     } else if(width.is_auto_or_none())
     {
         min_size = el->get_intrinsic_min_size().width;
@@ -301,19 +316,8 @@ void litehtml::flex_item_row_direction::direction_specific_init(const litehtml::
         }
     } else
     {
-        if(el->css().get_flex_basis().has_percentage())
-        {
-            if(self_size.width.type == containing_block_context::cbc_value_type_absolute)
-            {
-                base_size = el->css().get_flex_basis().calc_percent(self_size.width) + el->render_offset_width();
-            } else
-            {
-                base_size = 0_px;
-            }
-        } else
-        {
-            base_size = el->css().get_flex_basis().val() + el->render_offset_width();
-        }
+        // Row layout already has a resolved inner width, including for auto/percentage CSS widths.
+        base_size = el->css().get_flex_basis().calc_percent(self_size.render_width) + el->render_offset_width();
     }
 
     scaled_flex_shrink_factor = (base_size - el->render_offset_width()) * pixel_t(shrink);
@@ -333,7 +337,7 @@ void litehtml::flex_item_row_direction::apply_main_auto_margins()
     }
 }
 
-bool litehtml::flex_item_row_direction::apply_cross_auto_margins(pixel_t cross_size)
+bool litehtml::flex_item_row_direction::apply_cross_auto_margins(const flex_line& ln)
 {
     if(auto_margin_cross_end || auto_margin_cross_start)
     {
@@ -346,7 +350,7 @@ bool litehtml::flex_item_row_direction::apply_cross_auto_margins(pixel_t cross_s
         {
             margins_num++;
         }
-        pixel_t margin = (cross_size - el->height()) / pixel_t(margins_num);
+        pixel_t margin = (ln.cross_size - el->height()) / pixel_t(margins_num);
         if(auto_margin_cross_start)
         {
             el->get_margins().top = margin;
@@ -422,6 +426,8 @@ void litehtml::flex_item_column_direction::direction_specific_init(const litehtm
     const bool  height_is_auto =
         height.is_predefined() ||
         (height.has_percentage() && percentage_base.type == containing_block_context::cbc_value_type_auto);
+    const bool container_main_definite =
+        self_size.height.type != containing_block_context::cbc_value_type_auto && !self_size.height_indefinite;
 
     if(el->css().get_margins().top.is_predefined())
     {
@@ -453,17 +459,31 @@ void litehtml::flex_item_column_direction::direction_specific_init(const litehtm
         }
     }
 
+    main_size_definite = container_main_definite;
+    if(!main_size_definite)
+    {
+        if(!flex_basis_predefined)
+        {
+            main_size_definite = !el->css().get_flex_basis().has_percentage();
+        } else if(predef == flex_basis_auto)
+        {
+            main_size_definite = !height_is_auto;
+        }
+    }
+
     pixel_t render_width;
     // intrinsic size doesn't include width property processing, so we need to check it here
+    // Percentages resolve against the container's content box, not its border-box width.
     if(el->css().get_width().is_intrinsic_sizing())
     {
-        render_width = el->resolve_intrinsic_width(el->css().get_width(), self_size.width);
+        render_width = el->resolve_intrinsic_width(el->css().get_width(), self_size.render_width);
     } else if(!el->css().get_width().is_predefined())
     {
-        render_width = el->css().get_width().calc_percent(self_size.width);
+        render_width = el->css().get_width().calc_percent(self_size.render_width);
     } else
     {
-        render_width = std::min(self_size.width.value, el->get_intrinsic_max_size().width) - el->render_offset_width();
+        render_width =
+            std::min(self_size.render_width.value, el->get_intrinsic_max_size().width) - el->render_offset_width();
         render_width = std::max(render_width, el->get_intrinsic_min_size().width - el->render_offset_width());
     }
 
@@ -501,7 +521,7 @@ void litehtml::flex_item_column_direction::direction_specific_init(const litehtm
     const pixel_t captions_height = is_table ? el->captions_height() : 0_px;
     // A table's height and flex-basis size the table box; the flex item is the table wrapper box,
     // which also contains the captions (CSS 2.1 17.4). box-sizing applies to the table box.
-    const pixel_t table_offsets = el->content_offset_height() - el->get_margins().height();
+    const pixel_t table_offsets  = el->content_offset_height() - el->get_margins().height();
     const auto    table_box_size = [&](pixel_t value) {
         if(el->css().get_box_sizing() == box_sizing_border_box)
         {
@@ -521,6 +541,10 @@ void litehtml::flex_item_column_direction::direction_specific_init(const litehtm
     if(intrinsic_min_height)
     {
         min_size = intrinsic_height;
+    } else if(!is_table && el->css().get_min_height().is_auto_or_none() &&
+              is_scrollable_overflow(el->css().get_overflow_y()))
+    {
+        min_size = el->content_offset_height();
     } else if(el->css().get_min_height().is_predefined())
     {
         if(!height_is_auto)
@@ -529,7 +553,9 @@ void litehtml::flex_item_column_direction::direction_specific_init(const litehtm
                                 height.calc_percent(percentage_base.value) + el->render_offset_height());
         } else
         {
-            min_size = el->get_intrinsic_min_size().height;
+            // The content height at the used cross width accounts for grid rows, wrapping
+            // and collapsed margins, unlike the context-free intrinsic height estimate.
+            min_size = el->height();
         }
     } else if(intrinsic_max_height)
     {
@@ -584,7 +610,8 @@ void litehtml::flex_item_column_direction::direction_specific_init(const litehtm
     {
         if(el->css().get_flex_basis().has_percentage())
         {
-            if(self_size.height.type == containing_block_context::cbc_value_type_absolute)
+            if(self_size.height.type == containing_block_context::cbc_value_type_absolute &&
+               !self_size.height_indefinite)
             {
                 const pixel_t basis = el->css().get_flex_basis().calc_percent(self_size.height);
                 base_size = is_table ? table_box_size(basis) + captions_height : basis + el->render_offset_height();
@@ -595,7 +622,7 @@ void litehtml::flex_item_column_direction::direction_specific_init(const litehtm
         } else
         {
             const pixel_t basis = el->css().get_flex_basis().val();
-            base_size           = is_table ? table_box_size(basis) + captions_height : basis + el->render_offset_height();
+            base_size = is_table ? table_box_size(basis) + captions_height : basis + el->render_offset_height();
         }
     }
 
@@ -616,31 +643,36 @@ void litehtml::flex_item_column_direction::apply_main_auto_margins()
     }
 }
 
-bool litehtml::flex_item_column_direction::apply_cross_auto_margins(pixel_t cross_size)
+bool litehtml::flex_item_column_direction::apply_cross_auto_margins(const flex_line& ln)
 {
-    if(auto_margin_cross_end || auto_margin_cross_start)
+    if(!auto_margin_cross_end && !auto_margin_cross_start)
     {
-        int margins_num = 0;
-        if(auto_margin_cross_end)
-        {
-            margins_num++;
-        }
+        return false;
+    }
+
+    const pixel_t free_space = ln.cross_size - el->width();
+    if(free_space > 0_px)
+    {
+        const int     count  = static_cast<int>(auto_margin_cross_start) + static_cast<int>(auto_margin_cross_end);
+        const pixel_t margin = free_space / count;
         if(auto_margin_cross_start)
         {
-            margins_num++;
-        }
-        pixel_t margin = (cross_size - el->width()) / pixel_t(margins_num);
-        if(auto_margin_cross_start)
-        {
-            el->get_margins().left  = margin;
-            el->pos().x            += el->content_offset_left();
+            el->get_margins().left = margin;
         }
         if(auto_margin_cross_end)
         {
             el->get_margins().right = margin;
         }
+    } else if(ln.reverse_cross)
+    {
+        // Overflow is absorbed by the cross-end margin, even when it was not auto.
+        el->get_margins().left += free_space;
+    } else
+    {
+        el->get_margins().right += free_space;
     }
-    return false;
+    set_cross_position(ln.cross_start);
+    return true;
 }
 
 void litehtml::flex_item_column_direction::set_main_position(pixel_t pos)
@@ -659,11 +691,16 @@ void litehtml::flex_item_column_direction::apply_main_size(const containing_bloc
     // Non-stretch alignments don't re-render, so the item would keep its pre-flex height.
     if(el->height() != main_size)
     {
+        auto size_mode = containing_block_context::size_mode_exact_width |
+                         containing_block_context::size_mode_exact_height;
+        if(!main_size_definite)
+        {
+            size_mode |= containing_block_context::size_mode_indefinite_height;
+        }
         render(0_px, 0_px,
                self_size.new_width_height(el->width() - el->content_offset_width() + el->box_sizing_width(),
                                           main_size - el->content_offset_height() + el->box_sizing_height(),
-                                          containing_block_context::size_mode_exact_width |
-                                              containing_block_context::size_mode_exact_height),
+                                          size_mode),
                fmt_ctx);
     }
 }
@@ -679,12 +716,14 @@ void litehtml::flex_item_column_direction::align_stretch(flex_line& ln, const co
         set_cross_position(ln.cross_start);
         return;
     }
+    const uint32_t indefinite_height =
+        main_size_definite ? 0 : containing_block_context::size_mode_indefinite_height;
     if(!el->css().get_width().is_auto_or_none())
     {
         render(ln.cross_start, el->pos().y - el->content_offset_top(),
                self_size.new_width_height(ln.cross_size - el->content_offset_width() + el->box_sizing_width(),
                                           main_size - el->content_offset_height() + el->box_sizing_height(),
-                                          containing_block_context::size_mode_exact_height),
+                                          containing_block_context::size_mode_exact_height | indefinite_height),
                fmt_ctx);
     } else
     {
@@ -692,37 +731,24 @@ void litehtml::flex_item_column_direction::align_stretch(flex_line& ln, const co
                self_size.new_width_height(
                    std::max(0_px, ln.cross_size - el->content_offset_width() + el->box_sizing_width()),
                    main_size - el->content_offset_height() + el->box_sizing_height(),
-                   containing_block_context::size_mode_exact_width | containing_block_context::size_mode_exact_height),
+                   containing_block_context::size_mode_exact_width |
+                       containing_block_context::size_mode_exact_height | indefinite_height),
                fmt_ctx);
     }
     /// Apply auto margins after rendering
     apply_main_auto_margins();
+    if(ln.reverse_cross)
+    {
+        set_cross_position(ln.cross_start + ln.cross_size - get_el_cross_size());
+    }
 }
 
 void litehtml::flex_item_column_direction::align_baseline(litehtml::flex_line& ln,
                                                           const containing_block_context& /*self_size*/,
                                                           formatting_context* /*fmt_ctx*/)
 {
-    // The fallback alignment for first baseline is start, the one for last baseline is end.
-    if(align & flex_align_items_last)
-    {
-        if(ln.reverse_cross)
-        {
-            set_cross_position(ln.cross_start);
-        } else
-        {
-            set_cross_position(ln.cross_start + ln.cross_size - get_el_cross_size());
-        }
-    } else
-    {
-        if(!ln.reverse_cross)
-        {
-            set_cross_position(ln.cross_start);
-        } else
-        {
-            set_cross_position(ln.cross_start + ln.cross_size - get_el_cross_size());
-        }
-    }
+    const pixel_t group_border_left = (align & flex_align_items_last) ? ln.last_baseline_left : ln.first_baseline_left;
+    set_cross_position(group_border_left - el->get_margins().left);
 }
 
 litehtml::pixel_t litehtml::flex_item_column_direction::get_el_main_size()

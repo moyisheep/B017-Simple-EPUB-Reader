@@ -7,7 +7,6 @@
 #include "css_properties.h"
 #include "stylesheet.h"
 #include <functional>
-#include <list>
 #include <memory>
 #include <tuple>
 #include <vector>
@@ -45,8 +44,10 @@ namespace litehtml
         std::shared_ptr<css_properties> m_css;
         // Computed styles shared by this element's text children. Created on demand by el_text::compute_styles.
         std::shared_ptr<css_properties>       m_text_css;
-        std::list<std::weak_ptr<render_item>> m_renders;
+        std::vector<std::weak_ptr<render_item>> m_renders;
         used_selector::vector                 m_used_styles;
+        // True when this element or one of its ancestors has display:none, so it is not rendered.
+        bool m_in_display_none_subtree = false;
 
         virtual void select_all(const css_selector& selector, elements_list& res);
         element::ptr _add_before_after(int type, const style& style);
@@ -64,6 +65,10 @@ namespace litehtml
         css_properties&       css();
 
         bool     in_normal_flow() const;
+        bool     is_in_display_none_subtree() const
+        {
+            return m_in_display_none_subtree;
+        }
         bool     is_inline() const;     // returns true if element is inline
         bool     is_inline_box() const; // returns true if element is inline box (inline-table, inline-box, inline-flex)
         bool     is_block_box() const;
@@ -73,6 +78,14 @@ namespace litehtml
         bool     is_block_formatting_context() const;
         bool     is_flex_item() const;
         bool     is_grid_item() const;
+
+        // Scrolls the nearest applicable scrollable overflow ancestors so this element is visible.
+        // Horizontal scrolling moves only when the element is outside the scrollport. Vertical
+        // scrolling depends on the alignment: top aligns the element's border box with the
+        // scrollport top (URL fragment navigation); nearest scrolls the minimum needed to reveal
+        // the element (keyboard focus). Returns the padding boxes of the scroll containers whose
+        // offsets changed, in document coordinates, for repainting.
+        position::vector ensure_visible(scroll_alignment alignment = scroll_alignment::top);
 
         pixel_t v_scroll(pixel_t dy) const;
         pixel_t h_scroll(pixel_t dx) const;
@@ -89,7 +102,7 @@ namespace litehtml
         bool is_table_skip() const;
 
         std::shared_ptr<document>                  get_document() const;
-        const std::list<std::shared_ptr<element>>& children() const;
+        const std::vector<std::shared_ptr<element>>& children() const;
 
         std::shared_ptr<render_item> get_render_item();
 
@@ -101,8 +114,6 @@ namespace litehtml
 
         virtual bool appendChild(const ptr& el);
         virtual bool removeChild(const ptr& el);
-        // 在 ref 之前插入 el；ref 为空等价 appendChild（JS insertBefore 支持）。
-        virtual bool insertBefore(const ptr& el, const ptr& ref);
         virtual void clearRecursive();
 
         virtual string_id   id() const;
@@ -110,6 +121,10 @@ namespace litehtml
         virtual const char* get_tagName() const;
         virtual void        set_tagName(const char* tag);
         virtual void        set_data(const char* data);
+        // Sets the source markup for an SVG element.
+        // Keep the owning setter signature used by el_svg.
+        // NOLINTNEXTLINE(performance-unnecessary-value-param)
+        virtual void set_svg_source(std::string /*source*/) {}
 
         virtual void        set_attr(const char* name, const char* val);
         virtual void        remove_attr(const char* name);
@@ -135,6 +150,39 @@ namespace litehtml
         virtual bool is_placeholder_shown() const;
         // Kind of the form control (control_type::none for non-control elements).
         virtual control_type get_control_type() const;
+        // Appends this control's successful form fields; `submitted` identifies the submitter.
+        virtual void append_form_fields(std::vector<form_field>& /*fields*/, bool /*submitted*/) {}
+        // Restores this control to its initial state.
+        virtual void reset() {}
+        // Returns whether this control can submit a form.
+        virtual bool is_submit_control() const
+        {
+            return false;
+        }
+        // Submits this element as a form, returning false when it is not a form.
+        virtual bool submit_form(const ptr& /*submitter*/)
+        {
+            return false;
+        }
+        // Unchecks this radio control if its name matches `name`; returns whether it changed.
+        virtual bool uncheck_radio(const std::string& /*name*/)
+        {
+            return false;
+        }
+        // Returns selectable-option data, or an empty optional when this is not an option.
+        virtual std::optional<select_option_data> get_option_data() const
+        {
+            return std::nullopt;
+        }
+        // Sets the selected state of an option.
+        virtual void set_selected(bool /*selected*/) {}
+        // Returns this option group's label, falling back to its label attribute.
+        virtual std::string get_option_group_label() const;
+        // Center in-flow content in spare block height, independently of outer vertical-align.
+        virtual bool centers_in_flow_content() const
+        {
+            return false;
+        }
         // Line height of the single line of text a form control paints vertically centred in its content
         // box. Zero for controls without such a line, which are aligned by their bottom margin edge.
         virtual pixel_t centered_text_line_height() const;
@@ -167,30 +215,68 @@ namespace litehtml
         virtual void compute_styles(bool recursive = true);
         virtual void draw(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip, const clipping* clip_chain,
                           const std::shared_ptr<render_item>& ri);
+        virtual void draw_outline(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip,
+                                  const clipping* clip_chain, const std::shared_ptr<render_item>& ri);
         virtual void draw_background(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip,
                                      const clipping* clip_chain, const std::shared_ptr<render_item>& ri);
+        virtual void draw_inline_box_background(uint_ptr hdc, size_t box_index, pixel_t x, pixel_t y,
+                                                const position* clip, const clipping* clip_chain,
+                                                const std::shared_ptr<render_item>& ri);
 
-        virtual void              get_text(std::string& text) const;
-        virtual void              parse_attributes();
-        virtual int               select(const css_selector::vector& selector_list, bool apply_pseudo = true);
-        virtual int               select(const std::string& selector);
-        virtual int               select(const css_selector& selector, bool apply_pseudo = true);
-        virtual int               select(const css_element_selector& selector, bool apply_pseudo = true);
-        virtual element::ptr      find_ancestor(const css_selector& selector, bool apply_pseudo = true,
-                                                bool* is_pseudo = nullptr);
-        virtual bool              is_ancestor(const ptr& el) const;
-        virtual element::ptr      find_adjacent_sibling(const element::ptr& el, const css_selector& selector,
-                                                        bool apply_pseudo = true, bool* is_pseudo = nullptr);
-        virtual element::ptr      find_sibling(const element::ptr& el, const css_selector& selector,
-                                               bool apply_pseudo = true, bool* is_pseudo = nullptr);
-        virtual void              get_content_size(size& sz, pixel_t max_width);
-        virtual bool              is_nth_child(const element::ptr& el, int num, int off, bool of_type,
+        virtual void get_text(std::string& text) const;
+        // Returns the text of this element's contents as it is rendered, following the semantics of
+        // HTMLElement.innerText: CSS display and visibility, white-space and text-transform are
+        // respected, <br> and block-level boxes produce line breaks and table cells are separated by
+        // tabs. Lays the document out when its layout is missing or stale. An element that is not
+        // being rendered returns its descendant text content.
+        virtual std::string get_inner_text();
+        // Returns the text as rendered (text-transform, whitespace collapsing and tab expansion
+        // applied), or nullptr when the element is not a text node.
+        virtual const std::string* rendered_text() const
+        {
+            return nullptr;
+        }
+        virtual void         parse_attributes();
+        virtual int          select(const css_selector::vector& selector_list, bool apply_pseudo = true);
+        virtual int          select(const std::string& selector);
+        virtual int          select(const css_selector& selector, bool apply_pseudo = true);
+        virtual int          select(const css_element_selector& selector, bool apply_pseudo = true);
+        virtual element::ptr find_ancestor(const css_selector& selector, bool apply_pseudo = true,
+                                           bool* is_pseudo = nullptr);
+        virtual bool         is_ancestor(const ptr& el) const;
+        virtual element::ptr find_adjacent_sibling(const element::ptr& el, const css_selector& selector,
+                                                   bool apply_pseudo = true, bool* is_pseudo = nullptr);
+        virtual element::ptr find_sibling(const element::ptr& el, const css_selector& selector,
+                                          bool apply_pseudo = true, bool* is_pseudo = nullptr);
+        virtual void         get_content_size(size& sz, pixel_t max_width);
+        virtual bool         is_nth_child(const element::ptr& el, int num, int off, bool of_type,
+                                          const css_selector::vector& selector_list = {}) const;
+        virtual bool         is_nth_last_child(const element::ptr& el, int num, int off, bool of_type,
                                                const css_selector::vector& selector_list = {}) const;
-        virtual bool              is_nth_last_child(const element::ptr& el, int num, int off, bool of_type,
-                                                    const css_selector::vector& selector_list = {}) const;
-        virtual bool              is_only_child(const element::ptr& el, bool of_type) const;
-        virtual void              add_style(const style& style);
+        virtual bool         is_only_child(const element::ptr& el, bool of_type) const;
+        virtual void         add_style(const style& style);
+        // Returns the declarations of the element-scoped ::selection rules that match this element
+        // (for example p::selection), or nullptr. Universal ::selection rules are kept by the document.
+        virtual const style* get_selection_style() const
+        {
+            return nullptr;
+        }
         virtual const background* get_background(bool own_only = false);
+        // Gets the computed custom property tokens, including inherited values; returns false if unavailable.
+        virtual bool get_custom_property(string_id /*name*/, css_token_vector& /*result*/) const
+        {
+            return false;
+        }
+        // Returns the computed quotes value, inheriting from the parent when appropriate.
+        virtual css_quotes get_quotes() const
+        {
+            return {};
+        }
+        // Resolves generated quote content and updates the nesting depth; returns true if content changed.
+        virtual bool resolve_quotes(int& /*quote_depth*/)
+        {
+            return false;
+        }
 
         virtual std::string                                       dump_get_name();
         virtual std::vector<std::tuple<std::string, std::string>> dump_get_attrs();
@@ -238,6 +324,8 @@ namespace litehtml
         bool render_tree_changed = false;
         // A property that can change layout changed; the affected subtrees must be laid out again.
         bool layout_changed = false;
+        // A paint-only property (such as text-shadow) changed visual paint bounds without changing layout.
+        bool bounds_changed = false;
         // Elements whose computed style changed.
         std::vector<element::ptr> changed_elements;
         // Render items of the elements whose computed style changed. They are reported before the
@@ -332,7 +420,7 @@ namespace litehtml
                css().get_display() == display_list_item;
     }
 
-    inline const std::list<std::shared_ptr<element>>& element::children() const
+    inline const std::vector<std::shared_ptr<element>>& element::children() const
     {
         return m_children;
     }

@@ -474,25 +474,31 @@ void litehtml::flex_line::init(pixel_t container_main_size, bool fit_container, 
             // intrinsic size doesn't include width property processing, so we need to check it here
             if(item->el->css().get_width().is_intrinsic_sizing())
             {
-                render_width = item->el->resolve_intrinsic_width(item->el->css().get_width(), self_size.width);
+                render_width = item->el->resolve_intrinsic_width(item->el->css().get_width(), self_size.render_width);
             } else if(!item->el->css().get_width().is_predefined())
             {
-                render_width = item->el->css().get_width().calc_percent(self_size.width);
+                render_width = item->el->css().get_width().calc_percent(self_size.render_width);
             } else if(item->stretch_full_width)
             {
                 render_width = item->stretch_render_width;
             } else
             {
-                render_width = std::min(self_size.width.value, item->el->get_intrinsic_max_size().width) -
+                render_width = std::min(self_size.render_width.value, item->el->get_intrinsic_max_size().width) -
                                item->el->render_offset_width();
                 render_width =
                     std::max(render_width, item->el->get_intrinsic_min_size().width - item->el->render_offset_width());
+            }
+            uint32_t size_mode = containing_block_context::size_mode_exact_width |
+                                 containing_block_context::size_mode_exact_height;
+            if(!item->main_size_definite)
+            {
+                size_mode |= containing_block_context::size_mode_indefinite_height;
             }
             item->render(
                 0_px, 0_px,
                 self_size.new_width_height(
                     render_width, item->main_size - item->el->content_offset_height() + item->el->box_sizing_height(),
-                    containing_block_context::size_mode_exact_width | containing_block_context::size_mode_exact_height),
+                    size_mode),
                 fmt_ctx);
             main_size += item->el->height();
             // The item's used main size, including a table wrapper's content minimum, is what
@@ -501,7 +507,8 @@ void litehtml::flex_line::init(pixel_t container_main_size, bool fit_container, 
             cross_size      = std::max(cross_size, item->el->width());
         }
 
-        if(!fit_container)
+        // An auto-height column can still have free space supplied by min-height.
+        if(!fit_container || main_size + gap_size() < container_main_size)
         {
             distribute_free_space(container_main_size - gap_size());
         }
@@ -513,12 +520,66 @@ void litehtml::flex_line::init(pixel_t container_main_size, bool fit_container, 
     }
 }
 
+void litehtml::flex_line::calc_baseline_positions()
+{
+    // In a column flex container the cross axis is horizontal. Baseline-aligned items
+    // share a common left border edge; the group is flushed to the line's cross-start
+    // (first baseline) or cross-end (last baseline) edge.
+    first_baseline_left = 0_px;
+    last_baseline_left  = 0_px;
+
+    pixel_t first_extent = 0_px;
+    pixel_t last_extent  = 0_px;
+    bool    first_found  = false;
+    bool    last_found   = false;
+    for(const auto& item : items)
+    {
+        if((item->align & 0xFF) != flex_align_items_baseline || item->auto_margin_cross_start ||
+           item->auto_margin_cross_end)
+        {
+            continue;
+        }
+        const bool    last         = (item->align & flex_align_items_last) != 0;
+        const bool    flush_right  = reverse_cross != last;
+        const auto&   item_margins = item->el->get_margins();
+        const pixel_t extent       = flush_right ? item->el->content_width() + item_margins.right : item_margins.left;
+        if(last)
+        {
+            if(!last_found || extent > last_extent)
+            {
+                last_extent = extent;
+            }
+            last_found = true;
+        } else
+        {
+            if(!first_found || extent > first_extent)
+            {
+                first_extent = extent;
+            }
+            first_found = true;
+        }
+    }
+    if(first_found)
+    {
+        first_baseline_left = reverse_cross ? cross_start + cross_size - first_extent : cross_start + first_extent;
+    }
+    if(last_found)
+    {
+        last_baseline_left = reverse_cross ? cross_start + last_extent : cross_start + cross_size - last_extent;
+    }
+}
+
 litehtml::pixel_t litehtml::flex_line::calculate_items_position(pixel_t                         container_main_size,
                                                                 flex_justify_content            justify_content,
                                                                 bool                            is_row_direction,
                                                                 const containing_block_context& self_size,
                                                                 formatting_context*             fmt_ctx)
 {
+    if(!is_row_direction)
+    {
+        calc_baseline_positions();
+    }
+
     /// Distribute main axis free space for auto-margins
     pixel_t free_main_size = container_main_size - main_size - gap_size();
     distribute_main_auto_margins(free_main_size);
@@ -544,9 +605,12 @@ litehtml::pixel_t litehtml::flex_line::calculate_items_position(pixel_t         
         break;
     case flex_justify_content_space_around:
     case flex_justify_content_space_evenly:
-        // If the leftover free-space is negative or there is only a single flex item on the line, this
-        // value is identical to center
-        if(items.size() == 1 || free_main_size < 0_px)
+        // The fallback alignment is "safe center" (CSS Box Alignment 3): if the leftover free-space is
+        // negative the items overflow and are aligned to the start; for a single flex item it is center.
+        if(free_main_size < 0_px)
+        {
+            justify_content = flex_justify_content_start;
+        } else if(items.size() == 1)
         {
             justify_content = flex_justify_content_center;
         }
@@ -569,11 +633,13 @@ litehtml::pixel_t litehtml::flex_line::calculate_items_position(pixel_t         
         main_pos = free_main_size;
         break;
     case flex_justify_content_left:
-    case flex_justify_content_start:
         main_pos = 0_px;
         break;
+    case flex_justify_content_start:
+        main_pos = logical_main_reverse ? free_main_size : 0_px;
+        break;
     case flex_justify_content_end:
-        main_pos = free_main_size;
+        main_pos = logical_main_reverse ? 0_px : free_main_size;
         break;
     case flex_justify_content_flex_end:
         if(!reverse_main)
@@ -630,6 +696,7 @@ litehtml::pixel_t litehtml::flex_line::calculate_items_position(pixel_t         
             item_remainder -= distribute_step;
         }
         height = std::max(height, item->el->bottom());
+        item->el->apply_relative_shift(self_size);
     }
     return height;
 }

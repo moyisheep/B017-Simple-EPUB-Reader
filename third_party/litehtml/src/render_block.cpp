@@ -12,13 +12,18 @@
 
 litehtml::pixel_t litehtml::render_item_block::place_float(const std::shared_ptr<render_item>& el, pixel_t top,
                                                            const containing_block_context& self_size,
-                                                           formatting_context*             fmt_ctx)
+                                                           formatting_context* fmt_ctx, bool reflow_line)
 {
-    pixel_t line_top  = fmt_ctx->get_cleared_top(el, top);
-    pixel_t line_left = 0_px;
+    const pixel_t line_top   = fmt_ctx->get_cleared_top(el, top);
+    const pixel_t ret_width  = el->render(0_px, line_top, self_size, fmt_ctx);
+    return position_float(el, ret_width, self_size, fmt_ctx, reflow_line);
+}
 
-    auto ret_width = el->render(line_left, line_top, self_size, fmt_ctx);
-
+litehtml::pixel_t litehtml::render_item_block::position_float(const std::shared_ptr<render_item>& el,
+                                                              pixel_t rendered_width,
+                                                              const containing_block_context& self_size,
+                                                              formatting_context* fmt_ctx, bool reflow_line)
+{
     formatting_context::new_position new_pos;
     formatting_context::el_position  el_pos;
     el_pos.el_pos           = el->pos();
@@ -40,9 +45,12 @@ litehtml::pixel_t litehtml::render_item_block::place_float(const std::shared_ptr
         el->pos().x = new_pos.left + el->content_offset_left();
         el->pos().y = new_pos.top + el->content_offset_top();
     }
-    ret_width += self_size.render_width.value - new_pos.width;
+    auto ret_width = rendered_width + self_size.render_width.value - new_pos.width;
     fmt_ctx->add_float(el, self_size.context_idx);
-    fix_line_width(el->src_el()->css().get_float(), self_size, fmt_ctx);
+    if(reflow_line)
+    {
+        fix_line_width(el->src_el()->css().get_float(), self_size, fmt_ctx);
+    }
 
     return ret_width;
 }
@@ -73,33 +81,46 @@ std::shared_ptr<litehtml::render_item> litehtml::render_item_block::init()
         }
     }
     // Split inline blocks with box blocks inside
-    auto iter = m_children.begin();
-    while(iter != m_children.end())
+    for(size_t i = 0; i < m_children.size();)
     {
-        const auto& el = *iter;
+        const auto& el = m_children[i];
         if(el->src_el()->css().get_display() == display_inline && !el->children().empty())
         {
             auto split_el = el->split_inlines();
             if(std::get<0>(split_el))
             {
-                iter = m_children.erase(iter);
-                iter = m_children.insert(iter, std::get<2>(split_el));
-                iter = m_children.insert(iter, std::get<1>(split_el));
-                iter = m_children.insert(iter, std::get<0>(split_el));
+                auto& first  = std::get<0>(split_el);
+                auto& second = std::get<1>(split_el);
+                auto& third  = std::get<2>(split_el);
 
-                std::get<0>(split_el)->parent(shared_from_this());
-                std::get<1>(split_el)->parent(shared_from_this());
-                std::get<2>(split_el)->parent(shared_from_this());
+                first->parent(shared_from_this());
+                second->parent(shared_from_this());
+                third->parent(shared_from_this());
+
+                m_children[i]  = std::move(first);
+                auto insert_at = m_children.begin() + static_cast<std::ptrdiff_t>(i + 1);
+                insert_at      = m_children.insert(insert_at, std::move(second));
+                m_children.insert(insert_at + 1, std::move(third));
                 continue;
             }
         }
-        ++iter;
+        ++i;
     }
+
+    const auto is_out_of_flow = [](const std::shared_ptr<render_item>& el) {
+        return is_one_of(el->src_el()->css().get_position(), element_position_absolute, element_position_fixed);
+    };
 
     bool has_block_level = false;
     bool has_inlines     = false;
+    bool has_out_of_flow = false;
     for(const auto& el : m_children)
     {
+        if(is_out_of_flow(el))
+        {
+            has_out_of_flow = true;
+            continue;
+        }
         if(!el->src_el()->is_float())
         {
             if(el->src_el()->is_block_box())
@@ -115,6 +136,12 @@ std::shared_ptr<litehtml::render_item> litehtml::render_item_block::init()
             break;
         }
     }
+    // A container with no in-flow inline content keeps the block path used for positioned-only
+    // boxes; its out-of-flow children still get their own layout pass before positioned layout.
+    if(!has_inlines && has_out_of_flow)
+    {
+        has_block_level = true;
+    }
     // A multi-column container always flows its content as block level boxes, so inline runs are
     // wrapped into anonymous blocks the same way a block formatting context does.
     const bool is_multicol = src_el()->css().is_multicol_container();
@@ -124,59 +151,63 @@ std::shared_ptr<litehtml::render_item> litehtml::render_item_block::init()
                           : std::make_shared<render_item_block_context>(src_el());
         ret->parent(parent());
 
-        auto                 doc = src_el()->get_document();
         decltype(m_children) new_children;
         decltype(m_children) inlines;
-        bool                 not_ws_added = false;
-        for(const auto& el : m_children)
+        new_children.reserve(m_children.size());
+        inlines.reserve(m_children.size());
+        bool not_ws_added = false;
+        // CSS 2.1 16.1: an anonymous block's first line gets text-indent only when the block is
+        // its parent's first child, so later wrappers must not inherit the parent's indent.
+        const auto make_anonymous_block = [&](bool first_child) {
+            auto anon_el =
+                std::make_shared<html_tag>(src_el(), first_child ? "display: block" : "display: block; text-indent: 0");
+            auto anon_ri = std::make_shared<render_item_block>(anon_el);
+            anon_ri->children().reserve(inlines.size());
+            for(const auto& inl : inlines)
+            {
+                anon_ri->add_child(inl);
+            }
+            anon_ri->parent(ret);
+            return anon_ri;
+        };
+        for(auto& el : m_children)
         {
             if(el->src_el()->is_inline())
             {
-                inlines.push_back(el);
-                if(!el->src_el()->is_white_space())
+                inlines.push_back(std::move(el));
+                if(!inlines.back()->src_el()->is_white_space())
                 {
                     not_ws_added = true;
                 }
+            } else if(el->src_el()->is_float() && not_ws_added)
+            {
+                // A float that follows inline content stays in the same anonymous block so line
+                // layout places it on the current line and reflows the inline content around it.
+                inlines.push_back(std::move(el));
             } else
             {
                 if(not_ws_added)
                 {
-                    auto anon_el = std::make_shared<html_tag>(src_el());
-                    auto anon_ri = std::make_shared<render_item_block>(anon_el);
-                    for(const auto& inl : inlines)
-                    {
-                        anon_ri->add_child(inl);
-                    }
-
+                    new_children.push_back(make_anonymous_block(new_children.empty()));
                     not_ws_added = false;
-                    new_children.push_back(anon_ri);
-                    anon_ri->parent(ret);
                 }
-                new_children.push_back(el);
                 el->parent(ret);
+                new_children.push_back(std::move(el));
                 inlines.clear();
             }
         }
         if(!inlines.empty() && not_ws_added)
         {
-            auto anon_el = std::make_shared<html_tag>(src_el());
-            auto anon_ri = std::make_shared<render_item_block>(anon_el);
-            for(const auto& inl : inlines)
-            {
-                anon_ri->add_child(inl);
-            }
-
-            new_children.push_back(anon_ri);
-            anon_ri->parent(ret);
+            new_children.push_back(make_anonymous_block(new_children.empty()));
         }
-        ret->children() = new_children;
+        ret->children() = std::move(new_children);
     }
 
     if(!ret)
     {
         ret = std::make_shared<render_item_inline_context>(src_el());
         ret->parent(parent());
-        ret->children() = children();
+        ret->children() = std::move(m_children);
         for(const auto& el : ret->children())
         {
             el->parent(ret);
@@ -198,6 +229,23 @@ litehtml::pixel_t litehtml::render_item_block::_render(pixel_t x, pixel_t y,
                                                        formatting_context* fmt_ctx, bool second_pass)
 {
     containing_block_context self_size = calculate_containing_block_context(containing_block_size);
+
+    // A definite height clamped by min/max-height is the percentage base for the box's children.
+    if(is_one_of(self_size.height.type, containing_block_context::cbc_value_type_absolute,
+                 containing_block_context::cbc_value_type_percentage))
+    {
+        const pixel_t box_sizing = box_sizing_height();
+        pixel_t       height     = self_size.height.value - box_sizing;
+        if(self_size.min_height.type != containing_block_context::cbc_value_type_none)
+        {
+            height = std::max(height, self_size.min_height.value);
+        }
+        if(self_size.max_height.type != containing_block_context::cbc_value_type_none)
+        {
+            height = std::min(height, self_size.max_height.value);
+        }
+        self_size.height.value = height + box_sizing;
+    }
 
     // A width clamped by min/max-width still reports the width its content takes without the clamp
     const bool clamped = self_size.width.type != containing_block_context::cbc_value_type_absolute && !second_pass &&
@@ -257,10 +305,12 @@ litehtml::pixel_t litehtml::render_item_block::_render(pixel_t x, pixel_t y,
     pixel_t natural_width = 0_px;
     if(clamped)
     {
+        const auto               old_margins    = m_margins;
         containing_block_context natural_size    = self_size;
         formatting_context       natural_fmt_ctx = *fmt_ctx; // keep the measuring pass from leaving floats behind
         natural_size.width.value = natural_size.render_width.value = self_size.unclamped_render_width;
         natural_width = _render_content(x, y, second_pass, natural_size, &natural_fmt_ctx);
+        m_margins     = old_margins;
     }
     auto ret_width = content_measured ? measured_width : _render_content(x, y, second_pass, self_size, fmt_ctx);
     if(clamped)
@@ -328,6 +378,11 @@ litehtml::pixel_t litehtml::render_item_block::_render(pixel_t x, pixel_t y,
         apply_max_height();
     }
 
+    if(src_el()->centers_in_flow_content())
+    {
+        apply_vertical_align(va_middle);
+    }
+
     // calculate the final position
     m_pos.move_to(x, y);
     m_pos.x += content_offset_left();
@@ -335,12 +390,11 @@ litehtml::pixel_t litehtml::render_item_block::_render(pixel_t x, pixel_t y,
 
     if(src_el()->css().get_display() == display_list_item)
     {
-        std::string list_image = src_el()->css().get_list_style_image();
-        if(!list_image.empty())
+        const auto& image_id = src_el()->css().get_list_style_image_id();
+        if(image_id)
         {
-            size        sz;
-            std::string list_image_baseurl = src_el()->css().get_list_style_image_baseurl();
-            src_el()->get_document()->container()->get_image_size(list_image.c_str(), list_image_baseurl.c_str(), sz);
+            size sz;
+            src_el()->get_document()->container()->get_image_size(*image_id, sz);
             m_pos.height = std::max(m_pos.height, sz.height);
         }
     }

@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 #include <map>
-#include <list>
+#include <utility>
 #include <variant>
 #include <algorithm>
 #include "css_values.h"
@@ -21,8 +21,9 @@ namespace litehtml
     class document;
     class element;
 
-    using string_map    = std::map<std::string, std::string>;
-    using elements_list = std::list<std::shared_ptr<element>>;
+    using string_map      = std::map<std::string, std::string>;
+    using attributes_list = std::vector<std::pair<std::string, std::string>>;
+    using elements_list   = std::vector<std::shared_ptr<element>>;
     using int_vector    = std::vector<int>;
     using string_vector = std::vector<std::string>;
     using pixel_vector  = std::vector<pixel_t>;
@@ -52,6 +53,31 @@ namespace litehtml
         limited_quirks_mode
     };
 
+    // Keyboard modifiers held during a mouse event. The values form a bitmask.
+    enum mouse_modifiers : std::uint32_t
+    {
+        mouse_modifier_none  = 0,
+        mouse_modifier_shift = 1u << 0u,
+        mouse_modifier_ctrl  = 1u << 1u,
+        mouse_modifier_all   = mouse_modifier_shift | mouse_modifier_ctrl,
+    };
+
+    inline mouse_modifiers operator|(mouse_modifiers a, mouse_modifiers b)
+    {
+        return static_cast<mouse_modifiers>(static_cast<std::uint32_t>(a) | static_cast<std::uint32_t>(b));
+    }
+
+    inline mouse_modifiers operator&(mouse_modifiers a, mouse_modifiers b)
+    {
+        return static_cast<mouse_modifiers>(static_cast<std::uint32_t>(a) & static_cast<std::uint32_t>(b));
+    }
+
+    // True when the flag is set in the modifier bitmask.
+    inline bool has_modifier(mouse_modifiers value, mouse_modifiers flag)
+    {
+        return (value & flag) != mouse_modifier_none;
+    }
+
     using byte    = unsigned char;
     using ucode_t = unsigned int;
 
@@ -71,6 +97,21 @@ namespace litehtml
             return top + bottom;
         }
     };
+
+    // CSS 2.1 8.3.1: adjoining margins collapse to the largest positive margin plus the most
+    // negative one, so only positive margins use the maximum and only negative ones the minimum.
+    inline pixel_t collapse_margins(pixel_t a, pixel_t b)
+    {
+        if(a < 0_px && b < 0_px)
+        {
+            return std::min(a, b);
+        }
+        if(a > 0_px && b > 0_px)
+        {
+            return std::max(a, b);
+        }
+        return a + b;
+    }
 
     struct pointF
     {
@@ -171,10 +212,13 @@ namespace litehtml
 
         void round()
         {
-            width  = std::round(right().value()) - std::round(x.value());
-            height = std::round(bottom().value()) - std::round(y.value());
-            x      = std::round(x.value());
-            y      = std::round(y.value());
+            // Keep pixel snapping invariant under integer scroll offsets, including across zero.
+            const auto round_edge = [](float edge) { return static_cast<float>(std::floor(edge + 0.5)); };
+
+            width  = round_edge(right().value()) - round_edge(x.value());
+            height = round_edge(bottom().value()) - round_edge(y.value());
+            x      = round_edge(x.value());
+            y      = round_edge(y.value());
         }
 
         position& operator=(const size& sz)
@@ -284,13 +328,37 @@ namespace litehtml
     {
         pixel_t  dx;
         pixel_t  dy;
-        position scroll_box;
+        position scroll_box; // Padding-box repaint area in document coordinates.
 
         scroll_values()
         {
             dx = 0_px;
             dy = 0_px;
         }
+    };
+
+    // Keyboard scroll commands accepted by document::scroll().
+    enum class scroll_type
+    {
+        up,
+        down,
+        left,
+        right,
+        page_up,
+        page_down,
+        home,
+        end
+    };
+
+    // Vertical alignment applied by element::ensure_visible() when it scrolls a scroll container.
+    enum class scroll_alignment
+    {
+        // Align the element's top edge with the scrollport top edge (URL fragment navigation).
+        top,
+        // Scroll the minimum needed to reveal the element: nothing when it is fully visible,
+        // the bottom edge when it is below the scrollport, the top edge when it is above
+        // (keyboard focus).
+        nearest
     };
 
     struct font_metrics
@@ -307,6 +375,8 @@ namespace litehtml
         pixel_t x_height;
         // Width of the symbol 0
         pixel_t ch_width;
+        // Computed line height in pixels (used by the lh/rlh CSS units).
+        pixel_t line_height = 0_px;
         // True to call draw text function for spaces. If False, just use space width without draw.
         bool draw_spaces = true;
         // The baseline shift for subscripts.
@@ -334,6 +404,7 @@ namespace litehtml
         draw_block,
         draw_floats,
         draw_inlines,
+        draw_outline,
         draw_positioned,
     };
 
@@ -355,6 +426,9 @@ namespace litehtml
             size_mode_content           = 0x04,
             size_mode_ignore_css_height = 0x08,
             size_mode_measure_height    = 0x10,
+            // The exact height supplied by the parent is a used size, but is not a definite
+            // percentage base for descendants (e.g. a flex item with an indefinite flex basis).
+            size_mode_indefinite_height = 0x20,
         };
 
         struct typed_pixel
@@ -395,6 +469,8 @@ namespace litehtml
         typed_pixel max_height = {0_px, cbc_value_type_none};
         // Percentage-height base after skipping eligible auto-height ancestors in quirks mode.
         typed_pixel quirks_height = {0_px, cbc_value_type_auto};
+        // The height has a used value, but is indefinite as a percentage base for descendants.
+        bool height_indefinite = false;
 
         int                    context_idx = 0;
         uint32_t               size_mode   = size_mode_normal;
@@ -405,8 +481,12 @@ namespace litehtml
             return outline_percentage_width.value_or(width.value);
         }
 
-        const typed_pixel& height_for_percentages(document_mode mode) const
+        typed_pixel height_for_percentages(document_mode mode) const
         {
+            if(height_indefinite)
+            {
+                return {0_px, cbc_value_type_auto};
+            }
             return height.type == cbc_value_type_auto && mode == quirks_mode ? quirks_height : height;
         }
 

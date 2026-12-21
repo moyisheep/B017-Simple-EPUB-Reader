@@ -4,6 +4,8 @@
 #include "document.h"
 #include "document_container.h"
 
+#include <algorithm>
+
 namespace litehtml
 {
 
@@ -130,120 +132,68 @@ namespace litehtml
         return index == static_cast<int>(tokens.size()) && result;
     }
 
-    // ---- @font-face 描述符解析（CSS Fonts 3 最小闭环）----
-    namespace font_face_parse {
-
-    std::string family_text(const css_token_vector& value)
+    // https://drafts.csswg.org/css-cascade-5/#typedef-layer-name
+    // <layer-name> = <ident> [ '.' <ident> ]*
+    static bool is_css_wide_keyword(const std::string& ident)
     {
-        std::string out;
-        for (const auto& t : value)
-        {
-            std::string s;
-            if (t.type == STRING) s = trim(t.str());
-            else if (t.type == IDENT) s = t.name();
-            else continue;
-            if (!s.empty()) { if (!out.empty()) out += ' '; out += s; }
-        }
-        out = trim(out);
-        if (out.size() >= 2 && ((out.front() == '\'' && out.back() == '\'') ||
-                                (out.front() == '"' && out.back() == '"')))
-            out = trim(out.substr(1, out.size() - 2));
-        return out;
+        return is_one_of(ident, "initial", "inherit", "unset", "revert", "revert-layer", "default");
     }
 
-    void parse_src(const css_token_vector& value, font_face_descriptor& face)
+    // Parses <layer-name> starting at index. Whitespace between the segments is not allowed, so it is not skipped
+    // inside the name; the caller checks what follows the name.
+    static bool parse_layer_name(const css_token_vector& tokens, int& index, std::vector<std::string>& name)
     {
-        font_face_source cur;
-        bool have = false;
-        auto flush = [&] {
-            if (have) { face.sources.push_back(std::move(cur)); cur = font_face_source(); have = false; }
-        };
-        for (const auto& tok : value)
+        skip_whitespace(tokens, index);
+        const css_token& token = at(tokens, index);
+        if(token.type != IDENT || is_css_wide_keyword(token.ident()))
         {
-            if (tok.type == COMMA) { flush(); continue; }
-            if (tok.type == URL) { cur.url = trim(tok.str()); have = true; continue; }
-            if (tok.type == CV_FUNCTION)
-            {
-                const std::string fn = lowcase(tok.name());
-                if (fn == "url" || fn == "src")
-                {
-                    for (const auto& a : tok.value)
-                        if (a.type == STRING || a.type == URL) { cur.url = trim(a.str()); have = true; }
-                }
-                else if (fn == "format")
-                {
-                    for (const auto& a : tok.value)
-                        if (a.type == STRING) cur.format = lowcase(trim(a.str()));
-                }
-                else if (fn == "local")
-                {
-                    for (const auto& a : tok.value)
-                        if (a.type == STRING || a.type == IDENT) { cur.local = trim(a.str()); have = true; }
-                }
-                continue;
-            }
-            if (tok.type == STRING) { cur.url = trim(tok.str()); have = true; }
+            return false;
         }
-        flush();
-    }
-    } // namespace font_face_parse
-
-    static void parse_font_face_rule(const raw_rule::ptr& rule, const std::string& baseurl,
-                                     const std::shared_ptr<document>& doc)
-    {
-        if (rule->block.type != CURLY_BLOCK || !doc) return;
-        auto tokens = normalize(rule->block.value, f_componentize);
-
-        font_face_descriptor face;
-        // 顶层按 ';' 切描述符；函数/简单块内的 ';' 已是 fat token，不会被误切。
-        size_t group_start = 0;
-        auto parse_group = [&](const css_token_vector& group) {
-            if (group.empty()) return;
-            int colon = -1;
-            for (int i = 0; i < static_cast<int>(group.size()); ++i)
-                if (group[i].type == COLON) { colon = i; break; }
-            if (colon <= 0) return; // 非法描述符：仅丢弃本条，不毁整条规则
-            std::string name;
-            for (int i = 0; i < colon; ++i)
-                if (group[i].type == IDENT) { name = lowcase(group[i].name()); break; }
-            if (name.empty()) return;
-            css_token_vector value(group.begin() + colon + 1, group.end());
-            if (name == "font-family") face.family = font_face_parse::family_text(value);
-            else if (name == "src") font_face_parse::parse_src(value, face);
-            else if (name == "font-style") face.style = lowcase(trim(get_repr(value)));
-            else if (name == "font-weight") face.weight = trim(get_repr(value));
-            else if (name == "font-display") face.display = lowcase(trim(get_repr(value)));
-            else if (name == "unicode-range") face.unicode_range = get_repr(value);
-            // 未知描述符（font-stretch/font-feature-settings/size-adjust…）忽略，不影响后续解析
-        };
-
-        for (size_t i = 0; i <= tokens.size(); ++i)
+        name.push_back(token.ident());
+        index++;
+        while(at(tokens, index).type == '.')
         {
-            if (i == tokens.size() || tokens[i].type == SEMICOLON)
+            index++;
+            const css_token& segment = at(tokens, index);
+            if(segment.type != IDENT || is_css_wide_keyword(segment.ident()))
             {
-                css_token_vector group(tokens.begin() + group_start, tokens.begin() + i);
-                parse_group(group);
-                group_start = i + 1;
+                return false;
             }
+            name.push_back(segment.ident());
+            index++;
         }
-
-        if (!face.family.empty() && !face.sources.empty())
-            doc->container()->on_font_face(face, baseurl);
+        return true;
     }
 
     // https://www.w3.org/TR/css-syntax-3/#parse-a-css-stylesheet
     template <class Input> // Input == string or css_token_vector
     void css::parse_css_stylesheet(const Input& input, const std::string& baseurl, const std::shared_ptr<document>& doc,
-                                   const media_query_list_list::ptr& media, bool top_level)
+                                   const media_query_list_list::ptr& media, bool top_level, css_layer* layer)
+    {
+        // To parse a CSS stylesheet, first parse a stylesheet.
+        parse_raw_rules(css_parser::parse_stylesheet(input, top_level), baseurl, doc, media, top_level,
+                        layer ? layer : &m_outer_layer);
+    }
+
+    template void css::parse_css_stylesheet(const std::string& input, const std::string& baseurl,
+                                            const std::shared_ptr<document>&  doc,
+                                            const media_query_list_list::ptr& media, bool top_level, css_layer* layer);
+    template void css::parse_css_stylesheet(const css_token_vector& input, const std::string& baseurl,
+                                            const std::shared_ptr<document>&  doc,
+                                            const media_query_list_list::ptr& media, bool top_level, css_layer* layer);
+
+    // rules must be owned by the caller exclusively: nested block tokens are moved out of them.
+    void css::parse_raw_rules(const raw_rule::vector& rules, const std::string& baseurl,
+                              const std::shared_ptr<document>& doc, const media_query_list_list::ptr& media,
+                              bool top_level, css_layer* layer)
     {
         if(doc && media)
         {
             doc->add_media_list(media);
         }
 
-        // To parse a CSS stylesheet, first parse a stylesheet.
-        auto rules          = css_parser::parse_stylesheet(input, top_level);
         bool import_allowed = top_level;
+        bool import_seen    = false;
 
         // Interpret all of the resulting top-level qualified rules as style rules, defined below.
         // If any style rule is invalid, or any at-rule is not recognized or is invalid according
@@ -252,7 +202,7 @@ namespace litehtml
         {
             if(rule->type == raw_rule::qualified)
             {
-                if(parse_style_rule(rule, baseurl, doc, media))
+                if(parse_style_rule(rule, baseurl, doc, media, layer))
                 {
                     import_allowed = false;
                 }
@@ -268,7 +218,7 @@ namespace litehtml
             case _import_:
                 if(import_allowed)
                 {
-                    parse_import_rule(rule, baseurl, doc, media);
+                    import_seen = parse_import_rule(rule, baseurl, doc, media, layer) || import_seen;
                 } else
                 {
                     css_parse_error("incorrect placement of @import rule");
@@ -292,7 +242,8 @@ namespace litehtml
                         new_media = std::make_shared<media_query_list_list>(media ? *media : media_query_list_list());
                         new_media->add(mq_list);
                     }
-                    parse_css_stylesheet(rule->block.value, baseurl, doc, new_media, false);
+                    parse_raw_rules(css_parser::parse_stylesheet(std::move(rule->block.value), false), baseurl, doc,
+                                    new_media, false, layer);
                     import_allowed = false;
                     break;
                 }
@@ -306,9 +257,10 @@ namespace litehtml
                         break;
                     }
                     auto condition = normalize(rule->prelude, f_componentize);
-                    if(eval_supports_condition(condition, doc->container()))
+                    if(eval_supports_condition(condition, doc ? doc->container() : nullptr))
                     {
-                        parse_css_stylesheet(rule->block.value, baseurl, doc, media, false);
+                        parse_raw_rules(css_parser::parse_stylesheet(std::move(rule->block.value), false), baseurl, doc,
+                                        media, false, layer);
                     }
                     import_allowed = false;
                     break;
@@ -319,22 +271,21 @@ namespace litehtml
             // @layer <layer-name>? { <stylesheet> }
             case _layer_:
                 {
-                    // Cascade layers are not implemented: a layer statement only declares layer order, so it
-                    // is ignored, and the rules of a layer block are used as if they were not layered.
                     if(rule->block.type == CURLY_BLOCK)
                     {
-                        parse_css_stylesheet(rule->block.value, baseurl, doc, media, false);
-                        import_allowed = false;
+                        parse_layer_block(rule, baseurl, doc, media, layer, import_allowed);
+                    } else
+                    {
+                        // A layer statement only declares the layer order, so it is allowed before @import. After an
+                        // @import, however, it makes any following @import rules invalid.
+                        parse_layer_statement(rule, layer);
+                        if(import_seen)
+                        {
+                            import_allowed = false;
+                        }
                     }
-                    // a layer statement rule is allowed before @import and does not disallow it
                     break;
                 }
-
-            // https://www.w3.org/TR/css-fonts-3/#at-font-face-rule
-            case _font_face_:
-                parse_font_face_rule(rule, baseurl, doc);
-                import_allowed = false;
-                break;
 
             default:
                 css_parse_error("unrecognized rule @" + rule->name);
@@ -342,11 +293,127 @@ namespace litehtml
         }
     }
 
+    // https://drafts.csswg.org/css-cascade-5/#at-layer
+    // @layer <layer-name># ;
+    void css::parse_layer_statement(const raw_rule::ptr& rule, css_layer* parent)
+    {
+        // Parse all names first: an invalid name makes the whole rule invalid, so none of the layers are declared.
+        std::vector<std::vector<std::string>> names;
+        int                                   index = 0;
+        while(true)
+        {
+            skip_whitespace(rule->prelude, index);
+            std::vector<std::string> name;
+            if(!parse_layer_name(rule->prelude, index, name))
+            {
+                css_parse_error("invalid @layer statement rule");
+                return;
+            }
+            names.push_back(std::move(name));
+            skip_whitespace(rule->prelude, index);
+            if(index == static_cast<int>(rule->prelude.size()))
+            {
+                break;
+            }
+            if(at(rule->prelude, index).type != ',')
+            {
+                css_parse_error("invalid @layer statement rule");
+                return;
+            }
+            index++; // ','
+        }
+
+        for(const auto& name : names)
+        {
+            find_or_create_layer(parent, name);
+        }
+    }
+
+    // https://drafts.csswg.org/css-cascade-5/#at-layer
+    // @layer <layer-name>? { <stylesheet> }
+    void css::parse_layer_block(const raw_rule::ptr& rule, const std::string& baseurl,
+                                const std::shared_ptr<document>& doc, const media_query_list_list::ptr& media,
+                                css_layer* parent, bool& import_allowed)
+    {
+        int        index = 0;
+        css_layer* layer = nullptr;
+        skip_whitespace(rule->prelude, index);
+        if(index == static_cast<int>(rule->prelude.size()))
+        {
+            // @layer { ... } is an anonymous layer, unique for this occurrence.
+            layer = create_anonymous_layer(parent);
+        } else
+        {
+            std::vector<std::string> name;
+            if(!parse_layer_name(rule->prelude, index, name))
+            {
+                css_parse_error("invalid @layer block rule");
+                return;
+            }
+            skip_whitespace(rule->prelude, index);
+            if(index != static_cast<int>(rule->prelude.size()))
+            {
+                css_parse_error("invalid @layer block rule");
+                return;
+            }
+            layer = find_or_create_layer(parent, name);
+        }
+
+        parse_raw_rules(css_parser::parse_stylesheet(std::move(rule->block.value), false), baseurl, doc, media, false,
+                        layer);
+        import_allowed = false;
+    }
+
+    css_layer* css::find_or_create_layer(css_layer* parent, const std::vector<std::string>& name)
+    {
+        css_layer* layer = parent;
+        for(const auto& segment : name)
+        {
+            auto child = std::find_if(layer->children.begin(), layer->children.end(), [&](const css_layer::ptr& item) {
+                return !item->anonymous && item->name == segment;
+            });
+            if(child == layer->children.end())
+            {
+                auto new_layer    = std::make_shared<css_layer>();
+                new_layer->name   = segment;
+                new_layer->parent = layer;
+                layer->children.push_back(new_layer);
+                layer = new_layer.get();
+            } else
+            {
+                layer = child->get();
+            }
+        }
+        return layer;
+    }
+
+    css_layer* css::create_anonymous_layer(css_layer* parent)
+    {
+        auto layer       = std::make_shared<css_layer>();
+        layer->parent    = parent;
+        layer->anonymous = true;
+        parent->children.push_back(layer);
+        return layer.get();
+    }
+
+    // https://drafts.csswg.org/css-cascade-5/#layer-ordering
+    // Nested layers are grouped within their parent: the rules declared directly in a layer are sorted after the
+    // rules of its nested layers, and unlayered rules are sorted after all layers.
+    void css::flatten_layers(css_layer& layer, std::uint32_t& order)
+    {
+        for(const auto& child : layer.children)
+        {
+            flatten_layers(*child, order);
+        }
+        layer.order = order++;
+    }
+
     // https://drafts.csswg.org/css-cascade-5/#at-import
-    // `layer` and `supports` are not supported
-    // @import [ <url> | <string> ] <media-query-list>?
-    void css::parse_import_rule(const raw_rule::ptr& rule, const std::string& baseurl,
-                                const std::shared_ptr<document>& doc, const media_query_list_list::ptr& media)
+    // `supports` is not supported
+    // @import [ <url> | <string> ] [ layer | layer(<layer-name>) ]? <media-query-list>?
+    bool css::parse_import_rule(const raw_rule::ptr& rule, const std::string& baseurl,
+                                const std::shared_ptr<document>& doc, const media_query_list_list::ptr& media,
+                                css_layer* layer)
     {
         auto tokens = rule->prelude;
         int  index  = 0;
@@ -365,32 +432,67 @@ namespace litehtml
         if(!ok)
         {
             css_parse_error("invalid @import rule");
-            return;
+            return false;
         }
-        document_container* container = doc->container();
+        index++; // the url or string token
+
+        // The optional layer keyword or layer() function assigns the imported rules to a new anonymous layer or to
+        // a named cascade layer. The layer is added even if the stylesheet fails to load.
+        css_layer* import_layer = layer;
+        skip_whitespace(tokens, index);
+        if(at(tokens, index).type == IDENT && at(tokens, index).ident() == "layer")
+        {
+            index++;
+            import_layer = create_anonymous_layer(layer);
+        } else if(at(tokens, index).type == CV_FUNCTION && lowcase(at(tokens, index).name()) == "layer")
+        {
+            const css_token_vector&  function_tokens = at(tokens, index).value;
+            int                      function_index  = 0;
+            std::vector<std::string> name;
+            if(!parse_layer_name(function_tokens, function_index, name))
+            {
+                css_parse_error("invalid @import rule");
+                return false;
+            }
+            skip_whitespace(function_tokens, function_index);
+            if(function_index != static_cast<int>(function_tokens.size()))
+            {
+                css_parse_error("invalid @import rule");
+                return false;
+            }
+            index++;
+            import_layer = find_or_create_layer(layer, name);
+        }
+
+        document_container* container = doc ? doc->container() : nullptr;
+        if(!container)
+        {
+            return false;
+        }
         std::string         css_text;
         std::string         css_baseurl = baseurl;
         container->import_css(css_text, url, css_baseurl);
 
         auto new_media = media;
-        tokens         = slice(tokens, index + 1);
-        auto mq_list   = parse_media_query_list(tokens, doc);
+        auto mq_list   = parse_media_query_list(slice(tokens, index), doc);
         if(!mq_list.empty())
         {
             new_media = std::make_shared<media_query_list_list>(media ? *media : media_query_list_list());
             new_media->add(mq_list);
         }
 
-        parse_css_stylesheet(css_text, css_baseurl, doc, new_media, true);
+        parse_css_stylesheet(css_text, css_baseurl, doc, new_media, true, import_layer);
+        return true;
     }
 
     // https://www.w3.org/TR/css-syntax-3/#style-rules
     bool css::parse_style_rule(const raw_rule::ptr& rule, const std::string& baseurl,
-                               const std::shared_ptr<document>& doc, const media_query_list_list::ptr& media)
+                               const std::shared_ptr<document>& doc, const media_query_list_list::ptr& media,
+                               css_layer* layer)
     {
         // The prelude of the qualified rule is parsed as a <selector-list>. If this returns failure, the entire style
         // rule is invalid.
-        auto list = parse_selector_list(rule->prelude, strict_mode, doc->mode());
+        auto list = parse_selector_list(rule->prelude, strict_mode, doc ? doc->mode() : no_quirks_mode);
         if(list.empty())
         {
             css_parse_error("invalid selector");
@@ -399,12 +501,13 @@ namespace litehtml
 
         style::ptr style = std::make_shared<litehtml::style>(); // style block
         // The content of the qualified rule's block is parsed as a style block's contents.
-        style->add(rule->block.value, baseurl, doc->container());
+        style->add(rule->block.value, baseurl, doc ? doc->container() : nullptr, doc ? doc->mode() : no_quirks_mode);
 
         for(const auto& sel : list)
         {
             sel->m_style       = style;
             sel->m_media_query = media;
+            sel->m_layer       = layer;
             sel->calc_specificity();
             add_selector(sel);
         }
@@ -413,8 +516,181 @@ namespace litehtml
 
     void css::sort_selectors()
     {
+        // Flatten the cascade layer tree once all rules are parsed. Rules directly in a layer are sorted after the
+        // rules of its nested layers, and unlayered rules are sorted last (see flatten_layers).
+        std::uint32_t order = 0;
+        flatten_layers(m_outer_layer, order);
+
+        const auto layer_order = [this](const css_selector& selector) {
+            return (selector.m_layer ? selector.m_layer : &m_outer_layer)->order;
+        };
+        for(const auto& sel : m_selectors)
+        {
+            if(sel->m_style)
+            {
+                sel->m_style->m_cascade_scope = m_cascade_scope;
+                sel->m_style->m_cascade_rank  = layer_order(*sel);
+            }
+        }
+
+        // Cascade layers take precedence over specificity, so the layer order is compared first.
         std::sort(m_selectors.begin(), m_selectors.end(),
-                  [](const css_selector::ptr& v1, const css_selector::ptr& v2) { return (*v1) < (*v2); });
+                  [&](const css_selector::ptr& v1, const css_selector::ptr& v2) {
+                      const auto order1 = layer_order(*v1);
+                      const auto order2 = layer_order(*v2);
+                      if(order1 != order2)
+                      {
+                          return order1 < order2;
+                      }
+                      return (*v1) < (*v2);
+                  });
+
+        // The lookup depends on the selector order, which the sort above just established.
+        m_lookup.build(m_selectors);
+    }
+
+    namespace
+    {
+        // The constraints of a compound selector that the element itself has to satisfy, from the most to the
+        // least selective one.
+        struct selector_key
+        {
+            string_id id        = empty_id;
+            string_id cls       = empty_id;
+            string_id tag       = star_id;
+            string_id attribute = empty_id;
+        };
+
+        // Collects the key of one compound selector. The selectors of :is()/:where() are followed when they hold
+        // a single complex selector, because that selector then has to match the element as well.
+        void collect_selector_key(const css_element_selector& selector, selector_key& key)
+        {
+            if(key.tag == star_id)
+            {
+                key.tag = selector.m_tag;
+            }
+            for(const auto& attr : selector.m_attrs)
+            {
+                switch(attr.type)
+                {
+                case select_id:
+                    if(key.id == empty_id)
+                    {
+                        key.id = attr.name;
+                    }
+                    break;
+                case select_class:
+                    if(key.cls == empty_id)
+                    {
+                        key.cls = attr.name;
+                    }
+                    break;
+                case select_attr:
+                    if(key.attribute == empty_id)
+                    {
+                        key.attribute = attr.name;
+                    }
+                    break;
+                case select_pseudo_class:
+                    if(is_one_of(attr.name, _is_, _where_) && attr.selector_list.size() == 1)
+                    {
+                        collect_selector_key(attr.selector_list.front()->m_right, key);
+                    }
+                    break;
+                default:
+                    break;
+                }
+            }
+        }
+    } // namespace
+
+    void selector_lookup::build(const css_selector::vector& selectors)
+    {
+        m_by_id.clear();
+        m_by_class.clear();
+        m_by_tag.clear();
+        m_by_attr.clear();
+        m_universal.clear();
+        m_selection_selectors.clear();
+        m_built = true;
+
+        for(std::uint32_t index = 0; index < static_cast<std::uint32_t>(selectors.size()); ++index)
+        {
+            const css_selector& selector = *selectors[index];
+            if(has_selection_pseudo_element(selector.m_right))
+            {
+                // Universal ::selection rules are collected by the document once; only the scoped ones are kept
+                // per element, and they are kept for every element like before.
+                if(!is_universal_selection_selector(selector))
+                {
+                    m_selection_selectors.push_back(index);
+                }
+                continue;
+            }
+
+            // Only constraints verified directly against the element can serve as a key, the ones nested in
+            // :not()/... are found by select() itself.
+            selector_key key;
+            collect_selector_key(selector.m_right, key);
+
+            // The keys are ordered from the most to the least selective one, so an element only evaluates a
+            // selector through the narrowest bucket it can. Pseudo-classes are deliberately not used as keys:
+            // a rule like .foo:hover has to be recorded for elements that do not have the state yet, so that
+            // refresh_styles() can apply it when the state changes.
+            if(key.id != empty_id)
+            {
+                m_by_id[key.id].push_back(index);
+            } else if(key.cls != empty_id)
+            {
+                m_by_class[key.cls].push_back(index);
+            } else if(key.tag != star_id)
+            {
+                m_by_tag[key.tag].push_back(index);
+            } else if(key.attribute != empty_id)
+            {
+                m_by_attr[key.attribute].push_back(index);
+            } else
+            {
+                m_universal.push_back(index);
+            }
+        }
+    }
+
+    const selector_lookup::index_vector& selector_lookup::find_bucket(const bucket_map& buckets, string_id key)
+    {
+        static const index_vector empty;
+        const auto                it = buckets.find(key);
+        return it != buckets.end() ? it->second : empty;
+    }
+
+    void selector_lookup::candidates(string_id tag, string_id id, const std::vector<string_id>& classes,
+                                     const attributes_list& attributes, index_vector& out) const
+    {
+        out.clear();
+        if(m_universal.empty() && m_by_id.empty() && m_by_class.empty() && m_by_tag.empty() && m_by_attr.empty())
+        {
+            return;
+        }
+
+        const auto append = [&out](const index_vector& bucket) { out.insert(out.end(), bucket.begin(), bucket.end()); };
+        append(m_universal);
+        append(find_bucket(m_by_tag, tag));
+        append(find_bucket(m_by_id, id));
+        for(const string_id cls : classes)
+        {
+            append(find_bucket(m_by_class, cls));
+        }
+        for(const auto& attribute : attributes)
+        {
+            append(find_bucket(m_by_attr, _id(attribute.first)));
+        }
+
+        // Each selector is stored in exactly one bucket, so the indices are unique; only the order has to be
+        // restored, because the matched selectors are applied in selector (cascade) order.
+        if(out.size() > 1)
+        {
+            std::sort(out.begin(), out.end());
+        }
     }
 
 } // namespace litehtml

@@ -1,5 +1,6 @@
 #include "render_item.h"
 #include "types.h"
+#include <algorithm>
 #include <optional>
 #include "formatting_context.h"
 
@@ -17,51 +18,15 @@ void litehtml::formatting_context::add_float(const std::shared_ptr<render_item>&
 
     if(fb.float_side == float_left)
     {
-        if(m_floats_left.empty())
-        {
-            m_floats_left.push_back(fb);
-        } else
-        {
-            bool inserted = false;
-            for(auto i = m_floats_left.begin(); i != m_floats_left.end(); i++)
-            {
-                if(fb.pos.right() > i->pos.right())
-                {
-                    m_floats_left.insert(i, std::move(fb));
-                    fb       = {};
-                    inserted = true;
-                    break;
-                }
-            }
-            if(!inserted)
-            {
-                m_floats_left.push_back(std::move(fb));
-            }
-        }
+        auto insert_at = std::find_if(m_floats_left.begin(), m_floats_left.end(),
+                                      [&fb](const floated_box& box) { return fb.pos.right() > box.pos.right(); });
+        m_floats_left.insert(insert_at, std::move(fb));
         m_cache_line_left.invalidate();
     } else if(fb.float_side == float_right)
     {
-        if(m_floats_right.empty())
-        {
-            m_floats_right.push_back(std::move(fb));
-        } else
-        {
-            bool inserted = false;
-            for(auto i = m_floats_right.begin(); i != m_floats_right.end(); i++)
-            {
-                if(fb.pos.left() < i->pos.left())
-                {
-                    m_floats_right.insert(i, std::move(fb));
-                    fb       = {};
-                    inserted = true;
-                    break;
-                }
-            }
-            if(!inserted)
-            {
-                m_floats_right.push_back(fb);
-            }
-        }
+        auto insert_at = std::find_if(m_floats_right.begin(), m_floats_right.end(),
+                                      [&fb](const floated_box& box) { return fb.pos.left() < box.pos.left(); });
+        m_floats_right.insert(insert_at, std::move(fb));
         m_cache_line_right.invalidate();
     }
 }
@@ -242,36 +207,40 @@ litehtml::pixel_t litehtml::formatting_context::get_line_right(pixel_t y, pixel_
 
 void litehtml::formatting_context::clear_floats(int context)
 {
-    auto iter = m_floats_left.begin();
-    while(iter != m_floats_left.end())
-    {
-        if(iter->context >= context)
-        {
-            iter = m_floats_left.erase(iter);
-            m_cache_line_left.invalidate();
-        } else
-        {
-            iter++;
-        }
-    }
+    const auto remove_cleared = [context](std::vector<floated_box>& floats) {
+        const size_t old_size = floats.size();
+        floats.erase(std::remove_if(floats.begin(), floats.end(),
+                                    [context](const floated_box& fb) { return fb.context >= context; }),
+                     floats.end());
+        return floats.size() != old_size;
+    };
 
-    iter = m_floats_right.begin();
-    while(iter != m_floats_right.end())
+    if(remove_cleared(m_floats_left))
     {
-        if(iter->context >= context)
-        {
-            iter = m_floats_right.erase(iter);
-            m_cache_line_right.invalidate();
-        } else
-        {
-            iter++;
-        }
+        m_cache_line_left.invalidate();
+    }
+    if(remove_cleared(m_floats_right))
+    {
+        m_cache_line_right.invalidate();
     }
 }
 
 litehtml::pixel_t litehtml::formatting_context::get_cleared_top(const std::shared_ptr<render_item>& el,
                                                                 pixel_t                             line_top) const
 {
+    if(el->src_el()->css().get_float() != float_none)
+    {
+        // CSS 2.1 9.5.1: the top of a float may not be higher than the top of an earlier float.
+        for(const auto& fb : m_floats_left)
+        {
+            line_top = std::max(line_top, fb.pos.top() - m_current_top);
+        }
+        for(const auto& fb : m_floats_right)
+        {
+            line_top = std::max(line_top, fb.pos.top() - m_current_top);
+        }
+    }
+
     switch(el->src_el()->css().get_clear())
     {
     case clear_left:
@@ -302,14 +271,6 @@ litehtml::pixel_t litehtml::formatting_context::get_cleared_top(const std::share
         }
         break;
     default:
-        if(el->src_el()->css().get_float() != float_none)
-        {
-            pixel_t fh = get_floats_height(el->src_el()->css().get_float());
-            if(fh != 0_px && fh > line_top)
-            {
-                line_top = fh;
-            }
-        }
         break;
     }
     return line_top;
@@ -396,9 +357,10 @@ litehtml::formatting_context::new_position litehtml::formatting_context::place_t
                 new_position pos;
                 pos.found    = was_changed;
                 pos.new_line = next_line;
-                pos.top      = pos_el.y - m_current_top - el_pos.el_margins.top;
-                pos.left     = pos_el.x - m_current_left - el_pos.el_margins.left;
-                pos.width    = min_right - max_left;
+                pos.top             = pos_el.y - m_current_top - el_pos.el_margins.top;
+                pos.left            = pos_el.x - m_current_left - el_pos.el_margins.left;
+                pos.width           = min_right - max_left;
+                pos.available_width = pos.width;
 
                 if(left_side)
                 {
@@ -415,7 +377,8 @@ litehtml::formatting_context::new_position litehtml::formatting_context::place_t
     }
     // position not found
     new_position pos;
-    pos.found = false;
+    pos.found           = false;
+    pos.available_width = el_pos.container_width;
     return pos;
 }
 
@@ -501,9 +464,10 @@ litehtml::formatting_context::new_position litehtml::formatting_context::place_t
                 new_position pos;
                 pos.found    = was_changed;
                 pos.new_line = next_line;
-                pos.top      = pos_el.y - m_current_top - el_pos.el_margins.top;
-                pos.left     = pos_el.x - m_current_left - el_pos.el_margins.left;
-                pos.width    = min_right - max_left;
+                pos.top             = pos_el.y - m_current_top - el_pos.el_margins.top;
+                pos.left            = pos_el.x - m_current_left - el_pos.el_margins.left;
+                pos.width           = min_right - max_left;
+                pos.available_width = pos.width;
 
                 if(left_side)
                 {
@@ -520,7 +484,8 @@ litehtml::formatting_context::new_position litehtml::formatting_context::place_t
     }
     // position not found
     new_position pos;
-    pos.found = false;
+    pos.found           = false;
+    pos.available_width = el_pos.container_width;
     return pos;
 }
 

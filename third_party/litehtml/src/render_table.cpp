@@ -1,4 +1,5 @@
 #include "render_table.h"
+#include "perf.h"
 #include "clipping.h"
 #include "document.h"
 #include "iterators.h"
@@ -6,6 +7,13 @@
 
 namespace
 {
+    // The collapsed borders a table resolves only exist after a table layout, so a change of the
+    // table's overridden borders also changes the intrinsic size the table computed earlier.
+    bool same_margins(const litehtml::margins& a, const litehtml::margins& b)
+    {
+        return a.left == b.left && a.right == b.right && a.top == b.top && a.bottom == b.bottom;
+    }
+
     // The part of its slot's collapsed borders a cell box holds, one half on each edge; the borders
     // themselves are painted centered on those edges (CSS 2.1 17.6.2).
     litehtml::margins cell_border_halves(const litehtml::borders& collapsed)
@@ -112,6 +120,8 @@ void litehtml::render_item_table::update_collapsed_borders()
         {
             // The style no longer collapses the borders; give the item its own ones back.
             clear_borders_override(own_widths);
+            LITEHTML_PERF_COUNT("cache: table override cleared");
+            invalidate_intrinsic_sizes();
         }
         return;
     }
@@ -119,13 +129,16 @@ void litehtml::render_item_table::update_collapsed_borders()
     std::vector<borders> column_borders;
     std::vector<borders> column_group_borders;
     collect_column_borders(column_borders, column_group_borders);
-    m_grid->calc_collapsed_borders(own, column_borders, column_group_borders);
+    m_grid->calc_collapsed_borders(own, column_borders, column_group_borders,
+                                   css().get_direction() == css_direction_rtl);
 
     if(m_grid->cols_count() == 0 || m_grid->rows_count() == 0)
     {
         if(m_borders_overridden)
         {
             clear_borders_override(own_widths);
+            LITEHTML_PERF_COUNT("cache: empty table override cleared");
+            invalidate_intrinsic_sizes();
         }
         return;
     }
@@ -137,7 +150,26 @@ void litehtml::render_item_table::update_collapsed_borders()
     outer.right  = m_grid->collapsed_right() / 2;
     outer.top    = m_grid->collapsed_top() / 2;
     outer.bottom = m_grid->collapsed_bottom() / 2;
+    if(!m_borders_overridden || !same_margins(m_borders, outer))
+    {
+        LITEHTML_PERF_COUNT("cache: table borders changed");
+        invalidate_intrinsic_sizes();
+    }
     override_borders(outer);
+}
+
+void litehtml::render_item_table::reset_cell_outlines()
+{
+    for(int row = 0; row < m_grid->rows_count(); row++)
+    {
+        for(int col = 0; col < m_grid->cols_count(); col++)
+        {
+            if(table_cell* cell = m_grid->cell(col, row); cell->el)
+            {
+                cell->el->calc_outlines(0_px);
+            }
+        }
+    }
 }
 
 void litehtml::render_item_table::collect_column_borders(std::vector<borders>& column_borders,
@@ -161,7 +193,8 @@ void litehtml::render_item_table::collect_column_borders(std::vector<borders>& c
 
     // A column group's border surrounds the group: it competes only for the group's first and last
     // column edges, not for the edges between the group's columns (CSS 2.1 17.6.2).
-    const auto fill_group = [cols_count](std::vector<borders>& target, const part_paint_area& area) {
+    const auto fill_group = [cols_count, rtl = css().get_direction() == css_direction_rtl](
+                                std::vector<borders>& target, const part_paint_area& area) {
         const borders borders_of_part = area.el->get_styled_borders();
         for(int i = 0; i < area.column_count; i++)
         {
@@ -174,11 +207,23 @@ void litehtml::render_item_table::collect_column_borders(std::vector<borders>& c
             target[col].bottom = borders_of_part.bottom;
             if(i == 0)
             {
-                target[col].left = borders_of_part.left;
+                if(rtl)
+                {
+                    target[col].right = borders_of_part.right;
+                } else
+                {
+                    target[col].left = borders_of_part.left;
+                }
             }
             if(i == area.column_count - 1)
             {
-                target[col].right = borders_of_part.right;
+                if(rtl)
+                {
+                    target[col].left = borders_of_part.left;
+                } else
+                {
+                    target[col].right = borders_of_part.right;
+                }
             }
         }
     };
@@ -211,6 +256,12 @@ litehtml::pixel_t litehtml::render_item_table::_render(pixel_t x, pixel_t y,
     }
 
     update_collapsed_borders();
+
+    // calc_table_width() measures the cells with the outlines of their styles and adds the collapsed
+    // borders as a delta (CSS 2.1 17.6.2). The previous layout left the cells with the collapsed
+    // halves of their borders, so restore the style outlines here; that keeps the layout independent
+    // of whether the intrinsic sizes were recomputed since the last render.
+    reset_cell_outlines();
 
     containing_block_context self_size = calculate_containing_block_context(containing_block_size);
 
@@ -271,7 +322,8 @@ litehtml::pixel_t litehtml::render_item_table::_render(pixel_t x, pixel_t y,
         max_table_width = std::max(max_table_width, table_width);
     }
 
-    m_grid->calc_horizontal_positions(m_borders, src_el()->css().get_border_collapse(), m_border_spacing_x);
+    m_grid->calc_horizontal_positions(m_borders, src_el()->css().get_border_collapse(), m_border_spacing_x,
+                                      css().get_direction() == css_direction_rtl);
 
     // Widest row of rendered cell contents, used to report the table's real extent
     pixel_t used_content_width = 0_px;
@@ -332,13 +384,9 @@ litehtml::pixel_t litehtml::render_item_table::_render(pixel_t x, pixel_t y,
             table_cell* cell = m_grid->cell(col, row);
             if(cell->el)
             {
-                int span_col = col + cell->colspan - 1;
-                if(span_col >= m_grid->cols_count())
-                {
-                    span_col = m_grid->cols_count() - 1;
-                }
-                pixel_t box_left  = m_grid->column(col).left;
-                pixel_t box_right = m_grid->column(span_col).right;
+                int span_col = std::clamp(col + cell->colspan - 1, col, m_grid->cols_count() - 1);
+                pixel_t box_left   = std::min(m_grid->column(col).left, m_grid->column(span_col).left);
+                pixel_t box_right  = std::max(m_grid->column(col).right, m_grid->column(span_col).right);
                 pixel_t cell_width = box_right - box_left;
 
                 pixel_t cell_ret = cell->el->render(box_left, 0_px, self_size.new_width(cell_width), fmt_ctx, true);
@@ -373,16 +421,17 @@ litehtml::pixel_t litehtml::render_item_table::_render(pixel_t x, pixel_t y,
         return height;
     };
     const auto last_spanned_row = [&](int row, const table_cell& cell) {
-        return std::min(row + cell.rowspan - 1, m_grid->rows_count() - 1);
+        return std::clamp(row + cell.rowspan - 1, row, m_grid->rows_count() - 1);
     };
 
     // CSS 2.1 17.5.3: the row baseline is the largest distance between the top of the row and the
-    // baseline over the cells aligned at the baseline. A row without such cells uses the bottom
-    // content edge of its lowest cell.
+    // baseline over the cells aligned at the baseline. A row whose cells have no in-flow lines uses
+    // the bottom of the row; the row height is known only after the table height is distributed, so
+    // those baselines are filled in below.
+    std::vector<bool> row_content_baseline(static_cast<size_t>(m_grid->rows_count()), false);
     for(int row = 0; row < m_grid->rows_count(); row++)
     {
         pixel_t row_baseline = 0_px;
-        bool    has_baseline = false;
         for(int col = 0; col < m_grid->cols_count(); col++)
         {
             table_cell* cell = m_grid->cell(col, row);
@@ -392,12 +441,16 @@ litehtml::pixel_t litehtml::render_item_table::_render(pixel_t x, pixel_t y,
             }
             // The cell box starts on the row's grid line and holds the inner half of the collapsed
             // top border (CSS 2.1 17.6.2), so its baseline is already measured from the row top.
-            const auto baseline = cell->el->get_first_in_flow_baseline();
-            cell->baseline = baseline ? *baseline : cell->el->content_offset_top() + cell->el->pos().height;
-            row_baseline = std::max(row_baseline, cell->baseline);
-            has_baseline = true;
+            cell->has_content_baseline = false;
+            if(const auto baseline = cell->el->get_first_in_flow_baseline())
+            {
+                cell->baseline                                 = *baseline;
+                cell->has_content_baseline                     = true;
+                row_baseline                                   = std::max(row_baseline, cell->baseline);
+                row_content_baseline[static_cast<size_t>(row)] = true;
+            }
         }
-        m_grid->row(row).baseline = has_baseline ? row_baseline : m_grid->row(row).height;
+        m_grid->row(row).baseline = row_baseline;
     }
 
     for(int row = 0; row < m_grid->rows_count(); row++)
@@ -405,9 +458,10 @@ litehtml::pixel_t litehtml::render_item_table::_render(pixel_t x, pixel_t y,
         for(int col = 0; col < m_grid->cols_count(); col++)
         {
             const table_cell* cell = m_grid->cell(col, row);
-            if(cell && cell->el && cell->rowspan <= 1 && cell_vertical_align(*cell->el) == va_baseline)
+            if(cell && cell->el && cell->rowspan <= 1 && cell->has_content_baseline &&
+               cell_vertical_align(*cell->el) == va_baseline)
             {
-                const pixel_t shift = m_grid->row(row).baseline - cell->baseline;
+                const pixel_t shift     = m_grid->row(row).baseline - cell->baseline;
                 m_grid->row(row).height = std::max(m_grid->row(row).height, cell_height(col, row, shift));
             }
         }
@@ -425,11 +479,11 @@ litehtml::pixel_t litehtml::render_item_table::_render(pixel_t x, pixel_t y,
                 continue;
             }
             const int     span_row = last_spanned_row(row, *cell);
-            const pixel_t shift    = cell_vertical_align(*cell->el) == va_baseline
-                                         ? m_grid->row(row).baseline - cell->baseline
-                                         : 0_px;
-            const pixel_t needed   = cell_height(col, row, shift);
-            const pixel_t height   = spanned_rows_height(row, span_row);
+            const pixel_t shift = cell->has_content_baseline && cell_vertical_align(*cell->el) == va_baseline
+                                      ? m_grid->row(row).baseline - cell->baseline
+                                      : 0_px;
+            const pixel_t needed = cell_height(col, row, shift);
+            const pixel_t height = spanned_rows_height(row, span_row);
             if(height < needed)
             {
                 m_grid->row(span_row).height += needed - height;
@@ -499,8 +553,7 @@ litehtml::pixel_t litehtml::render_item_table::_render(pixel_t x, pixel_t y,
             // The exact size is the wrapper's; the table box keeps the height left over after the
             // captions (and, with border-box sizing, after the table's own padding and borders).
             // A specified min-height applies to the flex/grid item, i.e. to the wrapper.
-            block_height =
-                std::max(self_size.height.value, min_height) - (top_captions + measured_bottom_captions);
+            block_height = std::max(self_size.height.value, min_height) - (top_captions + measured_bottom_captions);
             if(src_el()->css().get_box_sizing() == box_sizing_border_box)
             {
                 block_height -= (m_padding.height() + m_borders.height());
@@ -523,6 +576,15 @@ litehtml::pixel_t litehtml::render_item_table::_render(pixel_t x, pixel_t y,
     m_grid->calc_rows_height(minimum_table_height - table_height_spacing, m_border_spacing_y);
     m_grid->calc_vertical_positions(m_borders, src_el()->css().get_border_collapse(), m_border_spacing_y);
 
+    // A row without in-flow cell baselines uses its final bottom as the baseline.
+    for(int row = 0; row < m_grid->rows_count(); row++)
+    {
+        if(!row_content_baseline[static_cast<size_t>(row)])
+        {
+            m_grid->row(row).baseline = m_grid->row(row).height;
+        }
+    }
+
     pixel_t table_height = 0_px;
 
     // place cells vertically
@@ -542,8 +604,9 @@ litehtml::pixel_t litehtml::render_item_table::_render(pixel_t x, pixel_t y,
                 pixel_t box_bottom = m_grid->row(span_row).bottom;
                 // CSS 2.1 17.5.3: a baseline aligned cell is put on the baseline of the first row
                 // it spans.
-                pixel_t baseline_shift = -1_px;
-                if(cell_vertical_align(*cell->el) == va_baseline)
+                pixel_t    baseline_shift = -1_px;
+                const auto va             = cell_vertical_align(*cell->el);
+                if(va == va_baseline && cell->has_content_baseline)
                 {
                     baseline_shift = m_grid->row(row).baseline - cell->baseline;
                 }
@@ -552,7 +615,7 @@ litehtml::pixel_t litehtml::render_item_table::_render(pixel_t x, pixel_t y,
                     box_bottom - box_top - cell->el->content_offset_top() - cell->el->content_offset_bottom();
                 table_height = std::max(table_height, m_grid->row(span_row).bottom);
                 cell->el->invalidate_layout();
-                cell->el->apply_vertical_align(baseline_shift);
+                cell->el->apply_vertical_align(va, baseline_shift);
             }
         }
     }
@@ -585,8 +648,7 @@ litehtml::pixel_t litehtml::render_item_table::_render(pixel_t x, pixel_t y,
             {
                 if(table_cell* cell = m_grid->cell(col, row); cell->el)
                 {
-                    cell->el->clear_borders_override(
-                        cell_border_halves(m_grid->collapsed_borders(col, row)));
+                    cell->el->clear_borders_override(cell_border_halves(m_grid->collapsed_borders(col, row)));
                 }
             }
         }
@@ -651,14 +713,14 @@ litehtml::pixel_t litehtml::render_item_table::_render(pixel_t x, pixel_t y,
         const auto& row_el = m_grid->row(row).el_row;
         if(row_el)
         {
-            fill_part_paint_boxes({std::static_pointer_cast<render_item_table_part>(row_el), row, 1, 0,
-                                   m_grid->cols_count()},
-                                  top_captions);
+            fill_part_paint_boxes(
+                {std::static_pointer_cast<render_item_table_part>(row_el), row, 1, 0, m_grid->cols_count()},
+                top_captions);
         }
     }
 
-    pixel_t bottom_captions    = 0_px;
-    pixel_t bottom_caption_y   = top_captions + table_height + m_padding.bottom + m_borders.bottom;
+    pixel_t bottom_captions  = 0_px;
+    pixel_t bottom_caption_y = top_captions + table_height + m_padding.bottom + m_borders.bottom;
 
     for(auto& caption : m_grid->captions())
     {
@@ -836,15 +898,17 @@ std::shared_ptr<litehtml::render_item> litehtml::render_item_table::init()
 
     std::vector<css_length> column_widths;
     std::vector<bool>       column_widths_from_col;
+    std::vector<bool>       column_collapsed;
     m_column_group_areas.clear();
     m_column_areas.clear();
     int  column_index = 0;
     auto add_columns  = [&](const std::shared_ptr<render_item>& el, const css_length& width, bool from_col) {
-        const int span = std::max(1, atoi(el->src_el()->get_attr("span", "1")));
+        const int  span      = std::max(1, atoi(el->src_el()->get_attr("span", "1")));
+        const bool collapsed = el->src_el()->css().get_visibility() == visibility_collapse;
         column_widths.insert(column_widths.end(), span, width);
         column_widths_from_col.insert(column_widths_from_col.end(), span, from_col);
-        m_column_areas.push_back(
-            {std::static_pointer_cast<render_item_table_part>(el), 0, 0, column_index, span});
+        column_collapsed.insert(column_collapsed.end(), span, collapsed);
+        m_column_areas.push_back({std::static_pointer_cast<render_item_table_part>(el), 0, 0, column_index, span});
         column_index += span;
     };
     for(const auto& el : m_children)
@@ -854,20 +918,25 @@ std::shared_ptr<litehtml::render_item> litehtml::render_item_table::init()
             add_columns(el, el->src_el()->css().get_width(), true);
         } else if(el->src_el()->css().get_display() == display_table_column_group)
         {
-            const int group_first_column = column_index;
-            bool      has_columns        = false;
+            const int  group_first_column = column_index;
+            bool       has_columns        = false;
+            const auto group_width        = el->src_el()->css().get_width();
             for(const auto& col : el->children())
             {
                 if(col->src_el()->css().get_display() == display_table_column)
                 {
                     has_columns = true;
-                    add_columns(col, col->src_el()->css().get_width(), true);
+                    // A column-group width applies to child columns without their own width. It is
+                    // not a column width in fixed layout, so only a <col> width sets from_col.
+                    const auto& col_width = col->src_el()->css().get_width();
+                    const bool  from_col  = !col_width.is_predefined();
+                    add_columns(col, from_col ? col_width : group_width, from_col);
                 }
             }
             if(!has_columns)
             {
                 // A column-group width is not a column width in fixed layout.
-                add_columns(el, el->src_el()->css().get_width(), false);
+                add_columns(el, group_width, false);
             }
             if(column_index > group_first_column)
             {
@@ -876,7 +945,8 @@ std::shared_ptr<litehtml::render_item> litehtml::render_item_table::init()
             }
         }
     }
-    m_grid->set_column_widths(std::move(column_widths), std::move(column_widths_from_col));
+    m_grid->set_column_widths(std::move(column_widths), std::move(column_widths_from_col),
+                              std::move(column_collapsed));
 
     m_grid->finish(src_el()->css().get_table_layout());
 
@@ -911,9 +981,10 @@ std::shared_ptr<litehtml::render_item> litehtml::render_item_table::init()
 
 void litehtml::render_item_table::draw_children(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip,
                                                 draw_flag flag, int zindex, const render_item* stacking_context,
-                                                const clipping* cur_clipping, const clipping* abs_clipping)
+                                                const clipping* cur_clipping, const clipping* abs_clipping,
+                                                const clipping* fixed_clipping)
 {
-    if(!m_grid)
+    if(!m_grid || (flag == draw_positioned && !m_has_stacked_descendants))
     {
         return;
     }
@@ -928,21 +999,27 @@ void litehtml::render_item_table::draw_children(uint_ptr hdc, pixel_t x, pixel_t
     // 17.4) and stay clipped by the ancestors only.
     const clipping* parent_clipping = cur_clipping;
     clipping        own_clipping;
-    const clipping* child_clipping     = make_children_clipping(x, y, parent_clipping, own_clipping);
-    const clipping* child_abs_clipping = children_abs_clipping(child_clipping, abs_clipping);
+    const clipping* child_clipping       = make_children_clipping(x, y, parent_clipping, own_clipping);
+    const clipping* child_abs_clipping   = children_abs_clipping(child_clipping, abs_clipping);
+    const clipping* child_fixed_clipping = has_transform() ? child_clipping : fixed_clipping;
 
     for(auto& caption : m_grid->captions())
     {
-        if(!caption->is_visible())
-        {
-            continue;
-        }
-        if(flag == draw_block)
+        if(flag == draw_block && caption->is_visible())
         {
             caption->src_el()->draw(hdc, pos.x, pos.y, clip, parent_clipping, caption);
         }
-        caption->draw_children(hdc, pos.x, pos.y, clip, flag, zindex, stacking_context, parent_clipping, abs_clipping);
+        if(flag == draw_outline && caption->is_visible())
+        {
+            caption->src_el()->draw_outline(hdc, pos.x, pos.y, clip, parent_clipping, caption);
+        }
+        // A hidden caption still has its subtree walked for descendants that restore visibility.
+        caption->draw_children(hdc, pos.x, pos.y, clip, flag, zindex, stacking_context, parent_clipping, abs_clipping,
+                               child_fixed_clipping);
     }
+
+    pos.x -= get_scroll_left();
+    pos.y -= get_scroll_top();
 
     if(flag == draw_block)
     {
@@ -972,19 +1049,26 @@ void litehtml::render_item_table::draw_children(uint_ptr hdc, pixel_t x, pixel_t
 
     for(int row = 0; row < m_grid->rows_count(); row++)
     {
-        const bool row_visible = m_grid->row(row).el_row->is_visible();
+        const auto& row_el        = m_grid->row(row).el_row;
+        const bool  row_collapsed = row_el && row_el->src_el()->css().get_visibility() == visibility_collapse;
         for(int col = 0; col < m_grid->cols_count(); col++)
         {
             table_cell* cell = m_grid->cell(col, row);
-            if(cell->el && row_visible && cell->el->is_visible())
+            if(!cell->el || row_collapsed || cell_in_collapsed_columns(col, cell->colspan))
             {
-                if(flag == draw_block && !cell_is_transparent(*cell))
-                {
-                    cell->el->src_el()->draw(hdc, pos.x, pos.y, clip, child_clipping, cell->el);
-                }
-                cell->el->draw_children(hdc, pos.x, pos.y, clip, flag, zindex, stacking_context, child_clipping,
-                                        child_abs_clipping);
+                continue;
             }
+            if(flag == draw_block && cell->el->is_visible() && !cell_is_transparent(*cell))
+            {
+                cell->el->src_el()->draw(hdc, pos.x, pos.y, clip, child_clipping, cell->el);
+            }
+            if(flag == draw_outline && cell->el->is_visible() && !cell_is_transparent(*cell))
+            {
+                cell->el->src_el()->draw_outline(hdc, pos.x, pos.y, clip, child_clipping, cell->el);
+            }
+            // A hidden cell still paints descendants that restore visibility (CSS 2.1 11.2).
+            cell->el->draw_children(hdc, pos.x, pos.y, clip, flag, zindex, stacking_context, child_clipping,
+                                    child_abs_clipping, child_fixed_clipping);
         }
     }
 }
@@ -1014,6 +1098,27 @@ bool litehtml::render_item_table::cell_is_transparent(const table_cell& cell) co
     return !cell.el->is_visible() || is_empty_cell(*cell.el);
 }
 
+bool litehtml::render_item_table::cell_in_collapsed_columns(int col, int colspan) const
+{
+    if(!m_grid || colspan <= 0)
+    {
+        return false;
+    }
+    const int last_col = std::min(col + colspan, m_grid->cols_count());
+    if(col >= last_col)
+    {
+        return false;
+    }
+    for(int c = col; c < last_col; c++)
+    {
+        if(!m_grid->column_collapsed(c))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 void litehtml::render_item_table::fill_part_paint_boxes(const part_paint_area& area, pixel_t top_offset)
 {
     position::vector& boxes = area.el->paint_boxes();
@@ -1032,8 +1137,8 @@ void litehtml::render_item_table::fill_part_paint_boxes(const part_paint_area& a
     // The part's box runs from the first to the last grid line it spans; a background image is
     // positioned in it, so a row is as wide as its cells and a column as tall as them.
     position part_box;
-    part_box.x      = m_grid->column(first_column).left;
-    part_box.width  = m_grid->column(last_column - 1).right - part_box.x;
+    part_box.x      = std::min(m_grid->column(first_column).left, m_grid->column(last_column - 1).left);
+    part_box.width  = std::max(m_grid->column(first_column).right, m_grid->column(last_column - 1).right) - part_box.x;
     part_box.y      = m_grid->row(first_row).top + top_offset;
     part_box.height = m_grid->row(last_row - 1).bottom - m_grid->row(first_row).top;
 
@@ -1046,7 +1151,7 @@ void litehtml::render_item_table::fill_part_paint_boxes(const part_paint_area& a
         for(int col = first_column; col < last_column; col++)
         {
             const table_cell* cell = m_grid->cell(col, row);
-            if(!cell->el || cell_is_transparent(*cell))
+            if(!cell->el || cell_in_collapsed_columns(col, cell->colspan) || cell_is_transparent(*cell))
             {
                 continue;
             }
@@ -1055,8 +1160,8 @@ void litehtml::render_item_table::fill_part_paint_boxes(const part_paint_area& a
             const int last_cell_row = std::min(row + cell->rowspan, m_grid->rows_count()) - 1;
             const int last_cell_col = std::min(col + cell->colspan, m_grid->cols_count()) - 1;
             position  box;
-            box.x      = m_grid->column(col).left;
-            box.width  = m_grid->column(last_cell_col).right - box.x;
+            box.x      = std::min(m_grid->column(col).left, m_grid->column(last_cell_col).left);
+            box.width  = std::max(m_grid->column(col).right, m_grid->column(last_cell_col).right) - box.x;
             box.y      = m_grid->row(row).top + top_offset;
             box.height = m_grid->row(last_cell_row).bottom - m_grid->row(row).top;
             boxes.push_back(box);
@@ -1073,34 +1178,22 @@ std::shared_ptr<litehtml::element> litehtml::render_item_table::get_child_by_poi
         return nullptr;
     }
 
-    if(flag != draw_positioned && src_el()->css().get_overflow() > overflow_visible)
-    {
-        if(!m_pos.is_point_inside(x, y))
-        {
-            return nullptr;
-        }
-    }
-
     if(flag != draw_positioned)
     {
-        auto bounds  = m_bounds;
-        bounds.x    -= get_scroll_left();
-        bounds.y    -= get_scroll_top();
-        if(!bounds.is_point_inside(x, y))
+        auto scrolled_bounds  = m_bounds;
+        scrolled_bounds.x    -= get_scroll_left();
+        scrolled_bounds.y    -= get_scroll_top();
+        if(!scrolled_bounds.is_point_inside(x, y) && !m_bounds.is_point_inside(x, y))
         {
             return nullptr;
         }
     }
-
-    position el_pos = m_pos;
-    el_pos.x        = x - el_pos.x + get_scroll_left();
-    el_pos.y        = y - el_pos.y + get_scroll_top();
 
     element::ptr ret = nullptr;
 
-    auto try_child = [&](const std::shared_ptr<render_item>& child) {
-        element::ptr found = child->get_child_by_point(el_pos.x, el_pos.y, client_x, client_y, doc_x, doc_y, flag,
-                                                       zindex, check, stacking_context);
+    auto try_child = [&](const std::shared_ptr<render_item>& child, pixel_t child_x, pixel_t child_y) {
+        element::ptr found = child->get_child_by_point(child_x, child_y, client_x, client_y, doc_x, doc_y, flag, zindex,
+                                                       check, stacking_context);
         if(found)
         {
             if(!check)
@@ -1118,7 +1211,7 @@ std::shared_ptr<litehtml::element> litehtml::render_item_table::get_child_by_poi
                 });
             }
         }
-        if(!ret && flag == draw_block && child->is_point_inside(el_pos.x, el_pos.y))
+        if(!ret && flag == draw_block && child->is_visible() && child->is_point_inside(child_x, child_y))
         {
             if(!check || check(child))
             {
@@ -1127,25 +1220,28 @@ std::shared_ptr<litehtml::element> litehtml::render_item_table::get_child_by_poi
         }
     };
 
-    for(int row = m_grid->rows_count() - 1; row >= 0 && !ret; row--)
+    const pixel_t local_x = x - m_pos.x;
+    const pixel_t local_y = y - m_pos.y;
+    if(flag == draw_positioned || inside_overflow_clip(overflow_clip_box(), x, y))
     {
-        const bool row_visible = m_grid->row(row).el_row->is_visible();
-        for(int col = m_grid->cols_count() - 1; col >= 0 && !ret; col--)
+        for(int row = m_grid->rows_count() - 1; row >= 0 && !ret; row--)
         {
-            table_cell* cell = m_grid->cell(col, row);
-            if(cell->el && row_visible && cell->el->is_visible())
+            const auto& row_el        = m_grid->row(row).el_row;
+            const bool  row_collapsed = row_el && row_el->src_el()->css().get_visibility() == visibility_collapse;
+            for(int col = m_grid->cols_count() - 1; col >= 0 && !ret; col--)
             {
-                try_child(cell->el);
+                table_cell* cell = m_grid->cell(col, row);
+                if(cell->el && !row_collapsed && !cell_in_collapsed_columns(col, cell->colspan))
+                {
+                    try_child(cell->el, local_x + get_scroll_left(), local_y + get_scroll_top());
+                }
             }
         }
     }
 
     for(auto caption = m_grid->captions().rbegin(); caption != m_grid->captions().rend() && !ret; ++caption)
     {
-        if((*caption)->is_visible())
-        {
-            try_child(*caption);
-        }
+        try_child(*caption, local_x, local_y);
     }
 
     return ret;
@@ -1187,7 +1283,7 @@ litehtml::pixel_t litehtml::render_item_table::get_first_baseline()
     {
         return *baseline;
     }
-    return height() - margin_bottom();
+    return height();
 }
 
 litehtml::pixel_t litehtml::render_item_table::get_last_baseline()

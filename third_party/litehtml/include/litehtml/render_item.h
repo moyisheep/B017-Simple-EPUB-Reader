@@ -2,7 +2,6 @@
 #define LITEHTML_RENDER_ITEM_H
 
 #include <memory>
-#include <list>
 #include <unordered_map>
 #include <optional>
 #include <tuple>
@@ -42,17 +41,37 @@ namespace litehtml
     // The shift of every atom, keyed by the item that owns it.
     using fragment_shifts = std::unordered_map<const render_item*, std::vector<fragment_shift>>;
 
+    struct grid_inherited_axis
+    {
+        std::vector<pixel_t> sizes;
+        grid_track_list      names;
+        pixel_t              gap = 0_px;
+    };
+
     class render_item : public std::enable_shared_from_this<render_item>
     {
         friend class document;
 
+      public:
+        // Mid-word wrapped fragments created during inline layout for overflow-wrap / word-break.
+        // Kept off the DOM so re-rendering at another width restores the unbroken text cleanly.
+        struct wrapped_text_fragment
+        {
+            std::shared_ptr<render_item> item;
+            size_t                       offset = 0;
+            size_t                       length = 0;
+        };
+
       protected:
         std::shared_ptr<element>                  m_element;
         std::weak_ptr<render_item>                m_parent;
-        std::list<std::shared_ptr<render_item>>   m_children;
+        std::vector<std::shared_ptr<render_item>> m_children;
         std::vector<std::shared_ptr<render_item>> m_stacking_contexts;
+        std::vector<int>                          m_stacking_z_order;
         std::weak_ptr<render_item>                m_stacking_context;
-        std::shared_ptr<scroll_view>              m_scroll_view;
+        // Rebuilt with stacking membership; includes fixed descendants outside this box's bounds.
+        bool                         m_has_stacked_descendants = false;
+        std::shared_ptr<scroll_view> m_scroll_view;
 
         // Border boxes the box is painted in when it is split across columns.
         position::vector m_fragment_boxes;
@@ -64,6 +83,8 @@ namespace litehtml
         bool                   m_borders_overridden = false;
         std::optional<borders> m_paint_borders;
         position               m_pos;
+        // Applied only after layout; removed before any subsequent layout pass.
+        size m_translation;
         // Arguments of the last render(): the item can be laid out again in place without the
         // parent once its own box is known to be definite.
         containing_block_context m_cb_context;
@@ -109,6 +130,15 @@ namespace litehtml
         // Set on stale items and their ancestors, so ensure_layout_tree() visits only those branches.
         bool m_stale_subtree = false;
 
+        std::unique_ptr<std::vector<wrapped_text_fragment>> m_text_fragments;
+        bool                                                m_is_text_fragment = false;
+        // Byte range in display_text() painted by a wrapped text-fragment render item.
+        size_t                                              m_text_fragment_offset = 0;
+        size_t                                              m_text_fragment_length = 0;
+        // Resolved bidi direction of this text run on the line it was placed on; a text fragment carries the
+        // direction resolved for its line item, a plain inline-text item the direction of the whole run.
+        css_direction m_text_direction = css_direction_ltr;
+
         void    update_height_dependency(uint64_t generation);
         void    mark_stale_subtree();
         pixel_t execute_render(pixel_t x, pixel_t y, const containing_block_context& containing_block_size,
@@ -117,8 +147,28 @@ namespace litehtml
                                         const std::shared_ptr<render_item>& stacking_parent, const position& viewport,
                                         render_type rt);
         void render_positioned_element(const std::shared_ptr<render_item>& el, const position& viewport);
+        void reset_translations();
+        void apply_translations(render_type rt);
+        int                     stacking_z_index() const;
+        const std::vector<int>& stacking_z_order();
+        // CSS Flexbox 5.4.5 / CSS Grid 5.4: flex and grid items paint in order-modified document
+        // order. Returns m_children when no reordering is needed; otherwise fills `storage` with
+        // in-flow children sorted by `order` in the slots they originally occupied.
+        const std::vector<std::shared_ptr<render_item>>& children_in_paint_order(
+            std::vector<std::shared_ptr<render_item>>& storage) const;
 
+        // Work done by finalize_layout(); nullptr when calc_document_size() is called directly.
+        struct finalize_options
+        {
+            render_type rt         = render_all;
+            bool        transforms = false; // apply the css transforms while walking
+            bool        fixed      = false; // register the viewport fixed boxes while walking
+        };
+        void calc_document_size_impl(litehtml::size& sz, pixel_t x, pixel_t y, bool transformed_ancestor,
+                                     pixel_t* min_x, const finalize_options* options);
+        void apply_translation();
         containing_block_context calculate_containing_block_context(const containing_block_context& cb_context) const;
+        containing_block_context content_box_for_children(const containing_block_context& containing_block_size) const;
         void                     calc_cb_length(const css_length& len, pixel_t percent_base,
                                                 containing_block_context::typed_pixel& out_value) const;
         void                     calc_cb_width(const css_length& len, pixel_t percent_base,
@@ -139,6 +189,21 @@ namespace litehtml
         explicit render_item(std::shared_ptr<element> src_el);
 
         virtual ~render_item() = default;
+
+        virtual bool is_subgrid(bool /*columns*/) const
+        {
+            return false;
+        }
+        // Grid renderers invoke the factory synchronously for both axes; other renderers do not build them.
+        virtual void set_grid_axes(const std::function<grid_inherited_axis(bool)>& /*make_axis*/) {}
+        virtual const std::vector<grid_area>* subgrid_row_areas() const
+        {
+            return nullptr;
+        }
+        virtual bool height_affects_margin_collapse() const
+        {
+            return false;
+        }
 
         pixel_t get_scroll_left() const
         {
@@ -221,7 +286,10 @@ namespace litehtml
             }
         }
 
-        void    update_intrinsic_size();
+        void update_intrinsic_size();
+        // Drops the cached intrinsic sizes after a layout step changed the borders a box is laid out
+        // with; the intrinsic size of a table cell depends on the collapsed borders of its slot.
+        void    invalidate_intrinsic_sizes() const;
         pixel_t resolve_intrinsic_width(const css_length& value, pixel_t available_width) const;
 
         pixel_t h_scroll(pixel_t dx)
@@ -236,20 +304,56 @@ namespace litehtml
 
         bool is_h_scrollable(const pixel_t dx) const
         {
-            return m_scroll_view ? m_scroll_view->is_h_scrollable(dx) : false;
+            const auto overflow_x = css().get_overflow_x();
+            return m_scroll_view && is_visible() && is_one_of(overflow_x, overflow_auto, overflow_scroll) &&
+                   m_scroll_view->is_h_scrollable(dx);
         }
 
         virtual bool is_v_scrollable(const pixel_t dy) const
         {
-            return m_scroll_view ? m_scroll_view->is_v_scrollable(dy) : false;
+            const auto overflow_y = css().get_overflow_y();
+            return m_scroll_view && is_visible() && is_one_of(overflow_y, overflow_auto, overflow_scroll) &&
+                   m_scroll_view->is_v_scrollable(dy);
         }
 
-        std::list<std::shared_ptr<render_item>>& children()
+        // Whether the axis has a scroll range for an overlay scrollbar to represent.
+        bool can_scroll_vertically() const
+        {
+            return m_scroll_view && is_visible() && is_one_of(css().get_overflow_y(), overflow_auto, overflow_scroll) &&
+                   m_scroll_view->get_max_v_scroll() > 0_px;
+        }
+        bool can_scroll_horizontally() const
+        {
+            return m_scroll_view && is_visible() && is_one_of(css().get_overflow_x(), overflow_auto, overflow_scroll) &&
+                   m_scroll_view->get_max_h_scroll() > m_scroll_view->get_min_h_scroll();
+        }
+
+        pixel_t get_max_v_scroll() const
+        {
+            return m_scroll_view ? m_scroll_view->get_max_v_scroll() : 0_px;
+        }
+        pixel_t get_max_h_scroll() const
+        {
+            return m_scroll_view ? m_scroll_view->get_max_h_scroll() : 0_px;
+        }
+        pixel_t get_min_h_scroll() const
+        {
+            return m_scroll_view ? m_scroll_view->get_min_h_scroll() : 0_px;
+        }
+
+        // Computes the overlay scrollbar rectangles of one axis in the coordinate space of the
+        // parent's drawing origin: `strip` is the bar area along an edge of the padding box (the
+        // right edge for vertical bars, the left edge of RTL boxes; the bottom edge for horizontal
+        // bars) and `thumb` the draggable thumb inside it. Returns false when the axis cannot
+        // scroll or the bar would be empty.
+        bool get_scrollbar_rect(bool vertical, pixel_t width, position& strip, position& thumb) const;
+
+        std::vector<std::shared_ptr<render_item>>& children()
         {
             return m_children;
         }
 
-        const std::list<std::shared_ptr<render_item>>& children() const
+        const std::vector<std::shared_ptr<render_item>>& children() const
         {
             return m_children;
         }
@@ -259,6 +363,11 @@ namespace litehtml
         {
             return m_pos;
         }
+
+        bool has_transform() const;
+        bool has_paint_transform() const;
+        bool compute_paint_transform(pixel_t x, pixel_t y, transform_matrix& out) const;
+        bool is_viewport_fixed() const;
 
         // Calculates the position of the element in the document
         // This position is relative to the x and y arguments
@@ -428,6 +537,11 @@ namespace litehtml
             return m_padding;
         }
 
+        const margins& get_paddings() const
+        {
+            return m_padding;
+        }
+
         void set_paddings(const margins& val)
         {
             m_padding = val;
@@ -448,6 +562,11 @@ namespace litehtml
         {
             m_borders            = val;
             m_borders_overridden = true;
+        }
+
+        bool borders_overridden() const
+        {
+            return m_borders_overridden;
         }
 
         // Restores the borders the box is laid out with once the cell is laid out.
@@ -696,17 +815,15 @@ namespace litehtml
         bool collapse_top_margin() const
         {
             return !src_el()->is_block_formatting_context() && m_borders.top == 0_px && m_padding.top == 0_px &&
-                   m_element->in_normal_flow() && m_element->css().get_float() == float_none && m_margins.top >= 0_px &&
-                   !is_flex_item() && !is_grid_item() && !is_root() &&
-                   !is_one_of(css().get_overflow(), overflow_hidden, overflow_scroll, overflow_auto);
+                   m_element->in_normal_flow() && m_element->css().get_float() == float_none && !is_flex_item() &&
+                   !is_grid_item() && !is_root();
         }
 
         bool collapse_bottom_margin() const
         {
             return !src_el()->is_block_formatting_context() && m_borders.bottom == 0_px && m_padding.bottom == 0_px &&
-                   m_element->in_normal_flow() && m_element->css().get_float() == float_none &&
-                   m_margins.bottom >= 0_px && !is_flex_item() && !is_grid_item() && !is_root() &&
-                   !is_one_of(css().get_overflow(), overflow_hidden, overflow_scroll, overflow_auto);
+                   m_element->in_normal_flow() && m_element->css().get_float() == float_none && !is_flex_item() &&
+                   !is_grid_item() && !is_root();
         }
 
         bool is_visible() const
@@ -733,7 +850,7 @@ namespace litehtml
         // How far position: relative moves this element (0, 0 when it isn't relatively positioned)
         position relative_shift(const containing_block_context& containing_block_size) const;
         void     calc_outlines(pixel_t parent_width);
-        pixel_t  calc_auto_margins(pixel_t parent_width); // returns left margin
+        pixel_t  calc_auto_margins(pixel_t parent_width, bool containing_block_rtl = false); // returns left margin delta
 
         virtual std::shared_ptr<render_item> init();
         /**
@@ -743,29 +860,43 @@ namespace litehtml
          *                       (table cells with 'vertical-align: baseline', CSS 2.1 17.5.3).
          *                       When negative the value of 'vertical-align' is used instead.
          */
-        virtual void apply_vertical_align([[maybe_unused]] pixel_t baseline_shift = -1_px) {}
+        virtual void apply_vertical_align(vertical_align, pixel_t = -1_px) {}
         // The first in-flow line box or table row, without a synthesized fallback baseline.
         virtual std::optional<pixel_t> get_first_in_flow_baseline();
         /**
-         * Get first baseline position. Default position is element bottom without bottom margin.
+         * Get first baseline position. The default is the bottom margin edge (CSS 2.1 10.8.1),
+         * which is the baseline of a replaced element or an inline-block without in-flow line boxes.
          * @returns offset of the first baseline from element top
          */
         virtual pixel_t get_first_baseline()
         {
-            return height() - margin_bottom();
+            return height();
         }
         /**
-         * Get the last baseline position.  The default position is element bottom without bottom margin.
+         * Get the last baseline position. The default is the bottom margin edge (CSS 2.1 10.8.1),
+         * which is the baseline of a replaced element or an inline-block without in-flow line boxes.
          * @returns offset of the last baseline from element top
          */
         virtual pixel_t get_last_baseline()
         {
-            return height() - margin_bottom();
+            return height();
+        }
+        /**
+         * Whether the box or one of its in-flow descendants has a line box. An inline block without
+         * in-flow line boxes uses its bottom margin edge as the baseline (CSS 2.1 10.8.1).
+         */
+        virtual bool has_in_flow_line_boxes() const
+        {
+            return false;
         }
 
         virtual std::shared_ptr<render_item> clone() = 0;
 
         // ---- Multi-column fragmentation -------------------------------------------------------
+        virtual bool fragments_into_lines() const
+        {
+            return false;
+        }
         // https://drafts.csswg.org/css-multicol-1/
         // Whether the box contributes to the block flow that a multi-column container fills its
         // columns with. Out-of-flow boxes don't take space in the flow.
@@ -841,7 +972,60 @@ namespace litehtml
         }
         // Calculate the bounding box of the element, including its children.
         void calc_bounds();
-        void calc_document_size(litehtml::size& sz, pixel_t x = 0_px, pixel_t y = 0_px);
+
+        void clear_text_fragments()
+        {
+            if(m_text_fragments)
+            {
+                m_text_fragments->clear();
+            }
+        }
+        void add_text_fragment(std::shared_ptr<render_item> item, size_t offset, size_t length)
+        {
+            if(!m_text_fragments)
+            {
+                m_text_fragments = std::make_unique<std::vector<wrapped_text_fragment>>();
+            }
+            m_text_fragments->push_back({std::move(item), offset, length});
+        }
+        const std::vector<wrapped_text_fragment>* text_fragments() const
+        {
+            return m_text_fragments.get();
+        }
+        bool is_text_fragment() const
+        {
+            return m_is_text_fragment;
+        }
+        size_t text_fragment_offset() const
+        {
+            return m_text_fragment_offset;
+        }
+        size_t text_fragment_length() const
+        {
+            return m_text_fragment_length;
+        }
+        void set_text_fragment_range(size_t offset, size_t length)
+        {
+            m_text_fragment_offset = offset;
+            m_text_fragment_length = length;
+        }
+        void set_is_text_fragment(bool v)
+        {
+            m_is_text_fragment = v;
+        }
+        css_direction text_direction() const
+        {
+            return m_text_direction;
+        }
+        void set_text_direction(css_direction direction)
+        {
+            m_text_direction = direction;
+        }
+        void calc_document_size(litehtml::size& sz, pixel_t x = 0_px, pixel_t y = 0_px,
+                                bool transformed_ancestor = false, pixel_t* min_x = nullptr);
+        // Applies the css transforms, registers the viewport fixed boxes and computes the bounds and
+        // the document size in a single traversal of the tree.
+        void finalize_layout(litehtml::size& sz, render_type rt = render_all);
 
         /**
          * @brief Call func for all inline boxes
@@ -870,12 +1054,43 @@ namespace litehtml
             return nullptr;
         }
         void draw_stacking_context(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip, bool with_positioned,
-                                   const clipping* cur_clipping = nullptr, const clipping* abs_clipping = nullptr);
+                                   const clipping* cur_clipping = nullptr, const clipping* abs_clipping = nullptr,
+                                   const clipping* fixed_clipping = nullptr);
         virtual void draw_children(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip, draw_flag flag, int zindex,
                                    const render_item* stacking_context = nullptr,
-                                   const clipping* cur_clipping = nullptr, const clipping* abs_clipping = nullptr);
+                                   const clipping* cur_clipping = nullptr, const clipping* abs_clipping = nullptr,
+                                   const clipping* fixed_clipping = nullptr);
+        bool         uses_element_overflow() const
+        {
+            // The host manages the viewport; the root is not an element scrollport.
+            return !is_root() && css().get_display() != display_inline;
+        }
+        bool clips_overflow_x() const
+        {
+            return uses_element_overflow() && css().get_overflow_x() != overflow_visible;
+        }
+        bool clips_overflow_y() const
+        {
+            return uses_element_overflow() && css().get_overflow_y() != overflow_visible;
+        }
+        bool uses_overflow_scroll_view() const
+        {
+            return uses_element_overflow() && !src_el()->is_replaced() &&
+                   (is_scrollable_overflow(css().get_overflow_x()) || is_scrollable_overflow(css().get_overflow_y()));
+        }
+        position overflow_clip_box() const
+        {
+            auto box  = m_pos;
+            box      += m_padding;
+            return box;
+        }
+        bool inside_overflow_clip(const position& box, pixel_t x, pixel_t y) const
+        {
+            return (!clips_overflow_x() || (x >= box.left() && x < box.right())) &&
+                   (!clips_overflow_y() || (y >= box.top() && y < box.bottom()));
+        }
         /**
-         * @brief Builds the clipping region this box applies to its children (CSS 2.1 11.1.1).
+         * @brief Builds the clipping region this box applies to its children (CSS Overflow 3).
          * @param x,y  drawing origin of the box
          * @param cur_clipping the clipping chain of the ancestors
          * @param own_clipping storage for the created region; it must outlive the returned pointer
@@ -922,6 +1137,11 @@ namespace litehtml
         void get_rendering_boxes(const std::function<void(const position&)>& redraw_box,
                                  bool                                        include_outline = true) const;
     };
+
+    // Paints an element together with any opacity, mask, blend and transform layer around it.
+    void draw_element_layer(const std::shared_ptr<render_item>& el, uint_ptr hdc, pixel_t x, pixel_t y,
+                            const position* clip, const clipping* draw_clipping, const clipping* cur_clipping,
+                            const clipping* abs_clipping, const clipping* fixed_clipping);
 } // namespace litehtml
 
 #endif // LITEHTML_RENDER_ITEM_H

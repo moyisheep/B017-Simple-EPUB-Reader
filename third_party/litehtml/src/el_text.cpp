@@ -3,43 +3,10 @@
 #include "render_item.h"
 #include "document_container.h"
 #include "utf8_strings.h"
+#include <algorithm>
 
 namespace
 {
-    // 溢出裁切的省略号收尾：文本真的被容器裁掉时（nowrap + overflow 裁切），
-    // 用二分法找出「加省略号后仍放得下」的最长前缀。这里不引入新的 CSS 属性——
-    // 判定只看已解析的 white-space 与实际产生的裁切矩形，作者写 nowrap + overflow
-    // 就是在声明「这一行放不下要收尾」，语义等价于 text-overflow: ellipsis。
-    std::string fit_with_ellipsis(const std::string& text, litehtml::document_container* container,
-                                  litehtml::uint_ptr font, litehtml::pixel_t max_width)
-    {
-        const std::u32string ellipsis = U"\u2026";
-        const std::string ellipsis_utf8 = litehtml::utf32_to_utf8(ellipsis).c_str();
-        const auto ellipsis_width = container->text_width(ellipsis_utf8.c_str(), font);
-        if(max_width <= ellipsis_width)
-        {
-            return ellipsis_utf8;
-        }
-        const auto limit = max_width - ellipsis_width;
-        const std::u32string wide = static_cast<const char32_t*>(litehtml::utf8_to_utf32(text));
-        std::size_t lo = 0;
-        std::size_t hi = wide.size();
-        while(lo < hi)
-        {
-            const std::size_t mid = (lo + hi + 1) / 2;
-            const std::string prefix = litehtml::utf32_to_utf8(wide.substr(0, mid)).c_str();
-            if(container->text_width(prefix.c_str(), font) <= limit)
-            {
-                lo = mid;
-            }
-            else
-            {
-                hi = mid - 1;
-            }
-        }
-        return litehtml::utf32_to_utf8(wide.substr(0, lo)).c_str() + ellipsis_utf8;
-    }
-
     // Styles of a text node that has not been styled yet. Shared and never modified: compute_styles() switches the
     // node to its parent's shared text styles (or a private copy) before writing anything.
     const std::shared_ptr<litehtml::css_properties>& unstyled_text_css()
@@ -51,6 +18,92 @@ namespace
         }();
         return css;
     }
+
+    // Same word separation rules as container_cairo::text_case_mapper::is_word_char()
+    bool is_word_char(char32_t ch)
+    {
+        if(ch < 0x80)
+        {
+            return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+        }
+        if(ch <= 0xBF)
+        {
+            return ch == 0xAA || ch == 0xB5 || ch == 0xBA;
+        }
+        return ch != 0xD7 && ch != 0xF7 && (ch < 0x2000 || ch > 0x206F) && (ch < 0x3000 || ch > 0x303F);
+    }
+
+    // Finds the last character rendered by el. Returns false if el renders no characters (the search must go on),
+    // otherwise sets ch to the character or to 0 if el breaks the inline flow.
+    bool last_char_in(const litehtml::element::ptr& el, char32_t& ch)
+    {
+        if(el->is_comment())
+        {
+            return false;
+        }
+        if(el->is_break())
+        {
+            ch = 0;
+            return true;
+        }
+        if(el->is_text())
+        {
+            std::string text;
+            el->get_text(text);
+            if(text.empty())
+            {
+                return false;
+            }
+            int idx = static_cast<int>(text.size());
+            litehtml::prev_utf8_char(text, idx);
+            ch = litehtml::read_utf8_char(text, idx);
+            return true;
+        }
+        const litehtml::style_display display = el->css().get_display();
+        if(display == litehtml::display_none)
+        {
+            return false;
+        }
+        if(display != litehtml::display_inline)
+        {
+            ch = 0;
+            return true;
+        }
+        const auto& children = el->children();
+        for(auto it = children.rbegin(); it != children.rend(); ++it)
+        {
+            if(last_char_in(*it, ch))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Returns the character that precedes el in the inline flow, or 0 at the start of a line box/block.
+    char32_t prev_char(litehtml::element::ptr el)
+    {
+        while(auto parent = el->parent())
+        {
+            const auto& children = parent->children();
+            auto        it       = std::find(children.begin(), children.end(), el);
+            while(it != children.begin())
+            {
+                --it;
+                char32_t ch = 0;
+                if(last_char_in(*it, ch))
+                {
+                    return ch;
+                }
+            }
+            if(parent->css().get_display() != litehtml::display_inline)
+            {
+                break;
+            }
+            el = parent;
+        }
+        return 0;
+    }
 } // namespace
 
 litehtml::el_text::el_text(const char* text, const document::ptr& doc) :
@@ -60,8 +113,7 @@ litehtml::el_text::el_text(const char* text, const document::ptr& doc) :
     {
         m_text = text;
     }
-    m_use_transformed = false;
-    m_draw_spaces     = true;
+    m_draw_spaces = true;
 }
 
 void litehtml::el_text::get_content_size(size& sz, pixel_t /*max_width*/)
@@ -97,6 +149,8 @@ void litehtml::el_text::compute_styles(bool /*recursive*/)
         css().set_font(el_parent->css().get_font());
         css().set_font_metrics(el_parent->css().get_font_metrics());
         css().set_white_space(el_parent->css().get_white_space());
+        css().set_overflow_wrap(el_parent->css().get_overflow_wrap());
+        css().set_word_break(el_parent->css().get_word_break());
         css().set_text_transform(el_parent->css().get_text_transform());
         css().set_visibility(el_parent->css().get_visibility());
     }
@@ -105,12 +159,33 @@ void litehtml::el_text::compute_styles(bool /*recursive*/)
 
     if(m_css->get_text_transform() != text_transform_none)
     {
-        m_transformed_text = m_text;
-        m_use_transformed  = true;
-        get_document()->container()->transform_text(m_transformed_text, m_css->get_text_transform());
+        std::string transformed = m_text;
+        // A word may be split between several elements (e.g. "T<span>his</span>"). Its continuation must not be
+        // capitalized, so the leading part of the text that continues the previous word is kept as is.
+        std::string word_tail;
+        if(m_css->get_text_transform() == text_transform_capitalize && is_word_char(prev_char(shared_from_this())))
+        {
+            int idx = 0;
+            while(idx < static_cast<int>(m_text.size()))
+            {
+                int next = idx;
+                if(!is_word_char(read_utf8_char(m_text, next)))
+                {
+                    break;
+                }
+                idx = next;
+            }
+            word_tail   = m_text.substr(0, idx);
+            transformed = m_text.substr(idx);
+        }
+        if(!transformed.empty())
+        {
+            get_document()->container()->transform_text(transformed, m_css->get_text_transform());
+        }
+        m_transformed_text = word_tail + transformed;
     } else
     {
-        m_use_transformed = false;
+        m_transformed_text.reset();
     }
 
     element::ptr p = parent();
@@ -132,18 +207,15 @@ void litehtml::el_text::compute_styles(bool /*recursive*/)
     if(is_white_space())
     {
         m_transformed_text = " ";
-        m_use_transformed  = true;
     } else
     {
         if(m_text == "\t")
         {
             m_transformed_text = "    ";
-            m_use_transformed  = true;
         }
         if(m_text == "\n" || m_text == "\r")
         {
             m_transformed_text = "";
-            m_use_transformed  = true;
         }
     }
 
@@ -154,58 +226,277 @@ void litehtml::el_text::compute_styles(bool /*recursive*/)
         font = el_parent->css().get_font();
         fm   = el_parent->css().get_font_metrics();
     }
-    if(is_break() || !font)
+    const bool hidden = el_parent && el_parent->is_in_display_none_subtree();
+    if(is_break() || !font || hidden)
     {
         m_size.height = 0;
         m_size.width  = 0;
     } else
     {
         m_size.height = fm.height;
-        m_size.width  = get_document()->container()->text_width(
-            m_use_transformed ? m_transformed_text.c_str() : m_text.c_str(), font);
+        m_size.width  = get_document()->container()->text_width(display_text().c_str(), font);
     }
     m_draw_spaces = fm.draw_spaces;
 }
 
+namespace
+{
+    struct selection_style_values
+    {
+        std::optional<litehtml::web_color>             color;
+        std::optional<litehtml::web_color>             background_color;
+        std::optional<int>                             decoration_line;
+        std::optional<litehtml::text_decoration_style> decoration_style;
+        std::optional<litehtml::css_length>            decoration_thickness;
+        std::optional<litehtml::web_color>             decoration_color;
+    };
+
+    // Returns the winning declaration for one ::selection property: the nearest ancestor scoped
+    // declaration, unless the universal document style has an important declaration and the scoped
+    // one does not.
+    const litehtml::property_value* find_selection_property(const litehtml::element::ptr& start,
+                                                            const litehtml::style& base, litehtml::string_id name)
+    {
+        const litehtml::property_value* scoped = nullptr;
+        for(auto el = start; el; el = el->parent())
+        {
+            const litehtml::style* style = el->get_selection_style();
+            if(!style)
+            {
+                continue;
+            }
+            const auto* value = style->find_property(name);
+            if(!value)
+            {
+                continue;
+            }
+            if(value->is<litehtml::inherit>())
+            {
+                continue; // continue with the parent highlight
+            }
+            scoped = value;
+            break;
+        }
+
+        const auto* base_value = base.find_property(name);
+        if(scoped && base_value)
+        {
+            if(scoped->m_important == base_value->m_important)
+            {
+                return scoped;
+            }
+            return scoped->m_important ? scoped : base_value;
+        }
+        return scoped ? scoped : base_value;
+    }
+
+    selection_style_values resolve_selection_style(const litehtml::element::ptr& parent, const litehtml::style& base)
+    {
+        selection_style_values result;
+
+        if(const auto* value = find_selection_property(parent, base, litehtml::_color_);
+           value && value->is<litehtml::web_color>())
+        {
+            result.color = value->get<litehtml::web_color>();
+        }
+        if(const auto* value = find_selection_property(parent, base, litehtml::_background_color_);
+           value && value->is<litehtml::web_color>())
+        {
+            result.background_color = value->get<litehtml::web_color>();
+        }
+        if(const auto* value = find_selection_property(parent, base, litehtml::_text_decoration_line_);
+           value && value->is<int>())
+        {
+            result.decoration_line = value->get<int>();
+        }
+        if(const auto* value = find_selection_property(parent, base, litehtml::_text_decoration_style_);
+           value && value->is<int>())
+        {
+            result.decoration_style = static_cast<litehtml::text_decoration_style>(value->get<int>());
+        }
+        if(const auto* value = find_selection_property(parent, base, litehtml::_text_decoration_thickness_);
+           value && value->is<litehtml::css_length>())
+        {
+            result.decoration_thickness = value->get<litehtml::css_length>();
+        }
+        if(const auto* value = find_selection_property(parent, base, litehtml::_text_decoration_color_);
+           value && value->is<litehtml::web_color>())
+        {
+            result.decoration_color = value->get<litehtml::web_color>();
+        }
+
+        return result;
+    }
+} // namespace
+
 void litehtml::el_text::draw(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip, const clipping* clip_chain,
                              const std::shared_ptr<render_item>& ri)
 {
-    if(is_white_space() && !m_draw_spaces)
+    element::ptr el_parent = parent();
+    if(!el_parent)
     {
         return;
     }
 
-    position pos  = ri->pos();
-    pos.x        += x;
-    pos.y        += y;
-    pos.round();
+    const margins shadow_extents = el_parent->css().text_shadow_extents();
+    const auto*   frags          = ri ? ri->text_fragments() : nullptr;
+    const bool    has_frags      = frags && !frags->empty();
 
-    if(pos.does_intersect(clip))
+    if(!has_frags)
     {
-        element::ptr el_parent = parent();
-        if(el_parent)
-        {
-            document::ptr doc = get_document();
+        position pos  = ri->pos();
+        pos.x        += x;
+        pos.y        += y;
+        pos.round();
 
-            uint_ptr font = el_parent->css().get_font();
-            if(font)
-            {
-                web_color color = el_parent->css().get_color();
-                std::string text  = m_use_transformed ? m_transformed_text : m_text;
-                // 不换行的行被容器裁掉时以省略号收尾（等价 text-overflow: ellipsis）。
-                if(clip_chain && el_parent->css().get_white_space() == white_space_nowrap)
-                {
-                    const pixel_t avail = clip_chain->pos().right() - pos.x;
-                    if(avail.value() > 0 && pos.width.value() > avail.value())
-                    {
-                        text      = fit_with_ellipsis(text, doc->container(), font, avail);
-                        pos.width = doc->container()->text_width(text.c_str(), font);
-                    }
-                }
-                doc->container()->draw_text(hdc, text.c_str(), font, color, pos, clip_chain);
-            }
+        position paint_box  = pos;
+        paint_box          += shadow_extents;
+        if(!paint_box.does_intersect(clip))
+        {
+            return;
         }
     }
+
+    document::ptr doc = get_document();
+
+    const bool selected = doc->is_selected(this);
+
+    selection_style_values sel;
+    if(selected)
+    {
+        sel = resolve_selection_style(el_parent, doc->get_selection_style());
+    }
+
+    const web_color normal_color = el_parent->css().get_color();
+    web_color       color        = normal_color;
+    if(sel.color)
+    {
+        color = sel.color->is_current_color ? normal_color : *sel.color;
+    }
+
+    const bool has_decoration = sel.decoration_line && *sel.decoration_line != text_decoration_line_none;
+
+    if(is_white_space() && !m_draw_spaces && !(selected && has_decoration))
+    {
+        return;
+    }
+
+    uint_ptr font = el_parent->css().get_font();
+    if(!font)
+    {
+        return;
+    }
+
+    if(has_decoration)
+    {
+        font_description descr  = el_parent->css().get_font_description();
+        descr.decoration_line  |= *sel.decoration_line;
+        if(sel.decoration_style)
+        {
+            descr.decoration_style = *sel.decoration_style;
+        }
+        if(sel.decoration_thickness)
+        {
+            descr.decoration_thickness = *sel.decoration_thickness;
+        }
+        if(sel.decoration_color)
+        {
+            descr.decoration_color = sel.decoration_color->is_current_color ? color : *sel.decoration_color;
+        }
+        if(const auto decorated = doc->get_font(descr, nullptr))
+        {
+            font = decorated;
+        }
+    }
+
+    const auto& text_shadows = el_parent->css().get_text_shadows();
+    auto draw_slice = [&](const char* slice_text, position pos, css_direction text_direction) {
+        pos.x += x;
+        pos.y += y;
+        pos.round();
+
+        position paint_box  = pos;
+        paint_box          += shadow_extents;
+        if(!paint_box.does_intersect(clip))
+        {
+            return;
+        }
+
+        if(selected)
+        {
+            // Fallback matching the default ::selection rule in master_css.h.
+            web_color background = web_color(180, 213, 255);
+            if(sel.background_color)
+            {
+                background = sel.background_color->is_current_color ? color : *sel.background_color;
+            }
+
+            position      highlight   = pos;
+            const pixel_t line_height = el_parent->css().line_height().computed_value;
+            if(line_height > highlight.height)
+            {
+                const pixel_t extra  = line_height - highlight.height;
+                highlight.y         -= extra / 2;
+                highlight.height     = line_height;
+            }
+
+            background_layer layer;
+            layer.border_box = highlight;
+            layer.clip_box   = highlight;
+            layer.origin_box = highlight;
+            layer.repeat     = background_repeat_no_repeat;
+            doc->container()->draw_solid_fill(hdc, layer, background, clip_chain);
+        }
+
+        draw_text_opt opt;
+        opt.font      = font;
+        opt.color     = color;
+        opt.pos       = pos;
+        opt.clip      = clip_chain;
+        opt.direction = text_direction;
+
+        if(!text_shadows.empty())
+        {
+            // CSS Text Decor 3: paint shadows back-to-front (last in list underneath first).
+            for(auto it = text_shadows.rbegin(); it != text_shadows.rend(); ++it)
+            {
+                text_shadow_paint sp;
+                sp.x     = it->x.val();
+                sp.y     = it->y.val();
+                sp.blur  = std::max(0_px, pixel_t(it->blur.val()));
+                sp.color = it->color.is_current_color ? color : it->color;
+                doc->container()->draw_text_shadow(hdc, slice_text, sp, opt);
+            }
+        }
+        doc->container()->draw_text(hdc, slice_text, opt);
+    };
+
+    const std::string& full_text = display_text();
+    // Line-box painting draws wrapped fragments individually through their fragment render items.
+    if(ri && ri->is_text_fragment())
+    {
+        const size_t off = std::min(ri->text_fragment_offset(), full_text.size());
+        const size_t len = std::min(ri->text_fragment_length(), full_text.size() - off);
+        const std::string slice = full_text.substr(off, len);
+        draw_slice(slice.c_str(), ri->pos(), ri->text_direction());
+        return;
+    }
+    if(has_frags)
+    {
+        for(const auto& frag : *frags)
+        {
+            if(!frag.item || frag.item->skip() || frag.offset >= full_text.size())
+            {
+                continue;
+            }
+            const size_t      len   = std::min(frag.length, full_text.size() - frag.offset);
+            const std::string slice = full_text.substr(frag.offset, len);
+            draw_slice(slice.c_str(), frag.item->pos(), frag.item->text_direction());
+        }
+        return;
+    }
+
+    draw_slice(full_text.c_str(), ri->pos(), ri->text_direction());
 }
 
 std::string litehtml::el_text::dump_get_name()

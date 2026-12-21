@@ -172,7 +172,7 @@ namespace litehtml
     // ==========================================================
     // CSS Property: list-style-type
     // ==========================================================
-    inline constexpr auto list_style_type_strings = split_css_values<22>(
+    inline constexpr auto list_style_type_strings = split_css_values<21>(
         "none;circle;disc;square;armenian;cjk-ideographic;decimal;decimal-leading-zero;georgian;hebrew;hiragana;"
         "hiragana-iroha;katakana;katakana-iroha;lower-alpha;lower-greek;lower-latin;lower-roman;upper-alpha;"
         "upper-latin;upper-roman");
@@ -299,7 +299,7 @@ namespace litehtml
     // CSS units
     // ==========================================================
     inline constexpr auto css_units_strings =
-        split_css_values<17>("none;%;in;cm;mm;em;ex;pt;pc;px;vw;vh;vmin;vmax;rem;ch");
+        split_css_values<19>("none;%;in;cm;mm;em;ex;pt;pc;px;vw;vh;vmin;vmax;rem;ch;lh;rlh");
 
     enum css_units : uint8_t // see css_length
     {
@@ -319,6 +319,8 @@ namespace litehtml
         css_units_vmax,
         css_units_rem,
         css_units_ch,
+        css_units_lh,
+        css_units_rlh,
     };
 
     // ==========================================================
@@ -374,9 +376,24 @@ namespace litehtml
     };
 
     // ==========================================================
+    // CSS Property: object-fit
+    // https://drafts.csswg.org/css-images-3/#the-object-fit
+    // ==========================================================
+    inline constexpr auto object_fit_strings = split_css_values<5>("fill;contain;cover;none;scale-down");
+
+    enum object_fit
+    {
+        object_fit_fill,
+        object_fit_contain,
+        object_fit_cover,
+        object_fit_none,
+        object_fit_scale_down,
+    };
+
+    // ==========================================================
     // CSS Property: position
     // ==========================================================
-    inline constexpr auto element_position_strings = split_css_values<4>("static;relative;absolute;fixed");
+    inline constexpr auto element_position_strings = split_css_values<5>("static;relative;absolute;fixed;sticky");
 
     enum element_position
     {
@@ -384,19 +401,30 @@ namespace litehtml
         element_position_relative,
         element_position_absolute,
         element_position_fixed,
+        element_position_sticky,
+    };
+
+    inline constexpr auto css_direction_strings = split_css_values<2>("ltr;rtl");
+
+    enum css_direction
+    {
+        css_direction_ltr,
+        css_direction_rtl
     };
 
     // ==========================================================
     // CSS Property: align
     // ==========================================================
-    inline constexpr auto text_align_strings = split_css_values<4>("left;right;center;justify");
+    inline constexpr auto text_align_strings = split_css_values<6>("left;right;center;justify;start;end");
 
     enum text_align
     {
         text_align_left,
         text_align_right,
         text_align_center,
-        text_align_justify
+        text_align_justify,
+        text_align_start,
+        text_align_end
     };
 
     // ==========================================================
@@ -427,9 +455,34 @@ namespace litehtml
     };
 
     // ==========================================================
+    // CSS Property: overflow-wrap (and legacy alias word-wrap)
+    // ==========================================================
+    inline constexpr auto overflow_wrap_strings = split_css_values<3>("normal;break-word;anywhere");
+
+    enum overflow_wrap
+    {
+        overflow_wrap_normal,
+        overflow_wrap_break_word,
+        overflow_wrap_anywhere
+    };
+
+    // ==========================================================
+    // CSS Property: word-break
+    // ==========================================================
+    inline constexpr auto word_break_strings = split_css_values<4>("normal;break-all;keep-all;break-word");
+
+    enum word_break
+    {
+        word_break_normal,
+        word_break_break_all,
+        word_break_keep_all,
+        word_break_break_word
+    };
+
+    // ==========================================================
     // CSS Property: overflow
     // ==========================================================
-    inline constexpr auto overflow_strings = split_css_values<6>("visible;hidden;scroll;auto;no-display;no-content");
+    inline constexpr auto overflow_strings = split_css_values<5>("visible;hidden;scroll;auto;clip");
 
     enum overflow
     {
@@ -437,9 +490,13 @@ namespace litehtml
         overflow_hidden,
         overflow_scroll,
         overflow_auto,
-        overflow_no_display,
-        overflow_no_content
+        overflow_clip
     };
+
+    constexpr bool is_scrollable_overflow(overflow value)
+    {
+        return value == overflow_hidden || value == overflow_scroll || value == overflow_auto;
+    }
 
     // ==========================================================
     // CSS Property: background-size
@@ -772,6 +829,36 @@ namespace litehtml
     {
         caption_side_top,
         caption_side_bottom
+    };
+
+    // ==========================================================
+    // CSS Property: mix-blend-mode
+    // https://drafts.fxtf.org/compositing-1/#mix-blend-mode
+    // ==========================================================
+    inline constexpr auto mix_blend_mode_strings = split_css_values<18>(
+        "normal;multiply;screen;overlay;darken;lighten;color-dodge;color-burn;hard-light;soft-light;difference;"
+        "exclusion;hue;saturation;color;luminosity;plus-darker;plus-lighter");
+
+    enum mix_blend_mode
+    {
+        mix_blend_mode_normal,
+        mix_blend_mode_multiply,
+        mix_blend_mode_screen,
+        mix_blend_mode_overlay,
+        mix_blend_mode_darken,
+        mix_blend_mode_lighten,
+        mix_blend_mode_color_dodge,
+        mix_blend_mode_color_burn,
+        mix_blend_mode_hard_light,
+        mix_blend_mode_soft_light,
+        mix_blend_mode_difference,
+        mix_blend_mode_exclusion,
+        mix_blend_mode_hue,
+        mix_blend_mode_saturation,
+        mix_blend_mode_color,
+        mix_blend_mode_luminosity,
+        mix_blend_mode_plus_darker,
+        mix_blend_mode_plus_lighter
     };
 
     // ==========================================================

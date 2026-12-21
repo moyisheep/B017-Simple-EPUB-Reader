@@ -8,6 +8,14 @@
 
 namespace litehtml
 {
+    void el_textarea::append_form_fields(std::vector<form_field>& fields, bool /*submitted*/)
+    {
+        if(const auto field = create_form_field())
+        {
+            fields.push_back(*field);
+        }
+    }
+
     namespace
     {
         pixel_t text_line_height(const html_tag& el)
@@ -260,7 +268,8 @@ namespace litehtml
             m_first_line = lines.empty() ? 0 : lines.size() - 1;
         }
 
-        clipping text_clipping(pos, border_radiuses{}, clip_chain);
+        clipping text_clipping(pos, border_radiuses{}, clip_chain, true, true,
+                               get_document()->paint_transform_depth());
 
         if(show_placeholder)
         {
@@ -277,7 +286,12 @@ namespace litehtml
                 {
                     const auto text = m_placeholder.substr(line.start, line.end - line.start);
                     position   text_pos(pos.x, y, line.width, line_h);
-                    container->draw_text(hdc, text.c_str(), font, color, text_pos, &text_clipping);
+                    draw_text_opt opt;
+                    opt.font  = font;
+                    opt.color = color;
+                    opt.pos   = text_pos;
+                    opt.clip  = &text_clipping;
+                    container->draw_text(hdc, text.c_str(), opt);
                 }
             }
         }
@@ -316,7 +330,12 @@ namespace litehtml
             {
                 const auto text = data.text.substr(line.start, line.end - line.start);
                 position   text_pos(pos.x, y, line.width, line_h);
-                container->draw_text(hdc, text.c_str(), font, color, text_pos, &text_clipping);
+                draw_text_opt opt;
+                opt.font  = font;
+                opt.color = color;
+                opt.pos   = text_pos;
+                opt.clip  = &text_clipping;
+                container->draw_text(hdc, text.c_str(), opt);
             }
         }
 

@@ -3,7 +3,6 @@
 #include "document_container.h"
 #include "el_anchor.h"
 #include "el_base.h"
-#include "el_before_after.h"
 #include "el_body.h"
 #include "el_break.h"
 #include "el_button.h"
@@ -37,44 +36,96 @@
 #include "render_item.h"
 #include "render_table.h"
 #include "stylesheet.h"
+#include "perf.h"
 #include "types.h"
-
-#include <cctype>
-#include <cstdio>
-#include <cstdlib>
-#include <string>
 #include <algorithm>
 #include <map>
-#include <set>
-#include <vector>
-
-#include <mutex>
 #include <unordered_map>
+#include <vector>
 
 namespace litehtml
 {
-    namespace
-    {
-        std::mutex& master_css_mutex()
-        {
-            static std::mutex mtx;
-            return mtx;
-        }
-        std::unordered_map<std::string, css>& master_css_cache()
-        {
-            static std::unordered_map<std::string, css> cache;
-            return cache;
-        }
-    }
 
     namespace
     {
+        // https://drafts.csswg.org/css-cascade-5/#layer-ordering
+        // Cascade layers are ordered by their first declaration, so an earlier copy of a repeated linked stylesheet
+        // still contributes to the layer order. @import can bring layer declarations from another stylesheet, so it
+        // counts as well. This is a best-effort check for standard @layer/@import syntax.
+        bool may_declare_layers(const std::string& css)
+        {
+            const auto contains = [&css](const char* keyword) {
+                const size_t length = strlen(keyword);
+                for(size_t i = 0; i + length <= css.size(); i++)
+                {
+                    size_t j = 0;
+                    while(j < length && lowcase(static_cast<unsigned char>(css[i + j])) == keyword[j])
+                    {
+                        j++;
+                    }
+                    if(j == length)
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            return contains("@layer") || contains("@import");
+        }
+
+        // Marks linked stylesheets that are loaded again later from the same URL, base URL and media. Every rule of
+        // such a sheet is overridden by the same rule of the later copy, so skipping it doesn't change the cascade.
+        // Stylesheets that may declare cascade layers are not skipped: their first copy has to establish the layer
+        // order even though only the last copy's declarations survive.
+        std::vector<bool> find_overridden_duplicates(const css_text::vector& sheets)
+        {
+            std::vector<bool>                                    skip(sheets.size(), false);
+            std::unordered_map<std::string, std::vector<size_t>> later; // url -> indices of later sheets
+            for(size_t i = sheets.size(); i-- > 0;)
+            {
+                const auto& sheet = sheets[i];
+                if(sheet.url.empty())
+                {
+                    continue;
+                }
+                auto& same = later[sheet.url];
+                for(size_t j : same)
+                {
+                    if(sheets[j].url == sheet.url && sheets[j].baseurl == sheet.baseurl &&
+                       sheets[j].media == sheet.media)
+                    {
+                        skip[i] = !may_declare_layers(sheet.text);
+                        break;
+                    }
+                }
+                if(!skip[i])
+                {
+                    same.push_back(i);
+                }
+            }
+            return skip;
+        }
+
         // Focus navigation order: positive tabindex values first in ascending order, then the elements
         // with tabindex 0 or without an explicit tabindex in document order.
         int focus_order_index(const element::ptr& el)
         {
             const auto tab_index = el->tab_index();
             return tab_index && *tab_index > 0 ? *tab_index : 0;
+        }
+
+        // Pre-parse the static UA quirks stylesheet once; it has no @media/@import/url() rules
+        // and is never mutated after sort_selectors().
+        const css& pre_parsed_quirks_css()
+        {
+            static const css sheet = [] {
+                css s;
+                s.set_cascade_scope(cascade_scope_user_agent);
+                s.parse_css_stylesheet(std::string(quirks_css), "", nullptr);
+                s.sort_selectors();
+                return s;
+            }();
+            return sheet;
         }
 
         // Returns the exact source text of an element, including its end tag. Gumbo keeps offsets into
@@ -101,46 +152,13 @@ namespace litehtml
             }
             return source.substr(element.start_pos.offset, end - element.start_pos.offset);
         }
-
-        // 原始标签名（小写，去前导 '<'，如 "svg:svg"）。gumbo 只对不认识的标签保留它。
-        std::string original_tag_name(const GumboNode* node)
-        {
-            if(!node || node->type != GUMBO_NODE_ELEMENT) return {};
-            if(!node->v.element.original_tag.data || !node->v.element.original_tag.length) return {};
-            const char* p   = node->v.element.original_tag.data;
-            const size_t n  = node->v.element.original_tag.length;
-            size_t begin    = (n && p[0] == '<') ? 1 : 0;
-            std::string name;
-            name.reserve(n - begin);
-            for(size_t i = begin; i < n; i++)
-            {
-                const char c = p[i];
-                if(c == '>' || c == '/' || c == ' ' || c == '\t' || c == '\r' || c == '\n') break;
-                name.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-            }
-            return name;
-        }
-
-        bool el_is_prefixed_svg(const GumboNode* node)
-        {
-            return original_tag_name(node) == "svg:svg";
-        }
-
-        // 是否有 svg 祖先（含带前缀写法）：决定这次挂源码是不是「最外层」。
-        bool has_svg_ancestor(const GumboNode* node)
-        {
-            for(GumboNode* up = node->parent; up && up->type != GUMBO_NODE_DOCUMENT; up = up->parent)
-            {
-                if(up->type != GUMBO_NODE_ELEMENT) continue;
-                if(up->v.element.tag == GUMBO_TAG_SVG || el_is_prefixed_svg(up)) return true;
-            }
-            return false;
-        }
     } // namespace
 
     document::document(document_container* container)
     {
         m_container = container;
+        // Cascade scopes keep origins apart; see style.h. Layers are local to the stylesheet tree of one origin.
+        m_styles.set_cascade_scope(cascade_scope_author);
     }
 
     document::~document()
@@ -155,14 +173,18 @@ namespace litehtml
         }
     }
 
-    document::ptr document::createFromString(const estring& str, document_container* container,
-                                             const std::string& master_styles, const std::string& user_styles)
+    std::pair<document::ptr, std::shared_ptr<element>> document::parse_document_from_string(
+        const estring& str, document_container* container)
     {
         // Create litehtml::document
         document::ptr doc = std::make_shared<document>(container);
 
         // Parse document into GumboOutput
-        GumboOutput* output = doc->parse_html(str);
+        GumboOutput* output = nullptr;
+        {
+            LITEHTML_PERF_SCOPE("parse: document::parse_html");
+            output = doc->parse_html(str);
+        }
 
         // mode must be set before doc->create_node because it is used in html_tag::set_attr
         switch(output->document->v.document.doc_type_quirks_mode)
@@ -180,7 +202,11 @@ namespace litehtml
 
         // Create litehtml::elements.
         elements_list root_elements;
-        doc->create_node(output->root, root_elements, true, true, &doc->m_text);
+        root_elements.reserve(1);
+        {
+            LITEHTML_PERF_SCOPE("parse: document::create_node");
+            doc->create_node(output->root, root_elements, true, true, &doc->m_text);
+        }
         element::ptr root;
         if(!root_elements.empty())
         {
@@ -190,7 +216,32 @@ namespace litehtml
         // Destroy GumboOutput
         gumbo_destroy_output(&kGumboDefaultOptions, output);
 
-        doc->finalize_from_external_root(root, master_styles, user_styles);
+        return {std::move(doc), std::move(root)};
+    }
+
+    document::ptr document::createFromString(const estring& str, document_container* container,
+                                             const std::string& master_styles, const std::string& user_styles)
+    {
+        auto [doc, root] = parse_document_from_string(str, container);
+
+        {
+            LITEHTML_PERF_SCOPE("parse: document::finalize_from_external_root");
+            doc->finalize_from_external_root(root, master_styles, user_styles);
+        }
+
+        return doc;
+    }
+
+    document::ptr document::createFromString(const estring& str, document_container* container,
+                                             const std::shared_ptr<css>& master_css,
+                                             const std::shared_ptr<css>& user_css)
+    {
+        auto [doc, root] = parse_document_from_string(str, container);
+
+        {
+            LITEHTML_PERF_SCOPE("parse: document::finalize_from_external_root");
+            doc->finalize_from_external_root(root, master_css, user_css);
+        }
 
         return doc;
     }
@@ -203,6 +254,38 @@ namespace litehtml
     void document::finalize_from_external_root(const std::shared_ptr<element>& root, const std::string& master_styles,
                                                const std::string& user_styles)
     {
+        if(m_finalized)
+        {
+            return;
+        }
+
+        std::shared_ptr<css> parsed_master;
+        if(!master_styles.empty())
+        {
+            LITEHTML_PERF_SCOPE("parse: parse_master_styles");
+            parsed_master = std::make_shared<css>();
+            parsed_master->set_cascade_scope(cascade_scope_user_agent);
+            parsed_master->parse_css_stylesheet(master_styles, "", shared_from_this());
+            parsed_master->sort_selectors();
+        }
+
+        std::shared_ptr<css> parsed_user;
+        if(!user_styles.empty())
+        {
+            LITEHTML_PERF_SCOPE("parse: parse_user_styles");
+            parsed_user = std::make_shared<css>();
+            parsed_user->set_cascade_scope(cascade_scope_user);
+            parsed_user->parse_css_stylesheet(user_styles, "", shared_from_this());
+            parsed_user->sort_selectors();
+        }
+
+        finalize_from_external_root(root, parsed_master, parsed_user);
+    }
+
+    void document::finalize_from_external_root(const std::shared_ptr<element>& root,
+                                               const std::shared_ptr<css>&     master_css,
+                                               const std::shared_ptr<css>&     user_css)
+    {
         // Finalization accumulates state that is never rolled back: the parsed stylesheets, the media
         // lists, the tabular elements, the render tree, and the used selectors of every element. A
         // second run would duplicate all of it, so a document is finalized once, exactly like a parsed
@@ -213,39 +296,9 @@ namespace litehtml
         }
         m_finalized = true;
 
-        m_root = root;
-
-        if(master_styles != "")
-        {
-            // A5-3：master CSS 进程级缓存。master_styles 是固定字符串（litehtml::master_css），
-            // 每章新建文档都要重新词法/语法/选择器排序；缓存后浅拷贝选择器 shared_ptr，
-            // 媒体查询在 apply 阶段按文档各自登记，不随表共享。
-            std::lock_guard<std::mutex> lk(master_css_mutex());
-            auto& cache = master_css_cache();
-            auto it = cache.find(master_styles);
-            if(it == cache.end())
-            {
-                css parsed;
-                parsed.parse_css_stylesheet(master_styles, "", shared_from_this());
-                parsed.sort_selectors();
-                m_master_css = parsed;
-                cache.emplace(master_styles, std::move(parsed));
-            }
-            else
-            {
-                m_master_css = it->second;
-            }
-        }
-        if(m_mode == quirks_mode)
-        {
-            m_master_css.parse_css_stylesheet(std::string(quirks_css), "", shared_from_this());
-            m_master_css.sort_selectors();
-        }
-        if(user_styles != "")
-        {
-            m_user_css.parse_css_stylesheet(user_styles, "", shared_from_this());
-            m_user_css.sort_selectors();
-        }
+        m_root       = root;
+        m_master_css = master_css;
+        m_user_css   = user_css;
 
         // Let's process created elements tree
         if(m_root)
@@ -254,15 +307,34 @@ namespace litehtml
 
             m_root->set_pseudo_class(_root_, true);
 
-            // apply master CSS
-            m_root->apply_stylesheet(m_master_css);
+            // apply master CSS (and UA quirks stylesheet in quirks mode)
+            {
+                LITEHTML_PERF_SCOPE("parse: apply_master_stylesheet");
+                if(m_master_css)
+                {
+                    m_root->apply_stylesheet(*m_master_css);
+                }
+                if(m_mode == quirks_mode)
+                {
+                    m_root->apply_stylesheet(pre_parsed_quirks_css());
+                }
+            }
 
             // parse elements attributes
-            m_root->parse_attributes();
+            {
+                LITEHTML_PERF_SCOPE("parse: parse_attributes");
+                m_root->parse_attributes();
+            }
 
             // parse style sheets linked in document
-            for(const auto& css : m_css)
+            auto skip = find_overridden_duplicates(m_css);
+            for(size_t i = 0; i < m_css.size(); i++)
             {
+                if(skip[i])
+                {
+                    continue;
+                }
+                const auto&                css = m_css[i];
                 media_query_list_list::ptr media;
                 if(css.media != "")
                 {
@@ -270,26 +342,67 @@ namespace litehtml
                     media        = std::make_shared<media_query_list_list>();
                     media->add(mq_list);
                 }
-                m_styles.parse_css_stylesheet(css.text, css.baseurl, shared_from_this(), media);
+                {
+                    LITEHTML_PERF_SCOPE("parse: parse_linked_styles");
+                    m_styles.parse_css_stylesheet(css.text, css.baseurl, shared_from_this(), media);
+                }
             }
             // Sort css selectors using CSS rules.
-            m_styles.sort_selectors();
+            {
+                LITEHTML_PERF_SCOPE("parse: sort_selectors");
+                m_styles.sort_selectors();
+            }
 
             // Apply media features.
-            update_media_lists(m_media);
+            {
+                LITEHTML_PERF_SCOPE("parse: update_media_lists");
+                update_media_lists(m_media);
+            }
 
-            // Apply parsed styles.
-            m_root->apply_stylesheet(m_styles);
+            // Collect the universal ::selection rules once, so the UA default does not allocate a
+            // style object for every element.
+            {
+                LITEHTML_PERF_SCOPE("parse: collect_selection_styles");
+                if(m_master_css)
+                {
+                    collect_selection_styles(*m_master_css);
+                }
+                collect_selection_styles(m_styles);
+                if(m_user_css)
+                {
+                    collect_selection_styles(*m_user_css);
+                }
+                rebuild_selection_style();
+            }
 
-            // Apply user styles if any
-            m_root->apply_stylesheet(m_user_css);
+            {
+                LITEHTML_PERF_SCOPE("parse: apply_parsed_styles");
+                // Apply parsed styles.
+                m_root->apply_stylesheet(m_styles);
+            }
 
-            // Initialize element::m_css
-            m_root->compute_styles();
+            if(m_user_css)
+            {
+                LITEHTML_PERF_SCOPE("parse: apply_user_styles");
+                // Apply user styles if any
+                m_root->apply_stylesheet(*m_user_css);
+            }
 
-            resolve_generated_quotes();
+            {
+                LITEHTML_PERF_SCOPE("parse: compute_styles");
+                // Initialize element::m_css
+                m_root->compute_styles();
+            }
 
-            rebuild_render_tree();
+            {
+                LITEHTML_PERF_SCOPE("parse: resolve_generated_quotes");
+                resolve_generated_quotes();
+            }
+
+            {
+                LITEHTML_PERF_SCOPE("parse: rebuild_render_tree");
+                rebuild_render_tree();
+            }
         }
     }
 
@@ -372,88 +485,6 @@ namespace litehtml
         return encoding::null;
     }
 
-    // XHTML 兼容预处理：EPUB 的 XHTML 章常见 XML 自闭合写法 <script .../>、<style .../>。
-    // gumbo 是 HTML 解析器，不认非 void 元素的自闭合斜杠——<script src=x/> 会被当作
-    // 开标签，把后续整章内容吞成脚本文本（语料实测 19 本书 body 全空）。
-    // 这里把非 void 元素的自闭合标签展开为 <tag ...></tag>；void 元素（img/br/…）
-    // 与注释/CDATA 不动。只处理 script/style/title/textarea/iframe 等「文本吞没型」
-    // 与常见非 void 容器（div/span/p/a/h1-6/ul/ol/li/table/tr/td/…）。
-    static std::string expand_self_closing(const std::string& html)
-    {
-        // 快速短路：无 "/>" 直接返回。
-        if(html.find("/>") == std::string::npos) return html;
-        static const std::set<std::string> void_tags = {
-            "area","base","br","col","embed","hr","img","input","link","meta",
-            "param","source","track","wbr"
-        };
-        std::string out;
-        out.reserve(html.size() + 64);
-        size_t i = 0;
-        while(i < html.size())
-        {
-            const size_t lt = html.find('<', i);
-            if(lt == std::string::npos) { out.append(html, i, std::string::npos); break; }
-            out.append(html, i, lt - i);
-            // 注释/DOCTYPE/CDATA/处理指令原样跳过
-            if(html.compare(lt, 4, "<!--") == 0)
-            {
-                const size_t end = html.find("-->", lt + 4);
-                const size_t stop = (end == std::string::npos) ? html.size() : end + 3;
-                out.append(html, lt, stop - lt);
-                i = stop;
-                continue;
-            }
-            if(html.compare(lt, 2, "<!") == 0 || html.compare(lt, 2, "<?") == 0)
-            {
-                const size_t end = html.find('>', lt + 2);
-                const size_t stop = (end == std::string::npos) ? html.size() : end + 1;
-                out.append(html, lt, stop - lt);
-                i = stop;
-                continue;
-            }
-            if(html.compare(lt, 2, "</") == 0)
-            {
-                const size_t end = html.find('>', lt + 2);
-                const size_t stop = (end == std::string::npos) ? html.size() : end + 1;
-                out.append(html, lt, stop - lt);
-                i = stop;
-                continue;
-            }
-            // 开标签：找 '>'（引号内不截断）
-            size_t k = lt + 1;
-            char quote = 0;
-            for(; k < html.size(); ++k)
-            {
-                const char c = html[k];
-                if(quote) { if(c == quote) quote = 0; }
-                else if(c == '"' || c == '\'') quote = c;
-                else if(c == '>') break;
-            }
-            if(k >= html.size()) { out.append(html, lt, std::string::npos); break; }
-            // 标签名
-            size_t ns = lt + 1;
-            while(ns < k && !std::isspace(static_cast<unsigned char>(html[ns])) && html[ns] != '/' && html[ns] != '>') ++ns;
-            std::string tag = html.substr(lt + 1, ns - lt - 1);
-            for(auto& c : tag) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            const bool self_closed = (k > lt + 1 && html[k - 1] == '/');
-            if(self_closed && !tag.empty() && void_tags.find(tag) == void_tags.end())
-            {
-                // <tag attrs/> → <tag attrs></tag>（去掉自闭合斜杠）
-                out.append(html, lt, k - 1 - lt);   // 不含 '/'
-                out += '>';
-                out += "</";
-                out += tag;
-                out += '>';
-            }
-            else
-            {
-                out.append(html, lt, k + 1 - lt);
-            }
-            i = k + 1;
-        }
-        return out;
-    }
-
     // substitute for gumbo_parse that handles encodings
     GumboOutput* document::parse_html(estring str)
     {
@@ -468,7 +499,6 @@ namespace litehtml
         {
             decode(str, str.encoding, m_text);
         }
-        m_text = expand_self_closing(m_text);
 
         // Gumbo does not support callbacks on node creation, so we cannot change encoding while parsing.
         // Instead, we parse entire file and then handle <meta> tags.
@@ -502,12 +532,114 @@ namespace litehtml
                 {
                     decode(str, new_encoding, m_text);
                 }
-                m_text = expand_self_closing(m_text);
                 output = gumbo_parse_with_options(&kGumboDefaultOptions, m_text.data(), m_text.size());
             }
         }
 
         return output;
+    }
+
+    std::shared_ptr<element> document::create_gumbo_element(void* gnode, bool& parseTextNode, const std::string* source)
+    {
+        auto* node = static_cast<GumboNode*>(gnode);
+
+        string_map      attrs;
+        GumboAttribute* attr = nullptr;
+        for(unsigned int i = 0; i < node->v.element.attributes.length; i++)
+        {
+            attr              = static_cast<GumboAttribute*>(node->v.element.attributes.data[i]);
+            attrs[attr->name] = attr->value;
+        }
+
+        element::ptr ret;
+        const char*  tag = gumbo_normalized_tagname(node->v.element.tag);
+        if(tag[0])
+        {
+            ret = create_element(tag, attrs);
+        } else
+        {
+            if(node->v.element.original_tag.data && node->v.element.original_tag.length)
+            {
+                std::string str;
+                gumbo_tag_from_original_text(&node->v.element.original_tag);
+                str.append(node->v.element.original_tag.data, node->v.element.original_tag.length);
+                ret = create_element(str.c_str(), attrs);
+            }
+        }
+        if(!strcmp(tag, "script"))
+        {
+            parseTextNode = false;
+        }
+        if(ret && source && node->v.element.tag == GUMBO_TAG_SVG)
+        {
+            ret->set_svg_source(get_source_text(node, *source));
+        }
+        return ret;
+    }
+
+    void document::append_node_to_parent(void* gnode, element& parent, bool parseTextNode, const std::string* source)
+    {
+        auto* node = static_cast<GumboNode*>(gnode);
+        switch(node->type)
+        {
+        case GUMBO_NODE_ELEMENT:
+            {
+                element::ptr ret = create_gumbo_element(node, parseTextNode, source);
+                if(ret)
+                {
+                    ret->m_children.reserve(node->v.element.children.length);
+                    for(unsigned int i = 0; i < node->v.element.children.length; i++)
+                    {
+                        append_node_to_parent(node->v.element.children.data[i], *ret, parseTextNode, source);
+                    }
+                    parent.appendChild(ret);
+                }
+            }
+            break;
+        case GUMBO_NODE_TEXT:
+            {
+                if(!parseTextNode)
+                {
+                    parent.appendChild(std::make_shared<el_text>(node->v.text.text, shared_from_this()));
+                } else
+                {
+                    m_container->split_text(
+                        node->v.text.text,
+                        [this, &parent](const char* text) {
+                            parent.appendChild(std::make_shared<el_text>(text, shared_from_this()));
+                        },
+                        [this, &parent](const char* text) {
+                            parent.appendChild(std::make_shared<el_space>(text, shared_from_this()));
+                        });
+                }
+            }
+            break;
+        case GUMBO_NODE_CDATA:
+            {
+                element::ptr ret = std::make_shared<el_cdata>(shared_from_this());
+                ret->set_data(node->v.text.text);
+                parent.appendChild(ret);
+            }
+            break;
+        case GUMBO_NODE_COMMENT:
+            {
+                element::ptr ret = std::make_shared<el_comment>(shared_from_this());
+                ret->set_data(node->v.text.text);
+                parent.appendChild(ret);
+            }
+            break;
+        case GUMBO_NODE_WHITESPACE:
+            {
+                std::string str = node->v.text.text;
+                for(size_t i = 0; i < str.length(); i++)
+                {
+                    parent.appendChild(std::make_shared<el_space>(str.substr(i, 1).c_str(), shared_from_this()));
+                }
+            }
+            break;
+        default:
+            break;
+        }
     }
 
     void document::create_node(void* gnode, elements_list& elements, bool parseTextNode, bool process_root,
@@ -520,60 +652,15 @@ namespace litehtml
             {
                 if(process_root)
                 {
-                    string_map      attrs;
-                    GumboAttribute* attr = nullptr;
-                    for(unsigned int i = 0; i < node->v.element.attributes.length; i++)
-                    {
-                        attr              = static_cast<GumboAttribute*>(node->v.element.attributes.data[i]);
-                        attrs[attr->name] = attr->value;
-                    }
-
-                    element::ptr ret;
-                    const char*  tag = gumbo_normalized_tagname(node->v.element.tag);
-                    if(tag[0])
-                    {
-                        ret = create_element(tag, attrs);
-                    } else
-                    {
-                        if(node->v.element.original_tag.data && node->v.element.original_tag.length)
-                        {
-                            std::string str;
-                            gumbo_tag_from_original_text(&node->v.element.original_tag);
-                            str.append(node->v.element.original_tag.data, node->v.element.original_tag.length);
-                            ret = create_element(str.c_str(), attrs);
-                        }
-                    }
-                    if(!strcmp(tag, "script"))
-                    {
-                        parseTextNode = false;
-                    }
-                    // 源码挂接与元素分类是两条独立判据。分类那边（create_element）已经剥掉
-                    // 命名空间前缀，`<svg:svg>` 照样是 el_svg；这里的判据却只认 GUMBO_TAG_SVG，
-                    // 而 gumbo 把带前缀的标签判成 UNKNOWN → 源码永远挂不上 → SvgCache 空 →
-                    // 封面「盒子有尺寸、墨迹为零」。只对带前缀的那类放宽，并且只挂最外层：
-                    // 嵌套的 `<svg:svg>` 各挂一份会用内层源码顶掉外层（详 NOTES 6ffadf1f）。
-                    const bool plain_svg   = node->v.element.tag == GUMBO_TAG_SVG;
-                    const bool prefixed    = !plain_svg && el_is_prefixed_svg(node);
-                    if(source && (plain_svg || (prefixed && !has_svg_ancestor(node))))
-                    {
-                        const std::string svg_src = get_source_text(node, *source);
-                        if(auto svg = std::dynamic_pointer_cast<el_svg>(ret))
-                        {
-                            svg->set_svg_source(svg_src);
-                        }
-                    }
+                    element::ptr ret = create_gumbo_element(node, parseTextNode, source);
                     if(ret)
                     {
-                        elements_list child;
+                        ret->m_children.reserve(node->v.element.children.length);
                         for(unsigned int i = 0; i < node->v.element.children.length; i++)
                         {
-                            child.clear();
-                            create_node(static_cast<GumboNode*>(node->v.element.children.data[i]), child, parseTextNode,
-                                        true, source);
-                            std::for_each(child.begin(), child.end(),
-                                          [&ret](element::ptr& el) { ret->appendChild(el); });
+                            append_node_to_parent(node->v.element.children.data[i], *ret, parseTextNode, source);
                         }
-                        elements.push_back(ret);
+                        elements.push_back(std::move(ret));
                     }
                 } else
                 {
@@ -635,16 +722,6 @@ namespace litehtml
     {
         element::ptr  newTag;
         document::ptr this_doc = shared_from_this();
-        // <svg:svg> / <svg:image>（EPUB2 封面常见写法）：gumbo 不认带命名空间前缀的
-        // 标签，走 original_tag 回退把整串传进来，按前缀匹配会落到普通块元素，
-        // 内层 <svg:image> 也不被当替换元素 —— 实测盒高塌成 0、首屏整幅纯白。
-        // 统一剥掉 "svg:" 前缀再分类，与无前缀写法同口径。
-        std::string plain_tag(tag_name ? tag_name : "");
-        if(plain_tag.compare(0, 4, "svg:") == 0)
-        {
-            plain_tag.erase(0, 4);
-            tag_name = plain_tag.c_str();
-        }
         if(m_container)
         {
             newTag = m_container->create_element(tag_name, attributes, this_doc);
@@ -743,6 +820,8 @@ namespace litehtml
 
     uint_ptr document::add_font(const font_description& descr, font_metrics* fm)
     {
+        // A new font does not invalidate the cached intrinsic sizes: the metrics are copied into the
+        // computed styles when they are computed, so an already styled document keeps its metrics.
         uint_ptr ret = 0;
 
         std::string key = descr.hash();
@@ -790,11 +869,12 @@ namespace litehtml
         {
             m_render_width = max_width;
         }
+        position viewport;
+        m_container->get_viewport(viewport);
         pixel_t ret = 0_px;
         if(m_root && m_root_render)
         {
-            position viewport;
-            m_container->get_viewport(viewport);
+            LITEHTML_PERF_SCOPE("document::render");
             containing_block_context cb_context;
             cb_context.width         = max_width;
             cb_context.width.type    = containing_block_context::cbc_value_type_absolute;
@@ -803,64 +883,146 @@ namespace litehtml
             cb_context.quirks_height = cb_context.height;
             cb_context.render_width  = cb_context.width;
 
-            m_root_render->update_intrinsic_size();
+            // Only documents that applied a transform carry a translation in m_pos.
+            if(m_translations_applied)
+            {
+                m_root_render->reset_translations();
+                m_translations_applied = false;
+            }
+            if(!m_intrinsic_sizes_valid)
+            {
+                LITEHTML_PERF_SCOPE("render: intrinsic sizes");
+                m_has_transforms  = false;
+                m_has_fixed_boxes = false;
+                m_root_render->update_intrinsic_size();
+                m_intrinsic_sizes_valid = true;
+            }
             ++m_layout_generation;
 
             if(rt == render_fixed_only)
             {
                 m_fixed_boxes.clear();
                 m_root_render->render_positioned(rt);
+                m_root_render->apply_translations(rt);
+                m_root_render->calc_bounds();
+                m_translations_applied = m_has_transforms;
             } else
             {
-                ret = m_root_render->render(0_px, 0_px, cb_context, nullptr);
-                m_root_render->ensure_layout_tree();
+                {
+                    LITEHTML_PERF_SCOPE("render: layout");
+                    ret = m_root_render->render(0_px, 0_px, cb_context, nullptr);
+                    m_root_render->ensure_layout_tree();
+                }
                 m_fixed_boxes.clear();
-                m_root_render->render_positioned(rt);
-                m_size.width  = 0;
-                m_size.height = 0;
-                m_root_render->calc_document_size(m_size);
+                {
+                    LITEHTML_PERF_SCOPE("render: positioned");
+                    m_root_render->render_positioned(rt);
+                }
+                {
+                    LITEHTML_PERF_SCOPE("render: bounds");
+                    m_size.width  = 0;
+                    m_size.height = 0;
+                    m_root_render->finalize_layout(m_size, rt);
+                }
+                m_translations_applied = m_has_transforms;
             }
         } else if(rt != render_fixed_only)
         {
             m_size = {};
             m_fixed_boxes.clear();
         }
+
+        // Only a complete render with a valid intrinsic size cache is a reusable state for
+        // render_if_needed(); a table may have invalidated the cache while it was laid out.
+        m_last_render.valid =
+            rt == render_all && m_root != nullptr && m_root_render != nullptr && m_intrinsic_sizes_valid;
+        m_last_render.width           = max_width;
+        m_last_render.viewport_height = viewport.height;
+        m_last_render.generation      = m_state_generation;
+        m_last_render.result          = ret;
         return ret;
+    }
+
+    pixel_t document::render_if_needed(pixel_t max_width, render_type rt)
+    {
+        position viewport;
+        m_container->get_viewport(viewport);
+        if(rt == render_all && m_last_render.valid && m_last_render.width == max_width &&
+           m_last_render.viewport_height == viewport.height && m_last_render.generation == m_state_generation)
+        {
+            return m_last_render.result;
+        }
+        return render(max_width, rt);
+    }
+
+    void document::ensure_layout()
+    {
+        if(!m_root || !m_root_render || !m_container)
+        {
+            return;
+        }
+        if(m_render_width)
+        {
+            render_if_needed(*m_render_width);
+        } else
+        {
+            // Before the first render use the viewport width, like an application's initial layout.
+            position viewport;
+            m_container->get_viewport(viewport);
+            render_if_needed(viewport.width);
+        }
+    }
+
+    void document::note_layout_features(const css_properties& style)
+    {
+        m_has_transforms  = m_has_transforms || !style.get_transform().empty();
+        m_has_fixed_boxes = m_has_fixed_boxes || style.get_position() == element_position_fixed;
+    }
+
+    void document::invalidate_layout_cache()
+    {
+        m_intrinsic_sizes_valid = false;
+        m_last_render.valid     = false;
+        ++m_state_generation;
     }
 
     void document::draw(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip)
     {
-        if(m_root && m_root_render)
+        if((clip && clip->empty()) || !m_root || !m_root_render)
         {
-            // The root always establishes a stacking context; wrap its whole painting (including
-            // its own background) into the opacity and mask layers when it has them.
-            const float root_opacity = m_root->css().get_opacity();
-            const bool  layer        = root_opacity < 1.0f;
-            const mask& root_mask    = m_root->css().get_mask();
-            const bool  masked       = !root_mask.is_empty();
-            if(layer)
-            {
-                m_container->push_opacity(hdc, root_opacity);
-            }
-            if(masked)
-            {
-                std::vector<mask_layer> layers;
-                position                pos  = m_root_render->pos();
-                pos.x                       += x;
-                pos.y                       += y;
-                root_mask.get_layers(pos, m_root.get(), m_root_render, layers);
-                m_container->push_mask(hdc, layers);
-            }
-            m_root->draw(hdc, x, y, clip, nullptr, m_root_render);
-            m_root_render->draw_stacking_context(hdc, x, y, clip, true, nullptr, nullptr);
-            if(masked)
-            {
-                m_container->pop_mask(hdc);
-            }
-            if(layer)
-            {
-                m_container->pop_opacity(hdc);
-            }
+            return;
+        }
+
+        // The root always establishes a stacking context; wrap its whole painting (including
+        // its own background) into the opacity and mask layers when it has them.
+        const float root_opacity = m_root->css().get_opacity();
+        const bool  layer        = root_opacity < 1.0f;
+        const mask& root_mask    = m_root->css().get_mask();
+        const bool  masked       = !root_mask.is_empty();
+        if(layer)
+        {
+            m_container->push_opacity(hdc, root_opacity);
+        }
+        if(masked)
+        {
+            std::vector<mask_layer> layers;
+            position                pos  = m_root_render->pos();
+            pos.x                       += x;
+            pos.y                       += y;
+            root_mask.get_layers(pos, m_root.get(), m_root_render, layers);
+            m_container->push_mask(hdc, layers);
+        }
+        m_root->draw(hdc, x, y, clip, nullptr, m_root_render);
+        m_root->draw_outline(hdc, x, y, clip, nullptr, m_root_render);
+        m_root_render->draw_stacking_context(hdc, x, y, clip, true, nullptr, nullptr);
+        draw_scrollbars(hdc, x, y, clip);
+        if(masked)
+        {
+            m_container->pop_mask(hdc);
+        }
+        if(layer)
+        {
+            m_container->pop_opacity(hdc);
         }
     }
 
@@ -925,6 +1087,20 @@ namespace litehtml
         case css_units_ch:
             ret = pixel_t(metrics.ch_width.value() * val.val());
             break;
+        case css_units_lh:
+            {
+                const auto line_height = metrics.line_height > 0_px ? metrics.line_height : metrics.font_size;
+                ret                    = pixel_t(line_height.value() * val.val());
+                break;
+            }
+        case css_units_rlh:
+            {
+                const auto root_metrics = m_root ? m_root->css().get_font_metrics() : metrics;
+                const auto line_height =
+                    root_metrics.line_height > 0_px ? root_metrics.line_height : root_metrics.font_size;
+                ret = pixel_t(line_height.value() * val.val());
+                break;
+            }
         default:
             ret = pixel_t(val.val());
             break;
@@ -967,25 +1143,548 @@ namespace litehtml
         return m_size.height;
     }
 
-    void document::add_stylesheet(const char* str, const char* baseurl, const char* media)
+    void document::add_stylesheet(const char* str, const char* baseurl, const char* media, const char* url)
     {
         if(str && str[0])
         {
-            m_css.emplace_back(str, baseurl, media);
+            m_css.emplace_back(str, baseurl, media, url);
+        }
+    }
+
+    namespace
+    {
+        // Pre-order walk over the text elements of the tree (words and spaces).
+        template <class Function>
+        bool walk_text_elements(const std::shared_ptr<litehtml::element>& el, Function&& process)
+        {
+            if(el->is_text())
+            {
+                if(!process(el))
+                {
+                    return false;
+                }
+            }
+            for(const auto& child : el->children())
+            {
+                if(!walk_text_elements(child, process))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        bool is_block_boundary(style_display display)
+        {
+            return is_one_of(display, display_block, display_list_item, display_table, display_table_cell,
+                             display_table_caption, display_flex, display_grid);
+        }
+
+        const litehtml::element* block_ancestor(litehtml::element* el)
+        {
+            while(el)
+            {
+                if(is_block_boundary(el->css().get_display()))
+                {
+                    return el;
+                }
+                el = el->parent().get();
+            }
+            return nullptr;
+        }
+    } // namespace
+
+    bool document::is_selectable_word(const std::shared_ptr<element>& el)
+    {
+        return el && el->is_text() && !el->is_space() && !el->is_break();
+    }
+
+    void document::collect_text_elements(const std::shared_ptr<element>&        root,
+                                         std::vector<std::shared_ptr<element>>& texts) const
+    {
+        if(!root)
+        {
+            return;
+        }
+        walk_text_elements(root, [&texts](const std::shared_ptr<element>& el) {
+            if(!el->is_break())
+            {
+                texts.push_back(el);
+            }
+            return true;
+        });
+    }
+
+    void document::collect_words(const std::shared_ptr<element>&                             root,
+                                 const std::function<bool(const std::shared_ptr<element>&)>& process) const
+    {
+        if(!root)
+        {
+            return;
+        }
+        walk_text_elements(root, [&process](const std::shared_ptr<element>& el) {
+            if(!is_selectable_word(el))
+            {
+                return true;
+            }
+            const auto render = el->get_render_item();
+            if(!render || !render->is_visible())
+            {
+                return true;
+            }
+            return process(el);
+        });
+    }
+
+    std::shared_ptr<render_item> document::text_part_at(const std::shared_ptr<element>& parent, pixel_t x,
+                                                        pixel_t y) const
+    {
+        std::shared_ptr<render_item> result;
+        if(!parent)
+        {
+            return result;
+        }
+        parent->run_on_renderers([&result, x, y](const std::shared_ptr<render_item>& render) {
+            // A child's box is relative to its parent's border box, the same space draw_children()
+            // paints in. Resolve the parent origin once instead of walking the ancestors per word.
+            const position origin = render->get_placement();
+            for(const auto& child : render->children())
+            {
+                if(child->src_el()->is_text() && child->is_visible())
+                {
+                    const position child_pos = child->pos();
+                    const position box(origin.x + child_pos.x, origin.y + child_pos.y, child_pos.width,
+                                       child_pos.height);
+                    if(box.is_point_inside(x, y))
+                    {
+                        result = child;
+                    }
+                }
+            }
+            return true;
+        });
+        return result;
+    }
+
+    std::shared_ptr<element> document::adjacent_word(const std::shared_ptr<element>& el, bool forward) const
+    {
+        std::shared_ptr<element> result;
+        if(forward)
+        {
+            bool passed = false;
+            collect_words(m_root, [&result, &passed, &el](const std::shared_ptr<element>& word) {
+                if(passed)
+                {
+                    result = word;
+                    return false;
+                }
+                if(word == el)
+                {
+                    passed = true;
+                }
+                return true;
+            });
+        } else
+        {
+            std::shared_ptr<element> previous;
+            collect_words(m_root, [&result, &previous, &el](const std::shared_ptr<element>& word) {
+                if(word == el)
+                {
+                    result = previous;
+                    return false;
+                }
+                previous = word;
+                return true;
+            });
+        }
+        return result;
+    }
+
+    std::shared_ptr<element> document::word_at(pixel_t x, pixel_t y, const std::shared_ptr<element>& over_el) const
+    {
+        const auto part = text_part_at(over_el, x, y);
+        if(!part)
+        {
+            return nullptr;
+        }
+        auto text_el = part->src_el();
+        if(is_selectable_word(text_el))
+        {
+            return text_el;
+        }
+        if(text_el->is_space())
+        {
+            auto previous = adjacent_word(text_el, false);
+            auto next     = adjacent_word(text_el, true);
+            if(!previous)
+            {
+                return next;
+            }
+            if(!next)
+            {
+                return previous;
+            }
+            const position pos      = part->get_placement();
+            const pixel_t  midpoint = pos.x + pos.width / 2;
+            return x < midpoint ? previous : next;
+        }
+        return nullptr;
+    }
+
+    void document::collect_selection_styles(const css& stylesheet)
+    {
+        for(const auto& sel : stylesheet.selectors())
+        {
+            if(is_universal_selection_selector(*sel))
+            {
+                m_selection_selectors.push_back(sel);
+            }
+        }
+    }
+
+    void document::rebuild_selection_style()
+    {
+        m_selection_style.clear();
+        for(const auto& sel : m_selection_selectors)
+        {
+            if(sel->is_media_valid())
+            {
+                m_selection_style.combine(*sel->m_style, is_selection_property);
+            }
+        }
+    }
+
+    void document::redraw_element(const std::shared_ptr<element>&             el,
+                                  const std::function<void(const position&)>& redraw_box) const
+    {
+        if(!redraw_box || !el)
+        {
+            return;
+        }
+        el->run_on_renderers([&redraw_box](const std::shared_ptr<render_item>& render) {
+            if(render->is_visible())
+            {
+                redraw_box(render->get_placement());
+            }
+            return true;
+        });
+    }
+
+    bool document::set_selection_range(const std::vector<std::shared_ptr<element>>& texts, size_t first, size_t last,
+                                       const std::function<void(const position&)>& redraw_box)
+    {
+        std::unordered_set<const element*> selected;
+        if(first <= last && last < texts.size())
+        {
+            selected.reserve(last - first + 1);
+            for(size_t i = first; i <= last; i++)
+            {
+                selected.insert(texts[i].get());
+            }
+        }
+        if(selected == m_selected_text)
+        {
+            return false;
+        }
+        for(const auto& el : texts)
+        {
+            const bool was = m_selected_text.count(el.get()) != 0;
+            const bool now = selected.count(el.get()) != 0;
+            if(was != now)
+            {
+                redraw_element(el, redraw_box);
+            }
+        }
+        m_selected_text = std::move(selected);
+        return true;
+    }
+
+    bool document::update_selection_range(const std::shared_ptr<element>& word, const std::shared_ptr<element>& anchor,
+                                          const std::function<void(const position&)>& redraw_box)
+    {
+        if(!m_allow_selection || !word || !anchor)
+        {
+            return false;
+        }
+
+        std::vector<std::shared_ptr<element>> texts;
+        collect_text_elements(m_root, texts);
+
+        const auto ia = std::find(texts.begin(), texts.end(), anchor);
+        const auto ib = std::find(texts.begin(), texts.end(), word);
+        if(ia == texts.end() || ib == texts.end())
+        {
+            return false;
+        }
+
+        auto first = static_cast<size_t>(std::distance(texts.begin(), ia));
+        auto last  = static_cast<size_t>(std::distance(texts.begin(), ib));
+        if(first > last)
+        {
+            std::swap(first, last);
+        }
+        if(!set_selection_range(texts, first, last, redraw_box))
+        {
+            return false;
+        }
+
+        m_sel_start = texts[first];
+        m_sel_end   = texts[last];
+        if(m_container)
+        {
+            m_container->on_selection_change();
+        }
+        return true;
+    }
+
+    bool document::clear_selection(const std::function<void(const position&)>& redraw_box)
+    {
+        if(m_selected_text.empty() && m_sel_start.expired() && m_sel_end.expired())
+        {
+            return false;
+        }
+
+        std::vector<std::shared_ptr<element>> texts;
+        collect_text_elements(m_root, texts);
+        for(const auto& el : texts)
+        {
+            if(m_selected_text.count(el.get()) != 0)
+            {
+                redraw_element(el, redraw_box);
+            }
+        }
+
+        m_selected_text.clear();
+        m_sel_start.reset();
+        m_sel_end.reset();
+        m_sel_anchor.reset();
+        if(m_container)
+        {
+            m_container->on_selection_change();
+        }
+        return true;
+    }
+
+    void document::allow_selection(bool allow)
+    {
+        if(m_allow_selection == allow)
+        {
+            return;
+        }
+        m_allow_selection = allow;
+        if(!allow)
+        {
+            m_sel_gesture = false;
+            clear_selection(nullptr);
+        }
+    }
+
+    bool document::select_all_text(const std::function<void(const position&)>& redraw_box)
+    {
+        if(!m_allow_selection)
+        {
+            return false;
+        }
+
+        std::vector<std::shared_ptr<element>> texts;
+        collect_text_elements(m_root, texts);
+
+        size_t first = texts.size();
+        size_t last  = 0;
+        bool   found = false;
+        for(size_t i = 0; i < texts.size(); i++)
+        {
+            if(!is_selectable_word(texts[i]))
+            {
+                continue;
+            }
+            const auto render = texts[i]->get_render_item();
+            if(!render || !render->is_visible())
+            {
+                continue;
+            }
+            if(!found)
+            {
+                first = i;
+                found = true;
+            }
+            last = i;
+        }
+
+        if(!found)
+        {
+            return clear_selection(redraw_box);
+        }
+        if(!set_selection_range(texts, first, last, redraw_box))
+        {
+            return false;
+        }
+
+        m_sel_start = texts[first];
+        m_sel_end   = texts[last];
+        if(m_container)
+        {
+            m_container->on_selection_change();
+        }
+        if(redraw_box)
+        {
+            position viewport(0_px, 0_px, m_size.width, m_size.height);
+            if(m_container)
+            {
+                m_container->get_viewport(viewport);
+            }
+            redraw_box(position(0_px, 0_px, std::max(m_size.width, viewport.right()),
+                                std::max(m_size.height, viewport.bottom())));
+        }
+        return true;
+    }
+
+    bool document::is_selected(const element* el) const
+    {
+        return el && m_selected_text.count(el) != 0;
+    }
+
+    std::string document::get_selection() const
+    {
+        std::string text;
+
+        const auto start = m_sel_start.lock();
+        const auto end   = m_sel_end.lock();
+        if(!start || !end || m_selected_text.empty() || m_selected_text.count(start.get()) == 0 ||
+           m_selected_text.count(end.get()) == 0)
+        {
+            return text;
+        }
+
+        bool           started    = false;
+        bool           done       = false;
+        const element* last_block = nullptr;
+
+        std::function<void(const std::shared_ptr<element>&)> walk;
+        walk = [&](const std::shared_ptr<element>& el) {
+            if(done)
+            {
+                return;
+            }
+            if(el == start)
+            {
+                started = true;
+            }
+            if(started)
+            {
+                if(el->is_break())
+                {
+                    const auto render = el->get_render_item();
+                    if(render && render->is_visible() && !text.empty() && text.back() != '\n')
+                    {
+                        text += '\n';
+                    }
+                } else
+                {
+                    const std::string* rendered = el->rendered_text();
+                    if(rendered && m_selected_text.count(el.get()) != 0)
+                    {
+                        const auto render = el->get_render_item();
+                        if(render && render->is_visible())
+                        {
+                            const element* block = block_ancestor(el.get());
+                            if(!text.empty() && block != last_block && text.back() != '\n')
+                            {
+                                text += '\n';
+                            }
+                            text       += *rendered;
+                            last_block  = block;
+                        }
+                    }
+                }
+                if(el == end)
+                {
+                    done = true;
+                    return;
+                }
+            }
+            for(const auto& child : el->children())
+            {
+                walk(child);
+                if(done)
+                {
+                    return;
+                }
+            }
+        };
+        walk(m_root);
+
+        return text;
+    }
+
+    void document::update_tooltip_state(const element::ptr& over_el)
+    {
+        element::ptr tooltip_el;
+        std::string  tooltip_text;
+        // The title attribute is inherited from the nearest ancestor that has it; an empty title
+        // value cancels the inherited advisory information.
+        for(auto el = over_el; el; el = el->parent())
+        {
+            if(const char* title = el->get_attr("title"))
+            {
+                if(*title)
+                {
+                    tooltip_el   = el;
+                    tooltip_text = title;
+                }
+                break;
+            }
+        }
+
+        if(tooltip_el == m_tooltip_element)
+        {
+            return;
+        }
+
+        position viewport;
+        m_container->get_viewport(viewport);
+        const auto client_box = [&viewport](const element::ptr& el) {
+            position box = el->get_placement();
+            box.x       -= viewport.x;
+            box.y       -= viewport.y;
+            return box;
+        };
+
+        if(m_tooltip_element)
+        {
+            m_container->close_tooltip(m_tooltip_element, client_box(m_tooltip_element), m_tooltip_text);
+        }
+        m_tooltip_element = tooltip_el;
+        m_tooltip_text    = tooltip_text;
+        if(m_tooltip_element)
+        {
+            m_container->show_tooltip(m_tooltip_element, client_box(m_tooltip_element), m_tooltip_text);
         }
     }
 
     bool document::on_mouse_over(pixel_t x, pixel_t y, pixel_t client_x, pixel_t client_y,
-                                 const std::function<void(const position&)>& redraw_box)
+                                 mouse_modifiers /*modifiers*/, const std::function<void(const position&)>& redraw_box)
     {
         if(!m_root || !m_root_render)
         {
             return false;
         }
 
+        // A thumb drag captures the pointer: the hover state and the text selection stay frozen
+        // while the drag scrolls the container.
+        if(m_thumb_dragging)
+        {
+            const bool scrolled = update_scrollbar_drag(x, y, redraw_box);
+            m_container->set_cursor("default");
+            return scrolled;
+        }
+
         element::ptr over_el = m_root_render->get_element_by_point(x, y, client_x, client_y, x, y, nullptr);
 
         bool state_was_changed = false;
+
+        const scrollbar_hit scrollbar          = scrollbar_hit_test(x, y, client_x, client_y);
+        bool                scrollbars_changed = update_scrollbar_state(scrollbar, redraw_box);
 
         if(over_el != m_over_element)
         {
@@ -1000,6 +1699,9 @@ namespace litehtml
             m_over_element = over_el;
         }
 
+        // The scrollbar strips never show the tooltip of the element underneath them.
+        update_tooltip_state(scrollbar.on_strip ? nullptr : over_el);
+
         std::string cursor;
 
         if(m_over_element)
@@ -1011,14 +1713,304 @@ namespace litehtml
             cursor = m_over_element->css().get_cursor();
         }
 
+        // Text under the cursor shows the text cursor unless a CSS cursor was set (links keep pointer).
+        bool selection_changed = false;
+        if(m_allow_selection && (cursor.empty() || cursor == "auto") && text_part_at(m_over_element, x, y))
+        {
+            cursor = "text";
+        }
+
+        if(m_allow_selection && m_sel_gesture)
+        {
+            const auto anchor = m_sel_anchor.lock();
+            const auto word   = word_at(x, y, m_over_element);
+            if(anchor && word)
+            {
+                selection_changed = update_selection_range(word, anchor, redraw_box);
+            }
+        }
+
+        if(scrollbar.on_strip)
+        {
+            // The scrollbar never shows the text or link cursor.
+            cursor = "default";
+        }
+
         m_container->set_cursor(cursor.c_str());
 
-        if(state_was_changed)
+        if(state_was_changed || scrollbars_changed)
         {
-            m_container->on_mouse_event(m_over_element, mouse_event_enter);
-            return update_styles(redraw_box);
+            if(state_was_changed)
+            {
+                m_container->on_mouse_event(m_over_element, mouse_event_enter);
+            }
+            return update_styles(redraw_box) || selection_changed || scrollbars_changed;
         }
-        return false;
+        return selection_changed;
+    }
+
+    namespace
+    {
+        // Converts a rectangle of the render item's parent coordinate space into document
+        // coordinates, applying the containing ancestors' scroll offsets like draw_children().
+        litehtml::position to_document_position(litehtml::render_item& ri, const litehtml::position& box)
+        {
+            const litehtml::position placement = ri.get_placement();
+            litehtml::position       ret       = box;
+            ret.x += placement.x - ri.pos().x;
+            ret.y += placement.y - ri.pos().y;
+            return ret;
+        }
+    } // namespace
+
+    document::scrollbar_hit document::scrollbar_hit_test(pixel_t x, pixel_t y, pixel_t client_x,
+                                                         pixel_t client_y) const
+    {
+        scrollbar_hit hit;
+        if(!m_root_render)
+        {
+            return hit;
+        }
+        // The innermost scroll container under the pointer shows the thin bars.
+        hit.el = m_root_render->get_element_by_point(
+            x, y, client_x, client_y, x, y, [](const std::shared_ptr<render_item>& el) {
+                return el->can_scroll_vertically() || el->can_scroll_horizontally();
+            });
+        if(!hit.el)
+        {
+            return hit;
+        }
+        // The bars of an outer scroll container overlay the content of the inner ones, so walk
+        // from the element under the pointer outwards and pick the first strip that contains it.
+        for(auto el = hit.el; el; el = el->parent())
+        {
+            auto ri = el->get_render_item();
+            if(!ri)
+            {
+                continue;
+            }
+            for(const bool vertical : {true, false})
+            {
+                if(vertical ? !ri->can_scroll_vertically() : !ri->can_scroll_horizontally())
+                {
+                    continue;
+                }
+                position       strip, thumb;
+                const pixel_t  width = el->css().get_scrollbar_default_width();
+                if(ri->get_scrollbar_rect(vertical, width, strip, thumb) &&
+                   to_document_position(*ri, strip).is_point_inside(x, y))
+                {
+                    hit.el       = el;
+                    hit.on_strip = true;
+                    hit.vertical = vertical;
+                    return hit;
+                }
+            }
+        }
+        return hit;
+    }
+
+    bool document::update_scrollbar_state(const scrollbar_hit&                        hit,
+                                          const std::function<void(const position&)>& redraw_box)
+    {
+        if(hit.el == m_scroll_over_el.lock() && hit.on_strip == m_scrollbar_default)
+        {
+            return false;
+        }
+        if(auto old = m_scroll_over_el.lock())
+        {
+            scroll_container_redraw_box(old, redraw_box);
+        }
+        m_scroll_over_el    = hit.el;
+        m_scrollbar_default = hit.on_strip;
+        if(hit.el)
+        {
+            scroll_container_redraw_box(hit.el, redraw_box);
+        }
+        return true;
+    }
+
+    bool document::start_scrollbar_drag(const scrollbar_hit& hit, pixel_t x, pixel_t y,
+                                        const std::function<void(const position&)>& redraw_box)
+    {
+        auto el = hit.el;
+        auto ri = el ? el->get_render_item() : nullptr;
+        if(!ri)
+        {
+            return false;
+        }
+        position      strip, thumb;
+        const pixel_t width = el->css().get_scrollbar_default_width();
+        if(!ri->get_scrollbar_rect(hit.vertical, width, strip, thumb))
+        {
+            return false;
+        }
+        const position doc_strip = to_document_position(*ri, strip);
+        const position doc_thumb = to_document_position(*ri, thumb);
+
+        const pixel_t pos         = hit.vertical ? y : x;
+        const pixel_t thumb_start = hit.vertical ? doc_thumb.top() : doc_thumb.left();
+        const pixel_t thumb_len   = hit.vertical ? doc_thumb.height : doc_thumb.width;
+
+        if(pos >= thumb_start && pos < thumb_start + thumb_len)
+        {
+            m_drag_grab_offset = pos - thumb_start;
+        } else
+        {
+            // A press on the track centers the thumb under the pointer before the drag starts.
+            const pixel_t track_start = hit.vertical ? doc_strip.top() : doc_strip.left();
+            const pixel_t track_len   = hit.vertical ? doc_strip.height : doc_strip.width;
+            const pixel_t travel      = std::max(0_px, track_len - thumb_len);
+            const pixel_t target      = std::clamp(pos - track_start - thumb_len / 2, 0_px, travel);
+            const pixel_t max_scroll  = hit.vertical ? ri->get_max_v_scroll()
+                                                     : ri->get_max_h_scroll() - ri->get_min_h_scroll();
+            const pixel_t new_offset  = travel > 0_px ? target / travel * max_scroll : 0_px;
+            const pixel_t cur_offset  = hit.vertical ? ri->get_scroll_top()
+                                                     : ri->get_scroll_left() - ri->get_min_h_scroll();
+            const pixel_t delta       = new_offset - cur_offset;
+            if(delta != 0_px)
+            {
+                if(hit.vertical)
+                {
+                    ri->v_scroll(delta);
+                } else
+                {
+                    ri->h_scroll(delta);
+                }
+                scroll_container_redraw_box(el, redraw_box);
+            }
+            m_drag_grab_offset = thumb_len / 2;
+        }
+        m_drag_scroll_el    = el;
+        m_drag_vertical     = hit.vertical;
+        m_thumb_dragging    = true;
+        m_scroll_over_el    = el;
+        m_scrollbar_default = true;
+        if(m_container)
+        {
+            m_container->start_thumb_drag();
+        }
+        return true;
+    }
+
+    bool document::update_scrollbar_drag(pixel_t x, pixel_t y,
+                                         const std::function<void(const position&)>& redraw_box)
+    {
+        auto el = m_drag_scroll_el.lock();
+        auto ri = el ? el->get_render_item() : nullptr;
+        position strip, thumb;
+        if(!ri || !ri->get_scrollbar_rect(m_drag_vertical, el->css().get_scrollbar_default_width(), strip, thumb))
+        {
+            stop_scrollbar_drag();
+            return false;
+        }
+        const position doc_strip = to_document_position(*ri, strip);
+        const position doc_thumb = to_document_position(*ri, thumb);
+
+        const pixel_t pos         = m_drag_vertical ? y : x;
+        const pixel_t track_start = m_drag_vertical ? doc_strip.top() : doc_strip.left();
+        const pixel_t track_len   = m_drag_vertical ? doc_strip.height : doc_strip.width;
+        const pixel_t thumb_len   = m_drag_vertical ? doc_thumb.height : doc_thumb.width;
+        const pixel_t travel      = std::max(0_px, track_len - thumb_len);
+        const pixel_t target      = std::clamp(pos - track_start - m_drag_grab_offset, 0_px, travel);
+        const pixel_t max_scroll  = m_drag_vertical ? ri->get_max_v_scroll()
+                                                    : ri->get_max_h_scroll() - ri->get_min_h_scroll();
+        const pixel_t new_offset  = travel > 0_px ? target / travel * max_scroll : 0_px;
+        const pixel_t cur_offset  = m_drag_vertical ? ri->get_scroll_top()
+                                                    : ri->get_scroll_left() - ri->get_min_h_scroll();
+        const pixel_t delta       = new_offset - cur_offset;
+        if(delta == 0_px)
+        {
+            return false;
+        }
+        if(m_drag_vertical)
+        {
+            ri->v_scroll(delta);
+        } else
+        {
+            ri->h_scroll(delta);
+        }
+        scroll_container_redraw_box(el, redraw_box);
+        return true;
+    }
+
+    void document::stop_scrollbar_drag()
+    {
+        if(!m_thumb_dragging)
+        {
+            return;
+        }
+        m_thumb_dragging = false;
+        m_drag_scroll_el.reset();
+        if(m_container)
+        {
+            m_container->stop_thumb_drag();
+        }
+    }
+
+    void document::scroll_container_redraw_box(const std::shared_ptr<element>&             el,
+                                               const std::function<void(const position&)>& redraw_box) const
+    {
+        if(!redraw_box || !el)
+        {
+            return;
+        }
+        if(auto ri = el->get_render_item())
+        {
+            auto box = el->get_placement();
+            box += ri->get_paddings();
+            redraw_box(box);
+        }
+    }
+
+    void document::draw_scrollbars(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip)
+    {
+        const element::ptr el = m_thumb_dragging ? m_drag_scroll_el.lock() : m_scroll_over_el.lock();
+        if(!el || !m_container)
+        {
+            return;
+        }
+        auto ri = el->get_render_item();
+        if(!ri)
+        {
+            return;
+        }
+        const bool       default_bars = m_thumb_dragging || m_scrollbar_default;
+        const pixel_t    width        = default_bars ? el->css().get_scrollbar_default_width()
+                                                     : el->css().get_scrollbar_thin_width();
+        const web_color& track_color  = el->css().get_scrollbar_track_color();
+        const web_color& thumb_color  = el->css().get_scrollbar_thumb_color();
+
+        // The document clip is in the coordinate space of hdc; wrap it into the clipping chain the
+        // container expects.
+        clipping        doc_clipping;
+        const clipping* drawing_clip = nullptr;
+        if(clip)
+        {
+            doc_clipping = clipping(*clip, border_radiuses{}, nullptr, true, true, 0);
+            drawing_clip = &doc_clipping;
+        }
+
+        const auto draw_one = [&](bool vertical) {
+            position strip, thumb;
+            if(!ri->get_scrollbar_rect(vertical, width, strip, thumb))
+            {
+                return;
+            }
+            const position placement = ri->get_placement();
+            const pixel_t  dx        = placement.x - ri->pos().x + x;
+            const pixel_t  dy        = placement.y - ri->pos().y + y;
+            strip.x += dx;
+            strip.y += dy;
+            thumb.x += dx;
+            thumb.y += dy;
+            const scrollbar_type type = vertical
+                                            ? (default_bars ? scrollbar_vertical : scrollbar_vertical_thin)
+                                            : (default_bars ? scrollbar_horizontal : scrollbar_horizontal_thin);
+            m_container->draw_scrollbar(hdc, type, strip, thumb, track_color, thumb_color, drawing_clip);
+        };
+        draw_one(true);
+        draw_one(false);
     }
 
     std::vector<scroll_values> document::on_scroll(pixel_t dx, pixel_t dy, pixel_t x, pixel_t y, pixel_t client_x,
@@ -1051,12 +2043,18 @@ namespace litehtml
             return {};
         }
 
+        const auto scroll_box = [](const element::ptr& el) {
+            auto box  = el->get_placement();
+            box      += el->get_render_item()->get_paddings();
+            return box;
+        };
+
         if(vscroll_el == hscroll_el)
         {
             scroll_values sv;
             sv.dx         = hscroll_el->h_scroll(dx);
             sv.dy         = vscroll_el->v_scroll(dy);
-            sv.scroll_box = hscroll_el->get_placement();
+            sv.scroll_box = scroll_box(hscroll_el);
             return {sv};
         }
 
@@ -1067,7 +2065,7 @@ namespace litehtml
         {
             scroll_values sv;
             sv.dy         = vscroll_el->v_scroll(dy);
-            sv.scroll_box = vscroll_el->get_placement();
+            sv.scroll_box = scroll_box(vscroll_el);
             ret.push_back(sv);
         }
 
@@ -1075,11 +2073,83 @@ namespace litehtml
         {
             scroll_values sv;
             sv.dx         = hscroll_el->h_scroll(dx);
-            sv.scroll_box = hscroll_el->get_placement();
+            sv.scroll_box = scroll_box(hscroll_el);
             ret.push_back(sv);
         }
 
         return ret;
+    }
+
+    bool document::scroll(scroll_type type, const std::function<void(const position&)>& redraw_box)
+    {
+        const auto el = m_current_scroll_el.lock();
+        if(!el)
+        {
+            return false;
+        }
+        const auto ri = el->get_render_item();
+        if(!ri)
+        {
+            return false;
+        }
+        // The tracked element may have become hidden or lost its scroll range since it was tracked.
+        if(!ri->can_scroll_vertically() && !ri->can_scroll_horizontally())
+        {
+            return false;
+        }
+
+        auto scrollport  = ri->get_placement();
+        scrollport      += ri->get_paddings();
+
+        pixel_t dx = 0_px;
+        pixel_t dy = 0_px;
+        switch(type)
+        {
+        case scroll_type::up:
+            dy = -40_px;
+            break;
+        case scroll_type::down:
+            dy = 40_px;
+            break;
+        case scroll_type::left:
+            dx = -40_px;
+            break;
+        case scroll_type::right:
+            dx = 40_px;
+            break;
+        case scroll_type::page_up:
+            dy = -scrollport.height;
+            break;
+        case scroll_type::page_down:
+            dy = scrollport.height;
+            break;
+        case scroll_type::home:
+            dy = -ri->get_scroll_top();
+            break;
+        case scroll_type::end:
+            dy = ri->get_max_v_scroll() - ri->get_scroll_top();
+            break;
+        }
+
+        // Only axes with a computed overflow of auto or scroll are keyboard-scrollable, matching
+        // the wheel behavior in on_scroll().
+        const auto& css     = ri->css();
+        pixel_t     moved_x = 0_px;
+        pixel_t     moved_y = 0_px;
+        if(dx != 0_px && is_one_of(css.get_overflow_x(), overflow_auto, overflow_scroll))
+        {
+            moved_x = ri->h_scroll(dx);
+        }
+        if(dy != 0_px && is_one_of(css.get_overflow_y(), overflow_auto, overflow_scroll))
+        {
+            moved_y = ri->v_scroll(dy);
+        }
+        if(moved_x == 0_px && moved_y == 0_px)
+        {
+            return false;
+        }
+        scroll_container_redraw_box(el, redraw_box);
+        return true;
     }
 
     bool document::on_mouse_leave(const std::function<void(const position&)>& redraw_box)
@@ -1088,6 +2158,20 @@ namespace litehtml
         {
             return false;
         }
+        if(m_thumb_dragging)
+        {
+            // The container keeps delivering mouse moves while it has the pointer captured.
+            return false;
+        }
+        update_tooltip_state(nullptr);
+        bool changed = false;
+        if(auto scroll_el = m_scroll_over_el.lock())
+        {
+            scroll_container_redraw_box(scroll_el, redraw_box);
+            m_scroll_over_el.reset();
+            m_scrollbar_default = false;
+            changed             = true;
+        }
         if(m_over_element)
         {
             auto el        = m_over_element;
@@ -1095,13 +2179,13 @@ namespace litehtml
             if(el->on_mouse_leave())
             {
                 m_container->on_mouse_event(el, mouse_event_leave);
-                return update_styles(redraw_box);
+                return update_styles(redraw_box) || changed;
             }
         }
-        return false;
+        return changed;
     }
 
-    bool document::on_lbutton_down(pixel_t x, pixel_t y, pixel_t client_x, pixel_t client_y,
+    bool document::on_lbutton_down(pixel_t x, pixel_t y, pixel_t client_x, pixel_t client_y, mouse_modifiers modifiers,
                                    const std::function<void(const position&)>& redraw_box)
     {
         if(!m_root || !m_root_render)
@@ -1109,8 +2193,24 @@ namespace litehtml
             return false;
         }
 
+        if(m_thumb_dragging)
+        {
+            // A second press while dragging a thumb is ignored; the drag continues.
+            return false;
+        }
+
+        // A press hides the tooltip until the pointer moves again.
+        update_tooltip_state(nullptr);
+
         element::ptr over_el = m_root_render->get_element_by_point(x, y, client_x, client_y, x, y, nullptr);
-        m_active_element     = over_el;
+
+        const scrollbar_hit scrollbar  = scrollbar_hit_test(x, y, client_x, client_y);
+        const bool          bar_press  = scrollbar.on_strip;
+        bool                scrollbars_changed = update_scrollbar_state(scrollbar, redraw_box);
+
+        // A press on a scrollbar never starts :active, never moves the focus and never starts a
+        // text selection.
+        m_active_element = bar_press ? nullptr : over_el;
 
         bool state_was_changed = false;
 
@@ -1138,7 +2238,7 @@ namespace litehtml
 
         if(m_over_element)
         {
-            if(m_over_element->on_lbutton_down_at(x, y))
+            if(!bar_press && m_over_element->on_lbutton_down_at(x, y))
             {
                 state_was_changed = true;
             }
@@ -1146,41 +2246,110 @@ namespace litehtml
         }
 
         element::ptr focus_el;
-        for(auto el = over_el; el; el = el->parent())
+        if(!bar_press)
         {
-            if(is_focusable(el))
+            for(auto el = over_el; el; el = el->parent())
             {
-                focus_el = el;
-                break;
+                if(is_focusable(el))
+                {
+                    focus_el = el;
+                    break;
+                }
+            }
+            if(change_focus(focus_el, false))
+            {
+                state_was_changed = true;
             }
         }
-        if(change_focus(focus_el, false))
+
+        // A click inside a scrollable overflow container makes it the keyboard scroll target; a click
+        // outside every scrollable container clears it. This runs after the focus change so the click
+        // point wins over a focusable ancestor outside the scroll container.
+        m_current_scroll_el = m_root_render->get_element_by_point(
+            x, y, client_x, client_y, x, y, [](const std::shared_ptr<render_item>& ri) {
+                return ri->can_scroll_vertically() || ri->can_scroll_horizontally();
+            });
+
+        bool selection_changed = false;
+
+        if(bar_press)
         {
-            state_was_changed = true;
+            scrollbars_changed = start_scrollbar_drag(scrollbar, x, y, redraw_box) || scrollbars_changed;
+            cursor             = "default";
+        } else if(m_allow_selection)
+        {
+            if((cursor.empty() || cursor == "auto") && text_part_at(m_over_element, x, y))
+            {
+                cursor = "text";
+            }
+
+            const auto word = word_at(x, y, m_over_element);
+            if(word)
+            {
+                const auto anchor = m_sel_anchor.lock();
+                if(has_modifier(modifiers, mouse_modifier_shift) && anchor)
+                {
+                    m_sel_gesture     = true;
+                    selection_changed = update_selection_range(word, anchor, redraw_box);
+                } else
+                {
+                    selection_changed = clear_selection(redraw_box);
+                    m_sel_anchor      = word;
+                    m_sel_gesture     = true;
+                    if(m_container)
+                    {
+                        m_container->on_selection_start();
+                    }
+                }
+            } else if(!has_modifier(modifiers, mouse_modifier_shift))
+            {
+                m_sel_gesture     = false;
+                selection_changed = clear_selection(redraw_box);
+            }
+        } else
+        {
+            m_sel_gesture = false;
         }
 
         m_container->set_cursor(cursor.c_str());
 
-        if(state_was_changed)
+        if(state_was_changed || scrollbars_changed)
         {
-            m_container->on_mouse_event(m_over_element, mouse_event_enter);
-            return update_styles(redraw_box);
+            if(state_was_changed)
+            {
+                m_container->on_mouse_event(m_over_element, mouse_event_enter);
+            }
+            return update_styles(redraw_box) || selection_changed || scrollbars_changed;
         }
 
-        return false;
+        return selection_changed;
     }
 
-    bool document::on_lbutton_up(pixel_t /*x*/, pixel_t /*y*/, pixel_t /*client_x*/, pixel_t /*client_y*/,
-                                 const std::function<void(const position&)>& redraw_box)
+    bool document::on_lbutton_up(pixel_t x, pixel_t y, pixel_t client_x, pixel_t client_y,
+                                 mouse_modifiers /*modifiers*/, const std::function<void(const position&)>& redraw_box)
     {
         if(!m_root || !m_root_render)
         {
             return false;
         }
         bool changed = false;
+        if(m_thumb_dragging)
+        {
+            // The release ends the thumb drag; the bars stay visible until the pointer leaves.
+            stop_scrollbar_drag();
+            changed = update_scrollbar_state(scrollbar_hit_test(x, y, client_x, client_y), redraw_box);
+        }
         if(m_over_element)
         {
-            changed = m_over_element->on_lbutton_up(m_active_element == m_over_element);
+            changed = m_over_element->on_lbutton_up(m_active_element == m_over_element) || changed;
+        }
+        if(m_sel_gesture)
+        {
+            m_sel_gesture = false;
+            if(m_container)
+            {
+                m_container->on_selection_end();
+            }
         }
         changed = flush_redraw(redraw_box) || changed;
         if(changed)
@@ -1188,6 +2357,34 @@ namespace litehtml
             return redraw_box ? update_styles(redraw_box) : true;
         }
         return false;
+    }
+
+    bool document::on_lbutton_double_click(pixel_t x, pixel_t y, pixel_t client_x, pixel_t client_y,
+                                           mouse_modifiers /*modifiers*/,
+                                           const std::function<void(const position&)>& redraw_box)
+    {
+        if(!m_root || !m_root_render || !m_allow_selection)
+        {
+            return false;
+        }
+
+        if(scrollbar_hit_test(x, y, client_x, client_y).on_strip)
+        {
+            // A double click on a scrollbar never selects text.
+            return false;
+        }
+
+        element::ptr over_el = m_root_render->get_element_by_point(x, y, client_x, client_y, x, y, nullptr);
+        const auto   word    = word_at(x, y, over_el);
+        if(!word)
+        {
+            return false;
+        }
+
+        // The press already started the gesture; select the whole word under the cursor.
+        m_sel_gesture = true;
+        m_sel_anchor  = word;
+        return update_selection_range(word, word, redraw_box);
     }
 
     bool document::flush_redraw(const std::function<void(const position&)>& redraw_box)
@@ -1213,7 +2410,33 @@ namespace litehtml
     bool document::on_button_cancel(const std::function<void(const position&)>& redraw_box)
     {
         m_active_element = nullptr;
+        // A cancelled button press also cancels a thumb drag, so the following leave clears the bars.
+        stop_scrollbar_drag();
+        if(m_sel_gesture)
+        {
+            m_sel_gesture = false;
+            if(m_container)
+            {
+                m_container->on_selection_end();
+            }
+        }
         return on_mouse_leave(redraw_box);
+    }
+
+    void document::update_current_scroll_element(const element::ptr& el)
+    {
+        for(auto cur = el; cur; cur = cur->parent())
+        {
+            if(const auto ri = cur->get_render_item())
+            {
+                if(ri->can_scroll_vertically() || ri->can_scroll_horizontally())
+                {
+                    m_current_scroll_el = cur;
+                    return;
+                }
+            }
+        }
+        m_current_scroll_el.reset();
     }
 
     bool document::change_focus(const element::ptr& el, bool focus_visible)
@@ -1264,6 +2487,9 @@ namespace litehtml
 
         if(el)
         {
+            // Focus moving into a scrollable overflow container makes it the keyboard scroll target;
+            // focusing an element outside every scrollable container clears the target.
+            update_current_scroll_element(el);
             if(el->set_pseudo_class(_focus_, true))
             {
                 changed = true;
@@ -1308,12 +2534,7 @@ namespace litehtml
 
     bool document::submit_form(const std::shared_ptr<element>& form, const std::shared_ptr<element>& submitter)
     {
-        if(auto form_el = std::dynamic_pointer_cast<el_form>(form))
-        {
-            form_el->submit(submitter);
-            return true;
-        }
-        return false;
+        return form && form->submit_form(submitter);
     }
 
     bool document::submit_focused_form(const std::function<void(const position&)>& redraw_box)
@@ -1346,15 +2567,23 @@ namespace litehtml
         {
             return false;
         }
-        if(!change_focus(el, focus_visible))
-        {
-            return false;
-        }
-        if(redraw_box)
+        const bool changed = change_focus(el, focus_visible);
+        if(changed && redraw_box)
         {
             update_styles(redraw_box);
         }
-        return true;
+        if(el && focus_visible)
+        {
+            const position::vector damaged_boxes = el->ensure_visible(scroll_alignment::nearest);
+            if(redraw_box)
+            {
+                for(const auto& box : damaged_boxes)
+                {
+                    redraw_box(box);
+                }
+            }
+        }
+        return changed;
     }
 
     bool document::is_focusable(const element::ptr& el) const
@@ -1473,12 +2702,56 @@ namespace litehtml
             return std::nullopt;
         }
 
-        size_t     index   = forward ? 0 : elements.size() - 1;
-        const auto current = m_focused_element.lock();
-        const auto it      = std::find(elements.begin(), elements.end(), current);
-        if(it != elements.end())
+        const auto current       = m_focused_element.lock();
+        const auto it            = std::find(elements.begin(), elements.end(), current);
+        const bool in_list       = it != elements.end();
+        const auto current_index = in_list ? static_cast<size_t>(std::distance(elements.begin(), it)) : elements.size();
+
+        size_t index  = forward ? 0 : elements.size() - 1;
+        bool   picked = false;
+
+        // A tracked scrollable overflow container scopes Tab navigation to the elements inside it:
+        // Tab from outside the container focuses its first focusable element, Tab and Shift+Tab walk
+        // the elements inside it, and tabbing past the last (first) one leaves the container through
+        // the document-wide order.
+        if(const auto scroller = m_current_scroll_el.lock())
         {
-            const auto current_index = static_cast<size_t>(std::distance(elements.begin(), it));
+            std::vector<size_t> inside;
+            for(size_t i = 0; i < elements.size(); ++i)
+            {
+                if(elements[i] != scroller && elements[i]->is_ancestor(scroller))
+                {
+                    inside.push_back(i);
+                }
+            }
+
+            const bool in_scope = current && current != scroller && current->is_ancestor(scroller);
+            const auto inside_it =
+                in_scope && in_list ? std::find(inside.begin(), inside.end(), current_index) : inside.end();
+            if(forward)
+            {
+                if(inside_it != inside.end())
+                {
+                    const auto next = inside_it + 1;
+                    if(next != inside.end())
+                    {
+                        index  = *next;
+                        picked = true;
+                    }
+                } else if(!inside.empty())
+                {
+                    index  = inside.front();
+                    picked = true;
+                }
+            } else if(inside_it != inside.end() && inside_it != inside.begin())
+            {
+                index  = *(inside_it - 1);
+                picked = true;
+            }
+        }
+
+        if(!picked && in_list)
+        {
             if(forward)
             {
                 index = (current_index + 1) % elements.size();
@@ -1523,14 +2796,11 @@ namespace litehtml
         }
         if(el->tag() == __tag_before_ || el->tag() == __tag_after_)
         {
-            if(auto* pseudo = dynamic_cast<el_before_after_base*>(el))
+            if(el->resolve_quotes(quote_depth))
             {
-                if(pseudo->resolve_quotes(quote_depth))
-                {
-                    // The regenerated text nodes need their computed styles before the render tree is built.
-                    pseudo->compute_styles();
-                    regenerated = true;
-                }
+                // The regenerated text nodes need their computed styles before the render tree is built.
+                el->compute_styles();
+                regenerated = true;
             }
         }
         for(const auto& child : el->children())
@@ -1541,6 +2811,9 @@ namespace litehtml
 
     void document::rebuild_render_tree()
     {
+        LITEHTML_PERF_COUNT("document: render tree rebuilds");
+        // New render items have no computed intrinsic sizes and no layout yet.
+        invalidate_layout_cache();
         // Reuse scroll state for surviving boxes; layout will clamp it to their new sizes.
         std::map<element::ptr, std::shared_ptr<scroll_view>> scroll_views;
         const auto save_scroll_views = [&](const auto& self, const std::shared_ptr<render_item>& item) -> void {
@@ -1573,8 +2846,7 @@ namespace litehtml
                 const auto restore_scroll_views = [&](const auto&                         self,
                                                       const std::shared_ptr<render_item>& item) -> void {
                     auto saved = scroll_views.find(item->src_el());
-                    if(saved != scroll_views.end() &&
-                       is_one_of(item->css().get_overflow(), overflow_scroll, overflow_auto))
+                    if(saved != scroll_views.end() && item->uses_overflow_scroll_view())
                     {
                         item->m_scroll_view = saved->second;
                     }
@@ -1597,6 +2869,11 @@ namespace litehtml
             // The quote text of the generated content changed, so the render tree has to be rebuilt.
             update.render_tree_changed = true;
         }
+        if(update.render_tree_changed || update.layout_changed)
+        {
+            // The cached intrinsic sizes and the layout feature flags describe the old styles.
+            invalidate_layout_cache();
+        }
 
         const auto redraw_everything = [&]() {
             const auto old_size = m_size;
@@ -1618,6 +2895,10 @@ namespace litehtml
         {
             // The change could not be kept inside a subtree: lay out the whole document again.
             redraw_everything();
+        } else if(update.bounds_changed && m_root_render)
+        {
+            // Paint-only overflow (e.g. text-shadow) changed without a relayout: refresh paint culling bounds.
+            m_root_render->calc_bounds();
         }
         return changed;
     }
@@ -1731,6 +3012,15 @@ namespace litehtml
             return box;
         };
 
+        if(m_translations_applied)
+        {
+            m_root_render->reset_translations();
+            m_translations_applied = false;
+        }
+        // A style change may add a transform even when the document had none before; the flags are
+        // recomputed by the next full render.
+        m_has_transforms  = true;
+        m_has_fixed_boxes = true;
         ++m_layout_generation;
         for(const auto& root : roots)
         {
@@ -1762,7 +3052,8 @@ namespace litehtml
         m_fixed_boxes.clear();
         m_root_render->render_positioned(render_all);
         m_size = {};
-        m_root_render->calc_document_size(m_size);
+        m_root_render->finalize_layout(m_size, render_all);
+        m_translations_applied = m_has_transforms;
 
         // Report the new areas; the old ones were reported before the styles were recomputed.
         for(const auto& root : roots)
@@ -1789,6 +3080,7 @@ namespace litehtml
         container()->get_media_features(m_media);
         if(update_media_lists(m_media))
         {
+            rebuild_selection_style();
             m_root->refresh_styles();
             m_root->compute_styles();
             resolve_generated_quotes();
@@ -1901,6 +3193,62 @@ namespace litehtml
         {
             return is_table_box(display) || is_row_group_box(display) || display == display_table_row;
         }
+
+        bool is_any_table_box(style_display display)
+        {
+            return is_tabular_container(display) || is_internal_table_box(display);
+        }
+
+        // Collects only tabular boxes in post-order (children before parent, siblings in forward order
+        // when iterated in reverse), skipping non-tabular leaf nodes (e.g. text runs) and avoiding
+        // shared_ptr refcount churn on the traversal stack.
+        template <class Fn>
+        bool walk_table_boxes(const std::shared_ptr<render_item>&              root,
+                              std::vector<const std::shared_ptr<render_item>*>& stack,
+                              std::vector<std::shared_ptr<render_item>>&        order,
+                              bool&                                             any_table_box,
+                              Fn&&                                              process)
+        {
+            stack.clear();
+            order.clear();
+            any_table_box = false;
+            if(!root)
+            {
+                return false;
+            }
+            if(!root->children().empty() || is_any_table_box(root->src_el()->css().get_display()))
+            {
+                stack.push_back(&root);
+            }
+            while(!stack.empty())
+            {
+                const std::shared_ptr<render_item>* cur_ptr = stack.back();
+                stack.pop_back();
+                const render_item* cur = cur_ptr->get();
+                if(is_any_table_box(cur->src_el()->css().get_display()))
+                {
+                    order.push_back(*cur_ptr);
+                    any_table_box = true;
+                }
+                for(const auto& child : cur->children())
+                {
+                    if(!child->children().empty() || is_any_table_box(child->src_el()->css().get_display()))
+                    {
+                        stack.push_back(&child);
+                    }
+                }
+            }
+
+            bool changed = false;
+            for(auto it = order.rbegin(); it != order.rend(); ++it)
+            {
+                if(process(*it))
+                {
+                    changed = true;
+                }
+            }
+            return changed;
+        }
     } // namespace
 
     void document::fix_tables_layout()
@@ -1909,22 +3257,35 @@ namespace litehtml
         {
             return;
         }
+        std::vector<const std::shared_ptr<render_item>*> stack;
+        std::vector<std::shared_ptr<render_item>>        order;
         // The stages of CSS 2.1 17.2.1 run in order and are repeated until the tree stops changing:
         // a box generated by one stage can make another one necessary (a row around cells still
         // needs a table, a table row needs its cell wrappers). The stages must not short-circuit
-        // each other, so every one of them always runs.
+        // each other, so every one of them always runs when any tabular box exists.
         for(int round = 0; round < 100; round++)
         {
-            bool changed  = walk_render_tree(m_root_render, [this](const std::shared_ptr<render_item>& box) {
-                return drop_irrelevant_table_boxes(box);
-            });
-            changed      |= walk_render_tree(m_root_render, [this](const std::shared_ptr<render_item>& box) {
-                return fix_table_child_wrappers(box);
-            });
-            changed      |= walk_render_tree(
-                m_root_render, [this](const std::shared_ptr<render_item>& box) { return fix_table_cell_rows(box); });
-            changed |= walk_render_tree(
-                m_root_render, [this](const std::shared_ptr<render_item>& box) { return fix_table_parents(box); });
+            bool any_table = false;
+            bool changed   = walk_table_boxes(m_root_render, stack, order, any_table,
+                                              [this](const std::shared_ptr<render_item>& box) {
+                                                  return drop_irrelevant_table_boxes(box);
+                                              });
+            if(!any_table)
+            {
+                break;
+            }
+            changed |= walk_table_boxes(m_root_render, stack, order, any_table,
+                                        [this](const std::shared_ptr<render_item>& box) {
+                                            return fix_table_child_wrappers(box);
+                                        });
+            changed |= walk_table_boxes(m_root_render, stack, order, any_table,
+                                        [this](const std::shared_ptr<render_item>& box) {
+                                            return fix_table_cell_rows(box);
+                                        });
+            changed |= walk_table_boxes(m_root_render, stack, order, any_table,
+                                        [this](const std::shared_ptr<render_item>& box) {
+                                            return fix_table_parents(box);
+                                        });
             if(!changed)
             {
                 break;
@@ -1935,19 +3296,34 @@ namespace litehtml
     bool document::walk_render_tree(const std::shared_ptr<render_item>&                             box,
                                     const std::function<bool(const std::shared_ptr<render_item>&)>& process)
     {
-        bool changed = false;
-        // process() can move children into anonymous wrappers, so walk a snapshot.
-        const std::vector<std::shared_ptr<render_item>> children(box->children().begin(), box->children().end());
-        for(const auto& child : children)
+        if(!box)
         {
-            if(walk_render_tree(child, process))
+            return false;
+        }
+
+        // Collect the nodes once before mutating the tree. Processing in reverse collection order visits
+        // every original node after its descendants without snapshotting each node's children.
+        std::vector<std::shared_ptr<render_item>> stack;
+        std::vector<std::shared_ptr<render_item>> order;
+        stack.push_back(box);
+        while(!stack.empty())
+        {
+            auto current = std::move(stack.back());
+            stack.pop_back();
+            order.push_back(current);
+            for(const auto& child : current->children())
+            {
+                stack.push_back(child);
+            }
+        }
+
+        bool changed = false;
+        for(auto it = order.rbegin(); it != order.rend(); ++it)
+        {
+            if(process(*it))
             {
                 changed = true;
             }
-        }
-        if(process(box))
-        {
-            changed = true;
         }
         return changed;
     }
@@ -1973,6 +3349,7 @@ namespace litehtml
             bool                         is_space;
         };
         std::vector<rendered_child> items;
+        items.reserve(children.size());
         for(const auto& el : children)
         {
             const element& src = *el->src_el();
@@ -1983,7 +3360,8 @@ namespace litehtml
             items.push_back({el, src.css().get_display(), src.is_space()});
         }
 
-        std::vector<std::shared_ptr<render_item>> to_remove;
+        std::vector<bool> remove(items.size(), false);
+        bool              any_removed = false;
         for(size_t i = 0; i < items.size();)
         {
             if(!items[i].is_space)
@@ -2002,19 +3380,42 @@ namespace litehtml
             {
                 for(size_t cur = first; cur < i; cur++)
                 {
-                    to_remove.push_back(items[cur].el);
+                    remove[cur] = true;
                 }
+                any_removed = true;
             }
+        }
+        if(!any_removed)
+        {
+            return false;
         }
 
-        for(const auto& el : to_remove)
+        size_t item_index = 0;
+        size_t out_index  = 0;
+        for(size_t child_index = 0; child_index < children.size(); ++child_index)
         {
-            if(auto it = std::find(children.begin(), children.end(), el); it != children.end())
+            const element& src = *children[child_index]->src_el();
+            if(src.is_comment() || src.css().get_display() == display_none)
             {
-                children.erase(it);
+                if(out_index != child_index)
+                {
+                    children[out_index] = std::move(children[child_index]);
+                }
+                ++out_index;
+                continue;
             }
+            if(!remove[item_index])
+            {
+                if(out_index != child_index)
+                {
+                    children[out_index] = std::move(children[child_index]);
+                }
+                ++out_index;
+            }
+            ++item_index;
         }
-        return !to_remove.empty();
+        children.resize(out_index);
+        return true;
     }
 
     // Stage 2 of CSS 2.1 17.2.1: generate the missing child wrappers of a table, row group or row.
@@ -2119,18 +3520,30 @@ namespace litehtml
         }
 
         auto anon_ri = create_anonymous_table_box(parent, wrapper_display);
+        anon_ri->children().reserve(items.size());
         for(const auto& el : items)
         {
             anon_ri->add_child(el);
         }
-        children.insert(insert_at, anon_ri);
-        for(const auto& el : items)
+
+        const auto is_first_item = [&](const std::shared_ptr<render_item>& child) { return child == items.front(); };
+        bool       inserted      = false;
+        std::vector<std::shared_ptr<render_item>> updated;
+        updated.reserve(children.size() - items.size() + 1);
+        for(auto& child : children)
         {
-            if(auto it = std::find(children.begin(), children.end(), el); it != children.end())
+            if(!inserted && is_first_item(child))
             {
-                children.erase(it);
+                updated.push_back(anon_ri);
+                inserted = true;
             }
+            if(std::find(items.begin(), items.end(), child) != items.end())
+            {
+                continue;
+            }
+            updated.push_back(std::move(child));
         }
+        children = std::move(updated);
         return true;
     }
 
@@ -2265,7 +3678,14 @@ namespace litehtml
             parent.appendChild(child);
 
             // apply master CSS
-            child->apply_stylesheet(m_master_css);
+            if(m_master_css)
+            {
+                child->apply_stylesheet(*m_master_css);
+            }
+            if(m_mode == quirks_mode)
+            {
+                child->apply_stylesheet(pre_parsed_quirks_css());
+            }
 
             // parse elements attributes
             child->parse_attributes();
@@ -2274,7 +3694,10 @@ namespace litehtml
             child->apply_stylesheet(m_styles);
 
             // Apply user styles if any
-            child->apply_stylesheet(m_user_css);
+            if(m_user_css)
+            {
+                child->apply_stylesheet(*m_user_css);
+            }
 
             // Initialize m_css
             child->compute_styles();
@@ -2289,92 +3712,6 @@ namespace litehtml
         {
             m_root_render->dump(cout);
         }
-    }
-
-    // ---- J5：DOM 变更后的同文档增量 reflow ----
-    // 与 append_children_from_string 的逐子节点初始化同序：master → parse_attributes
-    // → author → user → compute_styles。区别是不 rebuild（调用方统一 reflow）。
-    void document::restyle_subtree(const std::shared_ptr<element>& el)
-    {
-        if(!el)
-        {
-            return;
-        }
-        el->apply_stylesheet(m_master_css);
-        el->parse_attributes();
-        el->apply_stylesheet(m_styles);
-        el->apply_stylesheet(m_user_css);
-        el->compute_styles();
-    }
-
-    void document::rebuild_author_styles()
-    {
-        // m_styles 无 clear 接口；重建新表后整体替换（含 media 登记，与 finalize 同序）。
-        css rebuilt;
-        for(const auto& sheet : m_css)
-        {
-            media_query_list_list::ptr media;
-            if(sheet.media != "")
-            {
-                auto mq_list = parse_media_query_list(sheet.media, shared_from_this());
-                media        = std::make_shared<media_query_list_list>();
-                media->add(mq_list);
-            }
-            rebuilt.parse_css_stylesheet(sheet.text, sheet.baseurl, shared_from_this(), media);
-        }
-        rebuilt.sort_selectors();
-        m_styles = std::move(rebuilt);
-    }
-
-    void document::reflow_after_dom_mutation()
-    {
-        if(!m_root)
-        {
-            return;
-        }
-        // 新增 <style>/<link rel=stylesheet> 经 restyle_subtree→parse_attributes 已入
-        // m_css；重解析 author 表让新规则参与级联。
-        rebuild_author_styles();
-        // 全树重级联（与 finalize 同口径）：清 m_used_styles 旧登记与 m_style，
-        // 按 master → hint 回放 → author → user 完整重建（新 class/id/元素能吃到
-        // 此前未命中的规则；不清登记则多次 reflow 后线性膨胀），最后 compute。
-        // 伪类（:hover/:active）保存在 m_pseudo_classes，apply 时照常参与匹配。
-        // m_attr_style（表现性 hint）只在 parse_attributes 构建、此处保留，
-        // 经 reapply_attr_hints 按 finalize 优先级回放。已知限制：遗留直写
-        // m_style 的旧 hint（el_div/el_para 的 align、td/tr 的 bgcolor 等）
-        // 不重跑 parse_attributes（el_style/el_link 会重复登记样式表），
-        // 这类属性在 reflow 后失效——EPUB 以 CSS 为主，影响面小。
-        const auto reset_cascade = [](const auto& self, const element::ptr& el) -> void {
-            el->m_used_styles.clear();
-            if(auto* ht = dynamic_cast<html_tag*>(el.get()))
-            {
-                ht->clear_style();
-            }
-            for(const auto& child : el->m_children)
-            {
-                self(self, child);
-            }
-        };
-        reset_cascade(reset_cascade, m_root);
-        m_root->apply_stylesheet(m_master_css);
-        // 表现性属性 hint（width/bgcolor/align…）按 finalize 优先级回放：
-        // UA 之后、author 之前（refresh_styles 同口径）。
-        const auto reapply_hints = [](const auto& self, const element::ptr& el) -> void {
-            if(auto* ht = dynamic_cast<html_tag*>(el.get()))
-            {
-                ht->reapply_attr_hints();
-            }
-            for(const auto& child : el->m_children)
-            {
-                self(self, child);
-            }
-        };
-        reapply_hints(reapply_hints, m_root);
-        m_root->apply_stylesheet(m_styles);
-        m_root->apply_stylesheet(m_user_css);
-        m_root->compute_styles();
-        resolve_generated_quotes();
-        rebuild_render_tree();
     }
 
 } // namespace litehtml

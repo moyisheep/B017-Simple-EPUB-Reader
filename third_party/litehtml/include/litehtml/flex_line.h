@@ -10,8 +10,10 @@ namespace litehtml
     class flex_line
     {
       public:
-        std::list<std::shared_ptr<flex_item>> items;
+        std::vector<std::shared_ptr<flex_item>> items;
         pixel_t                               cross_start = 0; // for row direction: top. for column direction: left
+        pixel_t  first_baseline_left = 0_px; // column direction: common left border edge of first-baseline items
+        pixel_t  last_baseline_left  = 0_px; // column direction: common left border edge of last-baseline items
         pixel_t  main_size  = 0; // sum of all items main size, initially the sum of hypothetical main sizes
         pixel_t  cross_size = 0; // sum of all items cross size
         pixel_t  base_size  = 0;
@@ -21,11 +23,18 @@ namespace litehtml
         baseline last_baseline;
         bool     reverse_main;
         bool     reverse_cross;
+        bool     logical_main_reverse;
+        bool     logical_cross_reverse;
+        bool     cross_is_horizontal;
         pixel_t  main_gap;
 
-        flex_line(bool _reverse_main, bool _reverse_cross, pixel_t _main_gap) :
+        flex_line(bool _reverse_main, bool _reverse_cross, bool _logical_main_reverse, bool _logical_cross_reverse,
+                  bool _cross_is_horizontal, pixel_t _main_gap) :
             reverse_main(_reverse_main),
             reverse_cross(_reverse_cross),
+            logical_main_reverse(_logical_main_reverse),
+            logical_cross_reverse(_logical_cross_reverse),
+            cross_is_horizontal(_cross_is_horizontal),
             main_gap(_main_gap)
         {
         }
@@ -43,6 +52,7 @@ namespace litehtml
                                          formatting_context* fmt_ctx);
 
       protected:
+        void calc_baseline_positions();
         void distribute_free_space(pixel_t container_main_size);
         void distribute_free_space_grow(pixel_t container_main_size);
         void distribute_free_space_shrink(pixel_t container_main_size);

@@ -143,7 +143,7 @@ litehtml::pixel_t litehtml::render_item_image::_render(pixel_t x, pixel_t y,
     const pixel_t bs_height = box_sizing_height();
     // The intrinsic aspect ratio of a form control does not couple its width and height: a wider
     // search box is not a taller one. Images keep the ratio.
-    const bool  keep_ratio  = src_el()->get_control_type() == control_type::none;
+    const bool keep_ratio = src_el()->get_control_type() == control_type::none;
     // Browsers stretch form controls as flex items, unlike replaced elements such as images.
     // The default stylesheet must not stop an auto-sized control from filling the flex line when
     // the layout passes an exact size for the stretched item.
@@ -181,6 +181,12 @@ litehtml::pixel_t litehtml::render_item_image::_render(pixel_t x, pixel_t y,
         return value;
     };
 
+    const bool exact_width =
+        (containing_block_size.size_mode & containing_block_context::size_mode_exact_width) != 0;
+    const pixel_t specified_width =
+        exact_width ? containing_block_size.width.value - bs_width
+                    : src_el()->css().get_width().calc_percent(parent_width) - bs_width;
+
     if(height_is_auto && src_el()->css().get_width().is_predefined())
     {
         m_pos.height = clamp_height(sz.height);
@@ -210,7 +216,7 @@ litehtml::pixel_t litehtml::render_item_image::_render(pixel_t x, pixel_t y,
         }
     } else if(height_is_auto && !src_el()->css().get_width().is_predefined())
     {
-        m_pos.width = clamp_width(src_el()->css().get_width().calc_percent(parent_width) - bs_width);
+        m_pos.width = clamp_width(specified_width);
 
         if(keep_ratio && sz.width != 0_px)
         {
@@ -221,7 +227,7 @@ litehtml::pixel_t litehtml::render_item_image::_render(pixel_t x, pixel_t y,
         }
     } else
     {
-        m_pos.width  = clamp_width(src_el()->css().get_width().calc_percent(parent_width) - bs_width);
+        m_pos.width  = clamp_width(specified_width);
         m_pos.height = clamp_height(self_size.height.value - bs_height);
     }
 
@@ -253,43 +259,45 @@ void litehtml::render_item_image::calc_intrinsic_size()
 
     src_el()->get_content_size(sz, 0_px);
 
-    pixel_t     intrinsic_width = sz.width;
-    const auto& width           = css().get_width();
-    const auto& height          = css().get_height();
-    if((width.is_intrinsic_sizing() || css().get_min_width().is_intrinsic_sizing() ||
-        css().get_max_width().is_intrinsic_sizing()) &&
-       sz.height != 0_px && !height.is_predefined() && !height.has_percentage())
+    const auto doc = src_el()->get_document();
+    const auto fm  = css().get_font_metrics();
+
+    const auto height_bound = [&](const css_length& value) -> std::optional<pixel_t> {
+        if(value.is_intrinsic_sizing())
+        {
+            return sz.height;
+        }
+        if(value.is_predefined() || value.has_percentage())
+        {
+            return std::nullopt;
+        }
+        return std::max(0_px, doc->to_pixels(value, fm, 0_px) - box_sizing_height());
+    };
+
+    const auto& width  = css().get_width();
+    const auto& height = css().get_height();
+    // The content height the aspect ratio converts from: a definite height, or the intrinsic
+    // height when height is auto, clamped by the definite min/max-height.
+    pixel_t content_height = sz.height;
+    if(!height.is_predefined() && !height.has_percentage())
     {
-        const auto doc   = src_el()->get_document();
-        const auto bound = [&](const css_length& value) -> std::optional<pixel_t> {
-            if(value.is_intrinsic_sizing())
-            {
-                return sz.height;
-            }
-            if(value.is_predefined() || value.has_percentage())
-            {
-                return std::nullopt;
-            }
-            return std::max(0_px, doc->to_pixels(value, css().get_font_metrics(), 0_px) - box_sizing_height());
-        };
-        auto intrinsic_height =
-            std::max(0_px, doc->to_pixels(height, css().get_font_metrics(), 0_px) - box_sizing_height());
-        if(const auto maximum = bound(css().get_max_height()))
-        {
-            intrinsic_height = std::min(intrinsic_height, *maximum);
-        }
-        if(const auto minimum = bound(css().get_min_height()))
-        {
-            intrinsic_height = std::max(intrinsic_height, *minimum);
-        }
-        intrinsic_width = intrinsic_height * sz.width / sz.height;
+        content_height = std::max(0_px, doc->to_pixels(height, fm, 0_px) - box_sizing_height());
     }
+    if(const auto maximum = height_bound(css().get_max_height()))
+    {
+        content_height = std::min(content_height, *maximum);
+    }
+    if(const auto minimum = height_bound(css().get_min_height()))
+    {
+        content_height = std::max(content_height, *minimum);
+    }
+    // The aspect ratio couples the width with the cross-axis constraints even when a width is
+    // specified; flex items use this as their transferred minimum size (CSS Flexbox 1 4.5).
+    pixel_t intrinsic_width = sz.height != 0_px ? content_height * sz.width / sz.height : sz.width;
 
     // The intrinsic size is a content size, while the min/max sizes are box sizes: for a border-box
     // element the paddings and the borders have to be removed from them. The generic clamp in
     // render_item::update_intrinsic_size() skips inline elements, so it is done here as well.
-    const auto doc   = src_el()->get_document();
-    const auto fm    = css().get_font_metrics();
     const auto bound = [&](const css_length& value, pixel_t box) -> std::optional<pixel_t> {
         if(value.is_predefined() || value.has_percentage() || value.is_intrinsic_sizing())
         {
@@ -319,10 +327,13 @@ void litehtml::render_item_image::calc_intrinsic_size()
     // and inline layouts size a replaced element from its intrinsic size, so the paddings, the
     // borders and the margins have to be added; otherwise e.g. a padded submit button loses them.
     m_intrinsic_min_size.width = m_intrinsic_max_size.width = intrinsic_width + content_offset_width();
-    // Compressible replaced element: a percentage width contributes 0 to the min-content size
-    if(!css().get_width().is_predefined() && css().get_width().has_percentage())
+    // Cyclic percentage widths and max-widths make replaced content compressible, but its
+    // minimum width and outer offsets still contribute to ancestor automatic minimum sizes.
+    if((!width.is_predefined() && width.has_percentage()) ||
+       (!css().get_max_width().is_predefined() && css().get_max_width().has_percentage()))
     {
-        m_intrinsic_min_size.width = 0_px;
+        m_intrinsic_min_size.width =
+            bound(css().get_min_width(), box_sizing_width()).value_or(0_px) + content_offset_width();
     }
     m_intrinsic_min_size.height = m_intrinsic_max_size.height = sz.height + content_offset_height();
 }

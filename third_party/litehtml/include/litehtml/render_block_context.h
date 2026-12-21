@@ -18,6 +18,11 @@ namespace litehtml
                                 formatting_context* fmt_ctx) override;
 
       public:
+        bool height_affects_margin_collapse() const override
+        {
+            return collapse_bottom_margin();
+        }
+
         explicit render_item_block_context(std::shared_ptr<element> src_el) :
             render_item_block(std::move(src_el))
         {
@@ -29,7 +34,8 @@ namespace litehtml
         }
         pixel_t get_first_baseline() override;
         pixel_t get_last_baseline() override;
-        void    apply_vertical_align(pixel_t baseline_shift = -1_px) override;
+        bool    has_in_flow_line_boxes() const override;
+        void    apply_vertical_align(vertical_align va, pixel_t baseline_shift = -1_px) override;
 
         void fragment_atoms(pixel_t x, pixel_t y, std::vector<fragment_atom>& atoms) const override;
         bool first_fragment_shift(const fragment_shifts& shifts, fragment_shift& shift) const override;

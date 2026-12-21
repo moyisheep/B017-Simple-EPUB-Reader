@@ -25,9 +25,9 @@ namespace litehtml
         pixel_t                      bottom;
         // Distance from the row's top to its baseline (CSS 2.1 17.5.3). The bottom of the row is
         // used when no cell of the row is aligned at the baseline.
-        pixel_t                      baseline;
-        css_length                   css_height;
-        pixel_t                      min_height;
+        pixel_t    baseline;
+        css_length css_height;
+        pixel_t    min_height;
 
         table_row()
         {
@@ -176,51 +176,57 @@ namespace litehtml
         pixel_t                      width;
         pixel_t                      height;
         // Distance from the top of the cell's row to the cell's baseline (CSS 2.1 17.5.3).
-        pixel_t                      baseline;
-        margins                      borders;
+        pixel_t baseline;
+        // Whether the baseline came from an in-flow line box of the cell. A cell without one has
+        // no line to move when it is aligned to the row baseline.
+        bool    has_content_baseline;
+        margins borders;
 
         table_cell()
         {
-            min_width  = 0;
-            min_height = 0;
-            max_width  = 0;
-            max_height = 0;
-            width      = 0;
-            height     = 0;
-            baseline   = 0;
-            colspan    = 1;
-            rowspan    = 1;
-            el         = nullptr;
+            min_width            = 0;
+            min_height           = 0;
+            max_width            = 0;
+            max_height           = 0;
+            width                = 0;
+            height               = 0;
+            baseline             = 0;
+            has_content_baseline = false;
+            colspan              = 1;
+            rowspan              = 1;
+            el                   = nullptr;
         }
 
         table_cell(const table_cell& val)
         {
-            el         = val.el;
-            colspan    = val.colspan;
-            rowspan    = val.rowspan;
-            width      = val.width;
-            height     = val.height;
-            min_width  = val.min_width;
-            min_height = val.min_height;
-            max_width  = val.max_width;
-            max_height = val.max_height;
-            baseline   = val.baseline;
-            borders    = val.borders;
+            el                   = val.el;
+            colspan              = val.colspan;
+            rowspan              = val.rowspan;
+            width                = val.width;
+            height               = val.height;
+            min_width            = val.min_width;
+            min_height           = val.min_height;
+            max_width            = val.max_width;
+            max_height           = val.max_height;
+            baseline             = val.baseline;
+            has_content_baseline = val.has_content_baseline;
+            borders              = val.borders;
         }
 
         table_cell(table_cell&& val) noexcept
         {
-            el         = std::move(val.el);
-            colspan    = val.colspan;
-            rowspan    = val.rowspan;
-            width      = val.width;
-            height     = val.height;
-            min_width  = val.min_width;
-            min_height = val.min_height;
-            max_width  = val.max_width;
-            max_height = val.max_height;
-            baseline   = val.baseline;
-            borders    = val.borders;
+            el                   = std::move(val.el);
+            colspan              = val.colspan;
+            rowspan              = val.rowspan;
+            width                = val.width;
+            height               = val.height;
+            min_width            = val.min_width;
+            min_height           = val.min_height;
+            max_width            = val.max_width;
+            max_height           = val.max_height;
+            baseline             = val.baseline;
+            has_content_baseline = val.has_content_baseline;
+            borders              = val.borders;
         }
     };
 
@@ -248,6 +254,8 @@ namespace litehtml
         // True when the matching m_column_widths entry comes from a <col> element
         // rather than a <colgroup>. Fixed layout gives <col> widths priority.
         std::vector<bool> m_column_widths_from_col;
+        // True when the corresponding column has visibility: collapse (CSS 2.1 17.5.5).
+        std::vector<bool> m_collapsed_columns;
         // The first row of the row group that the next begin_row() call belongs to
         int m_row_group_start = 0;
 
@@ -257,11 +265,20 @@ namespace litehtml
         void add_cell(const std::shared_ptr<render_item>& el);
         bool is_rowspanned(int r, int c);
         void finish(table_layout layout = table_layout_auto);
-        // Widths specified on <col>/<colgroup> elements, one entry per column starting from the first one
-        void set_column_widths(std::vector<css_length> widths, std::vector<bool> from_col = {})
+        // Widths specified on <col>/<colgroup> elements, one entry per column starting from the first one.
+        // A <colgroup> width is inherited by its child columns that have no width of their own.
+        void set_column_widths(std::vector<css_length> widths, std::vector<bool> from_col = {},
+                               std::vector<bool> collapsed = {})
         {
             m_column_widths          = std::move(widths);
             m_column_widths_from_col = std::move(from_col);
+            m_collapsed_columns      = std::move(collapsed);
+        }
+
+        // CSS 2.1 17.5.5: a collapsed column takes no width and the contents of its cells are clipped.
+        bool column_collapsed(int c) const
+        {
+            return c >= 0 && c < static_cast<int>(m_collapsed_columns.size()) && m_collapsed_columns[c];
         }
 
         table_cell*   cell(int t_col, int t_row);
@@ -331,11 +348,11 @@ namespace litehtml
         pixel_t calc_table_width(std::optional<pixel_t> block_width, bool is_auto, table_layout layout,
                                  pixel_t& min_table_width, pixel_t& max_table_width);
         pixel_t calc_fixed_table_width(pixel_t table_width, pixel_t& min_table_width, pixel_t& max_table_width);
-        void    calc_horizontal_positions(const margins& table_borders, border_collapse bc, pixel_t bdr_space_x);
-        void    calc_vertical_positions(const margins& table_borders, border_collapse bc, pixel_t bdr_space_y);
-        void    calc_collapsed_borders(const borders& table_borders, const std::vector<borders>& column_borders,
-                                       const std::vector<borders>& column_group_borders);
-        void    calc_rows_height(pixel_t blockHeight, pixel_t borderSpacingY);
+        void calc_horizontal_positions(const margins& table_borders, border_collapse bc, pixel_t bdr_space_x, bool rtl);
+        void calc_vertical_positions(const margins& table_borders, border_collapse bc, pixel_t bdr_space_y);
+        void calc_collapsed_borders(const borders& table_borders, const std::vector<borders>& column_borders,
+                                    const std::vector<borders>& column_group_borders, bool rtl);
+        void calc_rows_height(pixel_t blockHeight, pixel_t borderSpacingY);
     };
 } // namespace litehtml
 
