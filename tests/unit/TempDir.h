@@ -6,18 +6,30 @@
 
 // 测试临时产物一律落「工作区内」：<工作区>/.build/_testtmp/<用例>/，用例结束自清并断言。
 //
-// 硬边界（CREW.md）：禁止 SystemTempDir / GetTempPath / %TEMP% / TMPDIR——那都在工作区外。
-// 全仓唯一允许解析临时根目录的地方就是本文件；`src/Tests/check_test_tmp_bounds.py`
-// 会 grep 整个 tests/ 目录并把任何其他写法判为失败（已挂 ctest），所以"下次谁再写回去"
-// 是机器抓，不靠人记。
+// 硬边界（CREW.md）：禁止系统临时目录（那在工作区外）。全仓唯一允许解析临时根目录的
+// 地方就是本文件；`src/Tests/check_test_tmp_bounds.py` 会 grep 整个 tests/ 目录并把
+// 任何其他写法判为失败（已挂 ctest），所以"下次谁再写回去"是机器抓，不靠人记。
 //
-// 根目录解析顺序：
-//   1) 环境变量 SR_TEST_TMP_DIR（调用方显式指定，仍应指向工作区内）；
-//   2) 从当前工作目录向上找到含 .build 的目录（= 仓库根）→ <仓库根>/.build/_testtmp；
-//   3) 兜底用当前工作目录（ctest 的 cwd 在构建树内，同属工作区）。
+// 根目录解析：SR_TEST_TMP_DIR（显式指定）→ 否则从 cwd 向上找含 .build 的目录
+// （= 仓库根）。**两条都不成时硬失败退出（exit 2），绝不退到系统临时目录**——那等于
+// 把刚修好的工作区边界又放开。
 namespace sr_test {
 
 namespace detail {
+
+// 向上找含 .build 的目录（= 仓库根）。ctest 从构建树 / 仓库根 / tests/ 启动都能找到。
+inline std::filesystem::path find_workspace(const std::filesystem::path& start) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path d = start;
+    for (int i = 0; i < 24; ++i) {
+        if (!d.empty() && fs::exists(d / ".build", ec)) return d;
+        const fs::path up = d.parent_path();
+        if (up.empty() || up == d) break;
+        d = up;
+    }
+    return std::filesystem::path();
+}
 
 inline std::filesystem::path resolve_base() {
     namespace fs = std::filesystem;
@@ -25,15 +37,19 @@ inline std::filesystem::path resolve_base() {
         if (env[0] != '\0') return fs::path(env);
     }
     std::error_code ec;
-    fs::path d = fs::current_path(ec);
-    if (ec) return fs::path(".");
-    for (int i = 0; i < 16; ++i) {
-        if (fs::exists(d / ".build", ec)) return d / ".build" / "_testtmp";
-        const fs::path up = d.parent_path();
-        if (up.empty() || up == d) break;
-        d = up;
+    const fs::path cwd = fs::current_path(ec);
+    if (!ec) {
+        const fs::path ws = find_workspace(cwd);
+        if (!ws.empty()) return ws / ".build" / "_testtmp";
     }
-    return fs::current_path(ec) / "_testtmp";
+    std::fprintf(stderr,
+                 "[FATAL] sr_test: no workspace found (no ancestor of cwd contains .build), "
+                 "cwd=%s; test temp root must stay inside the workspace "
+                 "(.build/_testtmp/). Set SR_TEST_TMP_DIR to a workspace path if you must "
+                 "start from elsewhere.\n",
+                 cwd.string().c_str());
+    std::fflush(stderr);
+    std::exit(2);   // 硬失败：不退回系统临时目录
 }
 
 }  // namespace detail
