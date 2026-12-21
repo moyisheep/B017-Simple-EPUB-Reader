@@ -244,6 +244,44 @@ bool render_html_impl(const std::string& html,
 
 } // namespace
 
+double measure_html_height(const std::string& html,
+                           int width_px,
+                           const image_bytes_provider& provider,
+                           const std::string& language,
+                           const std::string& culture)
+{
+    if (html.empty() || width_px <= 0) return 0.0;
+
+    const auto [lang, cult] = resolve_headless_language(language, culture);
+    auto metrics = create_metrics();
+    // 高度未知前先给一个足够大的上限；这里只看排版结果，不落盘。
+    auto target = create_target(width_px, 1);
+    image_bytes_provider provider_wrapped;
+    if (provider) {
+        provider_wrapped = [&provider](const std::string& url) -> std::vector<std::uint8_t> {
+            std::vector<std::uint8_t> bytes;
+            if (srmath::decode_data_uri(url, bytes)) return bytes;
+            return provider(url);
+        };
+    } else {
+        provider_wrapped = [](const std::string& url) -> std::vector<std::uint8_t> {
+            std::vector<std::uint8_t> bytes;
+            srmath::decode_data_uri(url, bytes);
+            return bytes;
+        };
+    }
+    target->set_image_provider(provider_wrapped);
+    HeadlessDocContainer container(metrics.get(), target.get(), width_px, 1, lang, cult);
+
+    auto doc = litehtml::document::createFromString(
+        { html.c_str(), litehtml::encoding::utf_8 }, &container, litehtml::master_css);
+    if (!doc) return 0.0;
+
+    doc->render(static_cast<litehtml::pixel_t>(width_px));
+    // 与 render_html_impl 同口径补 16px 余量，保证两条路算出来的"章高"可比。
+    return static_cast<double>(doc->height()) + 16.0;
+}
+
 std::pair<std::string, std::string> resolve_headless_language(const std::string& language,
                                                                const std::string& culture)
 {

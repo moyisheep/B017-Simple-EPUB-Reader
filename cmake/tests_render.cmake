@@ -160,6 +160,21 @@ target_compile_features(test_svg_cache PRIVATE cxx_std_17)
 add_test(NAME svg_cache COMMAND test_svg_cache)
 
 # ---------------------------------------------------------------------------
+# 章高快照（litehtml 升级的规模看守）：同一批书在换树前后各跑一次，逐章比对高度。
+# 不注册为 CTest（要跑全语料、耗时数分钟），由升级流程显式调用：
+#   chapter_height_snapshot <data> <out.csv> [width] [max-chapters]
+# ---------------------------------------------------------------------------
+add_executable(chapter_height_snapshot tests/unit/chapter_height_snapshot.cpp)
+target_include_directories(chapter_height_snapshot PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
+)
+target_compile_definitions(chapter_height_snapshot PRIVATE SR_RENDER_BACKEND_SDL=1)
+target_link_libraries(chapter_height_snapshot PRIVATE core render lunasvg::lunasvg)
+target_compile_features(chapter_height_snapshot PRIVATE cxx_std_17)
+
+# ---------------------------------------------------------------------------
 # P2 性能基线：五格式打开/首屏/滚动帧时序 + 内存；2026-12-19 起带基线阈值比较，
 # 注册为 CTest（LABELS perf，`ctest -LE perf` 排除），回归数字落 tests/perf/。
 # ---------------------------------------------------------------------------

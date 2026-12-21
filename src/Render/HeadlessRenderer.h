@@ -41,6 +41,15 @@ bool render_html_to_ppm(const std::string& html,
                         const std::string& language = "zh",
                         const std::string& culture = "CN");
 
+// 只排版、不出图：返回该 HTML 在宽度 width_px 下的文档高度（CSS px，含 16px 余量）。
+// 用途：litehtml 升级的「章高快照」——分页漂移唯一可规模化看守的量。
+// 与 render_html_to_* 共用同一容器/度量口径，避免两套测量来源。
+double measure_html_height(const std::string& html,
+                           int width_px = 800,
+                           const image_bytes_provider& provider = nullptr,
+                           const std::string& language = "zh",
+                           const std::string& culture = "CN");
+
 // PNG 导出（验收/黄金样本回归用，可用 Read 等工具直接查看）。
 // 依赖 SkiaRenderTarget::save_png（stb_image_write），不可用时返回 false。
 bool render_html_to_png(const std::string& html,
