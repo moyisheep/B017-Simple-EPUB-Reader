@@ -6,6 +6,7 @@
 #include "../Book/TextUtil.h"
 #include "../Platform/Platform.h"   // plat::ui_scale_factor：子窗口采帧按设备像素分配位图
 #include "FootnotePopup.h"
+#include "ImageViewer.h"   // 插图查看器钩子：合成帧落 PNG / 状态取证
 #include "AppTheme.h"
 #include "GotoCommands.h"   // Ctrl+G 跳转条：真实输入/回车路径 + 状态断言
 #include "SettingsWindow.h"
@@ -512,6 +513,221 @@ void footnote_script_step(const std::string& dir) {
         if (cmd == "popup_png") ok = footnoteui::popup_png(out);
         else if (g_host.active && g_host.active->target) ok = g_host.active->target->save_png(out);
         os << cmd << " " << name << (ok ? " ok" : " miss") << "\n";
+        os.flush();
+        return;
+    }
+    os << "unknown=" << line << "\n";
+    os.flush();
+}
+
+// ---- 插图查看器脚本钩子（sr_test_imgview.txt -> sr_test_imgview_log.txt）----
+// 与脚注脚本同一套写法：逐行一条命令，每步落一行 ASCII 状态，供无头断言。
+// 命令：wait N | open <needle|synth:WxH> | mode fit|actual|double | mode_at <档> x y |
+//       pan dx dy | key esc|plus|minus|left|right|up|down | click_view x y |
+//       click x y（画布真实事件，走图片命中链路）| state | png <name> | close
+struct ImgviewScript {
+    bool active = false;
+    bool finished = false;
+    std::size_t index = 0;
+    int wait_ticks = 0;
+    std::vector<std::string> lines;
+    std::string dir;
+};
+ImgviewScript g_imgview_script;
+
+imgview::Mode imgview_mode_of(const std::string& s) {
+    if (s == "actual" || s == "100" || s == "1") return imgview::Mode::Actual;
+    if (s == "double" || s == "200" || s == "2") return imgview::Mode::Double;
+    return imgview::Mode::Fit;
+}
+
+// 确定性图案（逐像素可预期）：1:1 断言时脚本侧能独立算出每个像素该是什么。
+std::vector<std::uint8_t> imgview_synth(int w, int h) {
+    std::vector<std::uint8_t> px(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const std::size_t i = (static_cast<std::size_t>(y) * w + x) * 4;
+            px[i + 0] = static_cast<std::uint8_t>((x * 7 + y * 13) & 0xFF);
+            px[i + 1] = static_cast<std::uint8_t>((x ^ y) & 0xFF);
+            px[i + 2] = static_cast<std::uint8_t>(((x / 3) + y * 5) & 0xFF);
+            px[i + 3] = 255;
+        }
+    }
+    return px;
+}
+
+std::string imgview_state_line() {
+    wxWindow* focus = wxWindow::FindFocus();
+    const char* focusName = imgview::has_focus() ? "viewer"
+                            : (focus == g_host.canvas ? "canvas" : (focus ? "other" : "none"));
+    imgview::State st;
+    char buf[512];
+    if (!imgview::state(st)) {
+        std::snprintf(buf, sizeof(buf), "open=0 focus=%s", focusName);
+        return buf;
+    }
+    std::snprintf(buf, sizeof(buf),
+                  "open=1 mode=%d scale=%.4f dpr=%.3f view=%dx%d client=%dx%d img=%dx%d"
+                  " dst=%d,%d,%d,%d src=%.2f,%.2f focus=%s",
+                  st.mode, st.scale, st.dpr, st.view_w, st.view_h, st.client_w, st.client_h,
+                  st.img_w, st.img_h, st.dst_x, st.dst_y, st.dst_w, st.dst_h, st.src_x, st.src_y,
+                  focusName);
+    return buf;
+}
+
+void imgview_script_step(const std::string& dir) {
+    ImgviewScript& sc = g_imgview_script;
+    std::error_code ec;
+    if (!sc.active) {
+        if (sc.finished) return;
+        if (!std::filesystem::exists(dir + "sr_test_imgview.txt")) return;
+        std::ifstream f(dir + "sr_test_imgview.txt");
+        std::string line;
+        while (std::getline(f, line)) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+            if (!line.empty() && line[0] != '#') sc.lines.push_back(line);
+        }
+        f.close();
+        std::filesystem::remove(dir + "sr_test_imgview.txt", ec);
+        sc.active = true;
+        sc.index = 0;
+        sc.dir = dir;
+        std::ofstream os(dir + "sr_test_imgview_log.txt", std::ios::trunc);
+        os << "script=" << sc.lines.size() << " steps\n";
+        os.flush();
+        return;
+    }
+    if (sc.wait_ticks > 0) { --sc.wait_ticks; return; }
+
+    std::ofstream os(sc.dir + "sr_test_imgview_log.txt", std::ios::app);
+    if (sc.index >= sc.lines.size()) {
+        sc.active = false;
+        sc.finished = true;
+        os << "done=1\n";
+        os.flush();
+        return;
+    }
+    const std::string line = sc.lines[sc.index++];
+    std::istringstream iss(line);
+    std::string cmd;
+    iss >> cmd;
+    auto log_state = [&](const std::string& what, bool ok) {
+        os << what << (ok ? " ok" : " miss") << " " << imgview_state_line() << "\n";
+        os.flush();
+    };
+    if (cmd == "wait") {
+        int ticks = 1;
+        iss >> ticks;
+        sc.wait_ticks = std::max(1, ticks);
+        return;
+    }
+    if (cmd == "open") {
+        std::string what;
+        iss >> what;
+        bool ok = false;
+        if (what.rfind("synth:", 0) == 0) {
+            int w = 0, h = 0;
+            if (std::sscanf(what.c_str() + 6, "%dx%d", &w, &h) == 2 && w > 0 && h > 0 &&
+                g_host.canvas && g_host.canvas->GetParent()) {
+                const wxPoint pos = g_host.canvas->GetPosition();
+                const wxSize sz = g_host.canvas->GetSize();
+                ok = imgview::open(imgview_synth(w, h), w, h, g_host.canvas->GetParent(),
+                                   pos.x, pos.y, sz.GetWidth(), sz.GetHeight(), [] {
+                                       if (g_host.canvas) g_host.canvas->SetFocus();
+                                   });
+            }
+        } else {
+            ok = imgview::open_from_cache(what, [] {
+                if (g_host.canvas) g_host.canvas->SetFocus();
+            });
+        }
+        log_state("open " + what, ok);
+        return;
+    }
+    if (cmd == "mode") {
+        std::string m;
+        iss >> m;
+        imgview::set_mode(imgview_mode_of(m));
+        log_state("mode " + m, imgview::visible());
+        return;
+    }
+    if (cmd == "mode_at") {
+        std::string m;
+        int x = 0, y = 0;
+        iss >> m >> x >> y;
+        imgview::set_mode_at(imgview_mode_of(m), x, y);
+        log_state("mode_at " + m, imgview::visible());
+        return;
+    }
+    if (cmd == "pan") {
+        int dx = 0, dy = 0;
+        iss >> dx >> dy;
+        imgview::pan_by(dx, dy);
+        log_state("pan", imgview::visible());
+        return;
+    }
+    if (cmd == "key") {
+        std::string k;
+        iss >> k;
+        int code = 0;
+        if (k == "esc") code = WXK_ESCAPE;
+        else if (k == "plus") code = '+';
+        else if (k == "minus") code = '-';
+        else if (k == "left") code = WXK_LEFT;
+        else if (k == "right") code = WXK_RIGHT;
+        else if (k == "up") code = WXK_UP;
+        else if (k == "down") code = WXK_DOWN;
+        bool sent = false;
+        if (code) {
+            wxWindow* focus = wxWindow::FindFocus();
+            if (focus) {
+                wxKeyEvent ev(wxEVT_CHAR_HOOK, code);   // 走真实 char-hook 链路
+                ev.SetEventObject(focus);
+                sent = focus->GetEventHandler()->ProcessEvent(ev);
+            }
+        }
+        log_state("key " + k, sent);
+        return;
+    }
+    if (cmd == "click" || cmd == "click_view") {
+        int x = 0, y = 0;
+        iss >> x >> y;
+        wxWindow* target = g_host.canvas;
+        if (cmd == "click_view") target = imgview::has_focus() ? wxWindow::FindFocus() : nullptr;
+        bool sent = false;
+        if (target) {
+            auto* h = target->GetEventHandler();
+            wxMouseEvent down(wxEVT_LEFT_DOWN);
+            down.SetPosition(wxPoint(x, y));
+            down.SetEventObject(target);
+            h->ProcessEvent(down);
+            wxMouseEvent up(wxEVT_LEFT_UP);
+            up.SetPosition(wxPoint(x, y));
+            up.SetEventObject(target);
+            h->ProcessEvent(up);
+            sent = true;
+        }
+        log_state(cmd, sent);
+        return;
+    }
+    if (cmd == "png") {
+        std::string name;
+        iss >> name;
+        std::string d = sc.dir;
+        while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
+        const std::string out = fs_parent_u8(d) + "/shots/" + name;
+        const bool ok = imgview::save_png(out);
+        os << "png " << name << (ok ? " ok" : " miss") << " out=" << out << "\n";
+        os.flush();
+        return;
+    }
+    if (cmd == "close") {
+        imgview::close();
+        log_state("close", true);
+        return;
+    }
+    if (cmd == "state") {
+        os << "state " << imgview_state_line() << "\n";
         os.flush();
         return;
     }
@@ -2289,6 +2505,7 @@ static void poll_test_hooks_body()
     }
     // 脚注就地预览验收脚本（见文件内 FootnoteScript 注释）。
     footnote_script_step(dir);
+    imgview_script_step(dir);
 
     {
         // 脚注取证：首行 = 目标 id；序列化后的脚注 HTML 落 sr_test_note_dump.txt。

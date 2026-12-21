@@ -12,6 +12,7 @@
 #include "UiScrollBar.h"        // 自绘滚动条（不抢 wx 焦点）
 #include "ScrollMarks.h"       // 轨道上的章节分隔刻度（纯几何）
 #include "UiMenuBar.h"          // 自绘菜单顶栏 + 主题化右键菜单弹层
+#include "ImageViewer.h"        // 插图查看器（点图打开覆盖层查看）
 #include "../Core/Lang.h"    // 语言切换（set_preferred / reload）
 #include "../Core/CustomTheme.h"       // 设置页：自定义三色派生
 #include "../Core/SystemAppearance.h"  // 设置页：跟随系统深浅色
@@ -3405,11 +3406,31 @@ wxWindow* create_host(wxWindow* parent) {
         const bool click_had_selection = !g_host.active->selection.empty() ||
                                          !g_host.active->textSel.empty();
         bool click_on_link = false;
+        litehtml::element::ptr click_target;
         if (g_host.active->doc) {
             const sel::Point p = doc_point_from_client(e);
-            click_on_link = static_cast<bool>(ri_find_target(
-                g_host.active->doc->root_render(), static_cast<int>(p.x), static_cast<int>(p.y)));
+            click_target = ri_find_target(g_host.active->doc->root_render(),
+                                          static_cast<int>(p.x), static_cast<int>(p.y));
+            click_on_link = static_cast<bool>(click_target);
             g_host.active->doc->on_lbutton_up(p.x, p.y, e.GetX(), e.GetY(), g_noop_redraw_box);
+        }
+        // 插图查看：单击图片打开覆盖查看器（命中 img 元素，与链接同样不触发翻页）。
+        // 关闭时把焦点交还画布，否则 Esc 之后 PgDn 打进空窗口——Ctrl+G 上吃过这个亏。
+        if (!click_dragged && click_target &&
+            std::strcmp(click_target->get_tagName(), "img") == 0) {
+            const char* srcAttr = click_target->get_attr("src");
+            if (srcAttr && *srcAttr &&
+                imgview::open_from_cache(srcAttr, [] {
+                    if (g_host.canvas) {
+                        g_host.canvas->SetFocus();
+                        g_host.canvas->Refresh(false);
+                    }
+                })) {
+                g_host.active->selArmed = false;
+                g_host.active->selDragging = false;
+                g_host.active->selection.end();
+                return;
+            }
         }
         // 页族书单击翻页（左 25% / 右 25%）：仅真正的单击、无既有选区、未命中链接时。
         if (!click_dragged && !click_had_selection && !click_on_link) click_turn_at(e.GetX());
