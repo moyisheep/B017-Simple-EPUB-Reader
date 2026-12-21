@@ -169,6 +169,13 @@ static void math_golden_check(bool update, const std::string& name, const srmath
     g_golden_tally.record(report);
     std::printf("%s", golden::format_text("golden-math/" + name + ".ppm", name + ".ppm",
                                           report, load.criteria).c_str());
+    // 版式不变式（0 容差）：像素层放过抗锯齿，但版式字段一个都不许动。
+    const golden::LayoutDiff layout_diff = golden::compare_layout(
+        golden::layout_fingerprint(left, load.criteria, name),
+        golden::layout_fingerprint(right, load.criteria, name), load.criteria);
+    for (const std::string& reason : layout_diff.reasons)
+        std::printf("[LAYOUT-DIFF] golden-math %s：%s\n", name.c_str(), reason.c_str());
+    if (!layout_diff.equal) FAIL_MSG("math golden 版式不变式 " + name);
     if (report.verdict.failed(load.criteria)) FAIL_MSG("math golden 判定=" + std::string(report.verdict.label()) + " " + name);
     else std::printf("[golden] %s 判定=%s (%dx%d)\n", name.c_str(), report.verdict.label(), w, h);
 }

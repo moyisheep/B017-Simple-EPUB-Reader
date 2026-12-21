@@ -488,7 +488,14 @@ void golden_check(const fs::path& testdata, bool update, const std::string& name
     g_golden_tally.record(report);
     std::printf("%s", golden::format_text("golden-css/" + name + ".ppm", ppm_path.filename().string(),
                                           report, load.criteria).c_str());
-    if (report.verdict.failed(load.criteria)) {
+    // 版式不变式（0 容差）：像素层放过抗锯齿，但版式字段一个都不许动。
+    const golden::LayoutDiff layout_diff = golden::compare_layout(
+        golden::layout_fingerprint(baseline, load.criteria, name),
+        golden::layout_fingerprint(current, load.criteria, name), load.criteria);
+    for (const std::string& reason : layout_diff.reasons)
+        std::printf("[LAYOUT-DIFF] golden %s：%s\n", name.c_str(), reason.c_str());
+    if (!layout_diff.equal) expect_true("golden " + name + " 版式不变式", false);
+    if (report.verdict.failed(load.criteria) || !layout_diff.equal) {
         std::printf("[FAIL] golden %s 判定=%s\n", name.c_str(), report.verdict.label());
         ++g_fail;
     } else {

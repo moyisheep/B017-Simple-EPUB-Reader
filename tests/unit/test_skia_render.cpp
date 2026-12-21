@@ -240,6 +240,15 @@ void golden_check(const fs::path& testdata, const char* platform, bool update,
     check(!report.verdict.failed(criteria),
           "golden " + name + " 判定=" + report.verdict.label() + "（旧 md5 " +
               (report.identical ? "相同" : "不同") + "）");
+    // 版式不变式（0 容差）：即使像素层被抗锯齿容差放过，行数/首行缩进/行高/墨迹包围盒
+    // 任何一项变了都要红——「整页挪 1 DIP」「字号改 1px」正是从这里拦住的。
+    {
+        const golden::LayoutDiff layout_diff = golden::compare_layout(
+            golden::layout_fingerprint(baseline, criteria, name),
+            golden::layout_fingerprint(current, criteria, name), criteria);
+        for (const std::string& reason : layout_diff.reasons) std::cout << "           " << reason << "\n";
+        check(layout_diff.equal, "golden " + name + " 版式不变式");
+    }
     if (report.verdict.kind == golden::Verdict::LayoutChange)
         std::cout << "[GOLDEN-REVIEW] " << name
                   << " 有版式变化：逐行清单见上，须能对上某个提交的意图（对不上就是回归）\n";
