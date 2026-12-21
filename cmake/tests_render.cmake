@@ -452,6 +452,12 @@ target_link_libraries(test_cjk_baseline PRIVATE core render platform)
 target_compile_features(test_cjk_baseline PRIVATE cxx_std_17)
 add_test(NAME cjk_baseline COMMAND test_cjk_baseline)
 
+# 不同字体混排的量尺（baseline / 字号 / 行框 / 字距 / 回退链 / 标点 / 引号上下文）。
+add_executable(test_mixed_script_layout tests/unit/test_mixed_script_layout.cpp)
+target_link_libraries(test_mixed_script_layout PRIVATE core render platform)
+target_compile_features(test_mixed_script_layout PRIVATE cxx_std_17)
+add_test(NAME mixed_script_layout COMMAND test_mixed_script_layout)
+
 # ---------------------------------------------------------------------------
 # SIMP-12 B 线：CSS 特性矩阵 / HTML 元素矩阵（litehtml 升级回归网）。
 # 均为「排版 → 按 id 读 placement」的几何断言；视觉组用 data/golden-css/<platform>/
