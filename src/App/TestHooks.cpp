@@ -11,6 +11,7 @@
 #include "AppTheme.h"
 #include "GotoCommands.h"   // Ctrl+G 跳转条：真实输入/回车路径 + 状态断言
 #include "SettingsWindow.h"
+#include "StatsWindow.h"
 #include "UiMenuBar.h"
 #include "../Engine/FootnoteNotes.h"
 #include "../Render/SdlBackend.h"   // render::run_text_bench：文本单价分解探针
@@ -997,6 +998,55 @@ static void poll_test_hooks_body()
                                     bookIdx.empty() ? -1 : std::atoi(bookIdx.c_str()),
                                     sortCol.empty() ? -1 : std::atoi(sortCol.c_str()),
                                     sortDesc.empty() ? -1 : std::atoi(sortDesc.c_str()));
+        }
+    }
+    {
+        // 统计页交互自测：焦点环（Tab 序列 / Shift-Tab / Enter）与 hover 命中文案。
+        // 结果写 sr_test_statsinput_done.txt；无参数，存在即触发。
+        if (std::filesystem::exists(dir + "sr_test_statsinput.txt")) {
+            std::filesystem::remove(dir + "sr_test_statsinput.txt", hookEc);
+            const std::string line = stats_win::input_selftest();
+            if (FILE* f = plat::fopen_utf8(dir + "sr_test_statsinput_done.txt", "wb")) {
+                std::fwrite(line.data(), 1, line.size(), f);
+                std::fclose(f);
+            }
+            std::printf("%s", line.c_str());
+            std::fflush(stdout);
+        }
+    }
+    {
+        // 统计页切范围自测：第 1 行 = 页码序列（逗号分隔，0=7 天 / 1=30 天 / 2=全部），
+        // 第 2 行 = 稳定等待毫秒（默认 1500）。结果写 sr_test_statsseq_done.txt。
+        if (std::filesystem::exists(dir + "sr_test_statsseq.txt")) {
+            std::string seq, settle;
+            { std::ifstream f(dir + "sr_test_statsseq.txt");
+              std::getline(f, seq); std::getline(f, settle); }
+            for (std::string* s : { &seq, &settle })
+                while (!s->empty() && (s->back() == '\r' || s->back() == '\n')) s->pop_back();
+            std::filesystem::remove(dir + "sr_test_statsseq.txt", hookEc);
+            std::vector<int> pages;
+            std::size_t start = 0;
+            while (start <= seq.size() && !seq.empty()) {
+                const std::size_t comma = seq.find(',', start);
+                const std::string token = seq.substr(start, comma == std::string::npos
+                                                               ? std::string::npos
+                                                               : comma - start);
+                if (!token.empty()) pages.push_back(std::atoi(token.c_str()));
+                if (comma == std::string::npos) break;
+                start = comma + 1;
+            }
+            if (pages.empty()) {
+                std::printf("statsseq: empty page list, hook ignored\n");
+            } else {
+                const int settleMs = settle.empty() ? 1500 : std::atoi(settle.c_str());
+                const std::string line = stats_win::switch_selftest(pages, settleMs);
+                if (FILE* f = plat::fopen_utf8(dir + "sr_test_statsseq_done.txt", "wb")) {
+                    std::fwrite(line.data(), 1, line.size(), f);
+                    std::fclose(f);
+                }
+                std::printf("%s", line.c_str());
+                std::fflush(stdout);
+            }
         }
     }
     {

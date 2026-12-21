@@ -92,6 +92,7 @@ struct BookRow {
     // -1 = 未知（该列在库里还不存在）；0 是合法值（第一章 / 未知总章数另判）。
     int     lastSpine = -1;
     int     spineCount = -1;
+    double  anchorRatio = -1.0;
 };
 
 struct Seg { int64_t start = 0, end = 0, dur = 0; };
@@ -121,7 +122,20 @@ bool has_column(srutil::SqliteDb& db, const char* table, const char* column)
 
 } // namespace
 
-static Model load_uncached(const std::string& dir8)
+// 窗口起点（本地 days 天前的零点，微秒）；days <= 0 返回 0 = 无下界。
+int64_t window_start_us(int days)
+{
+    if (days <= 0) return 0;
+    const std::time_t nowSec = static_cast<std::time_t>(now_us() / US);
+    std::tm ltm {};
+    if (!localtime_port(nowSec, ltm)) return 0;
+    ltm.tm_hour = 0; ltm.tm_min = 0; ltm.tm_sec = 0;
+    ltm.tm_mday -= (days - 1);
+    const std::time_t start = std::mktime(&ltm);
+    return start < 0 ? 0 : static_cast<int64_t>(start) * US;
+}
+
+static Model load_uncached(const std::string& dir8, int days)
 {
     Model m;
 
@@ -138,6 +152,7 @@ static Model load_uncached(const std::string& dir8)
             m.booksOk = true;
             const bool hasLastSpine  = has_column(db, "books", "last_spine_id");
             const bool hasSpineCount = has_column(db, "books", "spine_count");
+            const bool hasAnchorRatio = has_column(db, "books", "anchor_ratio");
             std::string sql =
                 "SELECT id, ifnull(path,''), ifnull(title,''), ifnull(author,''),"
                 "       ifnull(open_count,0), ifnull(total_words,0),"
@@ -145,6 +160,7 @@ static Model load_uncached(const std::string& dir8)
                 "       ifnull(first_open_us,0)";
             if (hasLastSpine)  sql += ", ifnull(last_spine_id,0)";
             if (hasSpineCount) sql += ", ifnull(spine_count,0)";
+            if (hasAnchorRatio) sql += ", ifnull(anchor_ratio,-1.0)";
             sql += " FROM books;";
             srutil::SqliteStmt st;
             if (st.prepare(db.get(), sql.c_str())) {
@@ -162,6 +178,7 @@ static Model load_uncached(const std::string& dir8)
                     int next = 9;
                     if (hasLastSpine)  r.lastSpine  = st.col_int(next++);
                     if (hasSpineCount) r.spineCount = st.col_int(next++);
+                    if (hasAnchorRatio) r.anchorRatio = st.col_double(next++);
                     if (r.firstOpenUs > 0 &&
                         (m.firstUseUs == 0 || r.firstOpenUs < m.firstUseUs))
                         m.firstUseUs = r.firstOpenUs;
@@ -182,21 +199,39 @@ static Model load_uncached(const std::string& dir8)
         srutil::SqliteDb db;
         if (db.open_readonly(dir + "Time.db")) {
             m.timeOk = true;
+            const int64_t wstart = window_start_us(days);
             srutil::SqliteStmt st;
-            if (st.prepare(db.get(),
-                    "SELECT book_id, snap_path, snap_title, snap_authors,"
-                    "       spine_id, current_chapter, start_time, end_time, duration "
-                    "FROM reading_time;")) {
+            // 过滤用 start_time（有索引）；多回退 6h 兜住「起点在窗口前、结束在窗口内」
+            // 的跨窗口行，真正的裁剪在下面按重叠比例做。
+            if (st.prepare(db.get(), wstart > 0
+                    ? "SELECT book_id, snap_path, snap_title, snap_authors,"
+                      "       spine_id, current_chapter, start_time, end_time, duration "
+                      "FROM reading_time WHERE start_time >= ?;"
+                    : "SELECT book_id, snap_path, snap_title, snap_authors,"
+                      "       spine_id, current_chapter, start_time, end_time, duration "
+                      "FROM reading_time;")) {
+                if (wstart > 0) st.bind_int64(1, wstart - 6LL * 3600 * US);
                 while (st.step() == SQLITE_ROW) {
                     const int64_t bid = st.col_int64(0);
                     const std::string snapPath  = st.col_text(1);
                     const std::string snapTitle = st.col_text(2);
                     const std::string snapAuthor= st.col_text(3);
-                    const int64_t s = st.col_int64(6);
-                    const int64_t e = st.col_int64(7);
+                    int64_t s = st.col_int64(6);
+                    int64_t e = st.col_int64(7);
                     int64_t dur = st.col_int64(8);
                     if (dur <= 0 && e > s) dur = e - s;
                     if (dur <= 0) continue;
+                    // 窗口裁剪：只保留落在窗口内的部分，时长按重叠比例折算。
+                    if (wstart > 0) {
+                        if (e <= wstart) continue;
+                        if (s < wstart && e > s) {
+                            dur = static_cast<int64_t>(static_cast<double>(dur) *
+                                  static_cast<double>(e - wstart) /
+                                  static_cast<double>(e - s));
+                            s = wstart;
+                        }
+                        if (dur <= 0) continue;
+                    }
 
                     Group g;
                     if (bid > 0) {
@@ -267,6 +302,10 @@ static Model load_uncached(const std::string& dir8)
     }
     for (double v : m.day7Sec) if (v > 0.0) { m.weekSec += static_cast<int64_t>(v + 0.5); ++m.activeDays; }
     m.dayAvgSec = m.activeDays > 0 ? m.weekSec / m.activeDays : 0;
+
+    for (const auto& [dayNum, us] : m.perDayUs) {
+        if (dayNum > todayNum - 30) m.last30Sec += static_cast<int64_t>(us / US);
+    }
 
     const auto todayIt = m.perDayUs.find(todayNum);
     m.todaySec = todayIt == m.perDayUs.end() ? 0 : static_cast<int64_t>(todayIt->second / US + 0.5);
@@ -343,6 +382,9 @@ static Model load_uncached(const std::string& dir8)
                 if (row.path == gr.key) {
                     b.openCount = row.openCount;
                     b.totalWords = row.totalWords;
+                    b.lastSpine = row.lastSpine;
+                    b.spineCount = row.spineCount;
+                    b.anchorRatio = row.anchorRatio;
                     b.cachedTotalSec = row.cachedTotalSec;
                     b.lastSpine = row.lastSpine;
                     b.spineCount = row.spineCount;
@@ -360,8 +402,9 @@ static Model load_uncached(const std::string& dir8)
     }
 
     // 在册但零碎片的书（含刚开书尚未 drain 的记录）：以缓存值兜底入列。
+    // 窗口视图（days > 0）只列窗口内有阅读的书，避免「近 7 天」里塞满没读过的书。
     for (const auto& [id, row] : booksById) {
-        if (usedKeys.count(row.path)) continue;
+        if (days > 0 || usedKeys.count(row.path)) continue;
         BookStat b;
         b.key = row.path;
         b.path = row.path;
@@ -369,6 +412,9 @@ static Model load_uncached(const std::string& dir8)
         b.author = row.author;
         b.openCount = row.openCount;
         b.totalWords = row.totalWords;
+        b.lastSpine = row.lastSpine;
+        b.spineCount = row.spineCount;
+        b.anchorRatio = row.anchorRatio;
         b.cachedTotalSec = row.cachedTotalSec;
         b.lastSpine = row.lastSpine;
         b.spineCount = row.spineCount;
@@ -391,14 +437,17 @@ static Model load_uncached(const std::string& dir8)
     return m;
 }
 
-Model load(const std::string& dir8)
+Model load(const std::string& dir8, int days)
 {
     std::string dir = dir8;
     while (!dir.empty() && (dir.back() == '/' || dir.back() == '\\')) dir.pop_back();
     dir += '/';
     // WAL 感知签名（见 DbSignature.h）：只提交到 -wal、主库未 checkpoint 时也必须失效。
-    const std::string sig = dbsig::file_signature(dir + "Books.db") + "|" +
-                            dbsig::file_signature(dir + "Time.db");
+    // 缓存是进程内单槽，签名必须带上**目录**：两个数据目录的文件大小与秒级 mtime
+    // 完全可能相同（空库与新库都是同一模板），只哈希文件会把 A 库的结果发给 B 库。
+    const std::string sig = dir + "|" + dbsig::file_signature(dir + "Books.db") + "|" +
+                            dbsig::file_signature(dir + "Time.db") + "|days=" +
+                            std::to_string(days);
 
     static std::mutex mtx;
     static bool cached_valid = false;
@@ -406,7 +455,7 @@ Model load(const std::string& dir8)
     static Model cached_model;
     std::lock_guard<std::mutex> lk(mtx);
     if (cached_valid && cached_sig == sig) return cached_model;
-    Model m = load_uncached(dir8);
+    Model m = load_uncached(dir8, days);
     cached_model = m;
     cached_sig = sig;
     cached_valid = true;

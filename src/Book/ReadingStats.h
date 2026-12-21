@@ -1,4 +1,4 @@
-// ReadingStats.h — 阅读统计的纯函数聚合（SIMP-18 S3）。
+// ReadingStats.h — 阅读统计的纯函数聚合（SIMP-18 S3/S5）。
 //
 // 设计约束（本模块的契约）：
 //   - 输入是会话行序列 + 参数，输出是结构体；**不读数据库、不碰 UI、不调时间函数**。
@@ -6,6 +6,7 @@
 //   - 缺失 ≠ 0：任何「数据不够」的指标返回 Maybe（Known / Unknown / NotApplicable），
 //     调用方据此显示「暂无数据」而不是 0。
 //   - 所有时长单位微秒；本地日归属按 (utc + tz_offset) 的 86400 整除，日切点固定 0 点。
+//   - 时间范围一律用 Range（左闭右开，end_us = 0 表示无上界）；行按重叠比例裁剪。
 #pragma once
 
 #include <array>
@@ -65,6 +66,15 @@ struct Params {
     int64_t speed_min_us = 60 * 1000000;      // 读速最少时长样本
 };
 
+// 时间范围：左闭右开；end_us = 0 表示「无上界（全部）」。
+struct Range {
+    int64_t start_us = 0;
+    int64_t end_us = 0;
+};
+
+// days = 0 → 全部；否则 = 含今天的最近 days 个本地日。
+Range range_days(int days, int64_t now_us, int tz_offset_min);
+
 struct Session {
     int64_t     start_us = 0;
     int64_t     end_us = 0;
@@ -84,7 +94,7 @@ struct Summary {
     int64_t total_us = 0;
     int64_t today_us = 0;
     int64_t last7_us = 0;          // 含今天在内的近 7 个本地日
-    int64_t month_us = 0;          // 当前本地日历月
+    int64_t last30_us = 0;         // 含今天在内的近 30 个本地日（与「本周/本月」旧口径统一）
     int     active_days = 0;       // 有阅读的全部天数
     int     active_days_last7 = 0;
     int     current_streak = 0;    // 今天未读则从昨天起算
@@ -98,31 +108,107 @@ struct Summary {
     Maybe<int64_t> median_session_us;
     Maybe<int64_t> longest_session_us;
     std::array<int64_t, kSessionBucketCount> session_buckets{};
-    std::array<int64_t, 24> hour_us{};   // 按行开始时刻的本地小时归属
+    std::array<int64_t, 24> hour_us{};   // 按行跨小时的占比摊分
     std::array<int64_t, 7>  weekday_us{};// 0 = 周一
     int     skipped_rows = 0;            // duration<=0 等被丢弃的行
 };
 
 // 章节字数：total_words 与逐章字节数（XHTML 未压缩字节，含标签）。
-// 字数按 total_words / Σbytes 的比例摊到章上；缺数据 → 读速判 NotApplicable。
 struct BookWords {
     int total_words = 0;
     std::vector<uint32_t> chapter_bytes;
 };
 
-// 本地日序号（供跨模块对齐；纯整数运算）。
+// ---------------- 维度 1：日历热力图 ----------------
+struct Heatmap {
+    std::vector<DayBucket> days;   // 范围内**连续**的每一天（含 0 值），升序
+    int64_t total_us = 0;
+    int     active_days = 0;
+    int64_t max_us = 0;            // 单日峰值（色阶归一用）
+};
+
+Heatmap heatmap(const std::vector<SessionRow>& rows, const Params& params,
+                const Range& range);
+
+// ---------------- 维度 2：时段分布 ----------------
+struct HourDistribution {
+    std::array<int64_t, 24> us{};
+    int64_t total_us = 0;
+};
+
+// 跨小时的会话按时长占比摊到各小时（旧实现整段算开始小时，会出现 23 点虚高）。
+HourDistribution hour_distribution(const std::vector<SessionRow>& rows,
+                                   const Params& params, const Range& range);
+
+// ---------------- 维度 3：趋势 ----------------
+struct TimeBucket {
+    int64_t start_us = 0;   // 桶起点（本地整点/整日对齐）
+    int64_t us = 0;
+};
+
+struct Trend {
+    std::vector<TimeBucket> buckets;
+    int64_t total_us = 0;
+    // 页数只在「页族书」有意义（spine == 页号）；文字书返回 NotApplicable，
+    // 由调用方改画「阅读时长趋势」，绝不拿章数冒充页数。
+    Maybe<int64_t> pages;
+};
+
+// bucket_us 为桶宽（少于一周用整小时/整日）；paged 标记每本书是否为页族书。
+Trend trend(const std::vector<SessionRow>& rows, const Params& params,
+            const Range& range, int64_t bucket_us,
+            const std::map<std::string, bool>& paged_books);
+
+// ---------------- 维度 4：单册分布 ----------------
+struct BookTotals {
+    std::string book_key;
+    int64_t     us = 0;
+    int         sessions = 0;
+    int64_t     first_us = 0;
+    int64_t     last_us = 0;
+};
+
+struct PerBook {
+    std::vector<BookTotals> books;   // 按时长降序
+    int64_t total_us = 0;
+};
+
+PerBook per_book(const std::vector<SessionRow>& rows, const Params& params,
+                 const Range& range);
+
+// ---------------- 维度 5：完成率与弃读 ----------------
+enum class CompletionState {
+    Finished,     // 进度 ≥ 98%
+    InProgress,   // 在读
+    Abandoned,    // 超过 abandon_days 未打开且未读完
+    Unknown,      // spine_count = 0 / 进度缺失（旧行、PDF 未统计章数）
+};
+
+struct BookProgress {
+    std::string book_key;
+    int         last_spine = 0;
+    int         spine_count = 0;
+    double      anchor_ratio = -1.0;   // <0 = 未知
+    int64_t     last_open_us = 0;
+};
+
+struct Completion {
+    CompletionState state = CompletionState::Unknown;
+    double ratio = -1.0;   // 0..1；<0 = 未知
+};
+
+Completion completion_of(const BookProgress& book, int64_t now_us,
+                         int64_t abandon_days);
+
+// ---------------- 汇总与读速 ----------------
 int64_t day_number(int64_t us, int tz_offset_min);
 
-// 汇总：日桶 / 连续天数 / 会话 / 时段 / 星期。
 Summary summarize(const std::vector<SessionRow>& rows, const Params& params);
 
-// 阅读速度（字/分钟）：同一本书同一章内相邻两行的进度差 × 章字数 ÷ 后一行时长。
-// 进度回退（往回翻 / 跳读）与超长样本（> max_speed_sample_us）直接跳过。
 Maybe<double> reading_speed_cpm(const std::vector<SessionRow>& rows,
                                const std::map<std::string, BookWords>& words,
                                const Params& params);
 
-// 会话分桶索引（分钟 → [0..5]），供 UI 直接取用，避免各处重复阈值。
 int session_bucket_of(int64_t duration_us);
 
 } // namespace readstats

@@ -59,6 +59,9 @@ if(SIMPLEADER_BUILD_WX)
     set(APP_WX_COMMON_SOURCES
         src/App/SettingsWindow.cpp
         src/App/StatsWindow.cpp
+        src/App/StatsPageData.cpp
+        src/App/StatsWords.cpp
+        src/App/StatNumberFormat.cpp
         src/App/UiKit.cpp
         src/App/FontPicker.cpp
         src/App/HtmlPanelWx.cpp

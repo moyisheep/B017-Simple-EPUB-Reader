@@ -278,6 +278,7 @@ void stats_load(StatsData& d)
     d.totalSec = m.totalSec;
     d.todaySec = m.todaySec;
     d.monthSec = m.monthSec;
+    d.last30Sec = m.last30Sec;
     d.dayAvgSec = m.dayAvgSec;
     d.streak   = m.streak;
     d.bookCount = m.bookCount;

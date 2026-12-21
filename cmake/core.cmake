@@ -88,6 +88,7 @@ set_target_properties(core PROPERTIES C_STANDARD 11)
 add_library(recorder STATIC
     src/Book/ReadingRecorder.cpp
     src/Book/StatsModel.cpp
+    src/Book/StatsModelRows.cpp
     src/Book/DbSignature.cpp
     src/Book/ReadingStats.cpp
 )

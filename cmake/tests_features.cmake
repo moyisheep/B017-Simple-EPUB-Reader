@@ -178,6 +178,15 @@ target_include_directories(test_reading_stats PRIVATE
 target_compile_features(test_reading_stats PRIVATE cxx_std_17)
 add_test(NAME reading_stats COMMAND test_reading_stats)
 
+# SIMP-18 S6：统计页数字排版（等宽/小数点对齐/单位弱化/缺失写「—」，含证伪对照）。
+add_executable(test_stat_number_format
+    tests/unit/test_stat_number_format.cpp
+    src/App/StatNumberFormat.cpp)
+target_include_directories(test_stat_number_format PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App)
+target_compile_features(test_stat_number_format PRIVATE cxx_std_17)
+add_test(NAME stat_number_format COMMAND test_stat_number_format)
+
 # 方案 1b：页面模板渲染（{{var}} 单次替换、缺标记兜底、提示页）。
 add_executable(test_ui_pages
     tests/unit/test_ui_pages.cpp

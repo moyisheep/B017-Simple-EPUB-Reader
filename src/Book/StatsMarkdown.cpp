@@ -76,21 +76,28 @@ std::string build_report(const stats_csv::Report& r)
     out << "- 生成时间：" << escape_cell(r.generatedAt) << "\n";
     out << "- 累计阅读：**" << fmt_duration(r.totalSec) << "**\n";
     out << "- 今日阅读：**" << fmt_duration(r.todaySec) << "**\n";
-    out << "- 本周阅读：**" << fmt_duration(r.weekTotalSec) << "**\n";
-    out << "- 本月阅读：**" << fmt_duration(r.monthSec) << "**\n\n";
+    out << "- 近 7 天阅读：**" << fmt_duration(r.last7Sec) << "**\n";
+    out << "- 近 30 天阅读：**" << fmt_duration(r.last30Sec) << "**\n\n";
 
     // ---- 总览表 ----
     out << "## 总览\n\n";
     append_table_header(out, {"指标", "数值"});
     append_table_row(out, {"累计时长", fmt_duration(r.totalSec) + "（" + i64(r.totalSec) + " 秒）"});
     append_table_row(out, {"今日时长", fmt_duration(r.todaySec) + "（" + i64(r.todaySec) + " 秒）"});
-    append_table_row(out, {"本周时长", fmt_duration(r.weekTotalSec) + "（" + i64(r.weekTotalSec) + " 秒）"});
-    append_table_row(out, {"本月时长", fmt_duration(r.monthSec) + "（" + i64(r.monthSec) + " 秒）"});
+    append_table_row(out, {"近 7 天", fmt_duration(r.last7Sec) + "（" + i64(r.last7Sec) + " 秒）"});
+    append_table_row(out, {"近 30 天", fmt_duration(r.last30Sec) + "（" + i64(r.last30Sec) + " 秒）"});
     append_table_row(out, {"连续阅读天数", i64(r.streak) + " 天"});
     append_table_row(out, {"在架书目数", i64(r.bookCount) + " 本"});
     append_table_row(out, {"近 7 日活跃天数", i64(r.activeDays) + " 天"});
     append_table_row(out, {"日均时长（活跃日）", fmt_duration(r.dayAvgSec)});
     append_table_row(out, {"最长单次阅读", fmt_duration(r.longestSessionSec)});
+    if (r.speedCpm >= 0.0) {
+        char sp[32]{};
+        std::snprintf(sp, sizeof(sp), "%.1f 字/分", r.speedCpm);
+        append_table_row(out, {"平均读速", std::string(sp)});
+    } else {
+        append_table_row(out, {"平均读速", r.speedNote.empty() ? "—" : r.speedNote});
+    }
     out << "\n";
 
     // ---- 书目表（占比按总阅读时长折算；总时长为 0 时记 0）----

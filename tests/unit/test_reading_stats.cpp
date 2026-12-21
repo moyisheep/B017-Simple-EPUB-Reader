@@ -163,6 +163,102 @@ int main() {
                                            params(T0 + 9 * kHour)).is_not_applicable());
     }
 
+    // ---- 8) 热力图：30 天连续 + 断档 + 单日多次 ----
+    {
+        std::vector<readstats::SessionRow> rows;
+        for (int day = 0; day < 30; ++day) {
+            if (day == 12) continue;            // 断档一天
+            const int64_t base = T0 + day * 86400LL * kSec + 9 * kHour;
+            rows.push_back(row("a", 1, base, 30 * kMin, false, 0.0));
+            if (day == 5)                        // 同一天两次（间隔 > 30 分钟 = 两个会话）
+                rows.push_back(row("a", 1, base + 2 * kHour, 20 * kMin, false, 0.0));
+        }
+        const auto range = readstats::range_days(30, T0 + 29 * 86400LL * kSec + 12 * kHour, 0);
+        const auto heat = readstats::heatmap(rows, params(T0 + 29 * 86400LL * kSec), range);
+        CHECK(heat.days.size() == 30);          // 连续 30 个日桶（含 0 值）
+        CHECK(heat.active_days == 29);          // 断档那天为 0
+        CHECK(heat.max_us == 50 * kMin);        // 单日多次 = 30 + 20
+        CHECK(heat.total_us == 29 * 30 * kMin + 20 * kMin);
+        bool gap_zero = false;
+        for (const auto& d : heat.days) if (d.us == 0) gap_zero = true;
+        CHECK(gap_zero);
+    }
+
+    // ---- 9) 时段分布：跨午夜按占比摊分（旧口径会把整段塞进 23 点） ----
+    {
+        std::vector<readstats::SessionRow> rows{
+            row("a", 1, T0 + 23 * kHour + 30 * kMin, 60 * kMin, false, 0.0)};
+        const auto hours = readstats::hour_distribution(
+            rows, params(T0 + 25 * kHour), readstats::Range{});
+        CHECK(std::llabs(hours.us[23] - 30 * kMin) <= kSec);
+        CHECK(std::llabs(hours.us[0] - 30 * kMin) <= kSec);
+        CHECK(hours.total_us == 60 * kMin);
+    }
+
+    // ---- 10) 单册分布：按时长降序 / 会话数 / 首末 ----
+    {
+        std::vector<readstats::SessionRow> rows{
+            row("b", 1, T0 + 9 * kHour, 30 * kMin, false, 0.0),
+            row("a", 1, T0 + 10 * kHour, 40 * kMin, false, 0.0),
+            row("a", 2, T0 + 12 * kHour, 10 * kMin, false, 0.0)};   // 间隔 80 分钟 → 新会话
+        const auto per = readstats::per_book(rows, params(T0 + 13 * kHour), {});
+        CHECK(per.books.size() == 2);
+        CHECK(per.total_us == 80 * kMin);
+        if (per.books.size() == 2) {
+            CHECK(per.books[0].book_key == "a");
+            CHECK(per.books[0].us == 50 * kMin);
+            CHECK(per.books[0].sessions == 2);
+            CHECK(per.books[1].book_key == "b");
+            CHECK(per.books[1].sessions == 1);
+            CHECK(per.books[0].first_us == T0 + 10 * kHour);
+            CHECK(per.books[0].last_us == T0 + 12 * kHour + 10 * kMin);
+        }
+    }
+
+    // ---- 11) 完成率与弃读 ----
+    {
+        readstats::BookProgress unknown;
+        unknown.spine_count = 0;             // 旧行 / 未统计章数
+        CHECK(readstats::completion_of(unknown, T0, 90).state ==
+              readstats::CompletionState::Unknown);
+
+        readstats::BookProgress half;
+        half.spine_count = 10;
+        half.last_spine = 3;
+        half.anchor_ratio = -1.0;            // 进度缺失：只用章号
+        const auto half_state = readstats::completion_of(half, T0, 90);
+        CHECK(half_state.state == readstats::CompletionState::InProgress);
+        CHECK(std::fabs(half_state.ratio - 0.3) < 1e-6);
+
+        readstats::BookProgress finished;
+        finished.spine_count = 10;
+        finished.last_spine = 10;
+        CHECK(readstats::completion_of(finished, T0, 90).state ==
+              readstats::CompletionState::Finished);
+
+        readstats::BookProgress abandoned = half;
+        abandoned.last_open_us = T0 - 200LL * 86400 * kSec;
+        CHECK(readstats::completion_of(abandoned, T0, 90).state ==
+              readstats::CompletionState::Abandoned);
+    }
+
+    // ---- 12) 时间范围边界：7 天含今天、不含第 8 天 ----
+    {
+        const int64_t now = T0 + 12 * kHour;          // 2026-01-15 12:00 UTC
+        const auto range = readstats::range_days(7, now, 0);
+        CHECK(range.start_us == T0 - 6 * 86400LL * kSec);   // 01-09 00:00（含）
+        CHECK(range.end_us == T0 + 86400LL * kSec);         // 01-16 00:00（不含）
+
+        std::vector<readstats::SessionRow> rows{
+            row("a", 1, T0 - 7 * 86400LL * kSec + 12 * kHour, 10 * kMin, false, 0.0),  // 第 8 天
+            row("a", 1, T0 - 6 * 86400LL * kSec, 10 * kMin, false, 0.0),               // 边界含
+            row("a", 1, T0 + 1 * kHour, 10 * kMin, false, 0.0),                        // 今天
+            row("a", 1, T0 + 86400LL * kSec, 10 * kMin, false, 0.0)};                  // 明天之外
+        const auto heat = readstats::heatmap(rows, params(now), range);
+        CHECK(heat.total_us == 20 * kMin);      // 只有边界内两条
+        CHECK(heat.active_days == 2);
+    }
+
     if (g_fail) {
         std::printf("reading_stats: %d FAIL\n", g_fail);
         return 1;

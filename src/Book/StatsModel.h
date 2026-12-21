@@ -10,10 +10,13 @@
 //   - 本模块不接触 wx / 平台路径 / 宽字符；目录以 UTF-8 窄串传入。
 #pragma once
 
+#include "ReadingStats.h"
+
 #include <array>
 #include <cstdint>
 #include <map>
 #include <string>
+#include <atomic>
 #include <vector>
 
 namespace stats_model {
@@ -36,6 +39,7 @@ struct BookStat {
     int64_t     longestSessionUs = 0;// 本书最长会话（微秒）
     int         lastSpine = -1;  // books.last_spine_id（章节进度分子，0 起；-1 = 该列缺失/未知）
     int         spineCount = -1; // books.spine_count（总章数；<=0 = 未知，进度格整块省略）
+    double      anchorRatio = -1.0;  // books.anchor_ratio（章内定位比例；<0 = 未知）
 };
 
 struct DayBucket {
@@ -49,7 +53,8 @@ struct Model {
     int64_t totalSec = 0;      // 全部碎片合计（秒，含孤儿）
     int64_t todaySec = 0;
     int64_t weekSec  = 0;
-    int64_t monthSec = 0;
+    int64_t monthSec = 0;      // 本地日历月（旧口径，待统计页重设计后移除）
+    int64_t last30Sec = 0;     // 近 30 个本地日（滚动；2026-12-20 统一口径）
     int64_t dayAvgSec = 0;     // 近 7 日合计 / 近 7 日活跃天数
     int     streak = 0;         // 连续阅读天数（今天未读则从昨天起算）
     int     bookCount = 0;      // Books.db 在册书目数（全表计数，不受 TopN 截断）
@@ -68,6 +73,23 @@ struct Model {
 
 // 读取目录下 Books.db / Time.db（只读）。库缺失/不可读时对应 Ok=false，
 // 其余维度按空数据返回，不抛异常。
-Model load(const std::string& dir8);
+// days > 0 时只统计「含今天在内的最近 days 个本地日」，行按重叠比例裁剪；
+// days = 0（默认）= 全部历史，行为与旧版一致。缓存键含 days。
+Model load(const std::string& dir8, int days = 0);
+
+// 窗口起点（本地 days 天前零点，微秒）；days <= 0 返回 0 = 无下界。
+int64_t window_start_us(int days);
+
+// 会话行（供 readstats 纯函数聚合；带 progress 与书键）。
+// cancel 非空时用 sqlite3_progress_handler 在扫描中途检查，命中即中止——
+// 这样快速切范围时是「真的停下」，而不是读完再丢结果。
+struct RowPage {
+    std::vector<readstats::SessionRow> rows;
+    bool timeOk = false;
+    bool cancelled = false;
+    int64_t windowStartUs = 0;   // 实际生效的窗口起点（0 = 全部）
+};
+RowPage load_rows(const std::string& dir8, int days = 0,
+                  const std::atomic<bool>* cancel = nullptr);
 
 } // namespace stats_model

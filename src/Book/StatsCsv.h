@@ -37,13 +37,18 @@ struct Report {
     std::string generatedAt;   // YYYY-MM-DD HH:MM:SS（宿主本地时区）
     int64_t totalSec = 0;
     int64_t todaySec = 0;
-    int64_t weekTotalSec = 0;
-    int64_t monthSec = 0;
+    // 口径（2026-12-20 统一）：所有时间窗口一律滚动，不用自然周/自然月。
+    int64_t last7Sec = 0;    // 含今天在内的近 7 个本地日
+    int64_t last30Sec = 0;   // 含今天在内的近 30 个本地日
     int     streak = 0;
     int     bookCount = 0;
     int     activeDays = 0;   // 近 7 日有阅读的天数
     int64_t dayAvgSec = 0;
     int64_t longestSessionSec = 0;
+    // 平均读速（字/分）。<0 = 缺数据：导出写空，不写 0（缺失 ≠ 0）。
+    double  speedCpm = -1.0;
+    // speedCpm < 0 时的说明（"样本不足" / 空 = 不适用）。页面与导出必须同一句话。
+    std::string speedNote;
     std::vector<BookRow> books;
     std::vector<DayRow>  days;
 };

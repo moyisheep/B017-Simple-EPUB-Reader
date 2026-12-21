@@ -25,8 +25,8 @@ static stats_csv::Report sample_report()
     r.generatedAt = "2026-12-01 10:00:00";
     r.totalSec = 3600;
     r.todaySec = 600;
-    r.weekTotalSec = 1800;
-    r.monthSec = 7200;
+    r.last7Sec = 1800;
+    r.last30Sec = 7200;
     r.streak = 3;
     r.bookCount = 2;
     r.activeDays = 4;

@@ -560,6 +560,10 @@ bool paged_single_handoff(float dyDoc);
 
 std::string stats_date_ymd(int64_t us);
 stats_csv::Report build_csv_report(const StatsData& data);
+// SIMP-18：新模型导出（与页面同口径）。
+stats_csv::Report build_csv_report(const StatsPage& page);
+void export_stats_csv(const StatsPage& page);
+void export_stats_markdown(const StatsPage& page);
 void export_stats_csv(const StatsData& data);
 void export_stats_markdown(const StatsData& data);
 

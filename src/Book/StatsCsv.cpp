@@ -60,13 +60,23 @@ std::string build_report(const Report& r)
     append_row(out, {"metric", "value"});
     append_row(out, {"total_seconds", i64(r.totalSec)});
     append_row(out, {"today_seconds", i64(r.todaySec)});
-    append_row(out, {"week_seconds", i64(r.weekTotalSec)});
-    append_row(out, {"month_seconds", i64(r.monthSec)});
+    // 2026-12-20：week_seconds / month_seconds 改为滚动窗口的 last7 / last30。
+    append_row(out, {"last7_seconds", i64(r.last7Sec)});
+    append_row(out, {"last30_seconds", i64(r.last30Sec)});
     append_row(out, {"streak_days", i64(r.streak)});
     append_row(out, {"book_count", i64(r.bookCount)});
     append_row(out, {"active_days_last7", i64(r.activeDays)});
     append_row(out, {"daily_avg_seconds", i64(r.dayAvgSec)});
     append_row(out, {"longest_session_seconds", i64(r.longestSessionSec)});
+    // 读速未知就留空：写 0 会被当成「读得极慢」，与界面「—」不一致。
+    if (r.speedCpm >= 0.0) {
+        char sp[32]{};
+        std::snprintf(sp, sizeof(sp), "%.1f", r.speedCpm);
+        append_row(out, {"speed_cpm", std::string(sp)});
+    } else {
+        append_row(out, {"speed_cpm", std::string()});
+        if (!r.speedNote.empty()) append_row(out, {"speed_cpm_note", r.speedNote});
+    }
 
     // ---- 书目段（占比按总阅读时长折算；总时长为 0 时记 0）----
     append_row(out, {"section", "books"});

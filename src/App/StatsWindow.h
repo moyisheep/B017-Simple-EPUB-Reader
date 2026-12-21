@@ -5,6 +5,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 namespace stats_win {
 
@@ -16,5 +17,12 @@ bool is_open();
 // book_index >= 0 时按当前排序选中该书目并打开章节页；sort_col >= 0 时应用排序。
 bool render_page_png(const std::string& path_utf8, int scroll_y, int page,
                      int book_index = -1, int sort_col = -1, int sort_desc = -1);
+
+// 钩子自测：同一实例里按 pages 顺序快速切范围，settle_ms 后回读最终档位与显示值。
+// 返回一行可断言文本：pages / final_page / days / shown_us / expected_us / loading。
+std::string switch_selftest(const std::vector<int>& pages, int settle_ms);
+
+// 钩子自测：焦点环（Tab 序列 / Enter 激活）与 hover 命中文案。
+std::string input_selftest();
 
 } // namespace stats_win

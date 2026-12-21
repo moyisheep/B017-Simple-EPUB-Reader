@@ -1,0 +1,117 @@
+// load_rows 的追加实现（S6）：把 Time.db 的行读成 readstats::SessionRow。
+
+#include "StatsModel.h"
+#include "SqliteDb.h"
+
+namespace stats_model {
+
+namespace {
+
+int cancel_progress_cb(void* user)
+{
+    const std::atomic<bool>* flag = static_cast<const std::atomic<bool>*>(user);
+    return (flag && flag->load()) ? 1 : 0;   // 非 0 → SQLite 中止当前语句
+}
+
+} // namespace
+
+RowPage load_rows(const std::string& dir8, int days, const std::atomic<bool>* cancel)
+{
+    RowPage page;
+    std::string dir = dir8;
+    while (!dir.empty() && (dir.back() == '/' || dir.back() == '\\')) dir.pop_back();
+    dir += '/';
+    page.windowStartUs = window_start_us(days);
+
+    // 书键：活书用 path，失联用 book:<id>，孤儿用快照路径（与 Model 口径一致）。
+    std::map<int64_t, std::string> pathById;
+    {
+        srutil::SqliteDb db;
+        if (db.open_readonly(dir + "Books.db")) {
+            srutil::SqliteStmt st;
+            if (st.prepare(db.get(), "SELECT id, ifnull(path,'') FROM books;")) {
+                while (st.step() == SQLITE_ROW)
+                    pathById[st.col_int64(0)] = st.col_text(1);
+            }
+        }
+    }
+
+    // 已经被取消（用户又切了一次范围）：直接返回，连库都不必读。
+    if (cancel && cancel->load()) { page.cancelled = true; return page; }
+
+    srutil::SqliteDb db;
+    if (!db.open_readonly(dir + "Time.db")) return page;
+    if (cancel) sqlite3_progress_handler(db.get(), 2000, cancel_progress_cb,
+                                         const_cast<std::atomic<bool>*>(cancel));
+
+    const char* sqlWindow =
+        "SELECT book_id, snap_path, spine_id, current_chapter, start_time, end_time,"
+        "       duration, progress FROM reading_time WHERE start_time >= ?;";
+    const char* sqlAll =
+        "SELECT book_id, snap_path, spine_id, current_chapter, start_time, end_time,"
+        "       duration, progress FROM reading_time;";
+
+    srutil::SqliteStmt st;
+    const bool windowed = page.windowStartUs > 0;
+    if (!st.prepare(db.get(), windowed ? sqlWindow : sqlAll)) return page;
+    if (windowed)
+        st.bind_int64(1, page.windowStartUs - 6LL * 3600 * 1000000);
+
+    page.timeOk = true;
+    int scanned = 0;
+    while (true) {
+        // 大库扫描期间每 256 行复查一次取消标志（progress_handler 只是兜底）。
+        if (cancel && (++scanned & 255) == 0 && cancel->load()) {
+            page.cancelled = true;
+            break;
+        }
+        const int rc = st.step();
+        if (rc == SQLITE_DONE) break;
+        if (rc != SQLITE_ROW) {           // SQLITE_INTERRUPT / 其他错误
+            if (cancel && cancel->load()) page.cancelled = true;
+            break;
+        }
+        readstats::SessionRow row;
+        const int64_t bookId = st.col_int64(0);
+        const std::string snapPath = st.col_text(1);
+        row.spine_id = st.col_int(2);
+        row.chapter  = st.col_text(3);
+        int64_t start = st.col_int64(4);
+        int64_t end   = st.col_int64(5);
+        int64_t duration = st.col_int64(6);
+        if (duration <= 0 && end > start) duration = end - start;
+        if (duration <= 0) continue;
+
+        if (windowed) {
+            if (end <= page.windowStartUs) continue;
+            if (start < page.windowStartUs) {
+                if (end <= start) continue;
+                duration = static_cast<int64_t>(static_cast<double>(duration) *
+                           static_cast<double>(end - page.windowStartUs) /
+                           static_cast<double>(end - start));
+                start = page.windowStartUs;
+                if (duration <= 0) continue;
+            }
+        }
+
+        if (bookId > 0) {
+            const auto it = pathById.find(bookId);
+            row.book_key = it == pathById.end() ? ("book:" + std::to_string(bookId))
+                                               : it->second;
+        } else {
+            row.book_key = snapPath;
+        }
+        row.start_us = start;
+        row.end_us = end;
+        row.duration_us = duration;
+        // progress 列可能是 NULL（旧行）→ 视为「未知」，不是 0。
+        if (sqlite3_column_type(st.get(), 7) != SQLITE_NULL) {
+            row.progress_known = true;
+            row.progress = st.col_double(7);
+        }
+        page.rows.push_back(std::move(row));
+    }
+    return page;
+}
+
+} // namespace stats_model

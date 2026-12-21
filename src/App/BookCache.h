@@ -36,6 +36,9 @@ bool book_cache_load(const std::string& path, uint64_t size, uint64_t mtime,
                      BookCacheData& out);
 void book_cache_save(const std::string& path, uint64_t size, uint64_t mtime,
                      const BookCacheData& data);
+// 统计页用：只按 path 取（不校验 size/mtime，读到的是缓存快照）。
+// 找不到 / spine_count 无效返回 false；total_words 可能是 0（字数统计还没回填）。
+bool book_cache_load_words(const std::string& path, BookCacheData& out);
 // 延迟字数统计完成后回填（仅当行键仍匹配）。
 void book_cache_update_words(const std::string& path, uint64_t size, uint64_t mtime,
                              int words);

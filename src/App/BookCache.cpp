@@ -167,6 +167,32 @@ public:
         return true;
     }
 
+    bool load_words(const std::string& path, BookCacheData& out) {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!ensure_open_locked()) return false;
+        srutil::SqliteStmt st;
+        if (!st.prepare(db_.get(),
+                "SELECT spine_count,chapter_chars,total_words FROM book_cache "
+                "WHERE path=?;"))
+            return false;
+        st.bind_text(1, path);
+        if (st.step() != SQLITE_ROW) return false;
+        const int spine = st.col_int(0);
+        int charsN = 0;
+        const void* chars = st.col_blob(1, charsN);
+        if (spine <= 0) return false;
+        BookCacheData d;
+        d.spineCount = spine;
+        d.totalWords = st.col_int(2);
+        if (chars && charsN == spine * 4) {
+            parse_chars(std::string(static_cast<const char*>(chars),
+                                    static_cast<size_t>(charsN)),
+                        static_cast<size_t>(spine), d.chapterChars);
+        }
+        out = std::move(d);
+        return true;
+    }
+
     void save(const std::string& path, uint64_t size, uint64_t mtime,
               const BookCacheData& data) {
         if (data.spineCount <= 0) return;
@@ -345,6 +371,10 @@ private:
 bool book_cache_load(const std::string& path, uint64_t size, uint64_t mtime,
                      BookCacheData& out) {
     return Store::get().load(path, size, mtime, out);
+}
+
+bool book_cache_load_words(const std::string& path, BookCacheData& out) {
+    return Store::get().load_words(path, out);
 }
 
 void book_cache_save(const std::string& path, uint64_t size, uint64_t mtime,

@@ -176,6 +176,34 @@ target_include_directories(test_archive_security PRIVATE
 target_link_libraries(test_archive_security PRIVATE core ${SR_SQLITE_TARGET})
 target_compile_features(test_archive_security PRIVATE cxx_std_17)
 add_test(NAME archive_security COMMAND test_archive_security)
+# SIMP-18 S5：统计范围参数化（7/30/全部；缓存键含范围；外部提交后窗口同样刷新）。
+add_executable(test_stats_range
+    tests/unit/test_stats_range.cpp)
+target_include_directories(test_stats_range PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)
+target_link_libraries(test_stats_range PRIVATE recorder ${SR_SQLITE_TARGET})
+target_compile_features(test_stats_range PRIVATE cxx_std_17)
+add_test(NAME stats_range COMMAND test_stats_range)
+
+# SIMP-18 S6：会话行读取（范围裁剪 / progress NULL 视为未知 / 中途取消）。
+add_executable(test_stats_rows
+    tests/unit/test_stats_rows.cpp)
+target_include_directories(test_stats_rows PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)
+target_link_libraries(test_stats_rows PRIVATE recorder ${SR_SQLITE_TARGET})
+target_compile_features(test_stats_rows PRIVATE cxx_std_17)
+add_test(NAME stats_rows COMMAND test_stats_rows)
+
+# SIMP-18 S6：统计页整页装配（页族判定 / 趋势桶宽 / 端到端范围化 + 取消丢弃）。
+add_executable(test_stats_page_data
+    tests/unit/test_stats_page_data.cpp
+    src/App/StatsPageData.cpp)
+target_include_directories(test_stats_page_data PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)
+target_link_libraries(test_stats_page_data PRIVATE recorder ${SR_SQLITE_TARGET})
+target_compile_features(test_stats_page_data PRIVATE cxx_std_17)
+add_test(NAME stats_page_data COMMAND test_stats_page_data)
 
 # ---------------------------------------------------------------------------
 # 孤儿测试注册：test_linux_book_smoke（batch16 Linux L0 带书冒烟驱动）

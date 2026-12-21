@@ -74,8 +74,8 @@ stats_csv::Report build_csv_report(const StatsData& data)
     rep.generatedAt = gen;
     rep.totalSec     = data.totalSec;
     rep.todaySec     = data.todaySec;
-    rep.weekTotalSec = data.weekTotalSec;
-    rep.monthSec     = data.monthSec;
+    rep.last7Sec     = data.weekTotalSec;   // 滚动 7 天（旧名 weekTotalSec）
+    rep.last30Sec    = data.last30Sec;      // 滚动 30 天
     rep.streak       = data.streak;
     rep.bookCount    = data.bookCount;
     rep.activeDays   = data.weekActiveDays;
@@ -105,10 +105,95 @@ stats_csv::Report build_csv_report(const StatsData& data)
     return rep;
 }
 
+
+void export_report_csv(const stats_csv::Report& rep);
+void export_report_markdown(const stats_csv::Report& rep);
+
+// ---- SIMP-18：导出改走新模型（StatsPage）----
+// 旧 StatsData 只有日历月/自然周口径，与新页面（滚动窗口 + readstats 聚合）不一致；
+// 导出与页面用同一份数，才不会「页面 1 小时、导出 45 分」这种自相矛盾。
+stats_csv::Report build_csv_report(const StatsPage& page)
+{
+    stats_csv::Report rep;
+    const time_t now = static_cast<time_t>(stats_now_us() / 1000000);
+    struct tm nowLt {};
+    char gen[48]{};
+    if (localtime_port(now, nowLt))
+        std::snprintf(gen, sizeof(gen), "%04d-%02d-%02d %02d:%02d:%02d",
+            nowLt.tm_year + 1900, nowLt.tm_mon + 1, nowLt.tm_mday,
+            nowLt.tm_hour, nowLt.tm_min, nowLt.tm_sec);
+    rep.generatedAt = gen;
+
+    const readstats::Summary& sm = page.summary;
+    rep.totalSec     = sm.total_us / 1000000;
+    rep.todaySec     = sm.today_us / 1000000;
+    rep.last7Sec     = sm.last7_us / 1000000;
+    rep.last30Sec    = sm.last30_us / 1000000;
+    rep.streak       = sm.current_streak;
+    rep.bookCount    = page.meta.bookCount;
+    rep.activeDays   = sm.active_days_last7;
+    rep.dayAvgSec    = sm.day_avg_us.is_known() ? sm.day_avg_us.value / 1000000 : 0;
+    rep.longestSessionSec = sm.longest_session_us.is_known()
+                                ? sm.longest_session_us.value / 1000000 : 0;
+    if (page.speedCpm.is_known()) {
+        rep.speedCpm = page.speedCpm.value;
+    } else if (page.speedCpm.is_unknown()) {
+        rep.speedNote = "样本不足";   // 与页面同一句话，别一边「—」一边「样本不足」
+    }
+
+    // 书名按会话键回填（碎片书用路径末段，孤儿也有名字看）。
+    auto title_of = [&](const std::string& key) {
+        for (const auto& b : page.meta.books) {
+            if (b.path == key && !b.title.empty()) return b.title;
+        }
+        const std::size_t slash = key.find_last_of("/\\");
+        return slash == std::string::npos ? key : key.substr(slash + 1);
+    };
+    for (const auto& t : page.perBook.books) {
+        stats_csv::BookRow br;
+        br.title   = title_of(t.book_key);
+        br.path    = t.book_key;
+        br.totalSec = t.us / 1000000;
+        br.sessions = t.sessions;
+        br.avgSessionSec = t.sessions > 0 ? (t.us / 1000000) / t.sessions : 0;
+        br.lastRead = stats_date_ymd(t.last_us);
+        for (const auto& b : page.meta.books) {
+            if (b.path != t.book_key) continue;
+            br.author = b.author;
+            br.openCount = b.openCount;
+            br.totalWords = b.totalWords;
+            break;
+        }
+        rep.books.push_back(std::move(br));
+    }
+    // 日明细：范围内所有有阅读的日（旧实现固定 7 行，切范围后不成立）。
+    for (const auto& d : sm.days) {
+        stats_csv::DayRow dr;
+        dr.date = stats_date_ymd(d.day_num * 86400LL * 1000000LL);
+        dr.sec  = d.us / 1000000;
+        rep.days.push_back(std::move(dr));
+    }
+    return rep;
+}
+
+void export_stats_csv(const StatsPage& page)
+{
+    export_report_csv(build_csv_report(page));
+}
+
+void export_stats_markdown(const StatsPage& page)
+{
+    export_report_markdown(build_csv_report(page));
+}
+
 // ---- moved from wx_portable_host.cpp line 5425 ----
 void export_stats_csv(const StatsData& data)
 {
-    const stats_csv::Report rep = build_csv_report(data);
+    export_report_csv(build_csv_report(data));
+}
+
+void export_report_csv(const stats_csv::Report& rep)
+{
     const time_t now = static_cast<time_t>(stats_now_us() / 1000000);
     struct tm nowLt {};
     if (!localtime_port(now, nowLt)) { /* gen 时间失败沿用空串 */ }
@@ -147,7 +232,11 @@ void export_stats_csv(const StatsData& data)
 // F13：统计 Markdown 导出（与 CSV 共用 build_csv_report 数据面，仅拼装格式不同）。
 void export_stats_markdown(const StatsData& data)
 {
-    const stats_csv::Report rep = build_csv_report(data);
+    export_report_markdown(build_csv_report(data));
+}
+
+void export_report_markdown(const stats_csv::Report& rep)
+{
     const time_t now = static_cast<time_t>(stats_now_us() / 1000000);
     struct tm nowLt {};
     if (!localtime_port(now, nowLt)) { /* 时间失败沿用空串 */ }
