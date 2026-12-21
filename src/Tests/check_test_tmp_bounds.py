@@ -11,9 +11,13 @@
 "下次谁再写回系统临时目录"变成机器抓：命中即失败。
 
 用法：
-    python src/Tests/check_test_tmp_bounds.py [--root <repo>]
+    python src/Tests/check_test_tmp_bounds.py [--root <repo>] [--testtmp <dir>]
 
 退出码：0 = 干净；1 = 有命中（逐条打印 文件:行: 内容）。
+
+另有一条**只报警不失败**的环境指标：`.build/_testtmp` 总量超过 200 MB 时，
+打印总量与最大的前 5 个用例目录。它不改变退出码——那是环境性指标，
+真正的失败判据仍是「tests/ 写了系统临时目录」。
 """
 import os
 import re
@@ -62,14 +66,56 @@ def scan(root):
     return hits, scanned
 
 
+TMP_WARN_BYTES = 200 * 1024 * 1024
+
+
+def _dir_size(path):
+    total = 0
+    for base, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.path.getsize(os.path.join(base, name))
+            except OSError:
+                pass
+    return total
+
+
+def report_testtmp(root, override=None):
+    """`.build/_testtmp` 足迹报警（不改变退出码）。"""
+    base = override or os.path.join(root, ".build", "_testtmp")
+    if not os.path.isdir(base):
+        return
+    total = _dir_size(base)
+    if total <= TMP_WARN_BYTES:
+        print("check_test_tmp_bounds: _testtmp=%.1f MB（上限 %d MB，未超）"
+              % (total / 1048576.0, TMP_WARN_BYTES // 1048576))
+        return
+    cases = []
+    for name in os.listdir(base):
+        path = os.path.join(base, name)
+        if os.path.isdir(path):
+            cases.append((_dir_size(path), name))
+    cases.sort(reverse=True)
+    print("WARN: _testtmp 总量 %.1f MB 超过 %d MB 上限（报警，不失败）"
+          % (total / 1048576.0, TMP_WARN_BYTES // 1048576))
+    for size, name in cases[:5]:
+        print("  %.1f MB  %s" % (size / 1048576.0, name))
+
+
 def main(argv):
     root = os.getcwd()
     if "--root" in argv:
         idx = argv.index("--root")
         if idx + 1 < len(argv):
             root = argv[idx + 1]
+    testtmp = None
+    if "--testtmp" in argv:
+        idx = argv.index("--testtmp")
+        if idx + 1 < len(argv):
+            testtmp = argv[idx + 1]
     hits, scanned = scan(root)
     print("check_test_tmp_bounds: scanned=%d files, hits=%d" % (scanned, len(hits)))
+    report_testtmp(root, testtmp)
     if hits:
         for rel, lineno, tag, text in hits:
             print("  %s:%d: [%s] %s" % (rel, lineno, tag, text))

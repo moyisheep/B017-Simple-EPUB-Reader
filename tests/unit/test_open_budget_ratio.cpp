@@ -1116,6 +1116,23 @@ int main(int argc, char** argv) {
          ("open-budget-" + std::to_string(static_cast<unsigned long>(currentProcessId()))))
             .u8string()));
     std::error_code ec;
+    // 起跑前清历史：PID 目录防并发是对的，但跨轮累积会线性吃盘（2026-12-21 实测 20 个
+    // `open-budget-*` 目录共 84 MB）。清理放在**起跑**而不是结束，因为异常退出时结束清不会执行。
+    // 只在确认没有第二个实例时清，否则会把正在跑的邻居的 case 目录删掉（那正是 PID 目录要防的事）。
+    {
+        const int selfNow = countProcessesByName(fs::path(argv[0]).filename().u8string());
+        if (selfNow <= 1) {
+            const fs::path caseRoot = sr_test::temp_root("open_budget_ratio");
+            const std::string mine = workRoot.filename().u8string();
+            std::error_code lec;
+            for (const auto& ent : fs::directory_iterator(caseRoot, lec)) {
+                if (lec) break;
+                if (!ent.is_directory(lec) || lec) continue;
+                if (ent.path().filename().u8string() == mine) continue;
+                fs::remove_all(ent.path(), lec);
+            }
+        }
+    }
     fs::create_directories(workRoot, ec);
     // 开场闸门（Captain 2026-12-21 定）：机器忙到 > start_gate_cpu_percent 就不开始。
     // 「没测」必须与「测了并且慢」分开：这里退出码 1（**不算绿**），不是 SKIP。
