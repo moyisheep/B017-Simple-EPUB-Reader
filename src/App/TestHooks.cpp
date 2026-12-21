@@ -2407,6 +2407,25 @@ static void poll_test_hooks_body()
         }
     }
     {
+        // 手势证明钩子：按手势串走「accel::table → 菜单 ID → 菜单事件」派发一次，
+        // 断言「菜单上写的快捷键真的会触发那件事」——只回显一致不算数。
+        // 输入：手势串（如 Ctrl+,）；输出：命中的菜单 ID 与设置窗是否真的打开。
+        if (std::filesystem::exists(dir + "sr_test_gesture.txt")) {
+            std::string gesture;
+            { std::ifstream f(dir + "sr_test_gesture.txt"); std::getline(f, gesture); }
+            std::filesystem::remove(dir + "sr_test_gesture.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_gesture_result.txt", std::ios::trunc);
+            const int id = ui_portable::test_dispatch_gesture(gesture.c_str());
+            wxTheApp->Yield(true);
+            rf << "gesture=" << gesture << "\n"
+               << "id=" << id << "\n"
+               << "settings_open=" << (settings_win::is_open() ? 1 : 0) << "\n";
+            rf.flush();
+            if (settings_win::is_open()) settings_win::close();
+            wxTheApp->Yield(true);
+        }
+    }
+    {
         // 顶栏菜单切换回归钩子（切换时先显示新弹层再收旧弹层，顺序变化易回归）。
         // 输入：若干顶级索引，逐个 OpenMenu 模拟悬停切换，最后关闭。
         if (std::filesystem::exists(dir + "sr_test_menubar.txt")) {

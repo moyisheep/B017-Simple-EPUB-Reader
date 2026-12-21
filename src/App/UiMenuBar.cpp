@@ -749,6 +749,7 @@ void popup(wxWindow* anchor, wxMenu* menu, const wxPoint& screenPos, bool takeOw
     p->ShowAt(wxRect(screenPos, wxSize(0, 0)), false);
 }
 
+#if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
 // 测试探针：弹层是独立顶层窗口，本机桌面级抓图不可用（PrintWindow / wxScreenDC
 // 都拿不到内容），只能像 TocListView::SaveHoverProbe 那样从自己的 client DC 合成。
 bool save_probe(const char* utf8Path)
@@ -779,6 +780,7 @@ bool save_probe(const char* utf8Path)
     }
     return bmp.SaveFile(wxString::FromUTF8(utf8Path));
 }
+#endif  // SR_ENABLE_TEST_HOOKS
 
 void close_all()
 {

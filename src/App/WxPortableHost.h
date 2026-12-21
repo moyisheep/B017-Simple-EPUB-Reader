@@ -154,6 +154,13 @@ void notify_foreground(bool active);
 // 测试钩子（#36）：轮询 SR_SETTINGS_DIR 下 sr_test_open/switch/snapshot 请求文件。
 void poll_test_hooks();
 
+#if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
+// 测试钩子（仅取证构建）：按手势串派发一次菜单命令——查表与加速器表同源
+// （accel::table + g_cfg.keys 覆盖），返回命中的菜单 ID；-1 = 该手势没有绑定。
+// 用途：证明「菜单上写的快捷键真的会触发那件事」，而不只是回显一致。
+int test_dispatch_gesture(const char* gesture);
+#endif
+
 // 可观测性批：有效数据目录（= 崩溃/日志落盘根）；当前书格式扩展名（无书 = none）。
 std::string effective_data_dir();
 std::string current_book_format();

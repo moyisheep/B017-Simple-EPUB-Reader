@@ -34,9 +34,12 @@ void popup(wxWindow* anchor, wxMenu* menu, const wxPoint& screenPos,
 // 关闭当前打开的弹层（如弹层的菜单树即将被重建/销毁时调用）。
 void close_all();
 
-// 测试探针：把最深层弹层画到内存 DC 并存 PNG（本机桌面抓图不可用，
-// 弹层是独立顶层窗口，只能从自己的 client DC 合成）。返回是否写盘成功。
+#if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
+// 测试探针（仅取证构建）：把最深层弹层画到内存 DC 并存 PNG。本机桌面抓图不可用，
+// 弹层是独立顶层窗口，只能从自己的 client DC 合成。返回是否写盘成功。
+// 产品构建里这个函数整体不存在（SR_ENABLE_TEST_HOOKS 由 CMake 只在 hooks=ON 时定义）。
 bool save_probe(const char* utf8Path);
+#endif
 
 } // namespace uimenu
 

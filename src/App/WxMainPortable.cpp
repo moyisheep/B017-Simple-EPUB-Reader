@@ -1283,3 +1283,39 @@ private:
 } // namespace
 
 wxIMPLEMENT_APP(SimpleReaderPortableApp);
+
+#if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
+namespace ui_portable {
+
+// 测试钩子（仅取证构建）：把一个手势串走「accel::table → 菜单 ID → 菜单事件」
+// 这条真实链路派发一次。加速器表本身就是从同一张表构建的，所以它证明了
+// 「按这个键会到这条命令」，剩下的只有平台按键分发（不在我们能验的范围）。
+int test_dispatch_gesture(const char* gesture)
+{
+    std::vector<cmds::KeyGesture> want;
+    if (!gesture || !cmds::parse_gestures(std::string(gesture), want) || want.empty())
+        return -1;
+    for (std::size_t i = 0; i < accel::count(); ++i) {
+        const accel::Def& d = accel::table()[i];
+        std::vector<cmds::KeyGesture> gs;
+        if (!cmds::parse_gestures(resolved_gesture(d), gs)) continue;
+        bool match = false;
+        for (const cmds::KeyGesture& g : gs)
+            for (const cmds::KeyGesture& w : want)
+                if (g.key == w.key && g.ctrl == w.ctrl && g.shift == w.shift && g.alt == w.alt)
+                    match = true;
+        if (!match) continue;
+        const int id = d.shellId >= 0 ? d.shellId : cmd_menu_id(d.cmd);
+        if (id < 0) return -1;
+        if (wxWindow* top = wxGetTopLevelParent(g_host.statusRow)) {
+            wxCommandEvent ev(wxEVT_MENU, id);
+            ev.SetEventObject(top);
+            top->GetEventHandler()->ProcessEventLocally(ev);
+        }
+        return id;
+    }
+    return -1;
+}
+
+} // namespace ui_portable
+#endif  // SR_ENABLE_TEST_HOOKS
