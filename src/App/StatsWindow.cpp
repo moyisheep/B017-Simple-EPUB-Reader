@@ -983,7 +983,8 @@ private:
     // 整页高度：与 DrawOverview 的推进顺序逐项对应（滚动范围靠它）。
     int OverviewHeight() const
     {
-        return S(8) + HeroH() + S(14) + (2 * S(72) + S(10)) + S(24) + (SecTitleH() + CalH()) +
+        const int notice = stats_.dbRecovered ? S(42) : 0;
+        return notice + S(8) + HeroH() + S(14) + (2 * S(72) + S(10)) + S(24) + (SecTitleH() + CalH()) +
                S(24) + (SecTitleH() + S(132)) + S(24) + (SecTitleH() + S(132)) + S(24) +
                (SecTitleH() + BooksH()) + S(24) + (SecTitleH() + S(92)) + S(28);
     }
@@ -1052,6 +1053,31 @@ private:
             cv.Text(U8(Tr("stats.empty.hint", "读几分钟再回来，这里会开始有数据。")),
                     x + S(24), y + S(60), uikit::Font(10), Col(t.text_secondary));
             return;
+        }
+
+        // 0) S1：坏库归档说明常驻一行（本次启动真的发生过才显示）。
+        if (stats_.dbRecovered) {
+            const wxFont nf = uikit::Font(9.5);
+            // 键与「显示与否」都由数据层给（stats_page::db_recovery_hint_key），
+            // UI 不再各写一遍；键为空串表示这一行不该画。
+            const std::string hintKey = stats_page::db_recovery_hint_key(stats_.dbRecoveryMode);
+            std::string line;
+            if (stats_.dbRecoveryMode == 2) {
+                // 改名失败：原库没动、本次不记录——不要写「已留档」骗用户。
+                line = Tr(hintKey.c_str(),
+                    "阅读记录库暂时不可用（原文件未被改动），本次阅读不会被记录。");
+            } else {
+                // 译文作数据、字面 %s 作格式：避免译文里的 % 读野参数（CWE-134）。
+                line = Tr(hintKey.c_str(),
+                    "阅读记录库已损坏，已留档为 %s，新记录从这里开始。");
+                const std::size_t pos = line.find("%s");
+                if (pos != std::string::npos) line.replace(pos, 2, stats_.dbArchiveName);
+            }
+            const wxRect box(x, y, w, S(30));
+            cv.Round(box, S(8), Col(t.hover_bg));
+            cv.Text(uikit::Ellipsize(cv, U8(line), nf, w - S(24)), x + S(12), y + S(8), nf,
+                    Col(t.text_secondary));
+            y += S(30) + S(12);
         }
 
         // 1) 主卡：总时长 + 右侧 2x2（今日 / 近 7 天 / 近 30 天 / 日均）。

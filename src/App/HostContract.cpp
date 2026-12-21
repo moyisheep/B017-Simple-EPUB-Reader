@@ -4,6 +4,7 @@
 #include "../Platform/StatsFormat.h"
 #include "../Platform/Platform.h"   // plat::ui_scale_factor：截图按设备像素分配位图
 #include "FlowPlan.h"
+#include "../Book/ReadingRecorder.h"   // S1：坏库归档记录（进程级）
 #include "JobQueue.h"   // C2：资源预取统一走后台任务队列
 #include "ThemeManager.h"   // 阶段D：主题变更观察者通知中心
 #include "AppTheme.h"        // 阶段B/E：主题应用与配置镜像回写
@@ -2998,6 +2999,17 @@ wxWindow* create_host(wxWindow* parent) {
             migrate_legacy_settings_db(dir8);
             std::filesystem::path dbPath = plat::fs_path_from_utf8(dir8);
             g_recorder = std::make_unique<ReadingRecorder>(dbPath);
+            // S1：坏库归档只在发生的那一次启动提示一次（状态栏），不反复弹。
+            if (const DbRecoveryInfo rec = last_db_recovery(); rec.hit) {
+                if (rec.mode == DbRecoveryMode::Unavailable) {
+                    set_status_text(std::string(lang::tr("status.db_unavailable")));
+                } else {
+                    std::string notice(lang::tr("status.db_recovered"));
+                    const std::size_t pos = notice.find("%s");
+                    if (pos != std::string::npos) notice.replace(pos, 2, rec.archiveName);
+                    set_status_text(notice);
+                }
+            }
             if (fellBack) set_status_text(std::string(lang::tr("dlg.prefs.data_dir_invalid")));
         }
     }

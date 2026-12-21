@@ -21,6 +21,11 @@ struct StatsPage
     bool    cancelled = false;
     bool    empty = true;          // 一条记录都没有（全新用户）
     int64_t buildUs = 0;           // 装配耗时（读库 + 聚合）
+    // S1：本次启动发生过坏库归档时，统计页常驻一行说明（只显示一次，不是每次启动都弹）。
+    bool        dbRecovered = false;
+    std::string dbArchiveName;
+    // 0 = 没发生；1 = 已归档重建；2 = 坏库但改名失败（本次不记录，原库未动）。
+    int         dbRecoveryMode = 0;
 
     readstats::Summary summary;
     readstats::Heatmap heat;
@@ -56,5 +61,9 @@ void load_book_words(const std::vector<stats_model::BookStat>& books,
 
 // 趋势桶宽：短范围按日，长范围按周，避免「全部」档出现上千根柱子。
 int64_t trend_bucket_us(int days);
+
+// S1 提示取值：mode 0 返回空串（不显示那一行），1/2 各返回对应的 lang 键。
+// 取值与「显示与否」是同一处判断——避免 UI 与数据层各写一遍而接不上。
+std::string db_recovery_hint_key(int mode);
 
 } // namespace stats_page

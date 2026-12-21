@@ -1,5 +1,7 @@
 #include "StatsPageData.h"
 
+#include "../Book/ReadingRecorder.h"   // S1：坏库归档记录（进程级）
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -48,6 +50,13 @@ int64_t trend_bucket_us(int days)
     return (days <= 0 || days > 90) ? 7 * day : day;
 }
 
+std::string db_recovery_hint_key(int mode)
+{
+    if (mode == 2) return "stats.db.unavailable";
+    if (mode == 1) return "stats.db.recovered";
+    return std::string();
+}
+
 void build(const std::string& dir8, int days, const std::atomic<bool>* cancel,
            StatsPage& out, const WordsFn& words_fn)
 {
@@ -70,6 +79,15 @@ void build(const std::string& dir8, int days, const std::atomic<bool>* cancel,
     if (page.cancelled) {
         out.cancelled = true;
         return;   // 放弃这一次：调用方会丢弃结果（不读完再丢）
+    }
+
+    // S1：坏库归档的说明要常驻，但只在真的发生过的那次启动里出现。
+    {
+        const DbRecoveryInfo rec = last_db_recovery();
+        out.dbRecovered = rec.hit;
+        out.dbArchiveName = rec.archiveName;
+        out.dbRecoveryMode = rec.hit
+            ? (rec.mode == DbRecoveryMode::Unavailable ? 2 : 1) : 0;
     }
 
     out.meta = stats_model::load(dir8, out.days);

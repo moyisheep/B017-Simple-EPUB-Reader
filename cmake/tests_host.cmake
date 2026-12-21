@@ -348,3 +348,28 @@ if(WIN32 AND TARGET app_wx AND SIMPLEADER_ENABLE_TEST_HOOKS)
                      -P ${CMAKE_CURRENT_SOURCE_DIR}/src/Tests/drive_tabs_selftest.cmake)
     set_tests_properties(tabs_orchestrator PROPERTIES TIMEOUT 240 LABELS "host;gui")
 endif()
+
+# S1：坏记录库必须整库改名留档 + 重建 + 可继续写（截断/清零页/坏魔数 + 两条阴性对照）。
+add_executable(test_recorder_corrupt
+    tests/unit/test_recorder_corrupt.cpp)
+target_include_directories(test_recorder_corrupt PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)
+target_link_libraries(test_recorder_corrupt PRIVATE recorder ${SR_SQLITE_TARGET})
+target_compile_features(test_recorder_corrupt PRIVATE cxx_std_17)
+add_test(NAME recorder_corrupt COMMAND test_recorder_corrupt)
+
+# S2：坏设置必须回默认值 + 原文件留档 .bad-<时间戳> + 留痕（含类型错单项回落）。
+add_executable(test_settings_recovery
+    tests/unit/test_settings_recovery.cpp
+    src/App/AppSettings.cpp
+    src/App/UiStateStore.cpp
+    src/Book/StatsCsv.cpp
+)
+target_include_directories(test_settings_recovery PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
+    ${SR_TOMLPP_INCLUDE_DIR})
+target_link_libraries(test_settings_recovery PRIVATE platform ${SR_SQLITE_TARGET})
+target_compile_features(test_settings_recovery PRIVATE cxx_std_17)
+add_test(NAME settings_recovery COMMAND test_settings_recovery)

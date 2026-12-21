@@ -29,7 +29,19 @@ REQUIRED_NEW_KEYS = [
     "stats.chapter.unit.h",
     "stats.chapter.unit.m",
     "stats.chapter.unit.s",
+    # S1/S2：坏库归档 / 暂不可用提示（统计页常驻行 + 启动状态栏各一条）
+    "stats.db.recovered",
+    "stats.db.unavailable",
+    "status.db_recovered",
+    "status.db_unavailable",
 ]
+
+# 取词断言：这几句是「译文作数据、%s 作格式」的用法（CWE-134 防护），
+# 少了 %s 提示里就报不出归档文件名，等于用户看不出东西去哪了。
+REQUIRED_PLACEHOLDERS = {
+    "stats.db.recovered": "%s",
+    "status.db_recovered": "%s",
+}
 
 
 def load(path):
@@ -78,6 +90,11 @@ def main():
                 errors.append("%s: required key missing: %s" % (name, key))
             elif not table[key].strip():
                 errors.append("%s: required key has empty value: %s" % (name, key))
+
+    for key, token in REQUIRED_PLACEHOLDERS.items():
+        for table, name in ((zh, "zh-CN"), (en, "en-US")):
+            if key in table and token not in table[key]:
+                errors.append("%s: key %s must contain placeholder %s" % (name, key, token))
 
     # 其余空值只告警不判失败：statusbar 相关键由状态栏专项另行处理，
     # 本脚本的硬断言范围是本批次新增 key + 两份键集对称性。

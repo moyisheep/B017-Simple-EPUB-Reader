@@ -73,6 +73,8 @@ public:
         const char* p = db_ ? sqlite3_db_filename(db_, "main") : nullptr;
         return p ? std::string(p) : std::string();
     }
+    // 扩展错误码（S1：坏库判定要区分 SQLITE_CORRUPT / SQLITE_NOTADB 与 BUSY 等）。
+    int last_error_code() const { return db_ ? sqlite3_extended_errcode(db_) : SQLITE_MISUSE; }
     std::string last_error() const {
         return db_ ? std::string(sqlite3_errmsg(db_)) : std::string("not open");
     }

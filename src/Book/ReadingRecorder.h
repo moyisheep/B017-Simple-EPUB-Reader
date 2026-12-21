@@ -12,6 +12,29 @@
 
 #include "SqliteDb.h"
 
+// S1：坏库归档结果（进程级，UI 只读）。hit=false 表示本次启动没见过坏库。
+enum class DbRecoveryMode {
+    None,          // 没发生
+    Archived,      // 坏库已改名留档，新库已建
+    Unavailable,   // 认定是坏库，但改名失败（占用/权限）→ 本次阅读不记录，绝不动旧库
+};
+
+struct DbRecoveryInfo {
+    bool        hit = false;
+    std::string dbName;        // "Time.db" / "Books.db"
+    std::string archiveName;   // "Time.db.corrupt-20261221-133501"（Unavailable 时为空）
+    DbRecoveryMode mode = DbRecoveryMode::None;
+};
+
+// 最近一次坏库归档（进程级；多个 recorder 实例共享一条）。
+DbRecoveryInfo last_db_recovery();
+
+// 单测/探针用：清掉进程级归档记录（模拟「下一次启动」）。
+void reset_db_recovery_for_test();
+
+// 单测用：直接注入一条归档记录（不碰磁盘），用来验「归档 → 统计页提示」这条链。
+void set_db_recovery_for_test(const DbRecoveryInfo& info);
+
 struct BookRecord {
     int64_t id = -1;                       // 数据库主键；-1 表示未找到
     std::string path;
@@ -125,6 +148,10 @@ public:
     std::vector<timeFragment> m_time_frag;
 private:
     void initDB(std::filesystem::path dbPath);
+
+    // S1：坏库检测与归档。base = Time.db / Books.db 的主库路径；
+    // table = 用来做「读一行」探针的表名。返回 true 表示本次发生过归档重建。
+    bool recover_if_corrupt(const std::filesystem::path& base, const char* table);
 
     void LogPrint(std::string txt) { std::cout << "[ReadingRecord]"<< txt; }
 

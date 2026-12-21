@@ -255,6 +255,44 @@ int main()
         // fs::remove_all(sdir, ec);  // DEBUG: 保留现场
     }
 
+    // ---- 4) S1 提示链：归档记录能不能一路带到统计页，提示键给不给得出 ----
+    // 正负两侧都要有：没发生归档时不许显示那一行，发生了必须显示且键非空。
+    {
+        reset_db_recovery_for_test();
+        StatsPage plain;
+        stats_page::build(dir8, 7, nullptr, plain);
+        CHECK(!plain.dbRecovered);                                   // 负向：无归档 → 不显示
+        CHECK(plain.dbRecoveryMode == 0);
+        CHECK(stats_page::db_recovery_hint_key(plain.dbRecoveryMode).empty());
+
+        DbRecoveryInfo info;
+        info.hit = true;
+        info.dbName = "Time.db";
+        info.archiveName = "Time.db.corrupt-20261221-120000";
+        info.mode = DbRecoveryMode::Archived;
+        set_db_recovery_for_test(info);
+        StatsPage hit;
+        stats_page::build(dir8, 7, nullptr, hit);
+        CHECK(hit.dbRecovered);                                      // 正向：归档 → 显示
+        CHECK(hit.dbRecoveryMode == 1);
+        CHECK(hit.dbArchiveName == info.archiveName);                 // 提示里要报出的文件名
+        const std::string archivedKey = stats_page::db_recovery_hint_key(hit.dbRecoveryMode);
+        CHECK(!archivedKey.empty());
+
+        info.mode = DbRecoveryMode::Unavailable;                      // 改名失败 → 另一种文案
+        info.archiveName.clear();
+        set_db_recovery_for_test(info);
+        StatsPage unavailable;
+        stats_page::build(dir8, 7, nullptr, unavailable);
+        CHECK(unavailable.dbRecovered);
+        CHECK(unavailable.dbRecoveryMode == 2);
+        const std::string unavailableKey =
+            stats_page::db_recovery_hint_key(unavailable.dbRecoveryMode);
+        CHECK(!unavailableKey.empty());
+        CHECK(unavailableKey != archivedKey);                         // 不许两种状态共用一句
+        reset_db_recovery_for_test();
+    }
+
     fs::remove_all(dir, ec);
     fs::remove_all(emptyDir, ec);
 

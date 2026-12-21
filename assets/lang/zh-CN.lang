@@ -262,6 +262,10 @@ home.empty.cta|打开文件
 home.continue.resume|继续阅读
 
 # ---------- 阅读统计窗口（StatsPanel.cpp） ----------
+stats.db.recovered|阅读记录库已损坏，已留档为 %s，新记录从这里开始。
+status.db_recovered|阅读记录库已损坏，原库已留档为 %s
+stats.db.unavailable|阅读记录库暂时不可用（原文件未被改动），本次阅读不会被记录。
+status.db_unavailable|阅读记录库暂时不可用，本次阅读不会被记录
 stats.title|阅读统计
 stats.subtitle|阅读足迹与习惯一览
 stats.nav.overview|概览

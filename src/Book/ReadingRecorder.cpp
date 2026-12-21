@@ -2,8 +2,11 @@
 #include "DbSignature.h"
 #include "../Core/Breadcrumbs.h"   // obs::crumb：迁移留痕（core 层可直接用）
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
+#include <system_error>
 #include <fstream>
 #include <map>
 #include <string>
@@ -24,6 +27,83 @@ static int64_t nowUs() {
 static std::string path_u8(const std::filesystem::path& p) {
     auto u8 = p.u8string();
     return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
+// S1：坏库判定的错误码集合。只认「库本身坏了」，不看 BUSY/LOCKED 这类瞬时错误——
+// 把瞬时错误当坏库会误伤正常用户的数据。
+static bool corrupt_code(int code)
+{
+    const int primary = code & 0xff;
+    return primary == SQLITE_CORRUPT || primary == SQLITE_NOTADB;
+}
+
+// quick_check 只在小库上跑：几十万行的记录库上它不是免费的，大库改走
+// 「首行/尾行探针」，并在用时失败后于下次启动再归档。
+static constexpr uintmax_t kQuickCheckMaxBytes = 16ull * 1024 * 1024;
+
+// 测试钩子（未实现于生产路径）：SR_DB_ARCHIVE_FAIL=1 时强制归档改名失败，
+// 用来验证「改名失败 → 不建新库、不删旧库、只提示一次」这条退路。
+static bool plat_db_archive_fail()
+{
+    const char* v = std::getenv("SR_DB_ARCHIVE_FAIL");
+    return v && *v && std::string(v) != "0";
+}
+
+static std::string local_stamp()
+{
+    const std::time_t now = std::time(nullptr);
+    std::tm lt {};
+#if defined(_WIN32)
+    if (localtime_s(&lt, &now) != 0) return std::string("unknown-time");
+#else
+    if (localtime_r(&now, &lt) == nullptr) return std::string("unknown-time");
+#endif
+    char buf[32] {};
+    std::snprintf(buf, sizeof(buf), "%04d%02d%02d-%02d%02d%02d",
+                  lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
+                  lt.tm_hour, lt.tm_min, lt.tm_sec);
+    return std::string(buf);
+}
+
+static std::string local_iso_now()
+{
+    const std::time_t now = std::time(nullptr);
+    std::tm lt {};
+#if defined(_WIN32)
+    if (localtime_s(&lt, &now) != 0) return std::string("unknown-time");
+#else
+    if (localtime_r(&now, &lt) == nullptr) return std::string("unknown-time");
+#endif
+    char buf[32] {};
+    std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d:%02d",
+                  lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
+                  lt.tm_hour, lt.tm_min, lt.tm_sec);
+    return std::string(buf);
+}
+
+// S1 留痕：归档动作写进应用自己的日志文件（与库同目录的 recovery.log），一行
+// 记全「谁/何时/为什么/多大」。写失败一律吞掉——用户此刻只是要读书，日志不
+// 是他的问题。
+static void append_recovery_log(const std::filesystem::path& dbFile, const std::string& line)
+{
+    const std::filesystem::path logPath = dbFile.parent_path() / "recovery.log";
+    std::ofstream f(logPath, std::ios::app | std::ios::binary);
+    if (!f) return;
+    f << line << '\n';
+    f.flush();
+}
+
+static std::mutex g_recovery_mtx;
+static DbRecoveryInfo g_recovery;
+
+static void set_last_recovery(const std::string& dbName, const std::string& archiveName,
+                              DbRecoveryMode mode)
+{
+    std::lock_guard<std::mutex> lk(g_recovery_mtx);
+    g_recovery.hit = true;
+    g_recovery.dbName = dbName;
+    g_recovery.archiveName = archiveName;
+    g_recovery.mode = mode;
 }
 
 /* ---------- 构造/析构 ---------- */
@@ -143,6 +223,10 @@ void ReadingRecorder::initDB(std::filesystem::path dbPath) {
     fs::path db_book_path = dbPath / "Books.db";
     fs::path db_time_path = dbPath / "Time.db";
 
+    // S1：先把「坏到不能用」的库整库改名留档，再按新库继续——不留半份坏库。
+    recover_if_corrupt(db_book_path, "books");
+    recover_if_corrupt(db_time_path, "reading_time");
+
     /* ---------- Books.db ---------- */
     // 路径以 UTF-8 窄串交给 sqlite3_open（SQLite Windows VFS 内部转宽路径），
     // 本层不接触平台宽字符类型。
@@ -253,6 +337,123 @@ void ReadingRecorder::initDB(std::filesystem::path dbPath) {
     // R3：Books.db 补齐锚点列（旧库原地 ALTER，.bak 留档，事务包裹失败回滚）。
     migrateBooksSchemaIfLegacy(dbPath);
     ensureIndexes();
+}
+
+/* ---------- S1：坏库检测与归档 ---------- */
+bool ReadingRecorder::recover_if_corrupt(const std::filesystem::path& base, const char* table)
+{
+    std::error_code ec;
+    if (!std::filesystem::exists(base, ec)) return false;      // 新装，没什么可救
+
+    const std::string base8 = path_u8(base);
+    bool corrupt = false;
+    // 触发点与错误码只用于留痕：三个月后看到 .corrupt-* 文件的人要知道是哪一步、
+    // 因为什么认定的。
+    const char* stage = "";
+    int errCode = 0;
+
+    // 第一层（便宜）：只读打开 + 首行/尾行探针。空表返回 DONE，不算坏。
+    //
+    // 判据只有 SQLITE_CORRUPT / SQLITE_NOTADB 两种。BUSY / LOCKED / CANTOPEN /
+    // IOERR / 磁盘满一律**不许**触发归档：我们没有单实例锁，两个进程同时开着同一
+    // 本书是可能发生的，把「别人占着库」当坏库会当场把好库改名、清空用户历史。
+    {
+        srutil::SqliteDb probe;
+        sqlite3* raw = nullptr;
+        const int openRc = sqlite3_open_v2(base8.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr);
+        if (openRc != SQLITE_OK) {
+            corrupt = corrupt_code(openRc) ||
+                      corrupt_code(raw ? sqlite3_extended_errcode(raw) : openRc);
+            if (corrupt) {
+                stage = "open_v2";
+                errCode = raw ? sqlite3_extended_errcode(raw) : openRc;
+            }
+        }
+        if (raw) sqlite3_close(raw);
+        const bool usable = (openRc == SQLITE_OK) && probe.open_readonly(base8);
+        if (usable) {
+            const std::string head = "SELECT rowid FROM " + std::string(table) + " LIMIT 1;";
+            srutil::SqliteStmt st;
+            if (st.prepare(probe.get(), head.c_str())) (void)st.step();
+            corrupt = corrupt_code(probe.last_error_code());
+            if (corrupt) {
+                stage = "read_head";
+                errCode = probe.last_error_code();
+            }
+            if (!corrupt) {
+                const std::string tail = "SELECT rowid FROM " + std::string(table) +
+                                         " ORDER BY rowid DESC LIMIT 1;";
+                srutil::SqliteStmt st2;
+                if (st2.prepare(probe.get(), tail.c_str())) (void)st2.step();
+                corrupt = corrupt_code(probe.last_error_code());
+                if (corrupt) {
+                    stage = "read_tail";
+                    errCode = probe.last_error_code();
+                }
+            }
+            if (!corrupt) {
+                // 第二层（只在「打开成功但读行失败」时补）：小库上跑 quick_check(1)。
+                const uintmax_t bytes = std::filesystem::file_size(base, ec);
+                if (!ec && bytes > 0 && bytes <= kQuickCheckMaxBytes) {
+                    srutil::SqliteStmt qc;
+                    if (qc.prepare(probe.get(), "PRAGMA quick_check(1);") &&
+                        qc.step() == SQLITE_ROW) {
+                        const std::string verdict = qc.col_text(0);
+                        corrupt = !(verdict == "ok" || verdict.empty());
+                        if (corrupt) {
+                            stage = "quick_check";
+                            errCode = SQLITE_CORRUPT;
+                        }
+                    }
+                }
+            }
+            // 不要显式 probe.close()：语句还在作用域里时 sqlite3_close 返回 BUSY，
+            // 句柄会继续持有文件锁，后面的改名会被 Windows 拒绝。交给析构按序关闭。
+        }
+    }
+    if (!corrupt) return false;
+
+    // 归档：主库 + -wal + -journal 作为一个整体改名（只搬主库会让 wal 里最新的
+    // 那批记录变成孤儿，反而丢数据）。
+    const std::string stamp = local_stamp();
+    const std::string archive = base8 + ".corrupt-" + stamp;
+    // 归档字节数在改名之前取（改名之后原路径就没了）。
+    uintmax_t archivedBytes = 0;
+    if (const uintmax_t bytes = std::filesystem::file_size(base, ec); !ec) archivedBytes = bytes;
+    // 测试钩子：强制改名失败，用来验证「改名失败绝不退化成删库重建」这条路径。
+    const bool forceFail = plat_db_archive_fail();
+    if (!forceFail) std::filesystem::rename(base, archive, ec);
+    else ec = std::make_error_code(std::errc::device_or_resource_busy);
+    if (ec) {
+        // 改名失败（Windows 上被占用很常见）：**不建新库、不删旧库**，只提示一次。
+        LogPrint("S1: archive rename failed (" + ec.message() +
+                 "), keeping original untouched; recording disabled this run\n");
+        append_recovery_log(base,
+            local_iso_now() + " | " + base.filename().string() + " | stage=" + stage +
+            " | err=" + std::to_string(errCode) + " | bytes=" + std::to_string(archivedBytes) +
+            " | rename failed: " + ec.message() + "; original left untouched, "
+            "recording disabled this run");
+        set_last_recovery(base.filename().string(), std::string(),
+                          DbRecoveryMode::Unavailable);
+        return false;
+    }
+    for (const char* suffix : { "-wal", "-journal" }) {
+        const std::string side = base8 + suffix;
+        if (std::filesystem::exists(side)) {
+            std::error_code sec;
+            std::filesystem::rename(side, archive + suffix, sec);
+            if (sec) LogPrint("S1: sidecar rename failed: " + std::string(suffix) + "\n");
+        }
+    }
+    LogPrint("S1: corrupt db archived: " + archive + "\n");
+    append_recovery_log(base,
+        local_iso_now() + " | " + base.filename().string() + ".corrupt-" + stamp +
+        " | stage=" + stage + " | err=" + std::to_string(errCode) +
+        " | bytes=" + std::to_string(archivedBytes));
+    set_last_recovery(base.filename().string(),
+                      base.filename().string() + ".corrupt-" + stamp,
+                      DbRecoveryMode::Archived);
+    return true;
 }
 
 /* ---------- Time.db v1 → v2 一次性结构迁移 ---------- */
@@ -1210,4 +1411,22 @@ bool ReadingRecorder::writeTimeFragments(std::vector<timeFragment>& batch,
         return false;
     }
     return true;
+}
+
+DbRecoveryInfo last_db_recovery()
+{
+    std::lock_guard<std::mutex> lk(g_recovery_mtx);
+    return g_recovery;
+}
+
+void reset_db_recovery_for_test()
+{
+    std::lock_guard<std::mutex> lk(g_recovery_mtx);
+    g_recovery = DbRecoveryInfo();
+}
+
+void set_db_recovery_for_test(const DbRecoveryInfo& info)
+{
+    std::lock_guard<std::mutex> lk(g_recovery_mtx);
+    g_recovery = info;
 }

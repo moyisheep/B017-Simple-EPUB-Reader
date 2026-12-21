@@ -1,4 +1,7 @@
 #include "AppSettings.h"
+#include <string>
+#include <iostream>
+#include <ctime>
 #include "UiStateStore.h"   // C3：tabs/toc_state 迁出 TOML，落 State.db + GC
 
 // 全局设置持久化：TOML（toml++ v3.4.0 单头，third_party/tomlpp/toml.hpp）。
@@ -666,7 +669,7 @@ namespace {
     // S2：坏设置留档。解析失败时把文件改名成 setting.toml.bad-<微秒时间戳>，
     // 让「回默认」不销毁原始内容（前一天那种「设置全丢且无痕」就是原地留着又被
     // 下一次 save_global 覆盖掉的）。改名失败退化为复制；两者都失败才只剩日志。
-    void quarantine_settings_file(const std::string& file8, const char* why)
+    std::string quarantine_settings_file(const std::string& file8, const char* why)
     {
         const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
                             std::chrono::system_clock::now().time_since_epoch()).count();
@@ -681,11 +684,39 @@ namespace {
             fs::copy_file(src, dst, fs::copy_options::none, ec);
             moved = !ec;
         }
+        const std::string kept_name =
+            moved ? kept8.substr(kept8.find_last_of("/\\") + 1) : std::string();
         std::fprintf(stderr, "[settings] parse failed (%s); defaults used, bad file -> %s\n",
                      why ? why : "unknown", moved ? kept8.c_str() : "<quarantine failed>");
         obs::crumb("settings", std::string("corrupt config quarantined: ") +
-                                   (moved ? kept8.substr(kept8.find_last_of("/\\") + 1) : std::string("failed")));
+                                   (moved ? kept_name : std::string("failed")));
+        return kept_name;
     }
+
+} // anonymous namespace
+
+namespace {
+
+
+
+// 逐键比类型：只在**两边都存在**的键上比，值域键（用户自定义的 color 等字符串）
+// 不会误报，因为规范文档里它们同样是字符串。
+void collect_type_mismatches(const toml::table& canonical, const toml::table& actual,
+                             const std::string& prefix, std::vector<std::string>& out)
+{
+    for (const auto& [key, node] : canonical) {
+        const auto it = actual.find(key);
+        if (it == actual.end()) continue;
+        const std::string path = prefix.empty() ? std::string(key.str())
+                                                : prefix + "." + std::string(key.str());
+        const toml::node& got = it->second;
+        if (node.is_table() && got.is_table()) {
+            collect_type_mismatches(*node.as_table(), *got.as_table(), path, out);
+            continue;
+        }
+        if (node.type() != got.type()) out.push_back(path);
+    }
+}
 
 } // anonymous namespace
 
@@ -711,11 +742,31 @@ void AppSettings::load_global()
             // S2：配置损坏 → 回默认 + 坏文件改名留档 + 留痕。此前只回默认、把文件原样
             // 留在原地：下一次 save_global 会用它覆盖，坏内容连同人工修复的机会一起消失，
             // 表现为「设置全丢」而日志里一个字都没有。
-            quarantine_settings_file(toml_file8, e.what());
+            // 两条线各自实现过留档，终态只保留「改名」这一套（quarantine_settings_file）：
+            // 改名后 save_global 不会把坏内容覆盖回去；复制方案会留下原文件，下一次保存
+            // 又把坏内容覆盖成默认值，等于证据消失。留档名与恢复标志由它返回给上层。
+            settingsArchiveName = quarantine_settings_file(toml_file8, e.what());
+            settingsRecovered = !settingsArchiveName.empty();
+            std::cerr << "[settings] parse failed: " << e.what()
+                      << " | archived=" << settingsArchiveName
+                      << " | started with defaults\n";
         }
     }
 
     apply_doc(*this, doc);
+    // S2：类型错（值不是我们期望的标量类型）逐项回落为默认值，并留一条痕。
+    // 做法是把用户文档与「默认配置的规范文档」逐键比类型，键路径写进日志。
+    {
+        const toml::table canonical = build_doc(AppSettings{});
+        std::vector<std::string> mismatches;
+        collect_type_mismatches(canonical, doc, std::string(), mismatches);
+        if (!mismatches.empty()) {
+            settingsTypeMismatches = mismatches;
+            std::cerr << "[settings] type mismatch (fell back to default):";
+            for (const auto& key : mismatches) std::cerr << " " << key;
+            std::cerr << "\n";
+        }
+    }
 
     // SIMP-29：书已删掉 → 覆盖项不残留（下次 save_global 时从磁盘消失）。
     if (const std::size_t dropped = prune_book_overrides(); dropped > 0) {

@@ -38,6 +38,12 @@ struct LegacySettingsV1 {
 };
 
 struct AppSettings {
+    // S2：本次加载发现配置损坏（解析失败）时，原文件已复制留档，这里记下留档名。
+    // 只在内存里，不写回 TOML。
+    bool        settingsRecovered = false;
+    std::string settingsArchiveName;
+    // S2：类型不匹配（如 font_size 写成字符串）的键路径，已按默认值回落并留痕。
+    std::vector<std::string> settingsTypeMismatches;
     bool enableCSS = true;   // 默认启用 css
     // 公式渲染固定走原生 el_math（可选中/随字号与主题）；旧 math_render 键仅
     // 兼容读取后忽略，setting.toml 保存时不再写回。

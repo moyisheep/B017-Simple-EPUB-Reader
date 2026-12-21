@@ -264,6 +264,10 @@ home.empty.cta|Open file
 home.continue.resume|Continue
 
 # ---------- Reading statistics window (StatsPanel.cpp) ----------
+stats.db.recovered|The reading database was damaged. It has been archived as %s; new records start from here.
+status.db_recovered|The reading database was damaged; the original was archived as %s
+stats.db.unavailable|The reading database is temporarily unavailable (your file was left untouched); this session will not be recorded.
+status.db_unavailable|The reading database is temporarily unavailable; this session will not be recorded
 stats.title|Reading Statistics
 stats.subtitle|Your reading footprint at a glance
 stats.nav.overview|Overview
