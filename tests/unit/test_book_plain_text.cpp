@@ -28,6 +28,7 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#include "TempDir.h"
 
 namespace fs = std::filesystem;
 
@@ -519,7 +520,7 @@ void case_corpus(const fs::path& data_dir)
 
 int main(int argc, char** argv)
 {
-    const fs::path gen = argc > 2 ? fs::path(argv[2]) : fs::temp_directory_path() / "sr_out";
+    const fs::path gen = argc > 2 ? fs::path(argv[2]) : sr_test::temp_root("book_plain_text");
     const fs::path data_dir = argc > 1 ? fs::path(argv[1]) : fs::path("data");
     const fs::path dir = gen / "book_plain";
     std::error_code ec;
@@ -535,5 +536,9 @@ int main(int argc, char** argv)
     case_corpus(data_dir);
     case_delta(data_dir);
     std::printf("%s：%d 通过，%d 失败\n", g_fail == 0 ? "OK" : "FAILED", g_pass, g_fail);
+    if (!sr_test::cleanup_temp("book_plain_text", "test_book_plain_text")) {
+        std::printf("FAIL: temp artifacts not cleaned\n");
+        ++g_fail;
+    }
     return g_fail == 0 ? 0 : 1;
 }

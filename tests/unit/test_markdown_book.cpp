@@ -16,6 +16,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "TempDir.h"
 
 namespace fs = std::filesystem;
 
@@ -86,7 +87,7 @@ std::string doc_html(MarkdownBook& book) {
 
 int main(int argc, char** argv) {
     const fs::path gen = argc > 2 ? fs::path(argv[2])
-                                  : fs::temp_directory_path() / "sr-testdata-gen";
+                                  : sr_test::temp_root("markdown_book");
     std::error_code ec;
     fs::create_directories(gen, ec);
     const fs::path dir = gen / "md_cov";
@@ -460,6 +461,10 @@ int main(int argc, char** argv) {
     if (g_pass == 0) {
         std::printf("FAIL: 没有任何断言真正执行\n");
         return 1;
+    }
+    if (!sr_test::cleanup_temp("markdown_book", "test_markdown_book")) {
+        std::printf("FAIL: temp artifacts not cleaned\n");
+        ++g_fail;
     }
     return g_fail == 0 ? 0 : 1;
 }

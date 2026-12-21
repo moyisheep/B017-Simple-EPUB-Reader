@@ -19,6 +19,7 @@
 #include <iterator>
 #include <string>
 #include <vector>
+#include "TempDir.h"
 
 namespace fs = std::filesystem;
 
@@ -118,7 +119,7 @@ static bool write_math_ppm(const srmath::MathLayout& l, const fs::path& out, int
 // 位移 ≥2px / 图元错位或缺失 / 行数变化一律判红。
 static void math_golden_check(bool update, const std::string& name, const srmath::MathLayout& l) {
     const fs::path ref = math_testdata() / "golden-math" / kMathGoldenPlatform / (name + ".ppm");
-    const fs::path scratch = fs::temp_directory_path() / ("sr_math_golden_" + name + ".ppm");
+    const fs::path scratch = sr_test::temp_root("math_raster") / ("sr_math_golden_" + name + ".ppm");
     int w = 0, h = 0;
     if (!write_math_ppm(l, scratch, w, h)) { FAIL_MSG("math golden raster " + name); return; }
     std::error_code rmec;
@@ -695,5 +696,9 @@ int main(int argc, char** argv) {
     std::printf("%s\n", g_golden_tally.line().c_str());
 
     if (g_fail == 0) std::printf("test_math_raster: OK\n");
+    if (!sr_test::cleanup_temp("math_raster", "test_math_raster")) {
+        std::printf("FAIL: temp artifacts not cleaned\n");
+        ++g_fail;
+    }
     return g_fail == 0 ? 0 : 1;
 }

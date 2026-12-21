@@ -12,6 +12,12 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME layer_deps
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/src/Tests/check_layer_deps.py
                      --root ${CMAKE_CURRENT_SOURCE_DIR})
+    # 测试临时产物硬边界守护：tests/ 下禁止指向系统临时目录
+    # （2026-12-21 审计：25 个文件在用，两条 parser 用例一轮 ctest 在 %TEMP% 顶层留下
+    #  14 504 + 98 个条目）。测试产物一律落 <工作区>/.build/_testtmp/<用例>/。
+    add_test(NAME test_tmp_bounds
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/src/Tests/check_test_tmp_bounds.py
+                     --root ${CMAKE_CURRENT_SOURCE_DIR})
 endif()
 
 # 约定：每个新中性模块配一个独立 test_* 可执行目标，直接编译对应 .cpp，

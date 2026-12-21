@@ -18,6 +18,8 @@
 #include <cstdlib>
 #include <chrono>
 
+#include "TempDir.h"
+
 namespace {
 int g_fail = 0;
 int g_pass = 0;
@@ -29,7 +31,7 @@ void check(bool ok, const char* what) {
 std::string unique_temp(const std::string& tag) {
     static unsigned long long seq = 0;
     namespace fs = std::filesystem;
-    auto p = fs::temp_directory_path() /
+    auto p = sr_test::temp_root("parser_security") /
              ("sr_parser_sec_" + tag + "_" + std::to_string(
                  std::chrono::steady_clock::now().time_since_epoch().count()) +
               "_" + std::to_string(++seq) + ".tmp");
@@ -118,6 +120,16 @@ int main() {
         }
         for (auto& th : threads) th.join();
         check(true, "HtmlBook concurrent get_string/get_title/get_spine no crash");
+    }
+
+    // ---------- 临时产物自清 + 断言 ----------
+    {
+        namespace fs = std::filesystem;
+        const std::string dir = sr_test::temp_root("parser_security").string();
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        std::printf("test_parser_security: temp dir %s removed ec=%d\n", dir.c_str(), ec.value());
+        check(!fs::exists(dir), "temp artifacts cleaned (dir gone, nothing left behind)");
     }
 
     if (g_fail) { std::printf("test_parser_security: %d FAILED\n", g_fail); return 1; }

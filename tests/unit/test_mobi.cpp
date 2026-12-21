@@ -23,6 +23,7 @@
 #endif
 #include <windows.h>
 #include <psapi.h>
+#include "TempDir.h"
 #endif
 
 namespace {
@@ -159,7 +160,7 @@ int main(int argc, char** argv) {
 
     // 截断样本：必须干净返回 false，不得崩溃
     namespace fs = std::filesystem;
-    const std::string trunc = (fs::temp_directory_path() / "sr_mobi_trunc.mobi").string();
+    const std::string trunc = (sr_test::temp_root("mobi") / "sr_mobi_trunc.mobi").string();
     if (copy_prefix(samples.front().path, trunc, 256)) {
         mobi::MobiBook bad;
         check(!bad.load(trunc), "truncated MOBI rejected cleanly");
@@ -167,5 +168,9 @@ int main(int argc, char** argv) {
 
     if (g_fail) { std::printf("test_mobi: %d FAILED\n", g_fail); return 1; }
     std::printf("test_mobi: %d checks passed\n", g_pass);
+    if (!sr_test::cleanup_temp("mobi", "test_mobi")) {
+        std::printf("FAIL: temp artifacts not cleaned\n");
+        ++g_fail;
+    }
     return 0;
 }

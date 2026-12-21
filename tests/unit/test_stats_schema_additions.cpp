@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <string>
 #include <thread>
+#include "TempDir.h"
 
 namespace fs = std::filesystem;
 
@@ -78,7 +79,7 @@ static bool column_exists(sqlite3* db, const char* table, const char* column) {
 }
 
 int main() {
-    const fs::path dir = fs::temp_directory_path() / "simp18_schema_s2";
+    const fs::path dir = sr_test::temp_root("stats_schema_additions");
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir);
@@ -177,5 +178,9 @@ int main() {
         return 1;
     }
     std::printf("stats_schema_additions: ALL PASS\n");
+    if (!sr_test::cleanup_temp("stats_schema_additions", "test_stats_schema_additions")) {
+        std::printf("FAIL: temp artifacts not cleaned\n");
+        ++g_fail;
+    }
     return 0;
 }

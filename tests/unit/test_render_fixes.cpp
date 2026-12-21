@@ -19,6 +19,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "TempDir.h"
 
 namespace fs = std::filesystem;
 
@@ -245,7 +246,7 @@ int main()
         check((sys.first == "zh" || sys.first == "en") && !sys.second.empty(),
               "P2-14 空语言跟随系统且返回合法语言/地区");
 
-        const fs::path dir = fs::temp_directory_path() / "sr_render_fixes";
+        const fs::path dir = sr_test::temp_root("render_fixes");
         std::error_code ec;
         fs::create_directories(dir, ec);
         const std::string html =
@@ -271,5 +272,9 @@ int main()
         return 1;
     }
     std::cout << "test_render_fixes: " << g_pass << " checks passed\n";
+    if (!sr_test::cleanup_temp("render_fixes", "test_render_fixes")) {
+        std::printf("FAIL: temp artifacts not cleaned\n");
+        ++g_fail;
+    }
     return 0;
 }

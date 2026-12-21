@@ -29,6 +29,7 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#include "TempDir.h"
 
 AppSettings g_cfg;
 
@@ -93,7 +94,7 @@ int main_impl(const std::vector<std::string>& args) {
         std::filesystem::path p;
         if (args.size() > 1) p = std::filesystem::path(args[1]);
         else if (const char* env = std::getenv("SR_TEST_FIXTURES")) p = std::filesystem::path(env);
-        else p = std::filesystem::temp_directory_path() / "sr_test_fixtures";
+        else p = sr_test::temp_root("formats_and_render");
         std::error_code ec;
         std::filesystem::create_directories(p, ec);
         return p.string();
@@ -595,5 +596,9 @@ int main_impl(const std::vector<std::string>& args) {
         std::cout << "[PASS] EPUB fix batch (xml_local_name / SVG data URI / empty format_info)\n";
     }
 
+    if (!sr_test::cleanup_temp("formats_and_render", "test_formats_and_render")) {
+        std::cerr << "[FAIL] temp artifacts not cleaned\n";
+        return 1;
+    }
     return 0;
 }

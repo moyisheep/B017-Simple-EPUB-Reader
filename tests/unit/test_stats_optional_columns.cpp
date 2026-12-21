@@ -8,7 +8,7 @@
 // 本测试用两份夹具：
 //   A 旧结构（无 last_spine_id / spine_count）→ 不报错、书单非空、进度为未知(-1)
 //   B 当前结构（有这两列）→ 值被正确读回
-// 纯 sqlite3 + 标准库，零 wx；库目录经 temp_directory_path 隔离。
+// 纯 sqlite3 + 标准库，零 wx；库目录经 sr_test::temp_root 落工作区内。
 #include "../Book/StatsModel.h"
 
 #include <sqlite3.h>
@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <string>
 #include <vector>
+#include "TempDir.h"
 
 namespace fs = std::filesystem;
 
@@ -116,7 +117,7 @@ void write_books_db(const fs::path& dir, bool legacy_schema)
 
 int main()
 {
-    const fs::path base = fs::temp_directory_path() / "sr_test_optional_columns";
+    const fs::path base = sr_test::temp_root("stats_optional_columns");
     std::error_code ec;
     fs::remove_all(base, ec);
 
@@ -173,5 +174,9 @@ int main()
 
     fs::remove_all(base, ec);
     if (g_fail == 0) std::printf("PASS stats_optional_columns\n");
+    if (!sr_test::cleanup_temp("stats_optional_columns", "test_stats_optional_columns")) {
+        std::printf("FAIL: temp artifacts not cleaned\n");
+        ++g_fail;
+    }
     return g_fail == 0 ? 0 : 1;
 }

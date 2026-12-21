@@ -22,6 +22,7 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#include "TempDir.h"
 
 namespace fs = std::filesystem;
 namespace {
@@ -92,7 +93,7 @@ uint32_t be32(const unsigned char* p) {
 int main(int argc, char** argv) {
     const std::string td = testdata_dir(argc, argv);
     const fs::path gen = argc > 2 ? fs::path(argv[2])
-                                  : fs::temp_directory_path() / "sr-testdata-gen";
+                                  : sr_test::temp_root("book_errors");
     std::error_code ec;
     fs::create_directories(gen, ec);
 
@@ -284,5 +285,9 @@ int main(int argc, char** argv) {
     }
 
     std::printf("test_book_errors: %d passed, %d failed\n", g_pass, g_fail);
+    if (!sr_test::cleanup_temp("book_errors", "test_book_errors")) {
+        std::printf("FAIL: temp artifacts not cleaned\n");
+        ++g_fail;
+    }
     return g_fail ? 1 : 0;
 }

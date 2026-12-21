@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
+#include "TempDir.h"
 
 namespace {
 int g_fail = 0, g_pass = 0;
@@ -74,7 +75,7 @@ int main(int argc, char** argv) {
     }
 
     namespace fs = std::filesystem;
-    const std::string trunc = (fs::temp_directory_path() / "sr_chm_trunc.chm").string();
+    const std::string trunc = (sr_test::temp_root("chm") / "sr_chm_trunc.chm").string();
     if (copy_prefix(sample, trunc, 256)) {
         CHMBook bad;
         check(!bad.load(trunc), "truncated CHM rejected cleanly");
@@ -82,5 +83,9 @@ int main(int argc, char** argv) {
 
     if (g_fail) { std::printf("test_chm: %d FAILED\n", g_fail); return 1; }
     std::printf("test_chm: %d checks passed\n", g_pass);
+    if (!sr_test::cleanup_temp("chm", "test_chm")) {
+        std::printf("FAIL: temp artifacts not cleaned\n");
+        ++g_fail;
+    }
     return 0;
 }

@@ -89,6 +89,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "TempDir.h"
 
 namespace fs = std::filesystem;
 
@@ -1018,7 +1019,7 @@ int main(int argc, char** argv) {
     // 实测：2026-12-21 02:15 机器上同时有两个 open_budget_ratio 在跑。
     const fs::path workRoot = fs::path(envOr(
         "SR_OPEN_BUDGET_OUT",
-        (fs::temp_directory_path() / "SimpleReader-out" /
+        (sr_test::temp_root("open_budget_ratio") /
          ("open-budget-" + std::to_string(static_cast<unsigned long>(currentProcessId()))))
             .u8string()));
     std::error_code ec;

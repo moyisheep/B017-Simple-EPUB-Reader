@@ -5,7 +5,7 @@
 //   2) 孤儿保护：已不在 Books.db 的碎片保留书名/作者/路径快照，时长不丢。
 //   3) .bak 回退：Time.db.bak 整库留档且旧结构可读；Settings.db 九开关读出。
 //   4) 新装：无任何 db 时正常初始化；记录往返不丢。
-// 测试目录经 fs::temp_directory_path 隔离，不触碰真实记录库。
+// 测试目录经 sr_test::temp_root 落工作区内 .build/_testtmp/，不触碰真实记录库。
 
 #include "../Book/ReadingRecorder.h"
 #include "../Book/StatsModel.h"
@@ -22,6 +22,7 @@
 #include <string>
 #include <tuple>
 #include <vector>
+#include "TempDir.h"
 
 namespace fs = std::filesystem;
 
@@ -256,7 +257,7 @@ static int64_t book_id_for(sqlite3* book, const std::string& path)
 
 static void test_migrate_legacy()
 {
-    const fs::path dir = fs::temp_directory_path() / "sr_rec_migrate_legacy";
+    const fs::path dir = sr_test::temp_root("recorder_migration") / "sr_rec_migrate_legacy";
     build_legacy_fixture(dir);
     const Baseline base = read_legacy_baseline(dir);
 
@@ -384,7 +385,7 @@ static void test_migrate_legacy()
 
 static void test_fresh_install()
 {
-    const fs::path dir = fs::temp_directory_path() / "sr_rec_migrate_fresh";
+    const fs::path dir = sr_test::temp_root("recorder_migration") / "sr_rec_migrate_fresh";
     std::error_code ec;
     fs::remove_all(dir, ec);
 
@@ -398,7 +399,7 @@ static void test_fresh_install()
 
 static void test_roundtrip_persistence()
 {
-    const fs::path dir = fs::temp_directory_path() / "sr_rec_migrate_roundtrip";
+    const fs::path dir = sr_test::temp_root("recorder_migration") / "sr_rec_migrate_roundtrip";
     std::error_code ec;
     fs::remove_all(dir, ec);
 
@@ -427,7 +428,7 @@ static void test_roundtrip_persistence()
 
 static void test_anchor_roundtrip()
 {
-    const fs::path dir = fs::temp_directory_path() / "sr_rec_anchor";
+    const fs::path dir = sr_test::temp_root("recorder_migration") / "sr_rec_anchor";
     std::error_code ec;
     fs::remove_all(dir, ec);
 
@@ -593,7 +594,7 @@ static const stats_model::BookStat* find_book(const stats_model::Model& m, const
 
 static void test_stats_multibook()
 {
-    const fs::path dir = fs::temp_directory_path() / "sr_stats_multibook";
+    const fs::path dir = sr_test::temp_root("recorder_migration") / "sr_stats_multibook";
     build_stats_multibook_fixture(dir);
     const stats_model::Model m = stats_model::load(u8(dir));
 
@@ -653,7 +654,7 @@ static void test_stats_multibook()
 
 static void test_stats_empty()
 {
-    const fs::path dir = fs::temp_directory_path() / "sr_stats_empty";
+    const fs::path dir = sr_test::temp_root("recorder_migration") / "sr_stats_empty";
     std::error_code ec;
     fs::remove_all(dir, ec);
     const stats_model::Model m = stats_model::load(u8(dir));
@@ -669,7 +670,7 @@ static void test_stats_empty()
 // 同一本书换路径写法仍命中同一行（id/进度保留），path 列不被重写。
 static void test_identity_compat()
 {
-    const fs::path dir = fs::temp_directory_path() / "sr_rec_identity_compat";
+    const fs::path dir = sr_test::temp_root("recorder_migration") / "sr_rec_identity_compat";
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir, ec);
@@ -755,5 +756,9 @@ int main()
     test_stats_multibook();
     test_stats_empty();
     std::printf("TEST_RECORDER_MIGRATION: %s (failures=%d)\n", g_fail == 0 ? "ALL PASS" : "FAIL", g_fail);
+    if (!sr_test::cleanup_temp("recorder_migration", "test_recorder_migration")) {
+        std::printf("FAIL: temp artifacts not cleaned\n");
+        ++g_fail;
+    }
     return g_fail == 0 ? 0 : 1;
 }

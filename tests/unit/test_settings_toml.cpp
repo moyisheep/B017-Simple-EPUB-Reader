@@ -15,6 +15,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include "TempDir.h"
 
 namespace fs = std::filesystem;
 
@@ -31,7 +32,7 @@ static void set_settings_dir(const fs::path& dir)
 
 static fs::path test_dir(const char* name)
 {
-    fs::path dir = fs::temp_directory_path() / name;
+    fs::path dir = sr_test::temp_root("settings_toml") / name;
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir, ec);
@@ -393,7 +394,7 @@ static void test_effective_data_dir()
 
     // c) 自定义指向已存在文件 → 不可写，fellBack 并回退默认根
     //    （直接把该路径造成文件：先移除同名目录，ofstream 才能建出文件）
-    const fs::path fileAsDir = fs::temp_directory_path() / "sr_eff_file_as_dir";
+    const fs::path fileAsDir = sr_test::temp_root("settings_toml") / "sr_eff_file_as_dir";
     std::error_code ec;
     fs::remove_all(fileAsDir, ec);
     {
@@ -671,5 +672,9 @@ int main(int /*argc*/, char** /*argv*/)
     test_reading_state_persistence();   // SIMP-29 书内覆盖层 + 状态值映射
     test_effective_data_dir();   // 置于最后：用例内清空 SR_SETTINGS_DIR（沙盒让位默认根）
     std::printf("TEST_SETTINGS_TOML: %s (failures=%d)\n", g_fail == 0 ? "ALL PASS" : "FAIL", g_fail);
+    if (!sr_test::cleanup_temp("settings_toml", "test_settings_toml")) {
+        std::printf("FAIL: temp artifacts not cleaned\n");
+        ++g_fail;
+    }
     return g_fail == 0 ? 0 : 1;
 }

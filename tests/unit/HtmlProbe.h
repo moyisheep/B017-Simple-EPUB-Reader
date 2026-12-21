@@ -24,6 +24,7 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include "TempDir.h"
 
 namespace probe {
 
@@ -263,7 +264,7 @@ struct Ink {
 inline bool render_ink(const std::string& html, Ink& ink, int width = 800, int height = 400) {
     namespace fs = std::filesystem;
     std::error_code ec;
-    const fs::path path = fs::temp_directory_path(ec) / "sr_probe_ink.ppm";
+    const fs::path path = sr_test::temp_root("html_probe") / "sr_probe_ink.ppm";
     if (ec) return false;
     if (!render::render_html_to_ppm(html, path.string(), width, height)) return false;
     std::ifstream f(path, std::ios::binary);

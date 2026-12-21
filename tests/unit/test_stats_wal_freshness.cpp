@@ -7,7 +7,7 @@
 // 2) 复合索引：ReadingRecorder 起来后 idx_reading_time_merge 必须存在，且
 //    writeTimeFragments 里那条合并探测 SQL 的计划要走索引而不是全表扫。
 //
-// 库目录经 fs::temp_directory_path 隔离，不触碰真实记录库。
+// 库目录经 sr_test::temp_root 落工作区内 .build/_testtmp/，不触碰真实记录库。
 
 #include "../Book/ReadingRecorder.h"
 #include "../Book/StatsModel.h"
@@ -20,6 +20,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "TempDir.h"
 
 namespace fs = std::filesystem;
 
@@ -97,7 +98,7 @@ static bool wait_for_index(sqlite3* db) {
 }
 
 int main() {
-    const fs::path dir = fs::temp_directory_path() / "simp18_stats_wal";
+    const fs::path dir = sr_test::temp_root("stats_wal_freshness") / "simp18_stats_wal";
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir);
@@ -189,7 +190,7 @@ int main() {
     // 4) 老库升级：v2 结构但缺复合索引（等价于任何已存在的用户库）。补索引必须
     //    幂等、行数一条不少、计划随后命中索引。
     {
-        const fs::path legacyDir = fs::temp_directory_path() / "simp18_stats_legacy";
+        const fs::path legacyDir = sr_test::temp_root("stats_wal_freshness") / "simp18_stats_legacy";
         fs::remove_all(legacyDir, ec);
         fs::create_directories(legacyDir);
         const std::string legacy8 = u8(legacyDir) + "/";
@@ -235,7 +236,7 @@ int main() {
     // 3) 退出路径：关书后立刻结束（只 flushAsync 投递、不等落盘），析构必须
     //    把最后几条记录写进去。这是「UI 投递 + 写线程落盘」改造最容易漏的地方。
     {
-        const fs::path exitDir = fs::temp_directory_path() / "simp18_stats_exit";
+        const fs::path exitDir = sr_test::temp_root("stats_wal_freshness") / "simp18_stats_exit";
         fs::remove_all(exitDir, ec);
         fs::create_directories(exitDir);
         const std::string exit8 = u8(exitDir) + "/";
@@ -266,5 +267,9 @@ int main() {
         return 1;
     }
     std::printf("stats_wal_freshness: ALL PASS\n");
+    if (!sr_test::cleanup_temp("stats_wal_freshness", "test_stats_wal_freshness")) {
+        std::printf("FAIL: temp artifacts not cleaned\n");
+        ++g_fail;
+    }
     return 0;
 }

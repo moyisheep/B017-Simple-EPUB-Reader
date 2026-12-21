@@ -42,6 +42,7 @@
 #include <map>
 #include <string>
 #include <vector>
+#include "TempDir.h"
 
 namespace fs = std::filesystem;
 
@@ -248,7 +249,7 @@ void group_sniff(const std::string& td) {
         if (!fs::exists(src, ec)) {
             skip("缺样本 AstErix*.cbr（.epub 伪装用例）");
         } else {
-            const fs::path tmp = fs::temp_directory_path(ec) / "sr_sniff_disguised.epub";
+            const fs::path tmp = sr_test::temp_root("container_golden") / "sr_sniff_disguised.epub";
             if (copy_file_to(src, tmp.string())) {
                 auto book = BookFactory::create(tmp.string());
                 check(book && dynamic_cast<CBZBook*>(book.get()) != nullptr,
@@ -262,7 +263,7 @@ void group_sniff(const std::string& td) {
 
     // 纯文本无魔数：扩展名兜底
     {
-        const fs::path tmp = fs::temp_directory_path() / "sr_sniff_plain.txt";
+        const fs::path tmp = sr_test::temp_root("container_golden") / "sr_sniff_plain.txt";
         std::ofstream(tmp, std::ios::binary) << "hello\nworld\n";
         auto book = BookFactory::create(tmp.string());
         check(book && dynamic_cast<TextBook*>(book.get()) != nullptr, "嗅探 .txt → txt");
@@ -272,7 +273,7 @@ void group_sniff(const std::string& td) {
 
     // 无法识别的二进制 + 未知扩展名 → nullptr（调用方走「不支持」文案）
     {
-        const fs::path tmp = fs::temp_directory_path() / "sr_sniff_unknown.bin";
+        const fs::path tmp = sr_test::temp_root("container_golden") / "sr_sniff_unknown.bin";
         std::ofstream(tmp, std::ios::binary) << "\x01\x02\x03\x04\x05\x06\x07\x08";
         auto book = BookFactory::create(tmp.string());
         check(book == nullptr, "嗅探 未知二进制 → nullptr");
@@ -429,5 +430,9 @@ int main(int argc, char** argv) {
     }
 
     std::printf("\ntest_container_golden: %d passed, %d failed, %d skipped\n", g_pass, g_fail, g_skip);
+    if (!sr_test::cleanup_temp("container_golden", "test_container_golden")) {
+        std::printf("FAIL: temp artifacts not cleaned\n");
+        ++g_fail;
+    }
     return g_fail == 0 ? 0 : 1;
 }

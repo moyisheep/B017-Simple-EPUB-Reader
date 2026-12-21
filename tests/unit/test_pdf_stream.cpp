@@ -20,6 +20,7 @@
 #endif
 #include <windows.h>
 #include <psapi.h>
+#include "TempDir.h"
 #endif
 
 namespace {
@@ -107,7 +108,7 @@ int main(int argc, char** argv) {
     namespace fs = std::filesystem;
     // 产物目录：CMake 经 argv[2] 传入构建树 testdata-gen；无参数时回退到系统临时目录
     const fs::path gen_dir = argc > 2 ? fs::path(argv[2])
-                                      : fs::temp_directory_path() / "sr-testdata-gen";
+                                      : sr_test::temp_root("pdf_stream");
     std::error_code ec;
     fs::create_directories(gen_dir, ec);
 
@@ -181,5 +182,9 @@ int main(int argc, char** argv) {
 
     if (g_fail) { std::printf("test_pdf_stream: %d FAILED\n", g_fail); return 1; }
     std::printf("test_pdf_stream: %d checks passed\n", g_pass);
+    if (!sr_test::cleanup_temp("pdf_stream", "test_pdf_stream")) {
+        std::printf("FAIL: temp artifacts not cleaned\n");
+        ++g_fail;
+    }
     return 0;
 }

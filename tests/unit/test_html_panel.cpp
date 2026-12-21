@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include "TempDir.h"
 
 static int g_fail = 0;
 #define CHECK(cond) do { if (!(cond)) { \
@@ -440,9 +441,8 @@ static void test_png_export()
     view.set_theme_variables(light_vars());
     CHECK(view.set_html("<!DOCTYPE html><html><body><p>PNG export</p></body></html>"));
 
-    std::error_code ec;
-    const std::filesystem::path dir = std::filesystem::temp_directory_path(ec);
-    const std::filesystem::path path = dir / "sr_html_panel_test.png";
+    const std::filesystem::path path =
+        sr_test::temp_root("html_panel") / "sr_html_panel_test.png";
     CHECK(view.save_png(path.string()));
     std::ifstream f(path, std::ios::binary | std::ios::ate);
     CHECK(f.good());
@@ -469,6 +469,10 @@ int main()
     test_about_page();
     test_book_info_page();
     test_png_export();
+    if (!sr_test::cleanup_temp("html_panel", "test_html_panel")) {
+        std::printf("FAIL: temp artifacts not cleaned\n");
+        ++g_fail;
+    }
     std::printf("TEST_HTML_PANEL: %s (failures=%d)\n", g_fail == 0 ? "ALL PASS" : "FAIL", g_fail);
     return g_fail == 0 ? 0 : 1;
 }

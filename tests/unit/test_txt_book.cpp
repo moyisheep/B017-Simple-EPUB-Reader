@@ -18,6 +18,7 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#include "TempDir.h"
 
 namespace fs = std::filesystem;
 
@@ -146,7 +147,7 @@ std::string utf16_bytes(const std::string& utf8, bool little_endian) {
 
 int main(int argc, char** argv) {
     const fs::path gen = argc > 2 ? fs::path(argv[2])
-                                  : fs::temp_directory_path() / "sr-testdata-gen";
+                                  : sr_test::temp_root("txt_book");
     std::error_code ec;
     fs::create_directories(gen, ec);
     const fs::path dir = gen / "txt_cov";
@@ -523,6 +524,10 @@ int main(int argc, char** argv) {
     if (g_pass == 0) {
         std::printf("FAIL: 没有任何断言真正执行\n");
         return 1;
+    }
+    if (!sr_test::cleanup_temp("txt_book", "test_txt_book")) {
+        std::printf("FAIL: temp artifacts not cleaned\n");
+        ++g_fail;
     }
     return g_fail == 0 ? 0 : 1;
 }

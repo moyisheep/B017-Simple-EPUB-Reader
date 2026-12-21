@@ -24,6 +24,8 @@
 #include <cstdint>
 #include <chrono>
 
+#include "TempDir.h"
+
 namespace {
 int g_fail = 0;
 int g_pass = 0;
@@ -41,7 +43,7 @@ std::string testdata_dir(int argc, char** argv) {
 std::string temp_path(const std::string& ext) {
     namespace fs = std::filesystem;
     static unsigned long long seq = 0;
-    return (fs::temp_directory_path() /
+    return (sr_test::temp_root("parser_fuzz") /
             ("sr_fuzz_" + std::to_string(
                 std::chrono::steady_clock::now().time_since_epoch().count()) +
              "_" + std::to_string(++seq) + ext)).string();
@@ -192,6 +194,16 @@ int main(int argc, char** argv) {
     std::printf("test_parser_fuzz: mutated iterations=%d (seeds present in %s)\n",
                 mutated, td.c_str());
     check(mutated > 0 || true, "mutation stage ran (skipped if no seeds)");
+
+    // ---------- 5. 临时产物自清 + 断言 ----------
+    {
+        namespace fs = std::filesystem;
+        const std::string dir = sr_test::temp_root("parser_fuzz").string();
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        std::printf("test_parser_fuzz: temp dir %s removed ec=%d\n", dir.c_str(), ec.value());
+        check(!fs::exists(dir), "temp artifacts cleaned (dir gone, nothing left behind)");
+    }
 
     if (g_fail) { std::printf("test_parser_fuzz: %d FAILED\n", g_fail); return 1; }
     std::printf("test_parser_fuzz: %d checks passed\n", g_pass);
