@@ -4288,9 +4288,9 @@ void update_status_context()
         // 已是页族口径（cur_spine+1），勾选即显示，不再被 !continuous_active() 短路
         //（旧缺陷：连续模式下右键勾选页码无任何效果）。
         // 字段集按模式分（2026-12-22）：连续滚动模式没有稳定页码（依赖字号×窗宽×版式），
-        // 旧的 `status_page_span` 在滚动模式下给的是「本章第 N 页/共 M 页」，
-        // 章≈一屏的书里恒为 1/1，被读成「全书页码不动」。这里只在「页码有意义」的
-        // 模式显示：分页模式（有稳定页边界）与页族书（spine 就是页）。
+        // 旧口径在滚动模式下给的是「本章第 N 页/共 M 页」，章≈一屏的书里恒为 1/1，
+        // 被读成「全书页码不动」。这里只在「页码有意义」的模式显示：
+        // 分页模式（有稳定页边界）与页族书（spine 就是页）。页码取数仍走 SIMP-22 的视图报告。
         const bool page_meaningful = !continuous_active() ||
             (g_host.active->book && g_host.active->book->is_paged());
         if (g_cfg.status_item_visible("page") && page_meaningful) {
