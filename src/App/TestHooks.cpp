@@ -2219,6 +2219,99 @@ static void poll_test_hooks_body()
         }
     }
     {
+        // P1 判据钩子：同一选区状态下「band 增量重绘」与「整帧重绘」的合成帧必须逐字节相同。
+        // 文件格式：x1 y1 x2 y2 [name]
+        //   1) 先整场景画一帧，保证 baseFrame 有效（band 的源像素）
+        //   2) 合成选区并置 selDragging（band 只在拖拽快速路径里生效）→ 走 band 路径画一帧，
+        //      导出 displayFrame → <dir>/../shots/<name>_band.png
+        //   3) 把绘制范围复位成整帧（sceneDirty=true），同一状态再画一帧 → <name>_full.png
+        //   4) dump 写 band/full 帧计数与 band 面积，防止「其实没重绘」的假绿
+        if (std::filesystem::exists(dir + "sr_test_selband.txt")) {
+            float x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+            std::string name = "selband";
+            {
+                std::ifstream f(dir + "sr_test_selband.txt");
+                if (f) {
+                    f >> x1 >> y1 >> x2 >> y2;
+                    if (!(f >> name)) name = "selband";
+                }
+            }
+            std::filesystem::remove(dir + "sr_test_selband.txt", hookEc);
+            std::string d = dir;
+            while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
+            const std::string shotDir = fs_parent_u8(d) + "/shots/";
+            std::string shotErr;
+            const bool dirReady = ensure_shot_dir(shotDir + name + "_band.png", shotErr);
+            bool bandOk = false, fullOk = false;
+            const unsigned long long band0 = g_host.active->selBandFrames;
+            const unsigned long long full0 = g_host.active->selFullFrames;
+            if (g_host.canvas) {
+                // 1) 整场景帧
+                invalidate_base_frame();
+                g_host.canvas->Refresh(false);
+                wxTheApp->Yield(true);
+                g_host.canvas->Update();
+                wxTheApp->Yield(true);
+                // 2) 用真实鼠标事件驱动一次拖动 —— 走生产路径（selection_set_from_points +
+                //    refresh_selection_region 写 band 范围），不在钩子里复刻生产逻辑。
+                {
+                    auto* h = g_host.canvas->GetEventHandler();
+                    wxMouseEvent down(wxEVT_LEFT_DOWN);
+                    down.SetPosition(wxPoint(static_cast<int>(x1), static_cast<int>(y1)));
+                    down.m_leftDown = true;
+                    h->ProcessEvent(down);
+                    wxMouseEvent mv(wxEVT_MOTION);
+                    mv.SetPosition(wxPoint(static_cast<int>(x2), static_cast<int>(y2)));
+                    mv.m_leftDown = true;
+                    h->ProcessEvent(mv);
+                }
+                g_host.canvas->Refresh(false);
+                wxTheApp->Yield(true);
+                g_host.canvas->Update();
+                wxTheApp->Yield(true);
+                const SelPaintScope scope = g_host.active->selPaintScope;
+                if (dirReady && g_host.active->displayFrame.Ok())
+                    bandOk = g_host.active->displayFrame.SaveFile(
+                        wxString::FromUTF8((shotDir + name + "_band.png").c_str()),
+                        wxBITMAP_TYPE_PNG);
+                // 3) 同状态整帧重绘
+                g_host.active->selPaintScope = SelPaintScope{};
+                g_host.canvas->Refresh(false);
+                wxTheApp->Yield(true);
+                g_host.canvas->Update();
+                wxTheApp->Yield(true);
+                if (dirReady && g_host.active->displayFrame.Ok())
+                    fullOk = g_host.active->displayFrame.SaveFile(
+                        wxString::FromUTF8((shotDir + name + "_full.png").c_str()),
+                        wxBITMAP_TYPE_PNG);
+                {
+                    auto* h = g_host.canvas->GetEventHandler();
+                    wxMouseEvent up(wxEVT_LEFT_UP);
+                    up.SetPosition(wxPoint(static_cast<int>(x2), static_cast<int>(y2)));
+                    h->ProcessEvent(up);
+                }
+                const wxSize cs = g_host.canvas->GetClientSize();
+                const double dsf = static_cast<double>(plat::ui_scale_factor());
+                std::ofstream rf(dir + "sr_test_selband_dump.txt", std::ios::trunc);
+                if (rf)
+                    rf << "band_ok=" << (bandOk ? 1 : 0) << " full_ok=" << (fullOk ? 1 : 0)
+                       << " band_frames=" << (g_host.active->selBandFrames - band0)
+                       << " full_frames=" << (g_host.active->selFullFrames - full0)
+                       << " band_px=" << ((scope.x1 - scope.x0) * (scope.y1 - scope.y0))
+                       << " canvas_px=" << (cs.GetWidth() * cs.GetHeight())
+                       << " scope_band=" << (scope.band ? 1 : 0)
+                       << " scope_dirty=" << (scope.sceneDirty ? 1 : 0)
+                       << " band_rect=" << scope.x0 << "," << scope.y0 << ","
+                       << scope.x1 << "," << scope.y1
+                       << " dsf=" << dsf
+                       << " sel=" << g_host.active->textSel.begin << "-"
+                       << g_host.active->textSel.end
+                       << " band_file=" << shotDir + name + "_band.png"
+                       << " full_file=" << shotDir + name + "_full.png" << std::endl;
+            }
+        }
+    }
+    {
         // 取证钩子：上游 litehtml 自带 word 选区（document::allow_selection）的「守卫必要性」对照。
         // 文件格式：on|off x1 y1 x2 y2 steps
         //   on  = 放开上游选区，并把按下/悬停(拖动)/抬起全转给 litehtml——模拟「将来某条路径把

@@ -270,6 +270,8 @@ void apply_cursor(const std::string& cursor);
 const std::vector<sel::Rect>& selection_hit_rects();
 // P1：把基帧（无高亮）按当前选区缓存矩形叠加高亮到 wxImage（物理像素，alpha 混合）。
 void blend_selection_highlight(wxImage& frame, float dsf);
+// 只混合落在 clipPhys（物理像素，画布客户区坐标）内的部分；nullptr = 全帧（语义同上一行）。
+void blend_selection_highlight_clip(wxImage& frame, float dsf, const wxRect* clipPhys);
 // v7：搜索命中的正文高亮。走与选区同一条混合通道，只换颜色与区间来源：
 // find_hit_highlight_active() 判断当前是否有可画的命中（同章、文本索引就绪），
 // blend_find_hit_highlight() 把 accent_soft 叠到基帧上（不改排版、只改像素）。

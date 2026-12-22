@@ -44,6 +44,11 @@ struct ChapterTextIndex {
     std::vector<std::uint8_t>      item_kind;   // Kind
     std::vector<float>             bx, by, bw, bh;   // SoA 文档坐标盒（命中扫描连续访存）
     std::vector<litehtml::uint_ptr> item_font;
+    // 字符边界前缀 advance 表（文字选择重设计 P1）：cum_begin[i]..cum_begin[i+1] 是第 i 项
+    // 各字符首字节处的累计 advance（项内坐标，末点 = 项宽）。有表时 item_byte_at 只做
+    // float 二分 —— 拖动路径不再构造前缀串、不再调度量。长度 <= 1 的项不建表（两值相等）。
+    std::vector<float>         cum;
+    std::vector<std::uint32_t> cum_begin;
     // 按 by 分桶的 CSR 索引：命中只需扫 1–2 个桶，不必线性扫全章。
     std::vector<std::uint32_t>     bucket_start;   // size = 桶数 + 1
     std::vector<std::uint32_t>     bucket_items;
@@ -70,6 +75,8 @@ struct ChapterTextIndex {
         item_kind.clear();
         bx.clear(); by.clear(); bw.clear(); bh.clear();
         item_font.clear();
+        cum.clear();
+        cum_begin.clear();
         bucket_start.clear();
         bucket_items.clear();
         layout_key = 0;
@@ -122,6 +129,15 @@ constexpr int kUnitRasterSlots = 3;
 // 从 HostState 迁出的 per-book 字段：书/文档/容器/渲染目标、位置、各类缓存、
 // 连续页带、阅读偏好、查找/选区、进度锚点。共享 UI 壳（wx 控件/标签管理/应用级
 // 计时）仍留 HostState。g_host.active 指向当前标签的 TabState；标签切换=换指针。
+// 选区变化后的增量重绘范围（文字选择重设计 P1）。语义 = SIMP-22 的 ViewPaintScope：
+// band 为**物理像素**、画布客户区坐标的半开区间；sceneDirty=false 表示正文像素与基帧
+// 逐像素相同（只有叠加层变了）。任何正文失效都必须把 sceneDirty 置回 true。
+struct SelPaintScope {
+    bool band = false;
+    int  x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    bool sceneDirty = true;
+};
+
 struct TabState {
     // ---- R3：统一书身份（标签唯一真源）----
     // path 为打开时的原始 UTF-8 路径（显示/recorder 用）；identityKey 是
@@ -265,6 +281,10 @@ struct TabState {
     uint64_t baseFrameFlowKey = 0;
     float    stripShiftCarry = 0.0f;
     wxRect   lastSelRefreshRect;
+    SelPaintScope selPaintScope;   // 本帧选区增量重绘范围（refresh_selection_region 写）
+    // 取证计数（P1 判据：band 帧占比 / 是否真的走了增量路径）。
+    unsigned long long selBandFrames = 0;
+    unsigned long long selFullFrames = 0;
 
     // 选区命中 run 矩形缓存
     std::vector<sel::Rect> selHitRects;

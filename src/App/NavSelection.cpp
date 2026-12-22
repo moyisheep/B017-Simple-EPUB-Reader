@@ -81,6 +81,8 @@ void vertical_selection_drag(float cx, float cy, bool begin_new)
 void invalidate_base_frame()
 {
     g_host.active->baseFrameValid = false;
+    // P1：正文像素失效 ⇒ 选区增量范围作废，下一帧必须走整帧（绝不拿过期基帧拼 band）。
+    g_host.active->selPaintScope = SelPaintScope{};
 }
 
 // P3：hover 命中缓存失效（文档重建 / 滚动后旧结果不可复用）。
@@ -103,6 +105,8 @@ sel::Point doc_point_from_client(const wxMouseEvent& e)
 // ---- moved from wx_portable_host.cpp line 2483 ----
 void clear_selection()
 {
+    // P1：清选区后旧高亮的像素在新 band 之外，必须整帧重绘一次。
+    g_host.active->selPaintScope = SelPaintScope{};
     g_host.active->selection.clear();
     g_host.active->textSel.clear();
     g_host.active->copiedText.clear();
@@ -553,7 +557,7 @@ const std::vector<sel::Rect>& selection_hit_rects()
     return g_host.active->selHitRects;
 }
 
-void blend_selection_highlight(wxImage& frame, float dsf)
+void blend_selection_highlight_clip(wxImage& frame, float dsf, const wxRect* clipPhys)
 {
     // P1 拖拽快速路径：把缓存命中矩形以 alpha 混合到基帧副本（物理像素）。
     if (!frame.Ok() || !frame.GetData()) return;
@@ -581,6 +585,13 @@ void blend_selection_highlight(wxImage& frame, float dsf)
         int y1 = static_cast<int>(std::llround((tl.y + hit.h * s) * dsf));
         x0 = std::max(0, std::min(iw, x0)); x1 = std::max(0, std::min(iw, x1));
         y0 = std::max(0, std::min(ih, y0)); y1 = std::max(0, std::min(ih, y1));
+        if (clipPhys) {
+            x0 = std::max(x0, clipPhys->GetLeft());
+            x1 = std::min(x1, clipPhys->GetRight());
+            y0 = std::max(y0, clipPhys->GetTop());
+            y1 = std::min(y1, clipPhys->GetBottom());
+            if (x1 <= x0 || y1 <= y0) continue;
+        }
         for (int y = y0; y < y1; ++y) {
             for (int x = x0; x < x1; ++x) {
                 unsigned char* px = data + (static_cast<size_t>(y) * iw + x) * 3;
@@ -590,6 +601,12 @@ void blend_selection_highlight(wxImage& frame, float dsf)
             }
         }
     }
+}
+
+// 全帧版本：P0 之前的所有调用点语义不变。
+void blend_selection_highlight(wxImage& frame, float dsf)
+{
+    blend_selection_highlight_clip(frame, dsf, nullptr);
 }
 
 // ---- moved from wx_portable_host.cpp line 2650 ----
@@ -683,6 +700,31 @@ std::uint32_t item_byte_at(const ChapterTextIndex& ix, std::size_t i, float doc_
 
     render::IMetrics* m = g_host.active->metrics.get();
     const litehtml::uint_ptr font = ix.item_font[i];
+
+    // P1：有前缀表时零度量 —— float 二分找到字符边界，再扫一遍项内字节取该边界的偏移。
+    if (i + 1 < ix.cum_begin.size()) {
+        const std::uint32_t cb = ix.cum_begin[i], ce = ix.cum_begin[i + 1];
+        if (ce > cb + 1) {
+            const float* base = ix.cum.data() + cb;
+            const std::size_t last = static_cast<std::size_t>(ce - cb) - 1;
+            if (base[last] <= doc_x) return b1;
+            std::size_t lo = 0, hi = last;
+            while (lo + 1 < hi) {
+                const std::size_t mid = (lo + hi) / 2;
+                if (base[mid] <= doc_x) lo = mid;
+                else hi = mid;
+            }
+            if (lo == 0) return b0;
+            // lo = 第 lo 个字符边界（0 基）：项内第 lo 个 UTF-8 首字节。
+            std::size_t seen = 0;
+            for (std::size_t k = 0; k < len; ++k) {
+                if ((static_cast<unsigned char>(ix.text[b0 + k]) & 0xC0) == 0x80) continue;
+                if (seen++ == lo) return b0 + static_cast<std::uint32_t>(k);
+            }
+            return b1;
+        }
+    }
+
     if (!m || !font || len == 1) return (doc_x < (x0 + x1) * 0.5f) ? b0 : b1;
 
     // text_advance_prefix 以 NUL 结尾串为输入（字面回退按整串判定），故按项切片。
@@ -892,6 +934,32 @@ void ensure_text_index()
         std::vector<std::uint32_t> fill(ix.bucket_start.begin(), ix.bucket_start.end() - 1);
         for (std::size_t i = 0; i < n; ++i)
             ix.bucket_items[fill[bucket_of(ix.by[i])]++] = static_cast<std::uint32_t>(i);
+    }
+    // P1：预算字符边界前缀 advance 表（每项 O(n²) 度量，n = 单项字符数，通常 <= 40）。
+    // 只在建索引时发生一次；拖动/命中路径因此零度量。超长项（> 512 字节）跳过，走回退路径。
+    {
+        render::IMetrics* metrics = g_host.active->metrics.get();
+        ix.cum.clear();
+        ix.cum_begin.assign(n + 1, 0);
+        if (metrics) {
+            for (std::size_t i = 0; i < n; ++i) {
+                ix.cum_begin[i] = static_cast<std::uint32_t>(ix.cum.size());
+                const std::uint32_t b0 = ix.item_begin[i];
+                const std::uint32_t b1 = ix.item_end(i);
+                const std::size_t len = b1 - b0;
+                const litehtml::uint_ptr font = ix.item_font[i];
+                if (!font || len <= 1 || len > 512) continue;
+                const std::string item(ix.text, b0, len);
+                ix.cum.push_back(0.0f);
+                for (std::size_t k = 1; k < len; ++k) {
+                    if ((static_cast<unsigned char>(item[k]) & 0xC0) == 0x80) continue;
+                    ix.cum.push_back(static_cast<float>(
+                        metrics->text_advance_prefix(item.c_str(), font, k)));
+                }
+                ix.cum.push_back(static_cast<float>(metrics->text_width(item.c_str(), font)));
+            }
+        }
+        ix.cum_begin[n] = static_cast<std::uint32_t>(ix.cum.size());
     }
     ix.doc = doc;
     ix.layout_key = now.layout;

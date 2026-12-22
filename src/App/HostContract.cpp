@@ -1132,8 +1132,30 @@ void refresh_selection_region()
     }
     r = r.Inflate(4);
     g_host.active->lastSelRefreshRect = r;
+
+    // P1：把「旧 ∪ 新 + 4」这次失效声明成绘制范围（物理像素、画布客户区坐标）。
+    // 语义 = SIMP-22 的 ViewPaintScope：kind=Band + scene_dirty=false —— 正文像素与基帧
+    // 逐像素相同，只需要重做叠加层。band 缺失/越界/几何变化时调用方退整帧。
+    {
+        SelPaintScope sc;
+        const double dsf = static_cast<double>(plat::ui_scale_factor());
+        const int cw = g_host.canvas->GetClientSize().GetWidth();
+        const int ch = g_host.canvas->GetClientSize().GetHeight();
+        const int wPhys = std::max(1, static_cast<int>(std::lround(cw * dsf)));
+        const int hPhys = std::max(1, static_cast<int>(std::lround(ch * dsf)));
+        if (!r.IsEmpty() && dsf > 0.0) {
+            sc.x0 = std::clamp(static_cast<int>(std::floor(r.GetLeft() * dsf)), 0, wPhys);
+            sc.y0 = std::clamp(static_cast<int>(std::floor(r.GetTop() * dsf)), 0, hPhys);
+            sc.x1 = std::clamp(static_cast<int>(std::ceil(r.GetRight() * dsf)), 0, wPhys);
+            sc.y1 = std::clamp(static_cast<int>(std::ceil(r.GetBottom() * dsf)), 0, hPhys);
+            sc.band = sc.x1 > sc.x0 && sc.y1 > sc.y0;
+            sc.sceneDirty = false;
+        }
+        g_host.active->selPaintScope = sc;
+    }
     g_host.canvas->Refresh(false, &r);
 }
+
 } // namespace
 
 void ensure_doc_target(litehtml::document* doc) {
@@ -2212,13 +2234,44 @@ void on_paint(wxPaintEvent&) {
             g_host.active->displayFrame.GetHeight() != h_phys)
             g_host.active->displayFrame.Create(w_phys, h_phys);
         if (unsigned char* dst = g_host.active->displayFrame.GetData()) {
-            std::memcpy(dst, g_host.active->baseFrame.GetData(),
-                        static_cast<std::size_t>(w_phys) * h_phys * 3);
+            // P1：选区增量重绘。band 有效且正文像素未变时只拷这一带、只在这一带落屏；
+            // 任何一项不满足（band 缺失/越界/正文失效/取证开关）都退回整帧 —— 慢一帧但不会错。
+            const SelPaintScope scope = g_host.active->selPaintScope;
+            const bool forceFull = std::getenv("SR_SEL_FULL_REPAINT") != nullptr;
+            const bool useBand = !forceFull && scope.band && !scope.sceneDirty &&
+                                 scope.x0 >= 0 && scope.y0 >= 0 && scope.x1 > scope.x0 &&
+                                 scope.y1 > scope.y0 && scope.x1 <= w_phys &&
+                                 scope.y1 <= h_phys;
+            const unsigned char* src =
+                static_cast<const unsigned char*>(g_host.active->baseFrame.GetData());
+            if (useBand) {
+                const std::size_t rowBytes = static_cast<std::size_t>(w_phys) * 3;
+                for (int y = scope.y0; y < scope.y1; ++y) {
+                    std::memcpy(dst + static_cast<std::size_t>(y) * rowBytes +
+                                    static_cast<std::size_t>(scope.x0) * 3,
+                                src + static_cast<std::size_t>(y) * rowBytes +
+                                    static_cast<std::size_t>(scope.x0) * 3,
+                                static_cast<std::size_t>(scope.x1 - scope.x0) * 3);
+                }
+                ++g_host.active->selBandFrames;
+            } else {
+                std::memcpy(dst, src, static_cast<std::size_t>(w_phys) * h_phys * 3);
+                ++g_host.active->selFullFrames;
+            }
             if (find_hit_highlight_active())      // v7：拖拽帧上也保留命中高亮
                 blend_find_hit_highlight(g_host.active->displayFrame, dsf);
-            blend_selection_highlight(g_host.active->displayFrame, dsf);
+            const wxRect bandRect(scope.x0, scope.y0, scope.x1 - scope.x0,
+                                  scope.y1 - scope.y0);
+            blend_selection_highlight_clip(g_host.active->displayFrame, dsf,
+                                           useBand ? &bandRect : nullptr);
             ++g_host.active->displayFrameSeq;
-            present_display_frame(dc, g_host.active);
+            if (useBand) {
+                dc.SetClippingRegion(bandRect);
+                present_display_frame(dc, g_host.active);
+                dc.DestroyClippingRegion();
+            } else {
+                present_display_frame(dc, g_host.active);
+            }
         }
         g_paintDrag.fetch_add(1, std::memory_order_relaxed);
         maybe_start_paged_prefetch();
