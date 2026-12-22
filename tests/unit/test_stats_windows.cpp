@@ -31,9 +31,12 @@ int main()
     const double w7 = stats_model::rolling_days_us(perDay, today, 7);
     CHECK(w7 == 3 * kHourUs);
 
-    // 近 30 天 = 上述 + 29 天前，不含 30 天前。
+    // 近 30 天 = 窗口内全部实际记录 = 今天(1) + 6 天前(2) + 7 天前(4) + 29 天前(8)
+    // = 15 小时；只排除第 30 天前(16)。
+    // 注：本条原先写 11（= 1+2+8），漏掉了「7 天窗口外但仍在 30 天窗口内」的第 8 天，
+    // 那是把 7 天口径的排除项错当成 30 天口径的排除项——正是本用例要区分的那件事。
     const double w30 = stats_model::rolling_days_us(perDay, today, 30);
-    CHECK(w30 == 11 * kHourUs);
+    CHECK(w30 == 15 * kHourUs);
 
     // 空数据不参与：窗口内没有任何记录时必须是 0，不是"沿用上次值"。
     CHECK(stats_model::rolling_days_us({}, today, 30) == 0.0);
