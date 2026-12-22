@@ -908,6 +908,27 @@ int main(int argc, char** argv) {
         CHECK(r.stats.mathml_blocks == 1);
         CHECK(r.stats.fallback_text == 1);
         CHECK(r.html.find("a over b") != std::string::npos);
+        // 约束②：有 annotation 时优先 annotation 文本，alttext 让位。
+        auto r3 = srmath::rewrite_math(
+            "<p><math alttext=\"ALT-TEXT-WINS?\"><semantics><apply><moment/><ci>a</ci>"
+            "</apply><annotation encoding=\"application/x-tex\">a^{2}+1</annotation>"
+            "</semantics></math></p>", nullptr);
+        CHECK(r3.html.find("a^{2}+1") != std::string::npos);
+        CHECK(r3.html.find("ALT-TEXT-WINS?") == std::string::npos);
+        // 约束①：超长 alttext 必须被截断并加省略号，不许原样塞进页面。
+        std::string long_alt(400, 'A');
+        auto r4 = srmath::rewrite_math(
+            "<p><math alttext=\"" + long_alt + "\"><apply><moment/><ci>a</ci></apply></math></p>",
+            nullptr);
+        CHECK(r4.html.find(long_alt) == std::string::npos);
+        CHECK(r4.html.find("\xE2\x80\xA6") != std::string::npos);   // … 省略号
+        // 反向：短 alttext 不该被加省略号。
+        auto r5 = srmath::rewrite_math(
+            "<p><math alttext=\"a over b\"><apply><moment/><ci>a</ci></apply></math></p>",
+            nullptr);
+        CHECK(r5.html.find("a over b") != std::string::npos);
+        CHECK(r5.html.find("\xE2\x80\xA6") == std::string::npos);
+
         // 反向：没有 alttext 时仍用引擎拼的 alt（不然这条断言是恒真的）。
         auto r2 = srmath::rewrite_math(
             "<p><math><apply><moment/><ci>a</ci></apply></math></p>", nullptr);

@@ -2234,6 +2234,72 @@ std::string rewrite_mathjax_scripts(const std::string& html, const char* source_
     return out;
 }
 
+namespace {
+
+// 替代文本的「按可用宽度截断」：1 个全角/CJK 字 ≈ 1em，1 个半角 ≈ 0.5em，
+// 预算 kAltEmBudget em（18px 正文下约两行多）。超预算的截断并以省略号收尾——
+// 替代文本可能很长，不许把行/卡片撑破（Captain 2026-12-22 约束①）。
+constexpr double kAltEmBudget = 40.0;
+
+std::string truncate_alt_em(const std::string& s, double budget) {
+    std::string out;
+    double used = 0.0;
+    size_t i = 0;
+    while (i < s.size()) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        size_t len = 1;
+        if ((c & 0xE0) == 0xC0) len = 2;
+        else if ((c & 0xF0) == 0xE0) len = 3;
+        else if ((c & 0xF8) == 0xF0) len = 4;
+        if (i + len > s.size()) break;
+        std::uint32_t cp = 0;
+        if (!utf8_single_cp(s.substr(i, len), cp)) break;
+        const double w = (cp >= 0x2E80u) ? 1.0 : 0.5;   // CJK/全角 ≈ 1em，拉丁 ≈ 0.5em
+        if (used + w > budget) {
+            out += "\xE2\x80\xA6";                   // … U+2026
+            return out;
+        }
+        out.append(s, i, len);
+        used += w;
+        i += len;
+    }
+    return out;
+}
+
+// <annotation>（不含 annotation-xml：那里可能是整棵 HTML/SVG）的文本：语义层里作者给的
+// 另一种写法，通常是 TeX 或纯文本，作为降级替代文本比 token 拼接更忠于原文。
+std::string annotation_text(const std::string& block) {
+    size_t i = 0;
+    while ((i = block.find("<annotation", i)) != std::string::npos) {
+        const size_t after = i + std::strlen("<annotation");
+        const bool is_xml = block.compare(after, 4, "-xml") == 0;
+        const size_t gt = block.find('>', after);
+        if (gt == std::string::npos) return std::string();
+        if (is_xml) { i = gt + 1; continue; }
+        const size_t close = block.find("</annotation", gt);
+        if (close == std::string::npos) return std::string();
+        std::string raw = block.substr(gt + 1, close - gt - 1);
+        std::string txt;                       // 去标签 + 折叠空白
+        bool in_tag = false;
+        bool space = false;
+        for (char ch : raw) {
+            if (ch == '<') { in_tag = true; continue; }
+            if (ch == '>') { in_tag = false; continue; }
+            if (in_tag) continue;
+            const bool ws = (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n');
+            if (ws) { space = true; continue; }
+            if (space && !txt.empty()) txt += ' ';
+            space = false;
+            txt += ch;
+        }
+        if (!txt.empty()) return decode_entities(txt);
+        i = gt + 1;
+    }
+    return std::string();
+}
+
+} // namespace
+
 MathRewriteResult rewrite_math(const std::string& html, const RasterFn& raster) {
     MathRewriteResult r;
     r.html = strip_katex_html(html);
@@ -2264,7 +2330,14 @@ MathRewriteResult rewrite_math(const std::string& html, const RasterFn& raster) 
             }
         }
         MathLayout layout = layout_mathml(block);
-        if (!alttext.empty()) layout.alt = alttext;
+        // 替代文本优先级（Captain 2026-12-22 约束②）：annotation 文本 > alttext > 引擎拼的
+        // token 串，**同一条路径**，不是两套分支；随后统一按 em 预算截断加省略号。
+        const std::string ann = annotation_text(block);
+        if (!ann.empty())
+            layout.alt = ann;
+        else if (!alttext.empty())
+            layout.alt = alttext;
+        layout.alt = truncate_alt_em(layout.alt, kAltEmBudget);
         std::string uri;
         // 超子集结构即使能排版也可能语义错误：按 alt 文本降级，不伪图。
         const bool rendered =
