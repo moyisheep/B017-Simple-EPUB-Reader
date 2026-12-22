@@ -440,9 +440,43 @@ void TocListView::SetExpandedRow(int row)
     Refresh(false);
 }
 
-bool TocListView::TipVisible() const { return m_tip.Visible(); }
+bool TocListView::TipVisible() const { return m_tipOverlayActive && m_tipPaintCount > 0; }
 
-wxRect TocListView::TipScreenRectForProbe() const { return m_tip.ScreenRect(); }
+wxRect TocListView::TipScreenRectForProbe() const
+{
+    return m_tipOverlayActive ? wxRect(ClientToScreen(m_tipOverlayRect.GetTopLeft()),
+                                        m_tipOverlayRect.GetSize())
+                              : m_tip.ScreenRect();
+}
+
+void TocListView::HideTipOverlay()
+{
+    if (!m_tipOverlayActive) return;
+    m_tipOverlayActive = false;
+    m_tipPaintCount = 0;
+    wxWindow* w = this;
+    while (w && w->GetParent()) w = w->GetParent();
+    if (w) w->Refresh(false);
+}
+
+// 画布叠加层：与 Toast 同一套——实心底 + 1px border，不建窗口、不吃事件。
+// 坐标：目录面板的客户区原点对应到画布客户区的偏移，由调用方给。
+void TocListView::PaintTipOverlay(wxDC& dc, const wxPoint& offset)
+{
+    if (!m_tipOverlayActive || m_tipOverlayText.empty()) return;
+    const theme::ThemeTokens& tk = theme::current();
+    wxRect r = m_tipOverlayRect;
+    r.x += offset.x;
+    r.y += offset.y;
+    dc.SetPen(wxPen(col(tk.border), 1));
+    dc.SetBrush(wxBrush(col(tk.window_bg)));
+    dc.DrawRectangle(r);
+    dc.SetFont(m_tipOverlayFont);
+    dc.SetTextForeground(m_tipOverlayInk);
+    dc.DrawText(wxString::FromUTF8(m_tipOverlayText.c_str()), r.x + 8,
+                r.y + std::max(0, (r.height - dc.GetCharHeight()) / 2));
+    ++m_tipPaintCount;
+}
 
 // 键盘导航同样揭示全名（WCAG 2.2.2 不要求非悬停手段；Material/Primer 都把「聚焦」
 // 算作揭示触发器）。只有真被截断的行才弹，不裁断的行不加干扰。
@@ -524,8 +558,26 @@ void TocListView::ShowHoverTip(int row)
     // 浮层贴到面板**右外侧**：与该行同高，但不压任何目录行（旧值从 PadX 起画，即盖在行上）。
     const wxPoint anchor =
         ClientToScreen(wxPoint(GetClientSize().x + 24, RowTopOf(row)));
-    ++m_tipShows;    m_tip.Show(this, wxString::FromUTF8(n.label.c_str()), font, col(tk.window_bg), col(tk.border),
-               tipV9 ? DepthInk(tk, r.depth) : col(ink), anchor, bandH, minW);
+    ++m_tipShows;    // 不再建顶层浮窗（本构建下 Show() 后 IsShown() 恒 false）：只记下“要画什么、画在哪”，
+    // 由画布 paint 末尾叠在正文之上，不创建窗口也就不吃事件。
+    wxClientDC dc(this);
+    dc.SetFont(font);
+    const int padX = std::max(8, static_cast<int>(8 * DpiS()));
+    const int textW = dc.GetTextExtent(wxString::FromUTF8(n.label.c_str())).x;
+    m_tipOverlayText = n.label;
+    m_tipOverlayFont = font;
+    m_tipOverlayInk = tipV9 ? DepthInk(tk, r.depth) : col(ink);
+    m_tipOverlayRect = wxRect(GetClientSize().x + std::max(12, static_cast<int>(16 * DpiS())),
+                             RowTopOf(row), textW + 2 * padX, RowHeightAt(row));
+    m_tipOverlayActive = true;
+    m_tipPaintCount = 0;
+    (void)bandH; (void)minW; (void)anchor;
+    // 整个顶层窗重画：叠加层画在画布上，只刷新目录栏画不出来。
+    {
+        wxWindow* w = this;
+        while (w && w->GetParent()) w = w->GetParent();
+        if (w) w->Refresh(false);
+    }
 }
 
 // 取证合成图：行区从控件原位 Blit（本机桌面抓图不可用），右侧补正文底色，

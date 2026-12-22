@@ -60,6 +60,13 @@ public:
     bool TipVisible() const;
     // 取证：浮层屏幕矩形（与目录面板矩形同一坐标系：屏幕坐标）。
     wxRect TipScreenRectForProbe() const;
+    // 浮层改为**主窗内叠加**（与底部提示带同一套）：不建窗口，由画布 paint 末尾画，
+    // 因为本构建的 wx 兼容层里独立顶层浮窗 IsShown() 恒为 false。
+    bool TipOverlayActive() const { return m_tipOverlayActive; }
+    wxRect TipOverlayRect() const { return m_tipOverlayRect; }   // 控件内 DIP
+    int TipPaintCount() const { return m_tipPaintCount; }         // 被画过几次
+    void HideTipOverlay();
+    void PaintTipOverlay(class wxDC& dc, const wxPoint& offset);
     // 取证：取第一行被截断的可见行号（-1 = 没有），供探针直接触发覆盖窗。
     int FirstTruncatedRow() const;
     // 当前可见区内被截断的行（上限 maxRows）：探针要同时覆盖「文字驱动」与「行宽驱动」两条分支。
@@ -235,6 +242,13 @@ private:
     int m_lastGroupDepth = 0;
     int m_bodyLinePx = 0;
     TocHoverTip m_tip;   // 悬浮全名覆盖窗（单行、可伸出栏外；legacy 模式）
+    // 叠加层状态（不建窗口）：画布 paint 末尾按这份数据画。
+    bool m_tipOverlayActive = false;
+    wxRect m_tipOverlayRect;
+    std::string m_tipOverlayText;
+    wxFont m_tipOverlayFont;
+    wxColour m_tipOverlayInk;
+    int m_tipPaintCount = 0;
     // 行内横向滚动（marquee）：偏移只作用于那一行的绘制，命中测试仍用行的稳定矩形。
     int m_marqueeOffset = 0;
     int m_marqueeSpan = 0;      // 可滚动量 = 标题实测宽 − 行可用宽

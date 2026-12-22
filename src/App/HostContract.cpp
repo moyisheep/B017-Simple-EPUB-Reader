@@ -2642,6 +2642,18 @@ void on_paint(wxPaintEvent& e)
         paint_toast_band(dc, sz.GetWidth(), sz.GetHeight(),
                          static_cast<float>(g_host.canvas->GetContentScaleFactor()));
     }
+    // 目录长标题揭示叠加层：与提示带同一套（画在画布 DC 上、不建窗口、不吃事件）。
+    // 坐标换算：目录面板客户区原点 → 画布客户区原点，两个都是同一个顶层窗的子窗。
+    if (g_host.canvas && g_host.toc && g_host.toc->TipOverlayActive()) {
+        wxPaintDC dc(g_host.canvas);
+        const wxSize sz = g_host.canvas->GetClientSize();
+        dc.SetClippingRegion(0, 0, sz.x, sz.y);
+        // 面板坐标 → 画布坐标的偏移（都是同一个顶层窗的子窗）。
+        const wxPoint off = g_host.toc->ClientToScreen(wxPoint(0, 0)) -
+                            g_host.canvas->ClientToScreen(wxPoint(0, 0));
+        g_host.toc->PaintTipOverlay(dc, off);
+        dc.DestroyClippingRegion();
+    }
 }
 
 void on_paint_impl(wxPaintEvent&) {
