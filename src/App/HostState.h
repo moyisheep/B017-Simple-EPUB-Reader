@@ -198,12 +198,6 @@ struct HostState {
     wxPoint tooltipPos;
 
     // ---- B5：图片窗（#10） ----
-    wxDialog*      imageDlg = nullptr;
-    wxStaticBitmap* imageBmp = nullptr;
-    wxImage        image;
-    double         imageZoom = 1.0;
-    wxPoint        imageDrag;
-    bool           imageDragging = false;
     wxButton*      imgPrev = nullptr;
     wxButton*      imgNext = nullptr;
     wxStaticText*  imgZoomLabel = nullptr;

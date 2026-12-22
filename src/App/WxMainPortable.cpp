@@ -96,8 +96,8 @@ enum {
     IDM_PORT_HOME,
     IDM_PORT_EXIT,
     IDM_PORT_FIND,
-    IDM_PORT_IMAGE,
-    IDM_PORT_SHOT,
+    // 19005 已退役：图片窗（点图全屏替代，见 Dialogs.cpp::open_image_viewer）
+    IDM_PORT_SHOT = 19006,
     IDM_PORT_PREFS,
     IDM_PORT_STATS,
     // B8：字体族选择对话框（启用项；ID 落在 DISABLED_BASE 之下，不走禁用占位段）。
@@ -915,7 +915,6 @@ private:
         menuTools->Append(IDM_PORT_PALETTE, tr_wx("menu.tools.palette"));
         menuTools->Append(IDM_PORT_GOTO, tr_wx("menu.tools.goto"));
         menuTools->AppendSeparator();
-        menuTools->Append(IDM_PORT_IMAGE, tr_wx("menu.view.image"));
         menuTools->Append(IDM_PORT_SHOT, tr_wx("menu.view.shot"));
         menuTools->AppendSeparator();
         menuTools->Append(IDM_PORT_STATS, tr_wx("menu.settings.stats"));
@@ -1182,7 +1181,6 @@ private:
             case IDM_PORT_FIND_FULL: ui_portable::open_find_full(); return;
             case IDM_PORT_PALETTE:   ui_portable::open_palette();    return;
             case IDM_PORT_GOTO:      goto_open();                    return;
-            case IDM_PORT_IMAGE:  ui_portable::show_image_dialog(); return;
             case IDM_PORT_SHOT:   ui_portable::screenshot_to_file(); return;
             case IDM_PORT_PREFS:  ui_portable::show_preferences_dialog(); return;
             case IDM_PORT_ADVANCED: ui_portable::open_advanced_settings(); return;
@@ -1259,7 +1257,6 @@ private:
             case IDM_PORT_EXIT:      frame.Close(true);                   return;
             case IDM_PORT_FIND:      ui_portable::open_find_bar();        return;
             case IDM_PORT_FIND_FULL: ui_portable::open_find_full();       return;
-            case IDM_PORT_IMAGE:     ui_portable::show_image_dialog();    return;
             case IDM_PORT_SHOT:      ui_portable::screenshot_to_file();   return;
             case IDM_PORT_PREFS:     ui_portable::show_preferences_dialog(); return;
             case IDM_PORT_FONT:      ui_portable::show_font_dialog();      return;

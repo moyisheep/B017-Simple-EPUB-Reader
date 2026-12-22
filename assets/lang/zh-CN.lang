@@ -74,7 +74,6 @@ menu.tools.palette|命令面板…
 menu.tools.goto|跳转…
 menu.file.home|回到主页
 menu.find|查找(&F)
-menu.view.image|图片窗(&I)
 menu.view.shot|截图(&S)
 menu.autoscroll_pause|自动滚屏暂停（保留速度）
 menu.reading.layout_single|单页
@@ -476,14 +475,6 @@ ui.toc.truncated|本书标题过多，仅显示前 %1 条
 
 
 # ---------- v2：图片预览窗 ----------
-image.title|图片预览
-image.hint|滚轮缩放，拖拽移动
-image.prev|上一张
-image.next|下一张
-image.zoom_fit|适应窗口
-image.zoom_actual|实际大小
-image.empty|本章暂无图片
-image.zoom_pct|%d%%
 
 # ---------- v2：字体族对话框 ----------
 dlg.font.search|搜索字体…
@@ -517,7 +508,6 @@ palette.shell.home|回到主页
 palette.shell.exit|退出
 palette.shell.find|查找
 palette.shell.find_full|全书查找
-palette.shell.image|图片窗
 palette.shell.shot|截图
 palette.shell.prefs|偏好设置
 palette.shell.stats|阅读统计
@@ -744,3 +734,4 @@ ui.find.wrapped|已回绕到第 %d 条（共 %d 条）
 ui.find.no_session|没有可跳转的搜索结果
 ui.find.jump_info|第 %d/%d 条
 math.tex_source|公式源码
+viewer.image.decode_failed|这张图解码失败

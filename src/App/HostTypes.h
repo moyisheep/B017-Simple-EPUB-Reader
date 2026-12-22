@@ -333,8 +333,6 @@ struct TabState {
     std::vector<sel::PageTextLine> zoneLines;
 
     // 图片窗多图切换（本章图片表快照）
-    std::vector<std::string> imageKeys;
-    int            imageIndex = -1;
 
     // 进度锚点
     bool        pendingAnchor = false;

@@ -297,6 +297,34 @@ bool fxl_page_active() {
     return true;
 }
 
+static bool click_turn_active();   // 定义在下方「页族书点击翻页」一节
+
+// 取证钩子用：翻页模式判定与点图下标，复用生产实现的同一个判定。
+bool img_click_turn_active() { return click_turn_active(); }
+int img_click_index_at(int x, int y)
+{
+    PortableContainer* pc = active_doc_container();
+    if (!pc || !g_host.active || !g_host.active->doc) return -1;
+    const std::vector<std::string> keys = pc->image_keys();
+    if (keys.empty()) return -1;                      // 文档里还没有记录到图
+    const sel::Point p = doc_point_at_client(static_cast<float>(x), static_cast<float>(y));
+    const litehtml::element::ptr el =
+        ri_find_target(g_host.active->doc->root_render(), static_cast<int>(p.x),
+                       static_cast<int>(p.y));
+    if (!el) return -2;                                        // 没命中任何元素
+    if (std::strcmp(el->get_tagName(), "img") != 0) return -3;  // 命中但不是图
+    const char* src = el->get_attr("src");
+    if (!src || !*src) return -4;
+    const std::string exact = pc->current_base_url() + "|" + src;
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        if (keys[i] == exact) return static_cast<int>(i);
+        const std::size_t bar = keys[i].rfind('|');
+        if (bar != std::string::npos && keys[i].compare(bar + 1, std::string::npos, src) == 0)
+            return static_cast<int>(i);
+    }
+    return -5;                                                 // 有图但键对不上
+}
+
 // ============================================================
 // 页族书点击翻页：左 25% 上一页 / 右 25% 下一页 / 中间 50% 不翻页。
 //
@@ -312,6 +340,32 @@ static bool click_turn_active() {
         if (single_page_geometry_active()) return true;
     }
     return false;
+}
+
+// 点图全屏：命中点落在某个 <img> 内时返回它在 image_keys()（文档顺序）里的下标。
+// 与图片查看器共用同一张表，所以「点哪张」和「打开哪张」不会错位。
+static int image_index_at_client(const wxMouseEvent& e)
+{
+    if (!g_host.active || !g_host.active->doc) return -1;
+    PortableContainer* pc = active_doc_container();
+    if (!pc) return -1;
+    const std::vector<std::string> keys = pc->image_keys();
+    if (keys.empty()) return -1;
+    const sel::Point p = doc_point_from_client(e);
+    const litehtml::element::ptr el =
+        ri_find_target(g_host.active->doc->root_render(), static_cast<int>(p.x),
+                       static_cast<int>(p.y));
+    if (!el || std::strcmp(el->get_tagName(), "img") != 0) return -1;
+    const char* src = el->get_attr("src");
+    if (!src || !*src) return -1;
+    const std::string exact = pc->current_base_url() + "|" + src;
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        if (keys[i] == exact) return static_cast<int>(i);
+        const std::size_t bar = keys[i].rfind('|');
+        if (bar != std::string::npos && keys[i].compare(bar + 1, std::string::npos, src) == 0)
+            return static_cast<int>(i);
+    }
+    return -1;
 }
 
 static void click_turn_at(int client_x) {
@@ -3604,6 +3658,19 @@ wxWindow* create_host(wxWindow* parent) {
                 g_host.active->selArmed = false;
                 g_host.active->selDragging = false;
                 g_host.active->selection.end();
+            }
+        }
+        // 点图全屏：页族书左键已经是翻页手势（click_turn_at），而整页即图，开查看器
+        // 既无增量还会跟翻页抢同一个点击 —— 所以只在 !click_turn_active() 时启用。
+        if (!click_turn_active() && !click_dragged && !click_had_selection && !click_on_link) {
+            const int imgIdx = image_index_at_client(e);
+            if (imgIdx >= 0) {
+                clear_selection();
+                g_host.active->selArmed = false;
+                g_host.active->selDragging = false;
+                g_host.active->textSel.dragging = false;
+                open_image_viewer(imgIdx);
+                if (g_host.canvas) g_host.canvas->Refresh(false);
                 return;
             }
         }
@@ -3635,6 +3702,8 @@ wxWindow* create_host(wxWindow* parent) {
         // L1-b 补丁：Esc 有选区时清除选区并重绘；无选区放行（e.Skip），不吃事件，
         // 不干扰查找浮层自身的 Esc 关闭路径。
         if (e.GetKeyCode() == WXK_ESCAPE) {
+            // 第一级：看图窗打开时 Esc 只关它，不退应用、不动正文位置。
+            if (image_viewer_handle_key(e.GetKeyCode())) return;
             if (!g_host.active->selection.empty() || !g_host.active->textSel.empty()) {
                 esc_clear_selection();
                 return;

@@ -2,9 +2,9 @@
 // ============================================================================
 // host_image_util.h —— host 侧 RGBA 像素 → wxImage / RGB 缓冲共用助手（L8 + P2-1/P2-5）。
 //
-// 背景：悬停缩略图（nav_selection.cpp hover_image_el）与图片窗（dialogs.cpp
-// show_image_dialog/decode_at）原先各自跑「全图 SetRGB 一遍 + 有 alpha 再 SetAlpha
-// 第二遍」的双遍像素循环，且两处代码重复。本助手收敛为单遍直接写 wxImage 缓冲。
+// 背景：悬停缩略图（nav_selection.cpp hover_image_el）与点图全屏窗（dialogs.cpp
+// open_image_viewer）各自跑「全图 SetRGB 一遍 + 有 alpha 再 SetAlpha 第二遍」的
+// 双遍像素循环，且两处代码重复。本助手收敛为单遍直接写 wxImage 缓冲。
 // on_paint 的后端 RGBA→RGB 去交错（P2-1）复用 rgba_to_rgb_into，并配合后端只增的
 // pixel_sync_count() 做帧未变跳过。
 // ============================================================================

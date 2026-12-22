@@ -288,8 +288,6 @@ void tabs_close_impl(int idx) {
             prelayout_clear_all();
             g_host.active->hitOffsets.clear();
             g_host.active->findSel = -1;
-            g_host.active->imageKeys.clear();
-            g_host.active->imageIndex = -1;
             g_host.active->pendingHit = false;
             g_host.active->pendingHitOffset = 0;
             show_homepage();
@@ -416,8 +414,6 @@ static void tab_state_release_full(TabState& ts) {
     ts.zoneBook = nullptr;
     ts.zonePage = -1;
     ts.zoneLines.clear();
-    ts.imageKeys.clear();
-    ts.imageIndex = -1;
     ts.pendingAnchor = false;
     ts.pendingRatio = -1.0f;
     ts.pendingSnippet.clear();

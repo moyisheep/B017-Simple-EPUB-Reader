@@ -76,7 +76,6 @@ menu.tools.palette|Command &Palette…
 menu.tools.goto|&Go to…
 menu.file.home|Home
 menu.find|&Find
-menu.view.image|&Image Window
 menu.view.shot|&Screenshot
 menu.autoscroll_pause|Auto-scroll Pause (keeps speed)
 menu.reading.layout_single|Single Page
@@ -476,14 +475,6 @@ ui.toc.truncated|Too many headings; showing the first %1 only
 
 
 # ---------- v2: image preview dialog ----------
-image.title|Image Preview
-image.hint|Scroll to zoom, drag to move
-image.prev|Previous
-image.next|Next
-image.zoom_fit|Fit window
-image.zoom_actual|Actual size
-image.empty|No image in this chapter
-image.zoom_pct|%d%%
 
 # ---------- v2: font family dialog ----------
 dlg.font.search|Search fonts…
@@ -517,7 +508,6 @@ palette.shell.home|Go Home
 palette.shell.exit|Exit
 palette.shell.find|Find
 palette.shell.find_full|Full-Book Search
-palette.shell.image|Image Viewer
 palette.shell.shot|Screenshot
 palette.shell.prefs|Preferences
 palette.shell.stats|Reading Stats
@@ -746,3 +736,4 @@ ui.find.wrapped|Wrapped to match %d of %d
 ui.find.no_session|No search results to jump through
 ui.find.jump_info|Match %d of %d
 math.tex_source|TeX source
+viewer.image.decode_failed|failed to decode this image

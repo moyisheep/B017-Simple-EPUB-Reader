@@ -67,8 +67,6 @@ const std::vector<Entry>& table()
               19004, "Ctrl+F",         "find search chapter"),
         shell("shell.find_full",  "palette.shell.find_full",  "palette.cat.view",
               19015, "Ctrl+Shift+F",    "full book search"),
-        shell("shell.image",      "palette.shell.image",      "palette.cat.view",
-              19005, "",               "image viewer"),
         shell("shell.shot",       "palette.shell.shot",       "palette.cat.view",
               19006, "",               "screenshot capture"),
         shell("shell.prefs",      "palette.shell.prefs",      "palette.cat.settings",

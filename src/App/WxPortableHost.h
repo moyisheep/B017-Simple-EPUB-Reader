@@ -135,8 +135,15 @@ void show_font_dialog();
 // 阅读统计对话框（#6/#7：汇总 + 近 7 日柱状图 + Top10 占比条，wxDC 双平台自绘）。
 void show_stats_dialog(int initialPage = 0);
 
-// 图片窗（#10：章节已解码图片的 wxDialog + wxBitmap 缩放拖拽）。
-void show_image_dialog();
+// 点图全屏：无边框单图查看器（替代已删除的「图片窗」清单）。
+// index = image_keys() 的下标（文档里 <img> 的出现顺序），不是 img_cache_ 的键。
+void open_image_viewer(int index);
+bool image_viewer_open();
+void close_image_viewer();
+// 查看器打开时接管键位（当前只有 Esc）；返回 true 表示事件已被消费。
+bool image_viewer_handle_key(int keyCode);
+// 取证用：查看器窗口句柄（无查看器时为空）。
+wxWindow* image_viewer_window();
 
 // 截图通道（#39：画布位图落盘到 SR_SETTINGS_DIR）。
 void screenshot_to_file();
