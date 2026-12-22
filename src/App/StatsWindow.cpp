@@ -803,15 +803,16 @@ private:
                         const std::string& title, const std::string& hint,
                         const std::string& action, int actId)
     {
-        const int w = std::min(ContentW(), S(420));
-        const int h = S(168);
-        const wxRect card(ContentX() + (ContentW() - w) / 2, ContentTop() + S(48) - scroll_, w, h);
+        // 骨架与记录态一致：同一张满宽卡、同一高度（HeroH），只把内容换成说明 + 主操作。
+        const int w = ContentW();
+        const int h = HeroH();
+        const wxRect card(ContentX(), HeaderH() + S(8) - scroll_, w, h);
         DrawCard(cv, card, t);
         const wxFont tf = uikit::Font(13, true);
         const wxFont hf = uikit::Font(9.5);
-        cv.Text(uikit::Ellipsize(cv, U8(title), tf, w - S(48)), card.x + S(24), card.y + S(28),
+        cv.Text(uikit::Ellipsize(cv, U8(title), tf, w - S(48)), card.x + S(24), card.y + S(32),
                 tf, Col(t.text_primary));
-        cv.Text(uikit::Ellipsize(cv, U8(hint), hf, w - S(48)), card.x + S(24), card.y + S(58),
+        cv.Text(uikit::Ellipsize(cv, U8(hint), hf, w - S(48)), card.x + S(24), card.y + S(60),
                 hf, Col(t.text_secondary));
         if (action.empty()) {
             btnEmpty_ = wxRect();
@@ -822,7 +823,7 @@ private:
         const wxString lab = U8(action);
         const int lw = cv.Measure(lab, bf).x;
         const int bw = std::max(S(96), lw + S(40));
-        const wxRect btn(card.x + S(24), card.y + h - S(58), bw, S(34));
+        const wxRect btn(card.x + S(24), card.y + h - S(56), bw, S(34));
         cv.Round(btn, S(17), Col(t.accent));
         cv.Text(lab, btn.x + (bw - lw) / 2, btn.y + (S(34) - cv.Measure(lab, bf).y) / 2, bf,
                 OnAccentColour(t));
