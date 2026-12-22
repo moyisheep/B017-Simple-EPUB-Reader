@@ -876,6 +876,25 @@ Report compare(const Image& a, const Image& b, const Criteria& criteria) {
     return report;
 }
 
+bool compare_against_json_file(const std::string& json_path, const Image& current,
+                               const Criteria& criteria, LayoutDiff& diff, std::string& error) {
+    std::ifstream in(json_path, std::ios::binary);
+    if (!in) {
+        error = "没有 JSON 基线 " + json_path + "（用 golden_diff --update 生成，并与代码同批提交）";
+        return false;
+    }
+    std::ostringstream buffer;
+    buffer << in.rdbuf();
+    LayoutGolden expected;
+    if (!parse_layout_json(buffer.str(), expected, error)) {
+        error = "JSON 基线解析失败 " + json_path + "：" + error;
+        return false;
+    }
+    std::string sample = expected.sample;
+    diff = compare_layout(expected, layout_fingerprint(current, criteria, sample), criteria);
+    return true;
+}
+
 void Tally::record(const Report& report) {
     switch (report.verdict.kind) {
     case Verdict::Pass: ++pass; break;

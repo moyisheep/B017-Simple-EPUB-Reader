@@ -82,6 +82,8 @@ target_include_directories(test_skia_render PRIVATE
 )
 target_compile_definitions(test_skia_render PRIVATE SR_RENDER_BACKEND_SDL=1)
 target_link_libraries(test_skia_render PRIVATE core render lunasvg::lunasvg golden_support)
+target_compile_definitions(test_skia_render PRIVATE
+    SR_GOLDEN_LAYOUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/golden/layout")
 target_compile_features(test_skia_render PRIVATE cxx_std_17)
 add_test(NAME skia_render COMMAND test_skia_render
          ${SR_TESTDATA_DIR})
@@ -119,6 +121,8 @@ target_compile_definitions(test_math_raster PRIVATE SR_RENDER_BACKEND_SDL=1 SR_T
 # 新版 litehtml 把 css_length::val() 从头文件 inline 移到 css_length.cpp，本目标
 # 自身只编 SkiaMetrics 而不带 litehtml 源集，需要链接 core 提供该符号。
 target_link_libraries(test_math_raster PRIVATE core render platform lunasvg::lunasvg golden_support)
+target_compile_definitions(test_math_raster PRIVATE
+    SR_GOLDEN_LAYOUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/golden/layout")
 target_compile_features(test_math_raster PRIVATE cxx_std_17)
 add_test(NAME math_raster COMMAND test_math_raster)
 
@@ -507,6 +511,8 @@ foreach(_css_test IN ITEMS test_css_features test_html_elements)
     target_compile_definitions(${_css_test} PRIVATE
         SR_RENDER_BACKEND_SDL=1 SR_TESTDATA_DIR="${SR_TESTDATA_DIR}")
     target_link_libraries(${_css_test} PRIVATE core render lunasvg::lunasvg golden_support)
+    target_compile_definitions(${_css_test} PRIVATE
+        SR_GOLDEN_LAYOUT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/golden/layout")
     target_compile_features(${_css_test} PRIVATE cxx_std_17)
 endforeach()
 add_test(NAME css_features COMMAND test_css_features ${SR_TESTDATA_DIR})

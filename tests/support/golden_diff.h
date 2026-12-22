@@ -220,6 +220,10 @@ struct LayoutDiff {
 LayoutDiff compare_layout(const LayoutGolden& golden, const LayoutGolden& current,
                           const Criteria& criteria);
 
+// 与落盘的 JSON 基线文件比对（缺文件 / 解析失败 → 返回 false 并填 error，不静默）。
+bool compare_against_json_file(const std::string& json_path, const Image& current,
+                               const Criteria& criteria, LayoutDiff& diff, std::string& error);
+
 // 文本报告（人能读，也便于贴进报告）；max_lines 限制行级清单条数。
 std::string format_text(const std::string& name_a, const std::string& name_b, const Report& report,
                         const Criteria& criteria, int max_lines = 12);

@@ -497,6 +497,18 @@ void golden_check(const fs::path& testdata, bool update, const std::string& name
     for (const std::string& reason : layout_diff.reasons)
         std::printf("[LAYOUT-DIFF] golden %s：%s\n", name.c_str(), reason.c_str());
     if (!layout_diff.equal) expect_true("golden " + name + " 版式不变式", false);
+    golden::LayoutDiff json_diff;
+    std::string json_error;
+    bool json_ok = false;
+    if (!golden::compare_against_json_file(std::string(SR_GOLDEN_LAYOUT_DIR) + "/" + name + ".json",
+                                           current, load.criteria, json_diff, json_error)) {
+        std::printf("[JSON-BASELINE] golden %s：%s\n", name.c_str(), json_error.c_str());
+    } else {
+        for (const std::string& reason : json_diff.reasons)
+            std::printf("[JSON-BASELINE] golden %s：%s\n", name.c_str(), reason.c_str());
+        json_ok = json_diff.equal;
+    }
+    expect_true("golden " + name + " JSON 基线一致", json_ok);
     if (report.verdict.failed(load.criteria) || !layout_diff.equal) {
         std::printf("[FAIL] golden %s 判定=%s\n", name.c_str(), report.verdict.label());
         ++g_fail;

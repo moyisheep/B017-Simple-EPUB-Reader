@@ -30,6 +30,8 @@ int usage() {
                  "用法: golden_diff <基准.ppm> <当前.ppm> [--criteria <path>] [--json] "
                  "[--max-lines <n>] [--quiet]\n"
                  "      golden_diff --fingerprint <image.ppm> [--criteria <path>]\n"
+                 "      golden_diff --index <目录> --golden <输出目录>   批量采集目录里所有 *.ppm 的 JSON 基线\n"
+                 "      golden_diff --update --golden <目录> [--sample <名>] <img.ppm>  重录单个样本\n"
                  "退出码: 0=PASS 1=REGRESSION 2=LAYOUT-CHANGE 3=用法/IO\n");
     return 3;
 }

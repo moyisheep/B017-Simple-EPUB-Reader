@@ -182,6 +182,19 @@ static void math_golden_check(bool update, const std::string& name, const srmath
     for (const std::string& reason : layout_diff.reasons)
         std::printf("[LAYOUT-DIFF] golden-math %s：%s\n", name.c_str(), reason.c_str());
     if (!layout_diff.equal) FAIL_MSG("math golden 版式不变式 " + name);
+    {
+        golden::LayoutDiff json_diff;
+        std::string json_error;
+        if (!golden::compare_against_json_file(std::string(SR_GOLDEN_LAYOUT_DIR) + "/" + name + ".json",
+                                               right, load.criteria, json_diff, json_error)) {
+            std::printf("[JSON-BASELINE] golden-math %s：%s\n", name.c_str(), json_error.c_str());
+            FAIL_MSG("math golden JSON 基线 " + name);
+        } else {
+            for (const std::string& reason : json_diff.reasons)
+                std::printf("[JSON-BASELINE] golden-math %s：%s\n", name.c_str(), reason.c_str());
+            if (!json_diff.equal) FAIL_MSG("math golden JSON 基线不一致 " + name);
+        }
+    }
     if (report.verdict.failed(load.criteria)) FAIL_MSG("math golden 判定=" + std::string(report.verdict.label()) + " " + name);
     else std::printf("[golden] %s 判定=%s (%dx%d)\n", name.c_str(), report.verdict.label(), w, h);
 }

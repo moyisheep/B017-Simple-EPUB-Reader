@@ -250,6 +250,19 @@ void golden_check(const fs::path& testdata, const char* platform, bool update,
             golden::layout_fingerprint(current, criteria, name), criteria);
         for (const std::string& reason : layout_diff.reasons) std::cout << "           " << reason << "\n";
         check(layout_diff.equal, "golden " + name + " 版式不变式");
+        // 与落盘的 JSON 基线（tests/golden/layout/<name>.json）对齐：基线 PPM 与 JSON
+        // 必须同批更新，否则这里会红——「重录 PPM 忘了重录 JSON」从静默变成失败。
+        golden::LayoutDiff json_diff;
+        std::string json_error;
+        if (!golden::compare_against_json_file(std::string(SR_GOLDEN_LAYOUT_DIR) + "/" + name + ".json",
+                                               current, criteria, json_diff, json_error)) {
+            std::cout << "           " << json_error << "\n";
+            check(false, "golden " + name + " JSON 基线");
+        } else {
+            for (const std::string& reason : json_diff.reasons)
+                std::cout << "           JSON 基线：" << reason << "\n";
+            check(json_diff.equal, "golden " + name + " JSON 基线一致");
+        }
     }
     if (report.verdict.kind == golden::Verdict::LayoutChange)
         std::cout << "[GOLDEN-REVIEW] " << name
