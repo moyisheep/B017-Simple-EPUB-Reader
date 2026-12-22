@@ -83,6 +83,7 @@ void invalidate_base_frame()
     g_host.active->baseFrameValid = false;
     // P1：正文像素失效 ⇒ 选区增量范围作废，下一帧必须走整帧（绝不拿过期基帧拼 band）。
     g_host.active->selPaintScope = SelPaintScope{};
+    g_host.active->selBandArmable = false;
 }
 
 // P3：hover 命中缓存失效（文档重建 / 滚动后旧结果不可复用）。

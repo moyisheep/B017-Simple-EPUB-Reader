@@ -285,6 +285,18 @@ struct TabState {
     // 取证计数（P1 判据：band 帧占比 / 是否真的走了增量路径）。
     unsigned long long selBandFrames = 0;
     unsigned long long selFullFrames = 0;
+    // P2：拖动按帧合并 —— motion 只记最新点，解算在帧边界做；抬起前 force flush 落定终点。
+    bool       selPending = false;
+    sel::Point selPendingDoc;
+    unsigned long long selFlushedFrame = 0;   // 上次解算发生在哪一帧（displayFrameSeq）
+    unsigned long long selFlushCount = 0;     // 解算次数（取证：n 个 motion 实际解算了几次）
+    // P2：拖到视口外时的边缘自动滚动速度（DIP/帧；0 = 停）。
+    float      selScrollSpeed = 0.0f;
+    unsigned long long selScrollTicks = 0;
+    // band 增量的前置条件：displayFrame 必须已由同几何的一次**整帧**写入填满（否则 band
+    // 之外会是更早一帧的像素，实测表现为「band 内正确、band 外残留」）。正文失效即清零，
+    // 拖拽快速路径写完整帧后置真。
+    bool selBandArmable = false;
 
     // 选区命中 run 矩形缓存
     std::vector<sel::Rect> selHitRects;

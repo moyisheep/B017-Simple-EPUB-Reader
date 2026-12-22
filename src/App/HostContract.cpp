@@ -1156,6 +1156,55 @@ void refresh_selection_region()
     g_host.canvas->Refresh(false, &r);
 }
 
+// P2：把待决拖动点解算成选区。frame 边界（on_paint）调用一次即可，中间 motion 只更新
+// 待决点 —— 「丢中间帧，但最后一次点胜出」。force=true 用于抬起：无论本帧是否已解算过，
+// 都用抬起点再解算一次，保证终点等于光标最终位置（不是「接近」）。
+void flush_selection_pending(bool force)
+{
+    TabState* a = g_host.active;
+    if (!a || !a->selPending) return;
+    if (!force && a->selFlushedFrame == a->displayFrameSeq && a->textSel.valid) return;
+    a->selPending = false;
+    a->selFlushedFrame = a->displayFrameSeq;
+    ++a->selFlushCount;
+    selection_set_from_points(a->selection.anchor.x, a->selection.anchor.y,
+                              a->selPendingDoc.x, a->selPendingDoc.y);
+    refresh_selection_region();
+}
+
+// P2：边缘自动滚动。拖到视口上下 24 DIP 边带内时按侵入深度 ramp（60 px/s ~ 约 2 档），
+// 每次 tick 滚一次再用同一个待决点重新解算 —— 选区跟着正文走，不会错位。
+wxTimer* g_selScrollTimer = nullptr;
+
+void sel_scroll_tick()
+{
+    TabState* a = g_host.active;
+    if (!a || !a->selDragging || a->selScrollSpeed == 0.0f) {
+        if (g_selScrollTimer) g_selScrollTimer->Stop();
+        if (a) a->selScrollSpeed = 0.0f;
+        return;
+    }
+    scroll_by(static_cast<int>(std::lround(a->selScrollSpeed)));
+    ++a->selScrollTicks;
+    a->selPending = true;
+    flush_selection_pending(true);
+}
+
+void update_sel_scroll_timer(float speed)
+{
+    TabState* a = g_host.active;
+    if (a) a->selScrollSpeed = speed;
+    if (speed == 0.0f) {
+        if (g_selScrollTimer) g_selScrollTimer->Stop();
+        return;
+    }
+    if (!g_selScrollTimer) {
+        g_selScrollTimer = new wxTimer();   // 故意不析构：静态析构顺序不可控
+        g_selScrollTimer->Bind(wxEVT_TIMER, [](wxTimerEvent&) { sel_scroll_tick(); });
+    }
+    if (!g_selScrollTimer->IsRunning()) g_selScrollTimer->Start(30);
+}
+
 } // namespace
 
 void ensure_doc_target(litehtml::document* doc) {
@@ -2236,12 +2285,14 @@ void on_paint(wxPaintEvent&) {
         if (unsigned char* dst = g_host.active->displayFrame.GetData()) {
             // P1：选区增量重绘。band 有效且正文像素未变时只拷这一带、只在这一带落屏；
             // 任何一项不满足（band 缺失/越界/正文失效/取证开关）都退回整帧 —— 慢一帧但不会错。
+            // P2：帧边界解算待决拖动点（在拷贝基帧之前，保证本帧画的是最新选区）。
+            flush_selection_pending(false);
             const SelPaintScope scope = g_host.active->selPaintScope;
             const bool forceFull = std::getenv("SR_SEL_FULL_REPAINT") != nullptr;
-            const bool useBand = !forceFull && scope.band && !scope.sceneDirty &&
-                                 scope.x0 >= 0 && scope.y0 >= 0 && scope.x1 > scope.x0 &&
-                                 scope.y1 > scope.y0 && scope.x1 <= w_phys &&
-                                 scope.y1 <= h_phys;
+            const bool useBand = !forceFull && g_host.active->selBandArmable && scope.band &&
+                                 !scope.sceneDirty && scope.x0 >= 0 && scope.y0 >= 0 &&
+                                 scope.x1 > scope.x0 && scope.y1 > scope.y0 &&
+                                 scope.x1 <= w_phys && scope.y1 <= h_phys;
             const unsigned char* src =
                 static_cast<const unsigned char*>(g_host.active->baseFrame.GetData());
             if (useBand) {
@@ -2257,6 +2308,8 @@ void on_paint(wxPaintEvent&) {
             } else {
                 std::memcpy(dst, src, static_cast<std::size_t>(w_phys) * h_phys * 3);
                 ++g_host.active->selFullFrames;
+                // 这一帧把 displayFrame 整幅填满 ⇒ 下一次选区变化可以走 band 增量。
+                g_host.active->selBandArmable = true;
             }
             if (find_hit_highlight_active())      // v7：拖拽帧上也保留命中高亮
                 blend_find_hit_highlight(g_host.active->displayFrame, dsf);
@@ -3430,9 +3483,20 @@ wxWindow* create_host(wxWindow* parent) {
                     g_host.active->selection.begin(a);
                 }
                 g_host.active->selection.update(p);
-                selection_set_from_points(g_host.active->selection.anchor.x,
-                                          g_host.active->selection.anchor.y, p.x, p.y);
-                refresh_selection_region();
+                // P2：先记待决点；本帧尚未解算才立刻解算（慢拖跟手），否则只等下一帧。
+                g_host.active->selPending = true;
+                g_host.active->selPendingDoc = p;
+                flush_selection_pending(false);
+                // P2：边缘自动滚动 —— 侵入深度的线性 ramp，20~60 px/帧。
+                const float cy = static_cast<float>(e.GetY());
+                const float ch = static_cast<float>(g_host.canvas->GetClientSize().GetHeight());
+                const float edge = 24.0f;
+                float speed = 0.0f;
+                if (cy < edge) speed = -(edge - cy) * 0.8f;
+                else if (cy > ch - edge) speed = (cy - (ch - edge)) * 0.8f;
+                speed = std::clamp(speed, -60.0f, 60.0f);
+                if (std::fabs(speed) < 4.0f) speed = 0.0f;
+                update_sel_scroll_timer(speed);
                 e.Skip();
                 return;
             }
@@ -3546,6 +3610,13 @@ wxWindow* create_host(wxWindow* parent) {
         // 页族书单击翻页（左 25% / 右 25%）：仅真正的单击、无既有选区、未命中链接时。
         if (!click_dragged && !click_had_selection && !click_on_link) click_turn_at(e.GetX());
         // 未越过阈值 = 单击：清选区（点空白处取消选中），不产生任何拖动态副作用。
+        // P2：抬起前用抬起点强制解算一次 —— 丢掉的中间帧不影响终点。
+        if (g_host.active->selDragging) {
+            g_host.active->selPending = true;
+            if (g_host.active->doc) g_host.active->selPendingDoc = doc_point_from_client(e);
+            flush_selection_pending(true);
+        }
+        update_sel_scroll_timer(0.0f);
         if (!g_host.active->selDragging) clear_selection();
         g_host.active->selArmed = false;
         g_host.active->selDragging = false;

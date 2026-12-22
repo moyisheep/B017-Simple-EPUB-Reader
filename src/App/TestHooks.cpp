@@ -2243,6 +2243,54 @@ static void poll_test_hooks_body()
         }
     }
     {
+        // P2 判据钩子：按住拖到视口下边缘外，验证边缘自动滚动让选区继续增长。
+        // 文件格式：x1 y1 x2 y2 hold_ms
+        //   按下 (x1,y1) → 移到 (x2,y2)（落在视口下方 24 DIP 边带内）→ 保持按键 yield hold_ms
+        //   → 抬起。dump 写 scroll_y 变化、scroll_ticks、选区字节区间与长度。
+        if (std::filesystem::exists(dir + "sr_test_selhold.txt")) {
+            float x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+            int holdMs = 800;
+            {
+                std::ifstream f(dir + "sr_test_selhold.txt");
+                if (f) f >> x1 >> y1 >> x2 >> y2 >> holdMs;
+            }
+            std::filesystem::remove(dir + "sr_test_selhold.txt", hookEc);
+            if (g_host.canvas) {
+                auto* h = g_host.canvas->GetEventHandler();
+                const float scroll0 = g_host.active->scroll_y;
+                const unsigned long long ticks0 = g_host.active->selScrollTicks;
+                wxMouseEvent down(wxEVT_LEFT_DOWN);
+                down.SetPosition(wxPoint(static_cast<int>(x1), static_cast<int>(y1)));
+                down.m_leftDown = true;
+                h->ProcessEvent(down);
+                wxMouseEvent mv(wxEVT_MOTION);
+                mv.SetPosition(wxPoint(static_cast<int>(x2), static_cast<int>(y2)));
+                mv.m_leftDown = true;
+                h->ProcessEvent(mv);
+                const std::size_t selAfterMove = g_host.active->textSel.end;
+                const int holdSteps = std::max(1, holdMs / 20);
+                for (int i = 0; i < holdSteps; ++i) {
+                    wxTheApp->Yield(true);
+                    wxMilliSleep(20);
+                }
+                const std::size_t selAfterHold = g_host.active->textSel.end;
+                wxMouseEvent up(wxEVT_LEFT_UP);
+                up.SetPosition(wxPoint(static_cast<int>(x2), static_cast<int>(y2)));
+                h->ProcessEvent(up);
+                std::ofstream rf(dir + "sr_test_selhold_dump.txt", std::ios::trunc);
+                if (rf)
+                    rf << "scroll0=" << scroll0 << " scroll1=" << g_host.active->scroll_y
+                       << " ticks=" << (g_host.active->selScrollTicks - ticks0)
+                       << " sel_begin=" << g_host.active->textSel.begin
+                       << " sel_end=" << g_host.active->textSel.end
+                       << " sel_after_move=" << selAfterMove
+                       << " sel_after_hold=" << selAfterHold
+                       << " textlen=" << g_host.active->textIndex.text.size()
+                       << " grew=" << (selAfterHold > selAfterMove ? 1 : 0) << std::endl;
+            }
+        }
+    }
+    {
         // P1 判据钩子：同一选区状态下「band 增量重绘」与「整帧重绘」的合成帧必须逐字节相同。
         // 文件格式：x1 y1 x2 y2 [name]
         //   1) 先整场景画一帧，保证 baseFrame 有效（band 的源像素）
@@ -2294,6 +2342,8 @@ static void poll_test_hooks_body()
                 g_host.canvas->Update();
                 wxTheApp->Yield(true);
                 const SelPaintScope scope = g_host.active->selPaintScope;
+                const float scrollAtBand = g_host.active->scroll_y;
+                const bool armableAtBand = g_host.active->selBandArmable;
                 if (dirReady && g_host.active->displayFrame.Ok())
                     bandOk = g_host.active->displayFrame.SaveFile(
                         wxString::FromUTF8((shotDir + name + "_band.png").c_str()),
@@ -2304,6 +2354,7 @@ static void poll_test_hooks_body()
                 wxTheApp->Yield(true);
                 g_host.canvas->Update();
                 wxTheApp->Yield(true);
+                const float scrollAtFull = g_host.active->scroll_y;
                 if (dirReady && g_host.active->displayFrame.Ok())
                     fullOk = g_host.active->displayFrame.SaveFile(
                         wxString::FromUTF8((shotDir + name + "_full.png").c_str()),
@@ -2328,6 +2379,9 @@ static void poll_test_hooks_body()
                        << " band_rect=" << scope.x0 << "," << scope.y0 << ","
                        << scope.x1 << "," << scope.y1
                        << " dsf=" << dsf
+                       << " scroll_band=" << scrollAtBand
+                       << " scroll_full=" << scrollAtFull
+                       << " armable=" << (armableAtBand ? 1 : 0)
                        << " sel=" << g_host.active->textSel.begin << "-"
                        << g_host.active->textSel.end
                        << " band_file=" << shotDir + name + "_band.png"
@@ -2696,6 +2750,8 @@ static void poll_test_hooks_body()
             std::ofstream rf(dir + "sr_test_drag_dump.txt", std::ios::trunc);
             if (rf) {
                 rf << "steps=" << stepMs.size() << " paint=" << paintYield
+                   << " flushes=" << g_host.active->selFlushCount
+                   << " scroll_ticks=" << g_host.active->selScrollTicks
                    << " sel_begin=" << g_host.active->textSel.begin
                    << " sel_end=" << g_host.active->textSel.end
                    << " sel_valid=" << (g_host.active->textSel.valid ? 1 : 0)
