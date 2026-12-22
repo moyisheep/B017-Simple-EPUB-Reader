@@ -63,7 +63,7 @@ def collect(args: list[str]) -> list[str]:
         if os.path.isdir(arg):
             for root, _dirs, names in os.walk(arg):
                 out.extend(os.path.join(root, n) for n in names
-                           if n.endswith((".cpp", ".h", ".hpp")))
+                           if n.endswith((".cpp", ".h", ".hpp", ".inc")))
         else:
             out.append(arg)
     return out
@@ -74,6 +74,8 @@ def main() -> int:
     ap.add_argument("paths", nargs="+", help="hook sources or directories")
     ap.add_argument("--emit", metavar="JSON", help="write the baseline here")
     ap.add_argument("--check", metavar="JSON", help="diff against this baseline")
+    ap.add_argument("--ignore-order", action="store_true",
+                    help="compare hook names as sets (sources split across files)")
     args = ap.parse_args()
 
     current = scan(collect(args.paths))
@@ -103,7 +105,7 @@ def main() -> int:
             for x in added[:20]:
                 print(f"HOOK-DIFF-{key}-ADDED {x}")
 
-    if base["hooks"] != current["hooks"] and not problems:
+    if not args.ignore_order and base["hooks"] != current["hooks"] and not problems:
         problems += 1
         print("HOOK-DIFF hooks order changed (set equal, sequence differs)")
 
