@@ -185,6 +185,18 @@ public:
                 const wxRect r(tl, uni.GetSize());
                 top->Refresh(false, &r);
                 top->Update();
+#if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
+                SwitchRec& rec = switch_rec();
+                ++rec.total;
+                ++rec.resized;
+                rec.hide_reopen += IsShown() ? 1 : 0;
+                if (uni.Contains(before.GetTopLeft()) && uni.Contains(before.GetBottomRight()))
+                    ++rec.covered;
+                rec.last_old = before;
+                rec.last_new = GetScreenRect();
+                rec.last_union = uni;
+                rec.last_update_pending = top->GetUpdateRegion().IsEmpty() ? 0 : 1;
+#endif
             }
         }
     }
@@ -229,6 +241,20 @@ public:
     {
         static std::vector<UiMenuPopup*> v;
         return v;
+    }
+    // 切换记账：每次换菜单记旧/新矩形、是否走了「先藏再露」、重画区是否覆盖旧矩形。
+    struct SwitchRec {
+        int total = 0;
+        int resized = 0;
+        int hide_reopen = 0;
+        int covered = 0;          // 重画区覆盖旧矩形的次数
+        wxRect last_old, last_new, last_union;
+        int last_update_pending = -1;   // 重画后顶层窗口是否还有待处理区域（0 = 已处理）
+    };
+    static SwitchRec& switch_rec()
+    {
+        static SwitchRec r;
+        return r;
     }
     // 取证：按行悬停——与鼠标/定时器走同一条 OpenSubmenu/CloseChild 路径。
     void HoverOpenSubmenu(int row)
@@ -836,7 +862,17 @@ std::string live_state()
     const auto& v = UiMenuPopup::live();
     int shown = 0;
     for (UiMenuPopup* p : v) if (p && p->IsShown()) ++shown;
-    out += "live=" + std::to_string(v.size()) + " shown=" + std::to_string(shown) + "\n";
+    const UiMenuPopup::SwitchRec& rec = UiMenuPopup::switch_rec();
+    out += "live=" + std::to_string(v.size()) + " shown=" + std::to_string(shown) +
+           " sw_total=" + std::to_string(rec.total) + " sw_resized=" + std::to_string(rec.resized) +
+           " sw_hide_reopen=" + std::to_string(rec.hide_reopen) +
+           " sw_covered=" + std::to_string(rec.covered) +
+           " sw_update_pending=" + std::to_string(rec.last_update_pending) +
+           " last_old=" + std::to_string(rec.last_old.x) + "," + std::to_string(rec.last_old.y) +
+           "," + std::to_string(rec.last_old.width) + "x" + std::to_string(rec.last_old.height) +
+           " last_new=" + std::to_string(rec.last_new.x) + "," + std::to_string(rec.last_new.y) +
+           "," + std::to_string(rec.last_new.width) + "x" + std::to_string(rec.last_new.height) +
+           "\n";
     int i = 0;
     for (UiMenuPopup* p : v) {
         if (!p) continue;
