@@ -67,7 +67,9 @@ constexpr double kShelfScale = 1.1;                       // 插画等比放大�
 constexpr int kHomePadX   = 46;   // 参照图 57.6 DIP × 0.80
 constexpr int kHomePadTop = 58;   // 参照图 84.8 DIP × 0.80 … 取整后与内容高度配合
 constexpr int kHomePadBot = 46;   // 参照图 62.4 DIP × 0.80
-constexpr int kCardProgH  = 2;    // 记录态贴底通栏进度条高度（细到不像分割线）
+constexpr int kCardProgH  = 2;    // 记录态贴底进度条高度（细到不像分割线）
+constexpr int kCardProgInsetX = 12;   // 左右各内缩，不顶到卡片圆角
+constexpr int kCardProgInsetY = 6;    // 离卡片下边缘的距离（不压边框）
 
 int shelf_slot_w(int i)
 {
@@ -204,6 +206,7 @@ struct Skin {
     wxColour ink3;
     wxColour accent;
     wxColour hover;
+    wxColour track;   // 进度轨道：面板底色 + 8% 墨（满格时两端能看见的那一点点浅色）
     wxColour onAccent;
 };
 
@@ -225,6 +228,13 @@ Skin make_skin()
     s.ink3   = uikit::Col(t.text_muted);
     s.accent = uikit::Col(t.accent);
     s.hover  = uikit::Col(t.hover_bg);
+    // 轨道 = 面板底 92% + 正文墨 8%：亮/暗主题都只是"比底色深一点点"。
+    {
+        const int tr = (s.panel.Red() * 92 + s.ink1.Red() * 8) / 100;
+        const int tg = (s.panel.Green() * 92 + s.ink1.Green() * 8) / 100;
+        const int tb = (s.panel.Blue() * 92 + s.ink1.Blue() * 8) / 100;
+        s.track = wxColour(tr, tg, tb);
+    }
     if (std::getenv("SR_HOME_TRACE")) {
         char dbg[400];
         std::snprintf(dbg, sizeof(dbg),
@@ -484,7 +494,7 @@ void Panel::Layout(uikit::Canvas& cv, int width, int height, double scale)
         const int linkH = line_h(cv, f.emptyLink, sc);
         int ey = panelTop + padTop;
         m_title = wxRect(m_x0 + padX, ey, textW, line_h(cv, f.emptyTitle, sc));
-        ey += m_title.height + 14;
+        ey += m_title.height + 16;   // 与记录态同值（标题 → 正文 16）
         m_meta = wxRect(m_x0 + padX, ey, textW, textH);
         ey += textH + 30;
         m_emptyCta = wxRect(m_x0 + padX, ey, ctaW, kPillH);
@@ -524,9 +534,9 @@ void Panel::Layout(uikit::Canvas& cv, int width, int height, double scale)
     // 进度细轨（4 DIP）放在正文与主按钮之间那段留白里，不占额外行高。
     int ly = panelTop + kHomePadTop;
     m_title = wxRect(leftX, ly, textW, titleH);
-    ly += titleH + 14;   // 与空态同值（标题 → 正文 14）
+    ly += titleH + 16;   // 标题 → 正文（视觉墨迹间距 ≈ 21 DIP，见报告 §40.2）
     m_meta = wxRect(leftX, ly, textW, metaH);
-    ly += metaH + 24;    // 30 − 6：把左块压到 134 = 插画高，两态卡高严格相等
+    ly += metaH + 22;    // 22：把左块压到 134 = 插画高，两态卡高严格相等
     m_go = wxRect(leftX, ly, goW, kPillH);
     m_openLink = wxRect(m_go.x + m_go.width + kNavGap,
                         m_go.y + (kPillH - openH) / 2, openW, openH);
@@ -555,9 +565,11 @@ void Panel::Layout(uikit::Canvas& cv, int width, int height, double scale)
         const int rx = m_rows[books - 1].x + m_rows[books - 1].width + 6;
         m_sideFootRule = wxRect(lx, shelfBaseY, rx - lx, 1);
     }
-    // 贴底通栏进度条：与卡片同宽（内缩 1 DIP 免压边界），圆角随卡片。
-    m_progress = wxRect(m_panel.x + 1, m_panel.y + m_panel.height - kCardProgH - 1,
-                        m_panel.width - 2, kCardProgH);
+    // 卡底进度条：左右内缩 12、离下边缘 6、2 DIP 高、两端圆角 —— 看得见轨道才像进度，
+    // 满格时两端各露 1 DIP 轨道，避免被读成"给卡片加了一道下划线"。
+    m_progress = wxRect(m_panel.x + kCardProgInsetX,
+                        m_panel.y + m_panel.height - kCardProgInsetY - kCardProgH,
+                        m_panel.width - 2 * kCardProgInsetX, kCardProgH);
 
     const int footTextH = line_h(cv, f.pageFoot, sc);
     m_pageFootRule = wxRect(m_x0, m_panel.y + m_panel.height + 20, m_contentW, 1);
@@ -632,12 +644,15 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
         }
         put_ell(metaLine, f.meta, s.ink3, m_meta, 0);
         if (d.progressPct >= 0) {
-            // 贴卡片下边缘的通栏进度条（轨道先铺满，再按百分比填 accent）。
+            // 卡底进度条：极浅轨道 + accent 填充；填充两端留 1 DIP 轨道，
+            // 所以 100% 也看得出这是"填满的进度条"而不是一条通栏线。
             const wxRect tr = R(m_progress);
-            cv.Round(tr, tr.height / 2.0, s.line);
+            const double radius = tr.height / 2.0;
+            cv.Round(tr, radius, s.track);
             const double ratio = static_cast<double>(d.progressPct) / 100.0;
-            const int fw = std::max(W(kCardProgH), static_cast<int>(std::lround(tr.width * ratio)));
-            cv.Round(wxRect(tr.x, tr.y, fw, tr.height), tr.height / 2.0, s.accent);
+            const int wMax = std::max(W(kCardProgH), tr.width - 2 * W(1));
+            const int fw = std::clamp(static_cast<int>(std::lround(wMax * ratio)), W(kCardProgH), wMax);
+            cv.Round(wxRect(tr.x + W(1), tr.y, fw, tr.height), radius, s.accent);
         }
         {
             const wxRect r = R(m_go);
@@ -748,9 +763,12 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
                 X(m_sideFootRule.x + m_sideFootRule.width), Y(m_sideFootRule.y), s.line, W(1));
         if (shelfN == 0) {
             // 只有一本书时书架上是空的（当前书在左侧主卡）：明说，而不是留一块空白。
+            // 只有一本书时书架是空的：说明写在整个插画区宽度内（不能只写成一根书脊宽）。
+            const wxRect note(m_rows[0].x - 6, m_sideFootRule.y - 22,
+                              m_x0 + m_contentW - kHomePadX - m_rows[0].x + 6,
+                              line_h(cv, f.footLab, sc));
             put_ell(std::string(lang::tr_or("home.recent.only", "暂无其它阅读记录")), f.footLab,
-                    s.ink3, wxRect(m_sideFootRule.x, m_sideFootRule.y - 20,
-                                   m_sideFootRule.width, line_h(cv, f.footLab, sc)), 0);
+                    s.ink3, note, 0);
         }
     } else {
         // ---- 空状态 ----
