@@ -1198,7 +1198,7 @@ std::string DjVuBook::utf8_preview(const std::string& text, size_t max_chars) {
         else { compact += c; sp = false; }
     }
     if (!compact.empty() && compact.back() == ' ') compact.pop_back();
-    if (chars >= max_chars) compact += "...";
+    if (chars >= max_chars) compact += "â¦";   // U+2026，不要三个 ASCII 点
     return compact;
 }
 

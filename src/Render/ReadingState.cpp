@@ -293,10 +293,12 @@ std::string build_typography_css(const ReadingValues& v, const std::string& body
         css += "body,p,li,div,span{font-family:'" + css_quote(v.font_family) + "' !important;}";
     if (v.size_override)
         css += "body,p,li,div,span{font-size:" + std::to_string(v.font_size) + "px !important;}";
+    // 段距与首行缩进互斥：中文排版两种分段手段只用一种。开了段距就不缩进
+    // （否则同一段既是 2 字缩进又有 12 px 段距，行首参差且段落感重复）。
     if (v.para_spacing_px > 0)
         css += "p{margin-top:" + std::to_string(v.para_spacing_px) + "px;}";
     // :where() 的优先级为 0：作者 CSS 声明了同名属性就以作者为准，这里只填空缺。
-    if (v.first_line_indent_em > 0)
+    else if (v.first_line_indent_em > 0)
         css += ":where(p){text-indent:" + std::to_string(v.first_line_indent_em) + "em;}";
     if (v.justify)
         css += ":where(body,p,li,div){text-align:justify;}";

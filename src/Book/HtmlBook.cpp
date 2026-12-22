@@ -95,7 +95,7 @@ namespace {
         static const Ent kEnts[] = {
             { "&amp;", "&" }, { "&lt;", "<" }, { "&gt;", ">" }, { "&quot;", "\"" },
             { "&#39;", "'" }, { "&apos;", "'" }, { "&nbsp;", " " }, { "&mdash;", "-" },
-            { "&ndash;", "-" }, { "&hellip;", "..." },
+            { "&ndash;", "-" }, { "&hellip;", "â¦" },
         };
         for (const auto& e : kEnts) {
             size_t p = 0;

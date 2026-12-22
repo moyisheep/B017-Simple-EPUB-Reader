@@ -124,9 +124,9 @@ dlg.about.title|关于 SimpleReader
 dlg.prefs.title|偏好设置
 dlg.prefs.subtitle|更改会立即生效并保存
 dlg.prefs.font_size|正文字号
-dlg.prefs.line_height|行距
-dlg.prefs.para_space|段间距（px）
-dlg.prefs.indent|首行缩进（em）
+dlg.prefs.line_height|行距（正文常用 1.35–1.45，宽松 1.5–1.7）
+dlg.prefs.para_space|段距（px，>0 时自动取消首行缩进）
+dlg.prefs.indent|首行缩进（em，设了段距时不生效）
 dlg.prefs.width_mode|版心宽度
 dlg.prefs.width_mode_follow|跟随窗口
 dlg.prefs.width_mode_fixed|固定宽度

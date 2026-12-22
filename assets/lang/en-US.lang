@@ -126,9 +126,9 @@ dlg.about.title|About SimpleReader
 dlg.prefs.title|Preferences
 dlg.prefs.subtitle|Changes take effect and are saved immediately
 dlg.prefs.font_size|Font size
-dlg.prefs.line_height|Line height
-dlg.prefs.para_space|Paragraph spacing (px)
-dlg.prefs.indent|First-line indent (em)
+dlg.prefs.line_height|Line height (text 1.35-1.45, airy 1.5-1.7)
+dlg.prefs.para_space|Paragraph spacing (px; turns off first-line indent)
+dlg.prefs.indent|First-line indent (em; ignored when spacing > 0)
 dlg.prefs.width_mode|Page width
 dlg.prefs.width_mode_follow|Follow window
 dlg.prefs.width_mode_fixed|Fixed width
