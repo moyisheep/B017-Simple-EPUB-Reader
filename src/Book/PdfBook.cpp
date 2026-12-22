@@ -719,6 +719,43 @@ struct PDFBook::Impl {
         return ok;
     }
 
+    // 像素面直出（SIMP-14）：与 get_binary("#img=N") 的 PNG 路径**同一条渲染**——
+    // Bitmap_Create(非 alpha) + 白底预填 + RenderPageBitmap，只是不做 PNG 编码。
+    // 为什么不复用 render_page_to(Direct)：那条路径从全透明起渲，第 4 字节是填充位、不是
+    // alpha，按 alpha 合成会把文字抗锯齿洗成纯白（实测墨迹 14987→386 px）；而改它的清屏色
+    // 又会打破「分带渲染 == 整页渲染」的逐字节等价（test_pdf_render_match 会红）。两条约束
+    // 同时在，所以像素面走这条独立路径，render_page_to 与旧 PNG 路径都保持原样。
+    bool render_page_rgba_white(int page0, int width, int height, std::vector<uint8_t>& out) {
+        const PdfiumApi& api = pdfium_api();
+        out.clear();
+        if (!api.ok || !doc || width <= 0 || height <= 0) return false;
+        if (page0 < 0 || page0 >= page_count) return false;
+        FPDF_PAGE page = api.LoadPage(doc, page0);
+        if (!page) return false;
+        FPDF_BITMAP bm = api.Bitmap_Create(width, height, 0);
+        if (!bm) {
+            api.ClosePage(page);
+            return false;
+        }
+        api.Bitmap_FillRect(bm, 0, 0, width, height, 0xFFFFFFFFu);
+        api.RenderPageBitmap(bm, page, 0, 0, width, height, 0, PDF_RENDER_FLAGS);
+        const int stride = api.Bitmap_GetStride(bm);
+        void* buf = api.Bitmap_GetBuffer(bm);
+        bool ok = false;
+        if (buf && stride >= width * 4) {
+            out.resize(static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
+            for (int y = 0; y < height; ++y)
+                std::memcpy(out.data() + static_cast<size_t>(y) * width * 4,
+                            static_cast<const uint8_t*>(buf) + static_cast<size_t>(y) * stride,
+                            static_cast<size_t>(width) * 4);
+            for (std::size_t i = 3; i < out.size(); i += 4) out[i] = 255u;
+            ok = true;
+        }
+        api.Bitmap_Destroy(bm);
+        api.ClosePage(page);
+        return ok;
+    }
+
     // Q1：把第 page0 页渲染进调用方缓冲（RGBA8 straight，stride = width*4）。
     // 整页：band_top = 0, band_height = height；分带：只渲染 [band_top, band_top+band_height)。
     bool render_page_to(int page0, int width, int height, int band_top, int band_height,
@@ -737,7 +774,7 @@ struct PDFBook::Impl {
         // 按 alpha 做「透明起渲 → 白底合成」会把文字的抗锯齿像素洗成纯白（SIMP-14 Q1
         // 实测：只有 X 恰为 255 的实心块存活）。改为白底预填，pdfium 直接把 AA 像素
         // 混到既有底色上，与旧 PNG 路径（Bitmap_Create + 白底填充）同一条混色路径。
-        out.assign(static_cast<size_t>(width) * static_cast<size_t>(band_height) * 4, 255u);
+        out.assign(static_cast<size_t>(width) * static_cast<size_t>(band_height) * 4, 0u);
 
         // BGRx + FPDF_REVERSE_BYTE_ORDER：pdfium 直写我们的 RGBA 缓冲，零拷贝。
         FPDF_BITMAP bm = api.Bitmap_CreateEx(width, band_height, 3 /*FPDFBitmap_BGRx*/,
@@ -787,9 +824,18 @@ struct PDFBook::Impl {
         api.Bitmap_Destroy(bm);
         api.ClosePage(page);
 
-        // 输出不透明 RGBA8：底色已是白，X 字节只是填充位，统一钉成 255 即可。
+        // 合成到白底：r = r*a + 255*(1-a)，输出不透明 RGBA8。
         const std::size_t pixels = static_cast<std::size_t>(width) * static_cast<std::size_t>(band_height);
-        for (std::size_t i = 0; i < pixels; ++i) out[i * 4 + 3] = 255u;
+        for (std::size_t i = 0; i < pixels; ++i) {
+            std::uint8_t* px = out.data() + i * 4;
+            const unsigned alpha = px[3];
+            if (alpha == 255) continue;
+            const unsigned inverse = 255u - alpha;
+            px[0] = static_cast<std::uint8_t>((px[0] * alpha + 255u * inverse) / 255u);
+            px[1] = static_cast<std::uint8_t>((px[1] * alpha + 255u * inverse) / 255u);
+            px[2] = static_cast<std::uint8_t>((px[2] * alpha + 255u * inverse) / 255u);
+            px[3] = 255u;
+        }
         return true;
     }
 
@@ -1211,8 +1257,10 @@ bool PDFBook::page_rgba(const std::string& url, int target_long_side,
         compute_page_dims(page_w, page_h, target_long_side, width, height);
     }
     if (width <= 0 || height <= 0) return false;
-    if (!render_page_to(page_1based, width, height, 0, height, RenderPath::Direct, rgba))
-        return false;
+    {
+        std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+        if (!impl->render_page_rgba_white(page_1based - 1, width, height, rgba)) return false;
+    }
     w = width;
     h = height;
     return !rgba.empty();
