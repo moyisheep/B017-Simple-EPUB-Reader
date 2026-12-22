@@ -194,6 +194,7 @@ struct HostState {
     wxStaticText* tooltipLabel = nullptr;
     wxStaticBitmap* tooltipBitmap = nullptr;
     wxTimer* tooltipTimer = nullptr;
+    wxTimer* toastTimer = nullptr;   // 画布底部提示带的过期检查（200 ms 一跳）
     std::string tooltipPending;
     wxImage  tooltipImage;
     bool     tooltipIsImage = false;

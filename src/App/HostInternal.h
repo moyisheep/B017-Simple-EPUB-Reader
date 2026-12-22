@@ -204,6 +204,19 @@ std::string palette_shortcut_for(const palette::Entry& e);
 double stats_nice_max(double maxSec);
 void ensure_bg_image();
 void set_status_text(const std::string& utf8);
+
+// 画布底部提示带（2026-12-22 用户拍板 C）：瞬时消息不再写状态栏，改成贴在画布
+// 底部内侧的提示带，2 秒后直接消失（不做淡入淡出），不创建任何窗口——所以不吃事件。
+void show_toast(const std::string& utf8);
+bool toast_active();
+const std::string& toast_text();
+void toast_tick();            // 每秒一次的过期检查（由 canvas 定时器驱动）
+int toast_band_x();
+int toast_band_y();
+int toast_band_w();
+int toast_band_h();
+void toast_band_clear();
+void toast_dismiss();         // 立即收起（切书/退出时用）
 void snapshot_save_active();
 bool foreground_active();
 void update_anchor_record();

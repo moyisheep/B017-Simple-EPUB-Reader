@@ -41,10 +41,10 @@ inline bool status_diag_enabled()
 class StatusBarView : public wxPanel {
 public:
     explicit StatusBarView(wxWindow* parent)
-        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(-1, kBarHeightTwoRows))
+        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(-1, kBarHeight))
     {
         SetBackgroundStyle(wxBG_STYLE_PAINT);
-        SetMinSize(wxSize(-1, kBarHeightTwoRows));
+        SetMinSize(wxSize(-1, kBarHeight));
         Bind(wxEVT_PAINT, &StatusBarView::OnPaint, this);
     }
 
@@ -53,12 +53,8 @@ public:
     void SetContent(const std::string& /*chapter*/, std::vector<status_fields::Seg> segs,
                     float progress, const std::string& fullMeta)
     {
-        // 高度跟着「行二有没有字段」走，必须在早退之前判：字段从有到无（或反过来）时
-        // 段集合可能先一步就与内部状态相同，早退会把高度切换吃掉（实测 alloff 仍是 40）。
-        if (!segs.empty() != m_hasRow2) {
-            m_hasRow2 = !segs.empty();
-            SetHeight(m_hasRow2 ? kBarHeightTwoRows : kBarHeightSingleRow);
-        }
+        // 2026-12-22 用户拍板 C：状态栏**固定单行**（恒 24 DIP），瞬时消息改由画布底部的
+        // 提示带承载（见 HostState.cpp 的 show_toast）。所以这里不再有高度切换。
         // 内容未变不触发重绘（帧率定时器 4Hz 刷新在高 DPI 下会放大成整窗重绘成本）。
         if (m_transient.empty() && progress == m_progress && fullMeta == m_full &&
             segs.size() == m_segs.size()) {
@@ -75,15 +71,30 @@ public:
         m_segs = std::move(segs);
         m_progress = std::clamp(progress, 0.0f, 1.0f);
         m_full = fullMeta;
-        ApplyHeight();                // 行二有/无字段 -> 双行/单行（高度只在这里变）
         Refresh(false);
     }
 
-    // 行一的瞬时消息（set_status_text）：整行替换行一，行二照常显示字段。
+    // 反臂开关（只给取证）：SR_TOAST_TO_STATUS=1 恢复「瞬时消息占一行、总高 40」的旧行为。
+    static bool legacy_status_toast()
+    {
+        static const bool on = [] {
+            const char* env = std::getenv("SR_TOAST_TO_STATUS");
+            return env && *env && std::strcmp(env, "0") != 0;
+        }();
+        return on;
+    }
+
+    // 行一的瞬时消息（set_status_text）：仅反臂下使用。
     void SetChapterText(const std::string& text)
     {
         if (m_transient == text) return;
         m_transient = text;
+        if (legacy_status_toast()) {
+            const int want = text.empty() ? kBarHeight : kBarHeightTwoRows;
+            SetMinSize(wxSize(-1, want));
+            SetSize(wxSize(GetSize().x, want));
+            if (wxWindow* parent = GetParent()) { parent->Layout(); parent->Refresh(false); }
+        }
         Refresh(false);
     }
 
@@ -92,7 +103,6 @@ public:
     const std::string& FullMeta() const { return m_full; }
     bool HasMeta() const { return !m_segs.empty(); }
     // 钩子取证：行二当前是否存在。
-    bool HasSecondRow() const { return m_hasRow2; }
     int BarHeight() const { return GetSize().GetHeight(); }
 
     // 行二实际渲染的字段文本（测试/诊断用）：段间以 " · " 连接。
@@ -150,24 +160,6 @@ private:
     // 行二是否有可显示字段（决定单行/双行）。只有配置变化才会翻这个值。
     bool Row2Present() const { return !m_segs.empty(); }
 
-    void ApplyHeight()
-    {
-        const bool want = Row2Present();
-        if (want == m_hasRow2) return;
-        m_hasRow2 = want;
-        SetHeight(want ? kBarHeightTwoRows : kBarHeightSingleRow);
-    }
-
-    void SetHeight(int h)
-    {
-        SetMinSize(wxSize(-1, h));
-        SetSize(wxSize(GetSize().x, h));
-        if (wxWindow* parent = GetParent()) {
-            parent->Layout();
-            parent->Refresh(false);
-        }
-    }
-
     void OnPaint(wxPaintEvent&)
     {
         wxAutoBufferedPaintDC dc(this);
@@ -194,11 +186,12 @@ private:
         dc.SetFont(GetFont());
         const int charH = dc.GetCharHeight();
         const int topPad = 4;
-        const bool two = m_hasRow2;
+        // 正常运行固定单行（拍板 C）；反臂（瞬时消息占一行）时按两行排。
+        const bool two = legacy_status_toast() && !m_transient.empty();
         const int rowH = two ? std::max(2, (sz.y - topPad - 1) / 2) : (sz.y - topPad);
         // 行一固定在上半（单行时占满整条），行二固定在下半——两行互不参与对方排版。
         const int y1 = topPad + (rowH - charH) / 2;
-        const int y2 = topPad + rowH + (rowH - charH) / 2;
+        const int y2 = two ? topPad + rowH + (rowH - charH) / 2 : y1;
 
         const auto measure = [&dc](const std::string& t) {
             return dc.GetTextExtent(wxString::FromUTF8(t.c_str())).x;
@@ -209,9 +202,9 @@ private:
         const std::vector<status_fields::Seg> kept =
             status_fields::fit(m_segs, avail, measure, drop_order(), keep_keys(), sepW);
 
-        // 行一：瞬时信息（只在有消息时画）。
+        // 瞬时消息不再画在这里（已移到画布底部提示带）：只有反臂下才恢复旧画法。
         int infoX = -1, infoW = 0;
-        if (!m_transient.empty()) {
+        if (two) {
             infoX = kPadX;
             infoW = measure(m_transient);
             dc.SetTextForeground(col(tk.text_secondary));
@@ -221,7 +214,7 @@ private:
         // 行二：可选字段流水线（顺序绘制，逐项量 x）。
         int pipeX = -1, pipeW = 0, pipeEnd = kPadX;
         std::string row2Xs;
-        if (two) {
+        {
             int x = kPadX;
             for (size_t i = 0; i < kept.size(); ++i) {
                 dc.SetTextForeground(col(tk.text_secondary));
@@ -279,8 +272,9 @@ public:
 
 private:
     static constexpr int kPadX = 12;
-    static constexpr int kBarHeightTwoRows = 40;    // 2 x 18 + 上 4 下 1（Captain 上限 40）
-    static constexpr int kBarHeightSingleRow = 24;  // 行二收起时的单行高
+    // 固定单行高（拍板 C：总高恒 24 DIP；瞬时消息走画布底部提示带）。
+    static constexpr int kBarHeight = 24;
+    static constexpr int kBarHeightTwoRows = 40;   // 仅反臂（旧行为）用
 
     std::string m_transient;   // 行一：瞬时信息
     std::vector<status_fields::Seg> m_segs;   // 行二：可选字段
@@ -288,5 +282,4 @@ private:
     std::string m_full;
     std::string m_lastDiag;    // 上一帧布局诊断（钩子取证）
     int m_dropped = 0;         // 上一帧被丢弃的字段数
-    bool m_hasRow2 = true;     // 行二当前是否存在（决定单行/双行高度）
 };

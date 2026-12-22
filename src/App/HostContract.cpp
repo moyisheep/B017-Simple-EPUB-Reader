@@ -2569,7 +2569,70 @@ struct PaintTimer {
     }
 };
 
-void on_paint(wxPaintEvent&) {
+// 画布底部提示带（2026-12-22 拍板 C）：瞬时消息贴画布底 8 DIP、水平居中，
+// surface 底（不透明）+ 1px border 边 + 圆角 6 DIP，文字 primary，**不做阴影/不做过渡**。
+// 它画在画布的 wxPaintDC 上、不创建任何窗口，所以提示带覆盖区域的点击/滚轮/拖选
+// 全部照常落到正文（判据 D）。
+void on_paint_impl(wxPaintEvent&);   // 定义在下方（提示带叠在它之上）
+
+// 上一帧提示带的矩形（DIP），取证用：判「覆盖面积 <= 画布 3%」。
+static int g_toastBandRect[4] = { 0, 0, 0, 0 };
+int toast_band_x() { return g_toastBandRect[0]; }
+int toast_band_y() { return g_toastBandRect[1]; }
+int toast_band_w() { return g_toastBandRect[2]; }
+int toast_band_h() { return g_toastBandRect[3]; }
+void toast_band_clear()
+{
+    g_toastBandRect[0] = g_toastBandRect[1] = 0;
+    g_toastBandRect[2] = g_toastBandRect[3] = 0;
+}
+
+static void paint_toast_band(wxDC& dc, int w, int h, float dsf)
+{
+    if (!toast_active()) return;
+    const theme::ThemeTokens& tk = theme::current();
+    wxFont f = g_host.canvas ? g_host.canvas->GetFont() : wxFont();
+    dc.SetFont(f);
+    const int padX = 16, padY = 6, gapBottom = 8, radius = 6;   // DIP，刻度 4/8/16
+    std::string text = toast_text();
+    // 超宽按字符边界截断并加省略号（U+2026）。
+    const int maxBand = std::max(80, w - 2 * 16);
+    const wxString ellipsis = wxString::FromUTF8("\xe2\x80\xa6");
+    auto measure = [&dc](const wxString& t) { return dc.GetTextExtent(t).x; };
+    wxString shown = wxString::FromUTF8(text.c_str());
+    while (!shown.empty() && measure(shown) + 2 * padX > maxBand) {
+        shown = shown.Left(shown.length() > 1 ? shown.length() - 1 : 0) + ellipsis;
+    }
+    const int bandW = std::min(maxBand, measure(shown) + 2 * padX);
+    const int bandH = dc.GetCharHeight() + 2 * padY;
+    const int bandX = std::max(0, (w - bandW) / 2);
+    const int bandY = std::max(0, h - gapBottom - bandH);
+    // wxDC 的圆角矩形就够：surface 底（不透明）+ 1px border 边，不做阴影。
+    dc.SetPen(wxPen(rgba8(tk.border), 1));
+    dc.SetBrush(wxBrush(rgba8(tk.find_popup_bg)));   // 弹层同一 surface token
+    dc.DrawRoundedRectangle(bandX, bandY, bandW, bandH, radius);
+    dc.SetTextForeground(rgba8(tk.text_primary));
+    dc.DrawText(shown, bandX + padX, bandY + padY);
+    g_toastBandRect[0] = bandX;
+    g_toastBandRect[1] = bandY;
+    g_toastBandRect[2] = bandW;
+    g_toastBandRect[3] = bandH;
+    (void)dsf;
+}
+
+void on_paint(wxPaintEvent& e)
+{
+    on_paint_impl(e);
+    // 提示带叠在已落屏的正文之上（不改正文布局，所以「正文可视高度」不受影响）。
+    if (g_host.canvas && toast_active()) {
+        wxPaintDC dc(g_host.canvas);
+        const wxSize sz = g_host.canvas->GetClientSize();
+        paint_toast_band(dc, sz.GetWidth(), sz.GetHeight(),
+                         static_cast<float>(g_host.canvas->GetContentScaleFactor()));
+    }
+}
+
+void on_paint_impl(wxPaintEvent&) {
     const auto t0 = std::chrono::steady_clock::now();
     if (!g_host.canvas) return;
     PaintTimer paintTimer;
@@ -4504,6 +4567,15 @@ wxWindow* create_host(wxWindow* parent) {
         dc.DrawRectangle(g_host.tooltip->GetClientRect());
     });
     g_host.tooltip->Hide();
+    // 提示带过期检查（200 ms 一跳，只在有消息时跑）：2 秒后直接收起，**不做淡出**。
+    if (!g_host.toastTimer && g_host.canvas) {
+        g_host.toastTimer = new wxTimer(g_host.canvas);
+        g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent& e) {
+            if (g_host.toastTimer && e.GetId() == g_host.toastTimer->GetId()) toast_tick();
+            e.Skip();
+        }, g_host.toastTimer->GetId());
+        g_host.toastTimer->Start(200);
+    }
     g_host.tooltipTimer = new wxTimer(g_host.canvas);
     g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) { show_tooltip_now(); },
                         g_host.tooltipTimer->GetId());

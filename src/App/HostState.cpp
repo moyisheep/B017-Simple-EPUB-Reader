@@ -2,7 +2,10 @@
 #include "HostInternal.h"
 #include "../Book/PlainText.h"   // SIMP-30：html_to_plain 的口径已下沉到 Book 层
 #include <cctype>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 
 #include "../App/MruStore.h"       // F12：最近打开 MRU（见 on_record_tick）
 #include "../Core/Theme.h"           // F7：主题 apply
@@ -205,10 +208,64 @@ void ensure_bg_image()
 
 
 // ---- moved from wx_portable_host.cpp line 2299 ----
+// 画布底部提示带的状态（2026-12-22 用户拍板 C）。
+// 状态栏回归**固定单行**（只有字段流水线），瞬时消息改由画布底部的提示带承载：
+// 贴画布底 8 DIP、水平居中、surface 底 + 1px 边 + 圆角，2 秒后直接消失。
+// 提示带是画布绘制的一部分，**不创建窗口**，所以点击/滚轮/拖选照常落到正文。
+static std::string g_toastText;
+static long long g_toastUntilMs = 0;
+static constexpr int kToastMs = 2000;
+
+static long long toast_now_ms()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+// 反臂开关（只给取证）：SR_TOAST_TO_STATUS=1 时把瞬时消息写回状态栏瞬时区，
+// 用来证明「总高恒定 24 DIP」这条判据能变红。
+static bool toast_to_status_legacy()
+{
+    static const bool on = [] {
+        const char* env = std::getenv("SR_TOAST_TO_STATUS");
+        return env && *env && std::strcmp(env, "0") != 0;
+    }();
+    return on;
+}
+
+void show_toast(const std::string& utf8)
+{
+    g_toastText = utf8;
+    g_toastUntilMs = toast_now_ms() + kToastMs;
+    if (g_host.canvas) g_host.canvas->Refresh(false);
+}
+
+bool toast_active() { return !g_toastText.empty() && toast_now_ms() < g_toastUntilMs; }
+const std::string& toast_text() { return g_toastText; }
+
+void toast_dismiss()
+{
+    if (g_toastText.empty()) return;
+    g_toastText.clear();
+    g_toastUntilMs = 0;
+    if (g_host.canvas) g_host.canvas->Refresh(false);
+}
+
+void toast_tick()
+{
+    if (g_toastText.empty()) return;
+    if (toast_now_ms() >= g_toastUntilMs) toast_dismiss();
+}
+
+// 多条消息只保留最新一条（直接替换，不做队列）。
 void set_status_text(const std::string& utf8)
 {
-    if (g_host.statusRow)
-        g_host.statusRow->SetChapterText(utf8);
+    if (toast_to_status_legacy()) {
+        if (g_host.statusRow) g_host.statusRow->SetChapterText(utf8);
+        return;
+    }
+    show_toast(utf8);
 }
 
 // P1a：当前活跃标签对应书的偏好分节键。

@@ -638,6 +638,10 @@ void poll_hooks_part3(const std::string& dir)
                   // 两区布局：sz_x / chap_w / chap_shown_w / min_meta_w / meta_w /
                   // chap_x..meta_x / overlap 全在这一串里（见 StatusBarView::LastDiag）。
                   << " layout=[" << (g_host.statusRow ? g_host.statusRow->LastDiag() : std::string("no_status_row")) << "]"
+                  << " toast=[" << (toast_active() ? toast_text() : std::string()) << "]"
+                  << " toast_rect=" << toast_band_x() << "," << toast_band_y() << ","
+                  << toast_band_w() << "," << toast_band_h()
+                  << " toast_px=" << (toast_band_w() * toast_band_h())
                   << " doc_h=" << g_host.active->doc_h
                   << " spine=" << g_host.active->cur_spine
                   << " uiL=" << ui_layout_count()
