@@ -1367,7 +1367,17 @@ void TocListView::OnPaint(wxPaintEvent&)
             // 只有标题文字在框内移动——否则看上去像整行被推走。
             dc.SetClippingRegion(x, y, std::max(0, sz.x - x), rowH);
             dc.SetTextForeground(v9 ? DepthInk(tk, r.depth) : col(tk.text_primary));
-            dc.DrawText(label, x - m_marqueeOffset, textY);
+            // 偏移按「整字符」实现：直接把整串画到负 x 时，GDI 在起点远在可视区外会整串不画
+            // （实测 offset=span 那一帧整行空白）。改成跳过前若干字符 + 残余像素偏移。
+            size_t skip = 0;
+            int consumed = 0;
+            while (skip < label.length()) {
+                const int adv = dc.GetTextExtent(label[skip]).x;
+                if (consumed + adv > m_marqueeOffset) break;
+                consumed += adv;
+                ++skip;
+            }
+            dc.DrawText(label.Mid(skip), x - (m_marqueeOffset - consumed), textY);
             dc.DestroyClippingRegion();
             dc.SetClippingRegion(0, listTop, sz.x, std::max(0, sz.y - listTop));
             m_truncated[static_cast<size_t>(row)] = true;
