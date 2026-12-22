@@ -644,7 +644,10 @@ int main(int argc, char** argv) {
                 ++total;
                 auto l = srmath::layout_mathml(val);
                 if (l.unsupported != 0) ++bad;
-                if (!l.ok) ++notOk;
+                if (!l.ok) {
+                    ++notOk;
+                    std::printf("[not-ok] block=%d\n", total - 1);
+                }
 
                 // 反向自证一：unsupported>0 必须**只**由表外标签产生。
                 // 逐标签用同一个谓词判（与 count_unsupported 同源），两者必须等价。
@@ -678,7 +681,20 @@ int main(int argc, char** argv) {
                     for (const char* f : kForeign) if (tag == f) { foreign = true; break; }
                     if (!foreign && !srmath::content_tag_presentable(tag)) { hasUnpresentable = true; break; }
                 }
-                if ((l.unsupported != 0) != hasUnpresentable) ++premiseMismatch;
+                if ((l.unsupported != 0) != hasUnpresentable) {
+                    ++premiseMismatch;
+                    std::printf("[premise-mismatch] block=%d engine_unsupported=%d "
+                                "test_unpresentable=%d ok=%d unmapped_tags=",
+                                total - 1, l.unsupported, hasUnpresentable ? 1 : 0,
+                                l.ok ? 1 : 0);
+                    for (const auto& tag : tag_names(val)) {
+                        bool foreign = false;
+                        for (const char* f : kForeign) if (tag == f) { foreign = true; break; }
+                        if (!foreign && !srmath::content_tag_presentable(tag))
+                            std::printf("%s,", tag.c_str());
+                    }
+                    std::printf("\n");
+                }
 
                 // 反向自证二：把这 33 个块里的表外标签全部替换成表内运算符 plus，
                 // unsupported 必须归零 —— 证明 33 不是别的原因凑出来的。
@@ -702,7 +718,11 @@ int main(int argc, char** argv) {
                         replace_all(mapped, "</" + tag, "</plus");
                     }
                     auto l2 = srmath::layout_mathml(mapped);
-                    if (l2.unsupported != 0) ++mappedVariantBad;
+                    if (l2.unsupported != 0) {
+                        ++mappedVariantBad;
+                        std::printf("[mapped-variant-bad] block=%d after=%d\n", total - 1,
+                                    l2.unsupported);
+                    }
                 }
             }
             std::printf("mathml corpus: %d blocks, unsupported=%d, not-ok=%d, "
