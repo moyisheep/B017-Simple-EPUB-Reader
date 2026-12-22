@@ -70,21 +70,31 @@ Target clip_target(const Surface& dst, const RectI& dst_rect) {
     return target;
 }
 
+// 夜间图片调暗增益（线程内）：255 = 原样。夜间把纸白压到 0.85 / 0.75，黑场保持 0。
+// 实现在匿名命名空间外（文件尾）：对外接口不能有内部链接。
+static thread_local int g_dim_gain = 255;
+
 // 单像素混合（straight alpha 源 → straight alpha 目标），与既有 draw_image_rgba 同式。
+
+// gain<255 时先把源 RGB 线性压暗（黑场不动）；gain==255 时与旧实现逐位相同。
 inline void blend_pixel(std::uint8_t* dst_pixel, const std::uint8_t* src_pixel, int opacity) {
+    const int gain = g_dim_gain;
+    const int sr = gain >= 255 ? src_pixel[0] : src_pixel[0] * gain / 255;
+    const int sg = gain >= 255 ? src_pixel[1] : src_pixel[1] * gain / 255;
+    const int sb = gain >= 255 ? src_pixel[2] : src_pixel[2] * gain / 255;
     const int a = src_pixel[3] * opacity / 255;
     if (a >= 255) {
-        dst_pixel[0] = src_pixel[0];
-        dst_pixel[1] = src_pixel[1];
-        dst_pixel[2] = src_pixel[2];
+        dst_pixel[0] = static_cast<std::uint8_t>(sr);
+        dst_pixel[1] = static_cast<std::uint8_t>(sg);
+        dst_pixel[2] = static_cast<std::uint8_t>(sb);
         dst_pixel[3] = 255;
         return;
     }
     if (a <= 0) return;
     const int inv = 255 - a;
-    dst_pixel[0] = clamp8((src_pixel[0] * a + dst_pixel[0] * inv) / 255);
-    dst_pixel[1] = clamp8((src_pixel[1] * a + dst_pixel[1] * inv) / 255);
-    dst_pixel[2] = clamp8((src_pixel[2] * a + dst_pixel[2] * inv) / 255);
+    dst_pixel[0] = clamp8((sr * a + dst_pixel[0] * inv) / 255);
+    dst_pixel[1] = clamp8((sg * a + dst_pixel[1] * inv) / 255);
+    dst_pixel[2] = clamp8((sb * a + dst_pixel[2] * inv) / 255);
     dst_pixel[3] = clamp8(a + dst_pixel[3] * inv / 255);
 }
 
@@ -134,7 +144,7 @@ void blit_identity(const Surface& dst, const Target& target, const RectI& dst_re
             if (sx < window.left || sx >= window.left + window.width) continue;
             const auto* src_pixel = src_row + static_cast<std::size_t>(sx) * 4;
             auto* dst_pixel = dst_row + static_cast<std::size_t>(dst_x) * 4;
-            if (opacity >= 255 && src_pixel[3] == 255) {
+            if (opacity >= 255 && src_pixel[3] == 255 && g_dim_gain >= 255) {
                 std::memcpy(dst_pixel, src_pixel, 4);
             } else {
                 blend_pixel(dst_pixel, src_pixel, opacity);
@@ -252,6 +262,9 @@ void blit_box(const Surface& dst, const Target& target, const RectI& dst_rect,
 }
 
 } // namespace
+
+void set_dim_gain(int gain) { g_dim_gain = std::clamp(gain, 0, 255); }
+int dim_gain() { return g_dim_gain; }
 
 Sampler pick_sampler(float ratio, ScaleContext context) {
     if (!(ratio > 0.0f)) return Sampler::Nearest;      // NaN / 0 / 负值

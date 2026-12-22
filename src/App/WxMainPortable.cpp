@@ -498,6 +498,9 @@ public:
             if (custom_theme::build_from_settings(g_cfg.custom_bg, g_cfg.custom_fg, g_cfg.custom_accent, customTokens))
                 app_theme::apply_custom(customTokens);
         }
+        // 夜间图片调暗：首帧绘制前把增益推给渲染层（此后主题/档位变更由
+        // apply_theme_and_relayout 与设置页循环各自推送）。
+        ui_portable::apply_image_dim();
         if (g_cfg.ui_lang == 1) lang::set_preferred(lang::kZhCN);
         else if (g_cfg.ui_lang == 2) lang::set_preferred(lang::kEnUS);
         lang::init();

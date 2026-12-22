@@ -79,6 +79,9 @@ struct AppSettings {
     // 界面缩放（DPI 倍率）：0 = 跟随系统，其余为 100/125/150/175/200。
     // 只决定「1 CSS px 折多少设备像素」，不参与字号/版心计算（不重排）。
     int ui_scale = 0;
+    // 夜间图片亮度（[display] image_dim）：0 原样 / 1 调暗（0.85）/ 2 更暗（0.75）。
+    // 跟随主题：亮色主题下任何档位都不压暗；默认「调暗」。
+    int image_dim = 1;
     // 版心宽度模式：0=跟随窗口（layout_w=可用宽，随 resize 重排）；
     // 1=固定宽度（layout_w=document_width，窗口内水平居中）。
     int width_mode = 1;

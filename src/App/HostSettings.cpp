@@ -20,6 +20,7 @@
 #include "../Core/Theme.h"
 #include "../Core/CustomTheme.h"
 #include "../Core/SystemAppearance.h"
+#include "../Render/SdlFont.h"   // sdl_detail::set_image_dim_gain（夜间图片调暗）
 
 namespace ui_portable {
 
@@ -80,9 +81,23 @@ void apply_panel_theme() {
     }
 }
 
+// 夜间图片亮度增益（0..255）：跟随主题——亮色主题下任何档位都原样，暗色主题按用户档位压暗。
+// 只作用于图片合成（含页位图/插图/背景图），文字字形与矢量装饰走别的通道，不受影响。
+int image_dim_gain() {
+    if (!theme::is_dark()) return 255;
+    switch (std::clamp(g_cfg.image_dim, 0, 2)) {
+        case 0: return 255;    // 原样
+        case 2: return 191;    // 更暗 ≈ 0.75
+        default: return 217;   // 调暗 ≈ 0.85
+    }
+}
+
+void apply_image_dim() { render::sdl_detail::set_image_dim_gain(image_dim_gain()); }
+
 void apply_theme_and_relayout() {
     obs::crumb("theme", "id=" + std::to_string(g_cfg.theme_id));
     theme_mgr::notify();
+    apply_image_dim();   // 主题切换后图片亮度跟着变（暗色压暗 / 亮色复原）
     invalidate_base_frame();
     unit_raster_invalidate();
     g_host.bands[0].valid = false;
@@ -358,6 +373,7 @@ int cycle_option_count(const std::string& id)
     if (id == "widthMode") return 2;
     if (id == "bgMode") return 3;
     if (id == "uiScale") return 6;
+    if (id == "imageDim") return 3;
     return 0;
 }
 
@@ -372,6 +388,7 @@ int cycle_current_index(const std::string& id)
             if (kUiScalePercent[i] == g_cfg.ui_scale) return i;
         return 0;
     }
+    if (id == "imageDim") return std::clamp(g_cfg.image_dim, 0, 2);
     return 0;
 }
 
@@ -407,6 +424,18 @@ int apply_cycle_index(const std::string& id, int index)
         g_cfg.ui_scale = kUiScalePercent[std::clamp(index, 0, 5)];
         plat::apply_ui_scale(g_cfg.ui_scale >= 100 ? g_cfg.ui_scale / 100.0 : 0.0);
         eff |= kSetEffectRelayout;
+    } else if (id == "imageDim") {
+        // 图片亮度档位：只改合成增益，不动版式；已烘焙的位图缓存要作废才会看到新亮度。
+        const int prev = image_dim_gain();
+        g_cfg.image_dim = std::clamp(index, 0, 2);
+        apply_image_dim();
+        if (image_dim_gain() != prev) {
+            unit_raster_invalidate();
+            g_host.bands[0].valid = false;
+            g_host.bands[1].valid = false;
+            invalidate_base_frame();
+            eff |= kSetEffectRelayout;
+        }
     } else {
         return 0;
     }

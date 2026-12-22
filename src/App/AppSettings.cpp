@@ -349,6 +349,7 @@ namespace {
         // [display]：界面缩放倍率（0 = 跟随系统；100/125/150/175/200 = 替换系统缩放）。
         toml::table display;
         display.insert_or_assign("ui_scale", s.ui_scale);
+        display.insert_or_assign("image_dim", s.image_dim);
         doc.insert_or_assign("display", std::move(display));
 
         toml::table window;
@@ -510,6 +511,9 @@ namespace {
                                raw == 175 || raw == 200;
             s.ui_scale = known ? raw : 0;
         }
+
+        // [display] image_dim：夜间图片亮度档位（0 原样 / 1 调暗 / 2 更暗），越界回落默认「调暗」。
+        s.image_dim = std::clamp(display["image_dim"].value_or<int>(1), 0, 2);
 
         const auto window = doc["window"];
         s.win_x = window["x"].value_or<int>(-1);

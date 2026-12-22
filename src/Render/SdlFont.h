@@ -190,6 +190,11 @@ float glyph_step_css(FT_Face face, FT_UInt glyph, float css_px, float letter_spa
 void set_cjk_latin_gap_px(float px);
 float cjk_latin_gap_px();
 
+// 夜间图片调暗增益（0..255，255 = 原样）：进程级单值，绘制时每次取一次。
+// 只作用于图片合成（draw_image 路径），文字字形栅格化与矢量装饰不受影响。
+void set_image_dim_gain(int gain);
+int image_dim_gain();
+
 // 唯一的逐字形步进口径：CSS px 下**未 hinting** 的线性 advance。
 // 测量的盒宽与绘制的笔位都必须乘这一份数（绘制侧再乘光栅缩放），否则在
 // css×dsf 非整数时两侧会按 1/字号系统性错开，表现为行末累积偏移与选区错位。

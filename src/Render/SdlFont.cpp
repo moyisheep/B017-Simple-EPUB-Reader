@@ -743,6 +743,11 @@ void set_cjk_latin_gap_px(float px)
 
 float cjk_latin_gap_px() { return g_cjk_latin_gap_px; }
 
+// 夜间图片调暗增益：进程级单值（绘制线程每次取一次，不逐像素读原子）。
+static int g_image_dim_gain = 255;
+void set_image_dim_gain(int gain) { g_image_dim_gain = std::clamp(gain, 0, 255); }
+int image_dim_gain() { return g_image_dim_gain; }
+
 float shape_width(FT_Face face, const char* text, std::size_t n, float px)
 {
     if (!face || !text || n == 0) return 0.0f;

@@ -1445,6 +1445,33 @@ static void poll_test_hooks_body()
         }
     }
     {
+        // 夜间图片调暗档位钩子：改档 → 推增益 → 作废位图缓存 → 重绘（验证「改完立即生效」）。
+        if (std::filesystem::exists(dir + "sr_test_image_dim.txt")) {
+            int v = 1;
+            { std::ifstream f(dir + "sr_test_image_dim.txt"); f >> v; }
+            std::filesystem::remove(dir + "sr_test_image_dim.txt", hookEc);
+            g_cfg.image_dim = std::clamp(v, 0, 2);
+            apply_image_dim();
+            unit_raster_invalidate();
+            g_host.bands[0].valid = false;
+            g_host.bands[1].valid = false;
+            invalidate_base_frame();
+            render_current_chapter();
+            for (int i = 0; i < 500 && pl_current_pending() && wxTheApp; ++i) {
+                wxTheApp->Yield(true);
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            std::ofstream rf(dir + "sr_test_image_dim_done.txt", std::ios::trunc);
+            if (rf) {
+                rf << "dim=" << g_cfg.image_dim
+                   << " gain=" << image_dim_gain()
+                   << " dark=" << (theme::is_dark() ? 1 : 0)
+                   << " pending=" << (pl_current_pending() ? 1 : 0)
+                   << " spine=" << g_host.active->cur_spine << "\n";
+            }
+        }
+    }
+    {
         // 阶段 4 冒烟钩子：当前章纯文本落盘（验证 worker Math/SVG 预处理产物）。
         if (std::filesystem::exists(dir + "sr_test_plain.txt")) {
             std::filesystem::remove(dir + "sr_test_plain.txt", hookEc);
@@ -2877,6 +2904,16 @@ static void poll_test_hooks_body()
         if (std::filesystem::exists(dir + "sr_test_settings_html.txt")) {
             std::filesystem::remove(dir + "sr_test_settings_html.txt", hookEc);
             settings_win::render_page_png(dir + "sr_test_settings_dump.png", 0, 0);
+        }
+        // 设置页按页 dump（新增独立请求名，避免改动既有 sr_test_settings_html.txt 的语义）：
+        // 首行 "page scroll"；输出 sr_test_settings_page.png。
+        if (std::filesystem::exists(dir + "sr_test_settings_page.txt")) {
+            int page = 0, scroll = 0;
+            { std::ifstream f(dir + "sr_test_settings_page.txt"); f >> page >> scroll; }
+            std::filesystem::remove(dir + "sr_test_settings_page.txt", hookEc);
+            settings_win::render_page_png(dir + "sr_test_settings_page.png",
+                                          std::clamp(scroll, 0, 20000),
+                                          std::clamp(page, 0, 5));
         }
         // 合成结果取证：把顶层窗口表面（用户所见，含所有子窗底色）写成 PNG。
         // 首行 = 绝对输出路径。像素等价回归用：同一二进制跑 SR_PAINT_BGFILL=always / smart

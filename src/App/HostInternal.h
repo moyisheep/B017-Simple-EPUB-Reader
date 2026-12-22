@@ -377,6 +377,9 @@ std::string window_book_title(Book* b, const std::string& path);
 bool statusbar_any_field_visible();
 void apply_status_theme();
 void apply_panel_theme();   // 目录树/画布容器底色随主题刷新
+// 夜间图片调暗：按当前主题与档位把合成增益推给渲染层（启动期与主题提交时都要调）。
+void apply_image_dim();
+int image_dim_gain();
 void apply_toc_visibility();
 void update_status_context();
 // 帧率采样监控启停（壳层 framerate_timer 钩子 / 启动按配置恢复）。

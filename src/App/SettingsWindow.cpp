@@ -628,6 +628,16 @@ private:
         const char* md[3] = { "手动预设", "跟随系统深浅色", "自定义颜色" };
         const int tmode = std::clamp(g_cfg.theme_mode, 0, 2);
         AddCycle("themeMode", "theme.mode", "主题模式", Tr(mk[tmode], md[tmode]));
+        {
+            const char* ik[3] = { "dlg.prefs.image_dim_off", "dlg.prefs.image_dim_dim",
+                                  "dlg.prefs.image_dim_darker" };
+            const char* idf[3] = { "原样", "调暗", "更暗" };
+            const int idim = std::clamp(g_cfg.image_dim, 0, 2);
+            AddCycle("imageDim", "dlg.prefs.image_dim", "图片亮度（夜间）", Tr(ik[idim], idf[idim]));
+        }
+        AddHint("dlg.prefs.image_dim_hint",
+                "只在暗色主题下压暗插图、漫画与封面（黑场保持不动），亮色主题一律原样；"
+                "文字与公式线稿不参与，改完立即生效。");
         AddKv("theme.custom.entry", "自定义主题", "",
               { { "customtheme", Tr("theme.custom.edit", "编辑自定义主题…") } });
 
@@ -1293,6 +1303,10 @@ private:
             out = { U8(Tr("dlg.prefs.bg_mode_tile", "平铺")),
                     U8(Tr("dlg.prefs.bg_mode_stretch", "拉伸")),
                     U8(Tr("dlg.prefs.bg_mode_center", "居中")) };
+        } else if (id == "imageDim") {
+            out = { U8(Tr("dlg.prefs.image_dim_off", "原样")),
+                    U8(Tr("dlg.prefs.image_dim_dim", "调暗")),
+                    U8(Tr("dlg.prefs.image_dim_darker", "更暗")) };
         }
         return out;
     }
@@ -1303,6 +1317,7 @@ private:
         if (id == "defaultLayoutMode") return std::clamp(g_cfg.default_layout_mode, 0, 3);
         if (id == "widthMode") return g_cfg.width_mode ? 1 : 0;
         if (id == "bgMode") return std::clamp(g_cfg.bg_image_mode, 0, 2);
+        if (id == "imageDim") return std::clamp(g_cfg.image_dim, 0, 2);
         return 0;
     }
 

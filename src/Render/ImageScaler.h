@@ -65,6 +65,19 @@ Sampler pick_sampler(float ratio, ScaleContext context);
 // 把 sampler=Auto 的请求按上下文解析成具体采样器（Auto 以外的值原样返回）。
 Sampler resolve_sampler(Sampler requested, float ratio, ScaleContext context);
 
+// 夜间图片调暗：把采样得到的 RGB 按 gain/255 线性压暗（gain=255 = 原样，黑场恒为 0）。
+// 线程内生效：调用方在进入本漏斗前设置、离开时用 DimScope 还原，避免跨线程串味。
+// 只压暗 RGB、不动 alpha，也不额外拷一份位图——调暗发生在同一次采样遍历里。
+void set_dim_gain(int gain);
+int dim_gain();
+struct DimScope {
+    int prev;
+    explicit DimScope(int gain) : prev(dim_gain()) { set_dim_gain(gain); }
+    ~DimScope() { set_dim_gain(prev); }
+    DimScope(const DimScope&) = delete;
+    DimScope& operator=(const DimScope&) = delete;
+};
+
 // 唯一漏斗。返回 false 表示参数非法或目标区域为空（调用方沿用「跳过」语义）。
 // src_rect 只允许「整图」或「整图内矩形」，不支持旋转/镜像。
 bool blit_scaled(const Surface& dst, const RectI& dst_rect,

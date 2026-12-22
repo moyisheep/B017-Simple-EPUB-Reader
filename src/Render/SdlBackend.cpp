@@ -662,6 +662,14 @@ void SdlRenderTarget::draw_image_rgba(float x, float y, float w, float h,
 {
     if (!rgba || w <= 0 || h <= 0) return;
     const auto profT0 = std::chrono::steady_clock::now();
+    // 夜间图片调暗：与本次缩放采样同一次遍历（不拷额外位图）。公式图/线稿/小标记不参与
+    // ——它们按矢量观感设计，压暗会变成灰色块；文字走字形栅格化，不经本函数。
+    const int dim = (ctx == render::ScaleContext::InlineLineArt ||
+                     ctx == render::ScaleContext::Marker)
+                        ? 255
+                        : sdl_detail::image_dim_gain();
+    render::DimScope dim_scope(dim);
+    const int dim_gain = render::dim_gain();
     const int src_w = static_cast<int>(stride / 4);
     const float kx = sx_ * rsx_, ky = sy_ * rsy_;
     int dx0 = static_cast<int>(std::lround((x - ox_) * kx));
@@ -723,13 +731,16 @@ void SdlRenderTarget::draw_image_rgba(float x, float y, float w, float h,
             int sxi = std::min(src_w - 1, static_cast<int>(static_cast<long long>(i) * src_w / dw));
             const std::uint8_t* s = srow + sxi * 4;
             int a = static_cast<int>(s[3] * op);
+            const int sr = dim_gain >= 255 ? s[0] : s[0] * dim_gain / 255;
+            const int sg = dim_gain >= 255 ? s[1] : s[1] * dim_gain / 255;
+            const int sb = dim_gain >= 255 ? s[2] : s[2] * dim_gain / 255;
             std::uint8_t* p = drow + xx * 4;
-            if (a >= 255) { p[0]=s[0]; p[1]=s[1]; p[2]=s[2]; p[3]=255; }
+            if (a >= 255) { p[0]=static_cast<std::uint8_t>(sr); p[1]=static_cast<std::uint8_t>(sg); p[2]=static_cast<std::uint8_t>(sb); p[3]=255; }
             else if (a > 0) {
                 const int inv = 255 - a;
-                p[0] = clamp8((s[0]*a + p[0]*inv)/255);
-                p[1] = clamp8((s[1]*a + p[1]*inv)/255);
-                p[2] = clamp8((s[2]*a + p[2]*inv)/255);
+                p[0] = clamp8((sr*a + p[0]*inv)/255);
+                p[1] = clamp8((sg*a + p[1]*inv)/255);
+                p[2] = clamp8((sb*a + p[2]*inv)/255);
                 p[3] = clamp8(a + p[3]*inv/255);
             }
         }
