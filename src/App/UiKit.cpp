@@ -76,6 +76,41 @@ wxString Ellipsize(wxDC& dc, const wxString& s, int maxW)
 }
 
 // ---------------------------------------------------------------------------
+// 折行
+// ---------------------------------------------------------------------------
+
+std::vector<wxString> WrapText(Canvas& cv, const wxString& s, const wxFont& f, int maxW,
+                               int maxLines)
+{
+    std::vector<wxString> out;
+    if (maxW <= 0 || s.empty() || maxLines <= 0) return out;
+    wxString rest = s;
+    while (!rest.empty()) {
+        if (static_cast<int>(out.size()) + 1 >= maxLines) {
+            out.push_back(Ellipsize(cv, rest, f, maxW));
+            break;
+        }
+        // 逐码元扩展，取能放下的最长前缀（Windows 上 wxString 为 UCS-2，非 BMP 字符
+        // 占两个码元；量到半个代理对只是宽度略偏，不影响断行结果）。
+        size_t fit = 0;
+        size_t i = 0;
+        while (i < rest.length()) {
+            if (cv.Measure(rest.Left(i + 1), f).x > maxW) break;
+            ++i;
+            fit = i;
+        }
+        if (fit == 0) fit = 1;   // 一个字符都放不下也要前进，避免死循环
+        wxString line = rest.Left(fit);
+        rest = rest.Mid(fit);
+        while (!line.empty() && line.Last() == wxT(' ')) line.RemoveLast();
+        while (!rest.empty() && rest[0] == wxT(' ')) rest.erase(0, 1);
+        if (line.empty()) continue;   // 整行都是空格（极端输入）
+        out.push_back(line);
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
 // Canvas
 // ---------------------------------------------------------------------------
 

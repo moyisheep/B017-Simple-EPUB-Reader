@@ -90,6 +90,9 @@ bool shot_written(const std::string& out, std::string& why) {
     }
     return true;
 }
+// 进程起点：静态初始化早于 wxApp 创建，用于「冷启动 → 首帧」的分母。
+static const std::chrono::steady_clock::time_point kProcStart = std::chrono::steady_clock::now();
+
 // Phase 2 分段计时转储：<段>_ms=累计毫秒 <段>_n=调用次数（L 排版 / D 解码 / B 烘焙 / C 拷贝）。
 void seg_dump(std::ostream& os, const char* name, const SegStat& s) {
     os << " " << name << "_ms="

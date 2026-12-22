@@ -36,6 +36,9 @@ constexpr int kPanelPadBot = 16;
 constexpr int kSecGap      = 22;
 constexpr int kSecPadB     = 8;
 constexpr int kRowMetaPad  = 24;
+// 续读卡书名最多折几行：30 字级标题在 60% 栏宽里约 3 行；上限只防病态超长标题把卡片拉满屏，
+// 正常书名的完整显示不受影响（用户要的是"能看全书名"，不是省略号）。
+constexpr int kTitleMaxLines = 4;
 // 行盒（设计像素）：定稿图实测格高 61 = 上内边距 10 + 数值盒 24 + 间隙 3 + 标签盒 24，
 // 脚注行盒 24；眉题盒 17、总时长盒 29 亦取自同一张图的字形带位置。
 constexpr int kGridNumBox  = 24;
@@ -443,7 +446,12 @@ void Panel::Layout(uikit::Canvas& cv, int width, int height, double scale)
     int ly = panelTop + kPanelPadTop;
     m_eyeLeft = wxRect(leftX, ly, leftInnerW, eyeH);
     ly += eyeH + 12;
-    m_title = wxRect(leftX, ly, leftInnerW, line_h(cv, f.title, sc));
+    // 书名折行：长书名不再被省略号截断，卡片随行数增高（右侧统计卡同高对齐）。
+    const int titleLH = line_h(cv, f.title, sc);
+    m_titleLines = uikit::WrapText(cv, uikit::U8(m_data.bookTitle), f.title, leftInnerW,
+                                   kTitleMaxLines);
+    const int titleLines = static_cast<int>(std::max<size_t>(1, m_titleLines.size()));
+    m_title = wxRect(leftX, ly, leftInnerW, titleLines * titleLH);
     ly += m_title.height + 6;
     m_meta = wxRect(leftX, ly, leftInnerW, line_h(cv, f.meta, sc));
     ly += m_meta.height;
@@ -567,7 +575,14 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
                 s.line, W(1));
 
         eyebrow(m_eyeLeft, d.secContinue);
-        put_ell(d.bookTitle, f.title, s.ink1, m_title, 0);
+        {
+            // 逐行绘制 Layout 里算好的折行结果（同一份测量，避免 Layout/Draw 不一致）。
+            const int titleLH = line_h(cv, f.title, sc);
+            for (size_t i = 0; i < m_titleLines.size(); ++i) {
+                cv.Text(m_titleLines[i], X(m_title.x),
+                        Y(m_title.y + static_cast<int>(i) * titleLH), f.title, s.ink1);
+            }
+        }
         put_ell(d.bookMeta, f.meta, s.ink3, m_meta, 0);
 
         {
