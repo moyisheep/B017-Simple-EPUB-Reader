@@ -246,7 +246,7 @@ CHANNELS = {
 
 def channel_ok(channel: str, msbuild: int, cl: int, free_mb: int,
                prebuild_running: int = 0, measure_running: bool = False,
-               is_integration: bool = False) -> tuple[bool, str]:
+               is_integration: bool = False, appwx: int = 0) -> tuple[bool, str]:
     """Admission for one channel against the live process state."""
     if channel not in CHANNELS:
         return False, f"unknown channel {channel}"
@@ -259,6 +259,9 @@ def channel_ok(channel: str, msbuild: int, cl: int, free_mb: int,
     # RULE (2026-12-22 20:4x, Captain 批): 上限里固定留 1 个位给集成线出包；
     # 线程自测只能用剩下的 2 个，否则交付窗会被并行自测挤掉（今天 68 分钟没出包）。
     if channel == "build":
+        # 交付 exe 被占用时起编/链接必炸 LNK1104（2026-12-22 23:08 实测等 7 分钟才发现）。
+        if appwx > 0:
+            return False, "delivery-exe-in-use（.build/integ/Release/app_wx.exe 正在被运行）"
         limit = PARALLEL_BUILD_LIMIT if is_integration else max(1, PARALLEL_BUILD_LIMIT - 1)
         if msbuild >= limit:
             why = ("集成线预留位以外已满" if not is_integration
@@ -473,13 +476,25 @@ def _live_state() -> dict | None:
     probe = os.path.join(here, ".build", "_state.ps1")
     if not os.path.exists(probe):
         return None
-    try:
-        out = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                              "-File", probe], capture_output=True, text=True, timeout=60).stdout
-    except Exception:
-        return None
-    m = re.search(r"msbuild=(\d+) cl=(\d+) appwx=(\d+) freeMB=(\d+)", out)
+    # PowerShell 采样在机器满载时会偶发失败；WAIT 是「不许编」的硬信号，误报会浪费整条线的
+    # 构建窗口（2026-12-22 22:39 Captain 批：解析失败不要整体 WAIT）。这里重试三次，并把
+    # 原始输出打出来供事后核对。
+    m = None
+    out = ""
+    for attempt in range(3):
+        try:
+            out = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                                  "-File", probe], capture_output=True, text=True,
+                                  timeout=45).stdout
+        except Exception:
+            out = ""
+        m = re.search(r"msbuild=(\d+) cl=(\d+) appwx=(\d+) freeMB=(\d+)", out)
+        if m:
+            break
+        time.sleep(1.5)
     if not m:
+        raw = " ".join(out.split())[:200].encode("ascii", "backslashreplace").decode("ascii")
+        print(f"STATE-RAW {raw or '<empty>'}")
         return None
     return {"msbuild": int(m.group(1)), "cl": int(m.group(2)),
             "appwx": int(m.group(3)), "free_mb": int(m.group(4)),
@@ -571,7 +586,12 @@ def main() -> int:
     args = ap.parse_args()
     if getattr(args, "root", None):
         global ROOT
-        ROOT = os.path.abspath(args.root)
+        root = args.root
+        # git-bash 的 $(pwd) 给出 /c/Users/...，直接 abspath 会拼成 C:/c/Users/...（今天踩过，
+        # 表现是 gate 回「读不到现场状态」，容易被误判成 PowerShell 故障）。
+        if re.match(r"^/[a-zA-Z]/", root):
+            root = root[1].upper() + ":" + root[2:]
+        ROOT = os.path.abspath(root)
 
     if args.lease_acquire:
         code, minutes, pid = args.lease_acquire
@@ -627,7 +647,8 @@ def main() -> int:
             state["cl"] = 0
         ok, why = channel_ok(args.gate, state["msbuild"], state["cl"], state["free_mb"],
                              state["prebuild_running"], state["measure_running"],
-                             is_integration=(getattr(args, "gate_code", None) == "SIMP-20"))
+                             is_integration=(getattr(args, "gate_code", None) == "SIMP-20"),
+                             appwx=state["appwx"])
         return _verdict("GO" if ok else "WAIT", owner, until, why)
 
     if args.check_channel:
