@@ -91,7 +91,28 @@ public:
     // 取证用：把某一行置为 hover 态（mock 要拍 hover 态；桌面抓图不可用，无法真移鼠标）。
     void HoverRowForProbe(int row);
 
+    // 悬停呈现（原地、不弹窗、不重排）：
+    //   marquee（默认）：被截断的行在**它自己那一行内**横向缓慢滚动，把尾部滚出来；
+    //   grow：该行原地长高到两行折行（带迟滞）；
+    //   legacy：旧的悬浮覆盖窗（SR_TOC_HOVER_MODE=legacy 或 SR_TOC_HOVER_TIP=1 回退）。
+    enum class HoverMode { Marquee, Grow, Legacy };
+    HoverMode Mode() const;
+    int MarqueeSpanOf(int row) const;
+    int HoverRowForProbeRow() const { return m_hover; }
+    int MarqueeOffsetForProbe() const { return m_marqueeOffset; }
+    void SetMarqueeOffsetForProbe(int px);
+    int TipShowCount() const { return m_tipShows; }
+    int TipHideCount() const { return m_tipHides; }
+    std::string ProbeHoverLoop();    // 根因取证：覆盖窗与光标/离开事件的闭环
+    std::string ProbeRowWidths();    // 几何取证：行可用宽 / 标题实测宽
+    int RowRoomPx(wxDC& dc, int row) const;
+    int TitlePx(wxDC& dc, int row) const;
+    int ListBottom() const;
+
 private:
+    void OnMarqueeTimer(wxTimerEvent&);
+    void OnGrowTimer(wxTimerEvent&);
+
     // 全书一条轴：编号右边缘对齐到 number_end，标题从 title_x 起排（与层级无关）。
     // 按完整模型（不只是可见行）预算，展开/折叠/滚动都不会让轴跳动。
     struct ColumnAxis {
@@ -189,7 +210,19 @@ private:
     int m_top = 0;
     int m_lastGroupDepth = 0;
     int m_bodyLinePx = 0;
-    TocHoverTip m_tip;   // 悬浮全名覆盖窗（单行、可伸出栏外）
+    TocHoverTip m_tip;   // 悬浮全名覆盖窗（单行、可伸出栏外；legacy 模式）
+    // 行内横向滚动（marquee）：偏移只作用于那一行的绘制，命中测试仍用行的稳定矩形。
+    int m_marqueeOffset = 0;
+    int m_marqueeSpan = 0;      // 可滚动量 = 标题实测宽 − 行可用宽
+    int m_marqueeRow = -1;
+    int m_marqueeDwell = 0;     // 滚到尾部后的停留帧数
+    wxTimer m_marqueeTimer;
+    // 原地长高（grow）：行高变化带迟滞，避免长高把光标挤出去后立刻回落。
+    int m_growRow = -1;
+    int m_growPending = -1;
+    wxTimer m_growTimer;
+    int m_tipShows = 0;         // 覆盖窗显示/隐藏次数（闪烁 = 同一行反复 show/hide）
+    int m_tipHides = 0;
     bool m_dragBar = false;
     int m_dragOffset = 0;
 

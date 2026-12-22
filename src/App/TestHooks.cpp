@@ -3000,6 +3000,32 @@ static void poll_test_hooks_body()
             // 悬浮覆盖层取证：选中第一个被截断的可见行（等同键盘选中触发展开），
             // 再把「行区 + 正文底 + 覆盖窗」合成成一张图，并跑两条判据。
             // 文件格式：单行输出名（.png）。
+            // 悬浮闪烁根因取证：显示覆盖窗 → 光标是否落在窗内 → 离开事件是否立刻隐藏 →
+            // 原地再来一次 motion 是否又显示。两个模式的数字用同一钩子取，可直接对照。
+            if (std::filesystem::exists(dir + "sr_test_hover_loop.txt")) {
+                std::filesystem::remove(dir + "sr_test_hover_loop.txt", hookEc);
+                std::ofstream rf(dir + "sr_test_hover_loop_result.txt", std::ios::trunc);
+                if (rf) {
+                    rf << "toc=" << (g_host.toc ? 1 : 0);
+                    if (g_host.toc) rf << " " << g_host.toc->ProbeHoverLoop();
+                    rf << "\n";
+                }
+            }
+            // 悬停呈现取证：模式 + 行可用宽/标题实测宽（判断是否需要滚动或折行）。
+            if (std::filesystem::exists(dir + "sr_test_toc_preview.txt")) {
+                std::filesystem::remove(dir + "sr_test_toc_preview.txt", hookEc);
+                std::ofstream rf(dir + "sr_test_toc_preview_result.txt", std::ios::trunc);
+                if (rf && g_host.toc) {
+                    rf << "mode=" << (g_host.toc->Mode() == TocListView::HoverMode::Marquee ? "marquee"
+                                      : g_host.toc->Mode() == TocListView::HoverMode::Grow  ? "grow"
+                                                                                           : "legacy")
+                       << " marquee_span=" << g_host.toc->MarqueeSpanOf(g_host.toc->HoverRowForProbeRow())
+                       << " tip_visible=" << (g_host.toc->TipVisible() ? 1 : 0)
+                       << " tip_shows=" << g_host.toc->TipShowCount()
+                       << " tip_hides=" << g_host.toc->TipHideCount() << "\n";
+                    rf << g_host.toc->ProbeRowWidths();
+                }
+            }
             if (std::filesystem::exists(dir + "sr_test_toc_probe.txt")) {
                 std::string name;
                 { std::ifstream f(dir + "sr_test_toc_probe.txt"); std::getline(f, name); }

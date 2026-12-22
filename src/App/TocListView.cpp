@@ -19,6 +19,12 @@ constexpr int kExpandMaxLines = 3;  // 浮层最多行数，再多回落到省�
 // **层级靠字号与颜色区分、不靠线**、**全目录零 bold**。
 // v9 已翻默认（Captain 2026-12-21 点头）：`SR_TOC_V9=0` 是逃生口，保留一个发布
 // 周期，下个周期连同这个函数一起删。
+bool env_is(const char* name, const char* value)
+{
+    const char* v = std::getenv(name);
+    return v && std::strcmp(v, value) == 0;
+}
+
 bool toc_v9_enabled()
 {
     static const bool on = [] {
@@ -41,7 +47,11 @@ TocListView::TocListView(wxWindow* parent)
     m_sink.on_change = [this] { OnFilterChanged(); };
     m_sink.on_key = [this](wxKeyEvent& e) { return OnFilterKey(e); };
     m_hoverTimer.SetOwner(this);
-    Bind(wxEVT_TIMER, &TocListView::OnHoverTimer, this);
+    m_marqueeTimer.SetOwner(this);
+    m_growTimer.SetOwner(this);
+    Bind(wxEVT_TIMER, &TocListView::OnHoverTimer, this, m_hoverTimer.GetId());
+    Bind(wxEVT_TIMER, &TocListView::OnMarqueeTimer, this, m_marqueeTimer.GetId());
+    Bind(wxEVT_TIMER, &TocListView::OnGrowTimer, this, m_growTimer.GetId());
     Bind(wxEVT_PAINT, &TocListView::OnPaint, this);
     Bind(wxEVT_LEFT_DOWN, &TocListView::OnDown, this);
     Bind(wxEVT_LEFT_UP, &TocListView::OnUp, this);
@@ -359,8 +369,18 @@ void TocListView::SetExpandedRow(int row)
     if (m_expandRow == row) return;
     m_expandRow = row;
     if (row >= 0) m_hoverTimer.Stop();
-    if (row < 0) m_tip.Hide();
-    else ShowHoverTip(row);
+    if (Mode() != HoverMode::Legacy) {
+        if (m_tip.Visible()) ++m_tipHides;
+        m_tip.Hide();
+        Refresh(false);
+        return;
+    }
+    if (row < 0) {
+        if (m_tip.Visible()) ++m_tipHides;
+        m_tip.Hide();
+    } else {
+        ShowHoverTip(row);
+    }
     Refresh(false);
 }
 
@@ -432,6 +452,7 @@ void TocListView::ShowHoverTip(int row)
     if (m_bodyLinePx > 0) bandH = ((bandH + m_bodyLinePx - 1) / m_bodyLinePx) * m_bodyLinePx;
     const int minW = std::max(8, GetClientSize().x - PadX());
     const wxPoint anchor = ClientToScreen(wxPoint(PadX(), RowTopOf(row)));
+    ++m_tipShows;
     m_tip.Show(this, wxString::FromUTF8(n.label.c_str()), font, col(tk.window_bg), col(tk.border),
                tipV9 ? DepthInk(tk, r.depth) : col(ink), anchor, bandH, minW);
 }
@@ -591,6 +612,7 @@ bool TocListView::SaveHoverProbe(const std::string& path, std::string* diag)
 
 void TocListView::OnHoverTimer(wxTimerEvent&)
 {
+    if (Mode() != HoverMode::Legacy) return;   // 只有覆盖窗需要延迟展开
     // 只有真的被截断才展开：完整标签原样可读，浮层只会碍事。
     if (m_hover >= 0 && m_hover < static_cast<int>(m_truncated.size()) &&
         m_truncated[static_cast<size_t>(m_hover)])
@@ -704,6 +726,164 @@ int TocListView::TextOriginX() const
     return std::max(static_cast<int>(std::lround(12.0 * DpiS())), PadX());
 }
 
+// ---- 悬停呈现：行内滚动 / 原地长高 -----------------------------------------
+// 三种模式互斥，由环境变量选（原型阶段两个方案都要能出图对比）。
+TocListView::HoverMode TocListView::Mode() const
+{
+    static const HoverMode m = [] {
+        if (env_is("SR_TOC_HOVER_MODE", "grow")) return HoverMode::Grow;
+        if (env_is("SR_TOC_HOVER_MODE", "legacy")) return HoverMode::Legacy;
+        if (env_is("SR_TOC_HOVER_TIP", "1")) return HoverMode::Legacy;
+        return HoverMode::Marquee;
+    }();
+    return m;
+}
+
+int TocListView::ListBottom() const { return GetClientSize().GetHeight(); }
+
+int TocListView::RowRoomPx(wxDC& dc, int row) const
+{
+    const wxSize sz = GetClientSize();
+    const int padX = PadX();
+    const int titleMaxX = std::max(padX + Em() * 3, sz.x - RightPad());
+    if (row < 0 || row >= static_cast<int>(m_rows.size())) return std::max(0, titleMaxX - padX);
+    const toc_model::Row& r = m_rows[static_cast<size_t>(row)];
+    const toc_model::Node& n = m_model.nodes[static_cast<size_t>(r.node)];
+    const int indentD = toc_v9_enabled() ? toc_model::depth_indent(r.depth) : 0;
+    const int indent = toc_v9_enabled()
+                           ? std::min(static_cast<int>(std::lround(indentD * DpiS())),
+                                      std::max(0, (titleMaxX - padX) / 2))
+                           : 0;
+    const int x0 = (toc_v9_enabled() ? TextOriginX() + indent : padX + indent);
+    int textX = x0;
+    if (toc_v9_enabled()) {
+        const toc_model::RowInk ink = toc_model::row_ink(r.depth);
+        textX = x0 + static_cast<int>(std::lround(ink.title_x * DpiS()));
+        if (ink.number_drawn && ink.number_inline)
+            textX += static_cast<int>(std::lround(toc_model::kNumberGapDip * DpiS()));
+    }
+    const bool hasKids = !n.children.empty();
+    const int triW = hasKids ? std::max(8, static_cast<int>(std::lround(10 * DpiS()))) : 0;
+    return std::max(0, titleMaxX - textX - (hasKids ? triW + 4 : 0));
+}
+
+int TocListView::TitlePx(wxDC& dc, int row) const
+{
+    if (row < 0 || row >= static_cast<int>(m_rows.size())) return 0;
+    const toc_model::Row& r = m_rows[static_cast<size_t>(row)];
+    const toc_model::Node& n = m_model.nodes[static_cast<size_t>(r.node)];
+    wxFont f = GetFont();
+    f.SetPixelSize(wxSize(0, 14));
+    dc.SetFont(f);
+    return dc.GetTextExtent(wxString::FromUTF8(n.label.c_str())).x;
+}
+
+int TocListView::MarqueeSpanOf(int row) const
+{
+    if (row < 0 || row >= static_cast<int>(m_rows.size())) return 0;
+    wxScreenDC dc;
+    return std::max(0, TitlePx(dc, row) - RowRoomPx(dc, row));
+}
+
+void TocListView::SetMarqueeOffsetForProbe(int px)
+{
+    m_marqueeSpan = MarqueeSpanOf(m_hover);
+    m_marqueeRow = m_hover;
+    m_marqueeTimer.Stop();
+    m_marqueeOffset = std::clamp(px, 0, std::max(0, m_marqueeSpan));
+    Refresh(false);
+}
+
+void TocListView::OnMarqueeTimer(wxTimerEvent&)
+{
+    if (m_marqueeRow < 0 || m_marqueeSpan <= 0) { m_marqueeTimer.Stop(); return; }
+    const int step = std::max(1, static_cast<int>(std::lround(2 * DpiS())));
+    if (m_marqueeOffset >= m_marqueeSpan) {
+        if (++m_marqueeDwell >= 12) { m_marqueeOffset = 0; m_marqueeDwell = 0; }
+    } else {
+        m_marqueeOffset = std::min(m_marqueeSpan, m_marqueeOffset + step);
+    }
+    // 只重画这一行：30 fps 下整窗重绘会把 CPU 拉满，而变化的像素只在这一行里。
+    const int row = m_marqueeRow;
+    if (row >= 0 && row < static_cast<int>(m_rows.size())) {
+        const wxRect band(0, RowTopOf(row), GetClientSize().x, RowHeightAt(row));
+        Refresh(false, &band);
+    }
+}
+
+void TocListView::OnGrowTimer(wxTimerEvent&)
+{
+    if (m_growPending == m_growRow) return;
+    m_growRow = m_growPending;
+    RebuildHeights();
+    Refresh(false);
+}
+
+std::string TocListView::ProbeRowWidths()
+{
+    wxScreenDC dc;
+    std::string out;
+    const int end = VisibleEnd();
+    int shown = 0;
+    for (int row = m_top; row < end && shown < 12; ++row, ++shown) {
+        const toc_model::Row& r = m_rows[static_cast<size_t>(row)];
+        const toc_model::Node& n = m_model.nodes[static_cast<size_t>(r.node)];
+        const int room = RowRoomPx(dc, row);
+        const int title = TitlePx(dc, row);
+        out += "row=" + std::to_string(row) + " depth=" + std::to_string(r.depth) +
+               " room=" + std::to_string(room) + " title=" + std::to_string(title) +
+               " need_scroll=" + (title > room ? "1" : "0") + " has_kids=" +
+               (n.children.empty() ? "0" : "1") + " label=" + n.label + "\n";
+    }
+    if (shown == 0) out = "rows=0\n";
+    return out;
+}
+
+std::string TocListView::ProbeHoverLoop()
+{
+    // 复现覆盖窗的 show/hide 闭环：显示 → 光标落在窗内 → 离开事件 → 光标原地不再动一次 motion。
+    const HoverMode mode = Mode();
+    std::string out = std::string("mode=") + (mode == HoverMode::Marquee ? "marquee"
+                                         : mode == HoverMode::Grow    ? "grow"
+                                                                      : "legacy");
+    const int row = FirstTruncatedRow();
+    if (row < 0) return out + " row=-1(no_truncated_row)";
+    SetExpandedRow(row);
+    const wxPoint cur(PadX() + 40, RowTopOf(row) + RowHeightAt(row) / 2);
+    const wxPoint cursor = ClientToScreen(cur);
+    const wxRect tip = m_tip.ScreenRect();
+    const bool inside = tip.width > 0 && tip.height > 0 && tip.Contains(cursor);
+    const int showsBefore = m_tipShows;
+    const int hidesBefore = m_tipHides;
+    {
+        wxMouseEvent leav(wxEVT_LEAVE_WINDOW);
+        leav.SetPosition(wxPoint(0, 0));
+        GetEventHandler()->ProcessEvent(leav);
+    }
+    const bool shownAfterLeave = m_tip.Visible();
+    {
+        wxMouseEvent mot(wxEVT_MOTION);
+        mot.SetPosition(cur);
+        GetEventHandler()->ProcessEvent(mot);
+    }
+    const int hoverAfter = m_hover;
+    if (mode == HoverMode::Legacy) {
+        wxTimerEvent te(m_hoverTimer.GetId());
+        OnHoverTimer(te);
+    }
+    const bool shownAgain = m_tip.Visible();
+    out += std::string(" row=") + std::to_string(row) + " tip_w=" + std::to_string(tip.width) +
+           " tip_h=" + std::to_string(tip.height) +
+           " cursor_in_tip=" + (inside ? "1" : "0") +
+           " tip_visible_after_leave=" + (shownAfterLeave ? "1" : "0") +
+           " hover_after_motion=" + std::to_string(hoverAfter) +
+           " tip_visible_again=" + (shownAgain ? "1" : "0") +
+           " shows=" + std::to_string(m_tipShows - showsBefore) +
+           " hides=" + std::to_string(m_tipHides - hidesBefore) +
+           " marquee_span=" + std::to_string(MarqueeSpanOf(row));
+    return out;
+}
+
 wxColour TocListView::DepthInk(const theme::ThemeTokens& tk, int depth) const
 {
     // 一级主色，往下逐级降一档（向底色混合）：0.70 / 0.50 / 0.40。
@@ -732,7 +912,13 @@ TocListView::RowKind TocListView::RowKindOf(int row) const
     return (!parent.children.empty() && parent.depth == 0) ? RowKind::Chapter : RowKind::Section;
 }
 
-int TocListView::RowHeightAt(int row) const { return RowHeight(RowKindOf(row)); }
+int TocListView::RowHeightAt(int row) const
+{
+    const int base = RowHeight(RowKindOf(row));
+    if (Mode() == HoverMode::Grow && row == m_growRow && row >= 0)
+        return base + static_cast<int>(std::lround(20 * DpiS()));   // 多出的一行（正文 14 + 行距）
+    return base;
+}
 
 void TocListView::RebuildHeights()
 {
@@ -1133,6 +1319,29 @@ void TocListView::OnPaint(wxPaintEvent&)
         const bool hasKids = !n.children.empty();
         const int triW = hasKids ? std::max(8, static_cast<int>(10 * DpiS())) : 0;
         const int room = std::max(0, titleMaxX - x - (hasKids ? triW + 4 : 0));
+
+        // 悬停呈现（原地、不弹窗、不重排）：marquee 在这一行内横向滚动，grow 这一行折两行。
+        // 命中测试仍走行的稳定矩形，所以文字滚走不会把光标"弄丢"——那正是旧覆盖窗的死因。
+        const HoverMode hmode = Mode();
+        if (hmode == HoverMode::Grow && row == m_growRow) {
+            const int lh = std::max(1, Em() + 6);
+            const std::vector<wxString> lines = WrapLabel(dc, label, room + triW + 4, 2);
+            dc.SetTextForeground(v9 ? DepthInk(tk, r.depth) : col(tk.text_primary));
+            for (size_t li = 0; li < lines.size() && li < 2; ++li)
+                dc.DrawText(lines[li], x, textY + static_cast<int>(li) * lh);
+            m_truncated[static_cast<size_t>(row)] = false;
+            continue;   // 长高只为一件事：把标题读全，此行不摆三角与页码
+        }
+        if (hmode == HoverMode::Marquee && row == m_marqueeRow && m_marqueeSpan > 0) {
+            dc.SetClippingRegion(0, y, sz.x, rowH);
+            dc.SetTextForeground(v9 ? DepthInk(tk, r.depth) : col(tk.text_primary));
+            dc.DrawText(label, x - m_marqueeOffset, textY);
+            dc.DestroyClippingRegion();
+            dc.SetClippingRegion(0, listTop, sz.x, std::max(0, sz.y - listTop));
+            m_truncated[static_cast<size_t>(row)] = true;
+            continue;   // 滚动时留出整行给标题，三角与页码让位
+        }
+
         while (shown.length() > 1 && dc.GetTextExtent(shown + wxT("…")).x > room)
             shown.RemoveLast();
         const bool truncated = shown != label;
@@ -1324,9 +1533,23 @@ void TocListView::OnMotion(wxMouseEvent& e)
         m_hover = row;
         m_hoverTimer.Stop();
         m_expandRow = -1;                       // 离开即收起
-        if (row >= 0 && row < static_cast<int>(m_truncated.size()) &&
-            m_truncated[static_cast<size_t>(row)])
+        if (Mode() == HoverMode::Legacy && row >= 0 &&
+            row < static_cast<int>(m_truncated.size()) && m_truncated[static_cast<size_t>(row)])
             m_hoverTimer.StartOnce(kExpandDelayMs);
+        if (Mode() == HoverMode::Marquee && row != m_marqueeRow) {
+            m_marqueeTimer.Stop();
+            m_marqueeRow = row;
+            m_marqueeOffset = 0;
+            m_marqueeDwell = 0;
+            m_marqueeSpan = MarqueeSpanOf(row);
+            if (m_marqueeSpan > 0) m_marqueeTimer.Start(33);   // ≤30 fps
+        } else if (Mode() == HoverMode::Grow) {
+            const int want = (row >= 0 && MarqueeSpanOf(row) > 0) ? row : -1;
+            if (want != m_growRow && want != m_growPending) {
+                m_growPending = want;
+                m_growTimer.StartOnce(180);   // 迟滞：长高/回落都不追着光标动
+            }
+        }
         Refresh(false);
     }
     if (row >= 0) {
@@ -1345,6 +1568,12 @@ void TocListView::OnLeaveWindow(wxMouseEvent&)
     m_hover = -1;
     m_hoverTimer.Stop();
     m_expandRow = -1;
+    m_marqueeTimer.Stop();
+    m_marqueeRow = -1;
+    m_marqueeOffset = 0;
+    m_marqueeSpan = 0;
+    if (m_growRow >= 0) { m_growPending = -1; m_growTimer.StartOnce(180); }
+    if (m_tip.Visible()) ++m_tipHides;
     m_tip.Hide();
     Refresh(false);
     if (OnLeave) OnLeave();
