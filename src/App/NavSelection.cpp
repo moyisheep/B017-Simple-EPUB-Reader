@@ -14,6 +14,10 @@
 #include "ErrorReport.h"    // 错误报告文本（与错误页共用同一份格式化）
 
 #include <cmath>   // llround：高亮矩形文档→物理像素
+#include <deque>
+#include <unordered_map>
+#include <atomic>
+#include <cstdio>
 
 namespace ui_portable {
 
@@ -1382,6 +1386,60 @@ std::string tip_normalize_ws(const std::string& in)
     return out;
 }
 
+// ---- 锚点就地预览：文本缓存与计数器（SIMP-4 / dwell 预览批） ----------------
+// 键 = (文档指针, id)：换章后同一个 fn1 指向不同内容，只用 id 会串。
+// 缓存只为把「每次鼠标移动都做一次 select_one」压成「每个不同 id 一次」，
+// 命中/未命中计数进状态 dump，用来证明这件事真的发生了。
+namespace {
+std::unordered_map<std::string, std::string> g_hoverText;
+std::deque<std::string> g_hoverTextOrder;
+std::atomic<int> g_hoverTextHit{0};
+std::atomic<int> g_hoverTextMiss{0};
+std::atomic<int> g_hoverSelectOne{0};
+constexpr std::size_t kHoverTextCacheMax = 256;
+
+std::string hover_text_key(const void* doc, const std::string& id)
+{
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%p#", doc);
+    return std::string(buf) + id;
+}
+} // namespace
+
+int hover_text_cache_hit() { return g_hoverTextHit.load(std::memory_order_relaxed); }
+int hover_text_cache_miss() { return g_hoverTextMiss.load(std::memory_order_relaxed); }
+int hover_text_select_one_calls() { return g_hoverSelectOne.load(std::memory_order_relaxed); }
+
+// 取目标元素的块级纯文本。找不到目标返回 false（调用方据此**不弹**，
+// 绝不回落到链接文字——那会弹出一个「看起来像预览、其实是链接文字」的框）。
+bool hover_text_lookup(const void* doc, const std::string& id, std::string& out)
+{
+    out.clear();
+    if (!doc || id.empty() || !g_host.active || !g_host.active->doc) return false;
+    const std::string key = hover_text_key(doc, id);
+    const auto it = g_hoverText.find(key);
+    if (it != g_hoverText.end()) {
+        g_hoverTextHit.fetch_add(1, std::memory_order_relaxed);
+        out = it->second;
+        return !out.empty();
+    }
+    g_hoverTextMiss.fetch_add(1, std::memory_order_relaxed);
+    g_hoverSelectOne.fetch_add(1, std::memory_order_relaxed);
+    auto target = g_host.active->doc->root()->select_one(("#" + id).c_str());
+    if (!target) return false;
+    std::string raw;
+    target->get_text(raw);
+    out = tip_normalize_ws(raw);
+    if (out.empty()) return false;
+    if (g_hoverText.size() >= kHoverTextCacheMax && !g_hoverTextOrder.empty()) {
+        g_hoverText.erase(g_hoverTextOrder.front());
+        g_hoverTextOrder.pop_front();
+    }
+    g_hoverText.emplace(key, out);
+    g_hoverTextOrder.push_back(key);
+    return true;
+}
+
 // ---- moved from wx_portable_host.cpp line 3287 ----
 void hide_tooltip()
 {
@@ -1404,11 +1462,22 @@ void show_tooltip_now()
         if (g_host.tooltipPending.empty()) return;
         if (g_host.tooltipBitmap) g_host.tooltipBitmap->Hide();
         g_host.tooltipLabel->Show();
-        g_host.tooltipLabel->SetLabel(wxString::FromUTF8(g_host.tooltipPending.c_str()));
-        // 提示宽度可配（设置—界面）：SetLabel 会清掉折行，Wrap 必须每次重做。
+        // 锚点预览按「最多 8 行 / 240 DIP」截断：先按宽 Wrap，再按实测高度回收字数，
+        // 直到塞进上限（量出来裁，比按字符数估行数可靠）。
         const int tipW = std::clamp(g_cfg.tooltip_width, 200, 900);
-        g_host.tooltipLabel->SetMaxSize(wxSize(tipW, -1));
-        g_host.tooltipLabel->Wrap(tipW);
+        constexpr int kMaxTipHeight = 240;
+        std::string text = g_host.tooltipPending;
+        for (int guard = 0; guard < 8; ++guard) {
+            g_host.tooltipLabel->SetLabel(wxString::FromUTF8(text.c_str()));
+            g_host.tooltipLabel->SetMaxSize(wxSize(tipW, -1));
+            g_host.tooltipLabel->Wrap(tipW);
+            if (g_host.tooltipLabel->GetSize().y <= kMaxTipHeight) break;
+            if (text.size() <= 16) break;
+            text.resize(text.size() * 4 / 5);
+            const std::size_t cut = text.find_last_of(" \n");
+            if (cut != std::string::npos && cut > 8) text.resize(cut);
+            text += "…";
+        }
     }
     g_host.tooltip->Fit();
     g_host.tooltip->SetPosition(g_host.tooltipPos + wxPoint(12, 16));
@@ -1416,52 +1485,49 @@ void show_tooltip_now()
 }
 
 // ---- moved from wx_portable_host.cpp line 3314 ----
-void schedule_tooltip(const std::string& text, const wxPoint& pos)
+void schedule_tooltip(const std::string& text, const wxPoint& pos, int delayMs)
 {
-    // 悬浮提示按需显隐：启用 Ctrl 门控（tooltip_ctrl_hover，默认开）时，仅按住
-    // Ctrl 且鼠标悬停才调度浮层；未按住时收起既有浮层并拒绝新调度——
-    // “随时都会显示”改为按需查看（链接摘要 / 图片缩略 / 状态栏完整字段）。
-    if (g_cfg.tooltipCtrlHover && !wxGetKeyState(WXK_CONTROL)) {
-        hide_tooltip();
-        return;
+    // delayMs < 0：老语义——受 Ctrl 门控（tooltip_ctrl_hover，默认开），未按 Ctrl 时
+    // 收起并拒绝新调度；链接摘要/图片缩略/状态栏完整字段仍走这条。
+    // delayMs >= 0：调用方自定延迟（锚点预览的 dwell 400 ms 与 Ctrl 立即弹=0），
+    // 不再二次判 Ctrl——两条路径共用同一个 tooltip 窗口，永远只有一个浮层。
+    if (delayMs < 0) {
+        if (g_cfg.tooltipCtrlHover && !wxGetKeyState(WXK_CONTROL)) {
+            hide_tooltip();
+            return;
+        }
+        delayMs = g_cfg.tooltip_delay_ms > 0 ? g_cfg.tooltip_delay_ms : 300;
     }
     g_host.tooltipPending = text;
     g_host.tooltipPos = pos;
     if (g_host.tooltipTimer) {
         g_host.tooltipTimer->Stop();
-        g_host.tooltipTimer->StartOnce(g_cfg.tooltip_delay_ms > 0 ? g_cfg.tooltip_delay_ms : 300);
+        g_host.tooltipTimer->StartOnce(delayMs > 0 ? delayMs : 1);
     }
 }
 
 // ---- moved from wx_portable_host.cpp line 3325 ----
 void hover_anchor_el(const litehtml::element::ptr& el, const wxPoint& pos)
 {
-    if (!g_cfg.enableHoverPreview || !el) return;
+    if (!g_cfg.enableHoverPreview || !el || !g_host.active || !g_host.active->doc) return;
     const char* hrefC = el->get_attr("href");
     const std::string href = hrefC ? hrefC : std::string();
-    std::string linkText;
-    el->get_text(linkText);
-    linkText = tip_normalize_ws(linkText);
-
-    std::string preview;
-    const size_t h = href.find('#');
-    if (h != std::string::npos && g_host.active->doc) {
-        const std::string id = href.substr(h + 1);
-        if (!id.empty()) {
-            if (auto target = g_host.active->doc->root()->select_one(("#" + id).c_str())) {
-                std::string t;
-                target->get_text(t);
-                preview = tip_normalize_ws(t);
-            }
-        }
+    const std::size_t h = href.find('#');
+    if (h == std::string::npos) { hide_tooltip(); return; }        // 没有锚点：不预览
+    const std::string chapter = href.substr(0, h);
+    const std::string id = href.substr(h + 1);
+    if (id.empty()) { hide_tooltip(); return; }
+    // 跨章目标（ch02.xhtml#note3）不弹：目标章没预排版就排版等于一次整章开销，
+    // 悬停触发它是不可接受的隐形成本（SIMP-4 的核查结论）。
+    if (!chapter.empty()) { hide_tooltip(); return; }
+    std::string text;
+    if (!hover_text_lookup(g_host.active->doc.get(), id, text)) {
+        hide_tooltip();                                            // 目标不存在：0 次 Show
+        return;
     }
-    if (preview.empty()) preview = !linkText.empty() ? linkText : href;
-    if (preview.size() > 120) { preview.resize(120); preview += "…"; }
-    if (preview.empty()) return;
-
-    g_host.tooltipIsImage = false;
-    g_host.tooltipImage = wxImage();
-    schedule_tooltip(preview, pos);
+    // 两条并列路径：按住 Ctrl = 立即弹（熟练用户），否则 dwell 400 ms。
+    const bool ctrl = g_cfg.tooltipCtrlHover && wxGetKeyState(WXK_CONTROL);
+    schedule_tooltip(text, pos, ctrl ? 0 : 400);
 }
 
 // ---- moved from wx_portable_host.cpp line 3356 ----

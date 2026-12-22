@@ -380,7 +380,11 @@ void register_portable_contract();
 std::string tip_normalize_ws(const std::string& in);
 void hide_tooltip();
 void show_tooltip_now();
-void schedule_tooltip(const std::string& text, const wxPoint& pos);
+void schedule_tooltip(const std::string& text, const wxPoint& pos, int delayMs = -1);
+// 锚点就地预览的缓存计数器（进状态 dump，用来证明 DOM 查询被压掉了）。
+int hover_text_cache_hit();
+int hover_text_cache_miss();
+int hover_text_select_one_calls();
 void hover_anchor_el(const litehtml::element::ptr& el, const wxPoint& pos);
 void hover_image_el(const litehtml::element::ptr& el, const wxPoint& pos);
 void hover_leave();

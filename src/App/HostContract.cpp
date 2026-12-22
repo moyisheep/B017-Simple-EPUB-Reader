@@ -3583,6 +3583,12 @@ wxWindow* create_host(wxWindow* parent) {
                 }
             }
             const wxPoint scr = g_host.canvas->ClientToScreen(e.GetPosition());
+            // dwell 预览：待弹期间鼠标位移超过 6 DIP 就取消，避免「一边移动一边弹」。
+            if (g_host.tooltipTimer && g_host.tooltipTimer->IsRunning() &&
+                (std::abs(scr.x - g_host.tooltipPos.x) > 6 ||
+                 std::abs(scr.y - g_host.tooltipPos.y) > 6)) {
+                hide_tooltip();
+            }
             if (target != g_host.lastHoverEl) {
                 g_host.lastHoverEl = target;
                 if (!target) { hover_leave(); }
