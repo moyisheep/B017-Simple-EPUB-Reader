@@ -164,13 +164,29 @@ public:
         if (!menu) { CloseChain(); return; }
         CloseChild();
         m_hoverTimer.Stop();
+        const wxRect before = GetScreenRect();
         m_menu = menu;
         m_hover = -1;
         Build();
         const wxRect g = Place(anchorScreen, placeRight);
+        const bool moved = g.GetSize() != before.GetSize() || g.GetTopLeft() != before.GetTopLeft();
+        // 尺寸/位置一变就「先藏再摆再露」：只 SetSize 时，让出来的那块区域要靠底层窗口
+        // 自己重画，而底层弹层不覆盖那里 → 旧子菜单的下半截会留在屏幕上，
+        // 看起来就像**两个子菜单同时开着**（用户报的就是这个）。
+        if (moved) Hide();
         SetPosition(g.GetTopLeft());
         SetSize(g.GetSize());
+        if (moved) Show();
         BlitFrame();
+        if (moved && m_anchor) {
+            if (wxWindow* top = wxGetTopLevelParent(m_anchor)) {
+                const wxRect uni = before.Union(GetScreenRect());
+                const wxPoint tl = top->ScreenToClient(uni.GetTopLeft());
+                const wxRect r(tl, uni.GetSize());
+                top->Refresh(false, &r);
+                top->Update();
+            }
+        }
     }
 
     // 同步补一帧：Show/换绑后从窗口更新到首次 WM_PAINT 之间，合成器可能已
