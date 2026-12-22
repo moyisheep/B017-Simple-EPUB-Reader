@@ -2576,6 +2576,16 @@ static void poll_test_hooks_body()
                 }
             };
             if (g_host.statusRow) find(wxGetTopLevelParent(g_host.statusRow));
+            // 「让出的区域真的被重画」的可核证据：数顶层窗口的 paint 次数。
+            // 每次切换前后取差：>0 说明底层窗口确实重画了那块区域（不是靠假设）。
+            static int s_framePaints = 0;
+            static bool s_bound = false;
+            if (g_host.statusRow && !s_bound) {
+                if (wxWindow* top = wxGetTopLevelParent(g_host.statusRow)) {
+                    top->Bind(wxEVT_PAINT, [](wxPaintEvent& e) { ++s_framePaints; e.Skip(); });
+                    s_bound = true;
+                }
+            }
             if (rf && bar) {
                 bar->OpenMenu(top);
                 wxTheApp->Yield(true);
@@ -2583,10 +2593,12 @@ static void poll_test_hooks_body()
                 rf.flush();
                 auto step = [&](const char* name, int row, int seq) {
                     if (row < 0) return;
+                    const int paints0 = s_framePaints;
                     const bool ok = uimenu::hover_root_row(row);
                     wxTheApp->Yield(true);
                     rf << "step=" << name << " row=" << row << " hover_ok=" << (ok ? 1 : 0)
-                       << " " << uimenu::live_state();
+                       << " frame_paints=" << (s_framePaints - paints0) << " "
+                       << uimenu::live_state();
                     const std::string png = dir + "menu_switch_" + std::to_string(seq) + ".png";
                     uimenu::save_probe(png.c_str());
                     rf.flush();

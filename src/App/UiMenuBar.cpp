@@ -195,7 +195,7 @@ public:
                 rec.last_old = before;
                 rec.last_new = GetScreenRect();
                 rec.last_union = uni;
-                rec.last_update_pending = top->GetUpdateRegion().IsEmpty() ? 0 : 1;
+                rec.last_update_pending = -1;   // 本 wx 版本无 GetUpdateRegion：改由钩子数顶层窗口的 paint 次数
 #endif
             }
         }
