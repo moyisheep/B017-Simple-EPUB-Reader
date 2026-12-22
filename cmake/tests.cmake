@@ -41,3 +41,14 @@ else()
     include(${CMAKE_CURRENT_LIST_DIR}/tests_diag.cmake)
     include(${CMAKE_CURRENT_LIST_DIR}/tests_fuzz.cmake)
 endif()
+
+# 每条测试的临时目录按构建树隔离：TempDir.h 优先读 SR_TEST_TMP_DIR，否则靠 cwd 向上
+# 找 .build——两条线同时跑 ctest 会共用同一份 .build/_testtmp/<用例>/ 并互相清目录
+# （2026-12-23 实测：集成树的 settings_toml 子进程临时根被另一条线删掉）。这里统一
+# 注入本树路径，只有用例自己用 set_tests_properties 显式给 ENVIRONMENT 的那几条
+# 不受影响（APPEND 不覆盖既有条目）。
+get_property(_sr_all_tests DIRECTORY PROPERTY TESTS)
+if(_sr_all_tests)
+    set_property(TEST ${_sr_all_tests} APPEND PROPERTY
+                 ENVIRONMENT "SR_TEST_TMP_DIR=${CMAKE_BINARY_DIR}/_testtmp")
+endif()
