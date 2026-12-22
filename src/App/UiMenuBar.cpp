@@ -8,7 +8,6 @@
 
 #include "../Core/Theme.h"
 #include "../Platform/Platform.h"   // plat::ui_scale_factor：探针按设备像素分配位图
-#include "ChromeFade.h"
 
 #include <wx/dcbuffer.h>
 #include <wx/dcclient.h>
@@ -563,10 +562,10 @@ private:
     void Render(wxDC& dc)
     {
         const theme::ThemeTokens& tk = theme::current();
-        dc.SetBackground(wxBrush(chrome::fade(tk.window_bg)));
+        dc.SetBackground(wxBrush(rgba(tk.window_bg)));
         dc.Clear();
         const wxSize sz(m_clientW, m_clientH);
-        dc.SetPen(wxPen(chrome::fade(tk.border)));
+        dc.SetPen(wxPen(rgba(tk.border)));
         dc.SetBrush(*wxTRANSPARENT_BRUSH);
         dc.DrawRectangle(0, 0, sz.x, sz.y);
 
@@ -575,10 +574,10 @@ private:
         const int iconW = dip(22);
         const int gap = dip(14);
         const int arrowW = dip(16);
-        const wxColour cText = chrome::fade(tk.text_primary);
-        const wxColour cDim = chrome::fade(tk.text_secondary);
-        const wxColour cHot = chrome::fade(tk.hover_bg);
-        const wxColour cAccent = chrome::fade(tk.accent);
+        const wxColour cText = rgba(tk.text_primary);
+        const wxColour cDim = rgba(tk.text_secondary);
+        const wxColour cHot = rgba(tk.hover_bg);
+        const wxColour cAccent = rgba(tk.accent);
 
         dc.SetClippingRegion(1, 1, sz.x - 2, sz.y - 2);
         for (int i = 0; i < static_cast<int>(m_rows.size()); ++i) {
@@ -587,7 +586,7 @@ private:
             if (top + r.rect.height < 0 || top > sz.y) continue;
             if (r.separator) {
                 const int y = top + r.rect.height / 2;
-                dc.SetPen(wxPen(chrome::fade(tk.border)));
+                dc.SetPen(wxPen(rgba(tk.border)));
                 dc.DrawLine(padX, y, sz.x - padX, y);
                 continue;
             }
@@ -1078,17 +1077,15 @@ void UiMenuBar::OnPaint(wxPaintEvent&)
     wxAutoBufferedPaintDC dc(this);
     const theme::ThemeTokens& tk = theme::current();
     const wxSize sz = GetClientSize();
-    // 顶栏是 chrome 的一部分，滚动时与其他 chrome 一起淡出；这里必须走 chrome::fade
-    // 而不是 rgba()——之前只给下拉弹层接了淡出，顶栏一直是死的不透明色（实测三帧
-    // 亮度 247.8/247.8/247.8 完全不变，而状态栏与滚动条都跟着淡出了）。
-    dc.SetBackground(wxBrush(chrome::fade(tk.window_bg)));
+    // 顶栏恒常不透明：滚动不改变 chrome 的任何颜色（用户明确否掉了 chrome 淡出）。
+    dc.SetBackground(wxBrush(rgba(tk.window_bg)));
     dc.Clear();
     dc.SetFont(GetFont());
 
-    const wxColour cText = chrome::fade(tk.text_primary);
-    const wxColour cHot = chrome::fade(tk.hover_bg);
-    const wxColour cSoftBg = chrome::fade(tk.accent_soft);
-    const wxColour cAccent = chrome::fade(tk.accent);
+    const wxColour cText = rgba(tk.text_primary);
+    const wxColour cHot = rgba(tk.hover_bg);
+    const wxColour cSoftBg = rgba(tk.accent_soft);
+    const wxColour cAccent = rgba(tk.accent);
     const int midY = sz.y / 2;
     for (int i = 0; i < static_cast<int>(m_entries.size()); ++i) {
         const Entry& e = m_entries[static_cast<size_t>(i)];
@@ -1111,7 +1108,7 @@ void UiMenuBar::OnPaint(wxPaintEvent&)
         }
     }
     // 底部分隔线
-    dc.SetPen(wxPen(chrome::fade(tk.border)));
+    dc.SetPen(wxPen(rgba(tk.border)));
     dc.DrawLine(0, sz.y - 1, sz.x, sz.y - 1);
     // 键盘焦点提示（F10 进入顶栏后）
     if (HasFocus() && m_hover >= 0 && m_hover < static_cast<int>(m_entries.size())) {

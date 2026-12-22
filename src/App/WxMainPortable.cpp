@@ -14,7 +14,6 @@
 #include "AccelDefs.h"      // A4-9：可配置快捷键默认表
 #include "GotoCommands.h"   // Ctrl+G：快速跳转条（外壳接线）
 #include "UiMenuBar.h"      // 静墨：自绘菜单栏 + 主题化弹层
-#include "ChromeFade.h"     // 滚动时 chrome 淡出（菜单栏由壳层重绘）
 #include "UiKit.h"          // 统一应用图标
 
 #include "../App/AppSettings.h"
@@ -615,7 +614,6 @@ public:
         // 数据目录下；崩溃保全安装（dmp/meta 落 crashes/，动态快照经 provider 采集）。
         wxSetAssertHandler(&wx_assert_handler);
         // chrome 淡出：菜单栏在壳层手里，注册一个只重绘它自己的回调（不整窗重绘）。
-        chrome::set_menu_repaint([this]() { if (m_uiBar) m_uiBar->Refresh(false); });
         wxSetMainLoopExceptionHandler(&wx_main_loop_exception_handler);
         obs::set_log_dir(ui_portable::effective_data_dir() + "logs/");
         obs::crumb("app", "startup");

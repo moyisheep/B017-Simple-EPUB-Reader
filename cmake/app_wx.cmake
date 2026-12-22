@@ -72,7 +72,6 @@ if(SIMPLEADER_BUILD_WX)
         src/App/ImageViewer.cpp
         src/App/UiScrollBar.cpp
         src/App/ScrollMarks.cpp
-        src/App/HostChrome.cpp
         src/App/UiMenuBar.cpp
     )
 

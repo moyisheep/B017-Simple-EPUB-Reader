@@ -2,7 +2,6 @@
 #include "UiScrollBar.h"
 
 #include "../Core/Theme.h"
-#include "ChromeFade.h"
 
 #include <wx/app.h>
 #include <wx/bitmap.h>
@@ -22,20 +21,6 @@ wxColour rgba(const ColorRGBA8& c)
 }
 
 // 按 t∈[0,1] 在 a→b 间线性混色（不透明输出；自绘条无需 alpha）。
-// mix 的 ColorRGBA8 版本：chrome 淡出只能作用在 ColorRGBA8 上（wxColour 无读通道）。
-// 逐字段赋值，不碰 (a,r,g,b) 构造顺序那个坑。
-ColorRGBA8 mix_rgba(const ColorRGBA8& a, const ColorRGBA8& b, float t)
-{
-    ColorRGBA8 out = a;
-    const auto lerp = [t](std::uint8_t x, std::uint8_t y) -> std::uint8_t {
-        return static_cast<std::uint8_t>(x + (y - x) * t + 0.5f);
-    };
-    out.r = lerp(a.r, b.r);
-    out.g = lerp(a.g, b.g);
-    out.b = lerp(a.b, b.b);
-    return out;
-}
-
 wxColour mix(const ColorRGBA8& a, const ColorRGBA8& b, float t)
 {
     const auto lerp = [t](std::uint8_t x, std::uint8_t y) -> std::uint8_t {
@@ -198,7 +183,7 @@ void UiScrollBar::on_paint(wxPaintEvent&)
 void UiScrollBar::paint(wxDC& dc)
 {
     const ColorRGBA8& bg = theme::current().window_bg;
-    dc.SetBackground(wxBrush(chrome::fade(bg)));
+    dc.SetBackground(wxBrush(rgba(bg)));
     dc.Clear();
 
     const int th = thumb_height();
@@ -214,14 +199,14 @@ void UiScrollBar::paint(wxDC& dc)
     const int track = track_height();
     if (!m_marks.empty() && track > 0) {
         const ColorRGBA8& fg = theme::current().text_primary;
-        dc.SetPen(wxPen(chrome::fade(mix_rgba(bg, fg, 0.34f)), 1));
+        dc.SetPen(wxPen(mix(bg, fg, 0.34f), 1));
         for (const scrollmarks::Mark& m : m_marks) {
             const int y = 2 + std::clamp(static_cast<int>(std::lround(m.norm * track)), 0, track - 1);
             dc.DrawLine(inset, y, inset + bar_w, y);
         }
     }
     dc.SetPen(*wxTRANSPARENT_PEN);
-    dc.SetBrush(wxBrush(chrome::fade(mix_rgba(bg, text, m_hot ? 0.40f : 0.24f))));
+    dc.SetBrush(wxBrush(mix(bg, text, m_hot ? 0.40f : 0.24f)));
     dc.DrawRoundedRectangle(inset, thumb_top(), bar_w, th, bar_w / 2);
 }
 
