@@ -68,6 +68,10 @@ public:
     int NodeAt(const wxPoint& p) const;    // 命中测试（钩子/右键共用）
     // 取证：逐行中点/顶/底命中反查必须等于该行；collapseToVolume 时先折叠到卷并断言当前章仍可见。
     std::string VerifyRowHitTest(bool collapseToVolume);
+    // 取证：右侧折叠列左边界 / 列宽 / 8x8 画盒宽（DIP）。
+    int TriColLeftForProbe() const { return TriColLeft(); }
+    int TriZoneWForProbe() const { return TriZoneW(); }
+    int TriBoxWForProbe() const { return TriBoxW(); }
     int NodeAtRow(int row) const;          // 可见行号 → 节点（钩子取证/过滤断言）
     int RowCount() const { return static_cast<int>(m_rows.size()); }
     // 模型身份版本：换书/重建目录时自增。Ctrl+G 的章表缓存靠它判定失效
@@ -172,7 +176,13 @@ private:
     int RowAt(const wxPoint& p) const;
     wxRect BarRect() const;
     wxRect ThumbRect() const;
-    int TriZoneW() const { return static_cast<int>(14 * DpiS()); }
+    // 右侧折叠列：20 DIP（比 8 DIP 图标宽，鼠标/手指都够得着）。
+    // 标题截断、指示器绘制与点击判定共用它，所以三者不会错位。
+    int TriZoneW() const { return std::max(16, static_cast<int>(20 * DpiS() + 0.5)); }
+    int TriBoxW() const { return std::max(6, static_cast<int>(8 * DpiS() + 0.5)); }
+    int TriColLeft() const { return std::max(0, GetClientSize().x - RightPad() - TriZoneW()); }
+    wxRect TriSlot(int row) const;
+    wxColour TriInk(const theme::ThemeTokens& tk) const;
     int PadX() const { return static_cast<int>(10 * DpiS()); }
     int RightPad() const { return static_cast<int>(24 * DpiS()); }   // 右内边距（含滚动条留白）
 

@@ -3011,6 +3011,73 @@ static void poll_test_hooks_body()
     }
     {
         // B3 冒烟钩子：按标题子串点击目录项，验证同章多条目落到真实锚点。
+        // 目录栏点击热区取证：每行 `row=<可见行号> x=<客户区 DIP>`，
+        // y 由行顶 + 行高/2 算出，派发真实的 LEFT_DOWN/LEFT_UP（与鼠标路径同一个 OnDown）。
+        // 每步记录 rows/sel/spine 的变化，用于「右列折叠 / 标题导航 / 最右空白不折叠」三条判据。
+        if (std::filesystem::exists(dir + "sr_test_toc_clickxy.txt")) {
+            std::vector<std::string> lines;
+            {
+                std::ifstream f(dir + "sr_test_toc_clickxy.txt");
+                std::string line;
+                while (std::getline(f, line)) {
+                    while (!line.empty() && (line.back() == '\r' || line.back() == '\n' ||
+                                             line.back() == ' '))
+                        line.pop_back();
+                    if (!line.empty()) lines.push_back(line);
+                }
+            }
+            std::filesystem::remove(dir + "sr_test_toc_clickxy.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_toc_clickxy_result.txt", std::ios::trunc);
+            if (rf) {
+                const int w = g_host.toc ? g_host.toc->GetClientSize().x : 0;
+                rf << "toc=" << (g_host.toc ? 1 : 0) << " w=" << w
+                   << " zone=" << (g_host.toc ? g_host.toc->TriColLeftForProbe() : -1)
+                   << " zone_w=" << (g_host.toc ? g_host.toc->TriZoneWForProbe() : 0)
+                   << " box_w=" << (g_host.toc ? g_host.toc->TriBoxWForProbe() : 0) << "\n";
+                int step = 0;
+                for (const std::string& ln : lines) {
+                    int row = -1;
+                    int cx = -1;
+                    {
+                        const size_t rp = ln.find("row=");
+                        const size_t xp = ln.find("x=");
+                        if (rp != std::string::npos) row = std::atoi(ln.c_str() + rp + 4);
+                        if (xp != std::string::npos) cx = std::atoi(ln.c_str() + xp + 2);
+                    }
+                    if (!g_host.toc || row < 0 || row >= g_host.toc->RowCount() || cx < 0) {
+                        rf << "step" << step << " skipped=1 line=" << ln << "\n";
+                        rf.flush();
+                        ++step;
+                        continue;
+                    }
+                    const int node = g_host.toc->RowNode(row);
+                    const int cy = g_host.toc->RowTopForProbe(row) +
+                                   g_host.toc->RowHeightForProbe(row) / 2;
+                    const int rowsBefore = g_host.toc->RowCount();
+                    const int selBefore = g_host.toc->SelectedNode();
+                    const int spineBefore = g_host.active ? g_host.active->cur_spine : -1;
+                    auto* handler = g_host.toc->GetEventHandler();
+                    wxMouseEvent down(wxEVT_LEFT_DOWN);
+                    down.SetPosition(wxPoint(cx, cy));
+                    down.m_leftDown = true;
+                    handler->ProcessEvent(down);
+                    wxMouseEvent up(wxEVT_LEFT_UP);
+                    up.SetPosition(wxPoint(cx, cy));
+                    handler->ProcessEvent(up);
+                    for (int i = 0; i < 40 && wxTheApp; ++i) wxTheApp->Yield(true);
+                    rf << "step" << step << " row=" << row << " node=" << node
+                       << " x=" << cx << " y=" << cy
+                       << " rows=" << rowsBefore << "->" << g_host.toc->RowCount()
+                       << " sel=" << selBefore << "->" << g_host.toc->SelectedNode()
+                       << " spine=" << spineBefore << "->"
+                       << (g_host.active ? g_host.active->cur_spine : -1) << "\n";
+                    rf.flush();
+                    ++step;
+                }
+                rf << "done=1\n";
+                rf.flush();
+            }
+        }
         if (std::filesystem::exists(dir + "sr_test_toc_click.txt")) {
             std::string needle;
             { std::ifstream f(dir + "sr_test_toc_click.txt"); std::getline(f, needle); }

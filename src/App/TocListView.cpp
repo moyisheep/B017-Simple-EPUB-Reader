@@ -725,6 +725,27 @@ int TocListView::RowHeight(RowKind kind) const
 // 220 DIP 的窄栏里任何额外间隔都会读成视觉断档（用户原话「那么大的间隔不好看」）。
 // 分组只靠颜色阶梯 + 缩进表达。
 
+// 指示器画盒：固定它在右侧折叠列内水平居中、行内垂直居中（8x8 DIP）。
+// 两个状态共用同一个画盒：只换形状（▸ 5x8 / ▾ 8x5），开合不会抽动文字也不会换基线。
+wxRect TocListView::TriSlot(int row) const
+{
+    const int box = TriBoxW();
+    const int x = TriColLeft() + std::max(0, (TriZoneW() - box) / 2);
+    const int y = RowTopOf(row) + (RowHeightAt(row) - box) / 2;
+    return wxRect(x, y, box, box);
+}
+
+wxColour TocListView::TriInk(const theme::ThemeTokens& tk) const
+{
+    // 指示器固定 55%：不跟层级色一起淡下去（L4 的 40% 已经偏虚）。
+    const auto blend = [](unsigned char fg, unsigned char bg) {
+        return static_cast<unsigned char>(std::lround(bg + (fg - bg) * 0.55));
+    };
+    return wxColour(blend(tk.text_primary.r, tk.window_bg.r),
+                    blend(tk.text_primary.g, tk.window_bg.g),
+                    blend(tk.text_primary.b, tk.window_bg.b));
+}
+
 int TocListView::TextOriginX() const
 {
     // 统一左起点（含 2px 竖条槽位）：>= 12 DIP，所有层级都从这里起算缩进。
@@ -1247,7 +1268,8 @@ void TocListView::OnPaint(wxPaintEvent&)
     const int padX = PadX();
     const int listTop = ListTop();
     // 右列（页码/百分比）已按用户定稿去掉：标题吃满可用宽，右内边距只留滚动条空位。
-    const int titleRight = std::max(padX, sz.x - RightPad());
+    // 右侧折叠列（20 DIP）让出来：标题永远不会压到指示器上。
+    const int titleRight = std::max(padX, sz.x - RightPad() - TriZoneW());
 
     if (m_axisStale) RebuildAxis(dc);
     if (m_truncated.size() != m_rows.size()) m_truncated.assign(m_rows.size(), false);
@@ -1351,7 +1373,7 @@ void TocListView::OnPaint(wxPaintEvent&)
         dc.SetFont(rowFont);
         const wxString label = wxString::FromUTF8(n.label.c_str());
         wxString shown = label;
-        // 分组行的三角跟在文字之后（左边界仍是 x=10），所以先给它让出宽度。
+        // 指示器不再跟在文字后面：它占的是右侧折叠列，标题只需让出那一列。
         const bool hasKids = !n.children.empty();
         const int triW = hasKids ? std::max(8, static_cast<int>(10 * DpiS())) : 0;
         const int room = std::max(0, titleMaxX - x - (hasKids ? triW + 4 : 0));
@@ -1445,23 +1467,24 @@ void TocListView::OnPaint(wxPaintEvent&)
             labelEndX = x + dc.GetTextExtent(shown).x;
         }
 
-        // 展开/折叠指示：小三角紧跟在标题文字之后、页码之前（v1 左边界不受影响）。
+        // 展开/折叠指示：固定在右侧折叠列的 8x8 画盒里，两态同宽同基线，
+        // 只换形状（折叠实心 ▸ 5x8 / 展开实心 ▾ 8x5），颜色恒为 55%。
         if (hasKids) {
-            const int textW = labelEndX - x;
-            const int tx = std::min(x + textW + 4, titleMaxX - triW);
-            const int ty = y + rowH / 2;
-            const int half = std::max(2, triW / 3);
+            const wxRect slot = TriSlot(row);
+            const int ty = slot.y + slot.height / 2;
+            const int bw = std::max(4, static_cast<int>(std::lround(5 * DpiS())));
+            const int bh = std::max(6, static_cast<int>(std::lround(8 * DpiS())));
             dc.SetPen(*wxTRANSPARENT_PEN);
-            dc.SetBrush(v9 ? wxBrush(DepthInk(tk, r.depth)) : wxBrush(col(tk.text_muted)));
+            dc.SetBrush(wxBrush(TriInk(tk)));
             wxPoint tri[3];
-            if (n.expanded) {          // ▾
-                tri[0] = wxPoint(tx, ty - half / 2);
-                tri[1] = wxPoint(tx + triW, ty - half / 2);
-                tri[2] = wxPoint(tx + triW / 2, ty + half);
-            } else {                   // ▸
-                tri[0] = wxPoint(tx + 1, ty - half);
-                tri[1] = wxPoint(tx + 1 + half, ty);
-                tri[2] = wxPoint(tx + 1, ty + half);
+            if (n.expanded) {          // ▾ 8x5
+                tri[0] = wxPoint(slot.x + (slot.width - bh) / 2, ty - bw / 2);
+                tri[1] = wxPoint(slot.x + (slot.width + bh) / 2, ty - bw / 2);
+                tri[2] = wxPoint(slot.x + slot.width / 2, ty + bw / 2);
+            } else {                   // ▸ 5x8
+                tri[0] = wxPoint(slot.x + (slot.width - bw) / 2, ty - bh / 2);
+                tri[1] = wxPoint(slot.x + (slot.width + bw) / 2, ty);
+                tri[2] = wxPoint(slot.x + (slot.width - bw) / 2, ty + bh / 2);
             }
             dc.DrawPolygon(3, tri);
         }
@@ -1538,7 +1561,12 @@ void TocListView::OnDown(wxMouseEvent& e)
     if (row < 0) return;
     const int node = m_rows[static_cast<size_t>(row)].node;
     const toc_model::Node& n = m_model.nodes[static_cast<size_t>(node)];
-    // 三角列紧贴编号列左侧，位置与绘制同口径（单轴，与层级无关）。
+    // 右侧折叠列（20 DIP，比 8 DIP 图标宽）：点它只折叠不导航。
+    // 标题区与标题后的空白尾不在这一列里，点它们仍是导航（不会误折）。
+    if (!n.children.empty() && p.x >= TriColLeft()) {
+        ToggleNode(node);
+        return;
+    }
     if (n.note) return;      // 说明行不可导航
     SetSelectedNode(node, false);
     if (OnActivate) OnActivate(node);
