@@ -772,6 +772,13 @@ void imgview_script_step(const std::string& dir) {
     os.flush();
 }
 
+// 点图全屏取证用（HostContract.cpp 提供）：翻页模式判定与命中下标。
+bool img_click_turn_active();
+int img_click_index_at(int x, int y);
+int hover_text_cache_hit();
+int hover_text_cache_miss();
+int hover_text_select_one_calls();
+
 static void poll_test_hooks_body()
 {
     const std::string dir = settings_dir();
