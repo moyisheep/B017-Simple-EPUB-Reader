@@ -1335,14 +1335,15 @@ Box layout_padded(const MNode& n, int fs) {
             b.w = std::max(0, b.w + L);
         }
     }
-    // voffset：内容在盒内上下移动，**正值向上**（Core §3.3.6），百分比按内容深度解释。
+    // voffset：**内容相对基线上下移动**，正值向上（Core §3.3.6），百分比按内容深度解释。
+    // 实现方式是移动**基线**而不是移动内容：盒内墨迹坐标不变、base 加 V（向上=基线相对下移），
+    // 于是「内容相对基线」上移了 V，且父行按基线对齐时能真的看出位移。
+    // 第一版写成 translate(0,-V) + base -= V 是错的：layout_mathml 末尾按**墨迹最小 y**
+    // 归一化，平移被归一化整段抵消，真机上 `voffset` 等于没做（集成线 5h 红的就是这条）。
     const std::string vv = attr_val(n, "voffset");
     if (!vv.empty() && lower_tag(vv) != "auto") {
         const int V = parse_len_px(vv, fs, oldDepth, 0);
-        if (V != 0) {
-            translate(b, 0, -V);
-            b.base = std::clamp(b.base - V, 0, b.h);
-        }
+        if (V != 0) b.base = std::clamp(b.base + V, 0, b.h);
     }
     return b;
 }

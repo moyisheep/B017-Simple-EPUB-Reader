@@ -892,12 +892,24 @@ int main(int argc, char** argv) {
         CHECK(!plain.ops.empty() && !pad.ops.empty());
         CHECK(pad.width == plain.width + 100);            // lspace 1em @ fs=100 = 100px
         CHECK(pad.ops[0].x == plain.ops[0].x + 100);       // 内容右移，不是只加宽
-        const int up = srmath::layout_mathml(
-            "<mrow><mpadded voffset=\"0.5em\"><mi>x</mi></mpadded></mrow>", nullptr, 100).ops[0].y;
-        CHECK(up == plain.ops[0].y - 50);                  // voffset 正值向上（y 减小）
-        const int down = srmath::layout_mathml(
-            "<mrow><mpadded voffset=\"-0.2em\"><mi>x</mi></mpadded></mrow>", nullptr, 100).ops[0].y;
-        CHECK(down == plain.ops[0].y + 20);                // 负值向下
+        // voffset 是「内容相对**基线**」的位移，绝对 y 会被 layout_mathml 的墨迹归一化吃掉，
+        // 所以拿同一行里的兄弟节点做参照量（相对位移不受归一化影响）。
+        auto rel = [](const char* m) {
+            const auto l = srmath::layout_mathml(m, nullptr, 100);
+            return l.ops.size() >= 2 ? l.ops[1].y - l.ops[0].y : 0;   // x 相对 a
+        };
+        const int relPlain = rel("<mrow><mi>a</mi><mi>x</mi></mrow>");
+        const int relUp = rel("<mrow><mi>a</mi><mpadded voffset=\"0.5em\"><mi>x</mi></mpadded></mrow>");
+        CHECK(relUp == relPlain - 50);                     // 正值向上 ⇒ x 的基线相对 a 抬高 50px
+        // 「改前必须红」的对照：旧实现是「平移内容」，而绝对 y 会被墨迹归一化重新定义，
+        // 所以旧观测量恒等于 0 位移。这一条把旧观测量钉成**不变量**：将来谁把 voffset 改回
+        // 平移内容，relUp 会红而这条仍绿——两条一起才定位得准，避免新判据变成另一种恒绿。
+        const int absPlain = srmath::layout_mathml("<mrow><mi>a</mi><mi>x</mi></mrow>", nullptr, 100).ops[1].y;
+        const int absUp = srmath::layout_mathml(
+            "<mrow><mi>a</mi><mpadded voffset=\"0.5em\"><mi>x</mi></mpadded></mrow>", nullptr, 100).ops[1].y;
+        CHECK(absUp == absPlain);
+        const int relDown = rel("<mrow><mi>a</mi><mpadded voffset=\"-0.2em\"><mi>x</mi></mpadded></mrow>");
+        CHECK(relDown == relPlain + 20);                   // 负值向下
     }
 
     // 5i) <math alttext>：降级时用作者给的替代文本，而不是 token 拼接。
