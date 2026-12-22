@@ -838,7 +838,7 @@ int gPrefetchDirection = 1;             // 预排版方向：+1 向下 / -1 向�
 // SIMP-22 渲染浪费审计：绘制路径分档计数（默认累加、只读；不是计时，取值成本可忽略）。
 // 定义必须在 on_paint 之前（同一 TU 的 C2065 防线），取值/清零见 peek/reset_waste_counts。
 static std::atomic<long long> g_paintHome{0}, g_paintDrag{0}, g_paintUnit{0}, g_paintBand{0},
-                               g_paintStrip{0}, g_paintFull{0};
+                               g_paintStrip{0}, g_paintFull{0}, g_paintRepeat{0};
 uint64_t metrics_typography_hash(int layoutW);
 
 
@@ -2792,6 +2792,24 @@ void on_paint_impl(wxPaintEvent&) {
     // ---- 连续文本流滚动条带复用：只重绘新露出的像素带 ----
     if (stream_strip_try_present(dc, w, h, w_phys, h_phys, dsf)) {
         g_paintStrip.fetch_add(1, std::memory_order_relaxed);
+        maybe_start_paged_prefetch();
+        return;
+    }
+
+    // SIMP-34 滚动 v2：滚动进行中若条带/带缓存都失效（章界换文档、邻章就绪态变化），
+    // **宁可重复上一帧，也不在滚动帧里做整场景重画** —— 实测整场景重画 20–113 ms，
+    // 而重复一帧只是「慢半拍」（用户口径：留白是 bug，重复是延迟）。
+    // 停下后 scroll_anim_stop(true) 里补一次 Refresh 做完整重画（那时已不在滚动窗口内）。
+    // SR_NO_LOOKAHEAD=1 关掉这条（反证用：关掉后 band=0 与峰值帧应当重新出现）。
+    static const bool noRepeat = std::getenv("SR_NO_LOOKAHEAD") != nullptr;
+    if (!noRepeat && g_host.smoothScroll.active && g_host.active->displayFrame.Ok() &&
+        g_host.active->displayFrame.GetWidth() == w_phys &&
+        g_host.active->displayFrame.GetHeight() == h_phys) {
+        const auto t_rep = std::chrono::steady_clock::now();
+        present_display_frame(dc, g_host.active);
+        auto bms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
+        g_paintRepeat.fetch_add(1, std::memory_order_relaxed);
+        paint_stats_log(bms(t_rep - t0), 0.0, 0.0, 0.0, 0.0, bms(std::chrono::steady_clock::now() - t_rep), 0.0, 4);
         maybe_start_paged_prefetch();
         return;
     }
@@ -6134,6 +6152,7 @@ WasteCounts peek_waste_counts() {
     c.paint_band = g_paintBand.load(std::memory_order_relaxed);
     c.paint_strip = g_paintStrip.load(std::memory_order_relaxed);
     c.paint_full = g_paintFull.load(std::memory_order_relaxed);
+    c.paint_repeat = g_paintRepeat.load(std::memory_order_relaxed);
     c.layout_ui = g_uiLayoutCount.load(std::memory_order_relaxed);
     c.layout_worker = g_workerLayoutCount.load(std::memory_order_relaxed);
     c.present_convert = static_cast<long long>(g_host.paintConvertCount);
@@ -6146,6 +6165,7 @@ void reset_waste_counts() {
     g_paintBand.store(0, std::memory_order_relaxed);
     g_paintStrip.store(0, std::memory_order_relaxed);
     g_paintFull.store(0, std::memory_order_relaxed);
+    g_paintRepeat.store(0, std::memory_order_relaxed);
     g_uiLayoutCount.store(0, std::memory_order_relaxed);
     g_workerLayoutCount.store(0, std::memory_order_relaxed);
 }

@@ -445,6 +445,12 @@ struct ScrollCurve {
 
 ScrollCurve g_curve;
 
+// 输入→首帧延迟取证（SIMP-34 判据 B）：只记两个绝对时刻，差值由读端算。
+//   input   t=<绝对单调时刻 ms>
+//   firstpix t_input=<输入时刻> t_first=<该输入之后第一帧落屏完成时刻> dt=<差值>
+double g_lastInputMs = 0.0;
+bool g_firstPixPending = false;
+
 // 三次 Hermite：h00·p0 + h10·Td·v0 + h01·p1（末速为零，零过冲的结构性来源）。
 double curve_pos(const ScrollCurve& c, double t) {
     if (c.Td <= 0.0) return c.p1;
@@ -565,6 +571,9 @@ void scroll_anim_stop(bool commit) {
     g_host.smoothScroll.accum = 0.0f;
     scroll_timer_stop();
     if (!commit || !g_host.active || !g_host.canvas) return;
+    // 滚动期间可能走了「重复上一帧」的兜底（章界整场景重画被推迟），
+    // 停下后必须补一次完整重画，否则画面停在旧帧上。
+    g_host.canvas->Refresh(false);
     if (g_recorder) {
         g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;
         g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.active->scroll_y);
@@ -624,6 +633,9 @@ void smooth_scroll_wheel(int dy_px) {
     if ((tgt - cur) * v0 < 0.0) v0 = 0.0;      // 反向输入：刹住再走，不把反向速度带进新相位
     tgt = std::clamp(tgt, 0.0, vmax);
     d5_scroll_trace("wheel_in", dy_px);
+    smooth_dbg_log("input", 0.0, dy_px, static_cast<float>(now));
+    g_lastInputMs = now;
+    g_firstPixPending = true;
     smooth_dbg_log("wheel_v2", static_cast<double>(dy_px), 0, static_cast<float>(tgt));
     if (std::fabs(tgt - cur) < 0.5) return;    // 已在边界：不拉起零长度曲线
     scroll_curve_begin(now, cur, v0, tgt, false);
@@ -704,6 +716,13 @@ void on_scroll_anim_tick() {
     const auto t1 = std::chrono::steady_clock::now();
     if (g_host.canvas && g_host.canvas->IsShownOnScreen()) g_host.canvas->Update();
     const auto t2 = std::chrono::steady_clock::now();
+    if (g_firstPixPending) {
+        g_firstPixPending = false;
+        const double tFirst = smooth_now_ms();
+        // dt 只在这里算一次并落盘：读端拿到的是「输入→首帧落屏完成」的真差值，
+        // 不用两端各自换算时钟（跨进程时钟不可比）。
+        smooth_dbg_log("firstpix", tFirst - g_lastInputMs, 0, static_cast<float>(tFirst));
+    }
     const int rows = std::abs(moved);
     if (rows > 0) {
         // 成本模型必须是「固定 + 线性」两段：total = P + c_row·rows。

@@ -534,6 +534,7 @@ struct WasteCounts {
     long long paint_band = 0;     // 滚动高带缓存命中
     long long paint_strip = 0;    // 连续流条带复用命中（只画新露出的一带）
     long long paint_full = 0;     // 整帧重绘（begin + clear + doc->draw 整视口）
+    long long paint_repeat = 0;   // 滚动中「重复上一帧」兜底（推迟整场景重画）
     long long layout_ui = 0;      // UI 线程排版次数
     long long layout_worker = 0;  // worker 排版次数
     long long present_convert = 0;  // RGBA→RGB 整帧转换次数

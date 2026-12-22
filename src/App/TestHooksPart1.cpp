@@ -244,7 +244,7 @@ void poll_hooks_part1(const std::string& dir)
                        << " paint_unit=" << w.paint_unit
                        << " paint_band=" << w.paint_band
                        << " paint_strip=" << w.paint_strip
-                       << " paint_full=" << w.paint_full << '\n';
+                       << " paint_full=" << w.paint_full << " paint_repeat=" << w.paint_repeat << '\n';
                     rf << "layout_ui=" << w.layout_ui
                        << " layout_worker=" << w.layout_worker
                        << " present_convert=" << w.present_convert << '\n';
