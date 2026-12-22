@@ -74,11 +74,21 @@ endforeach()
 
 string(TOUPPER "${_sr_pdf_dll_sha}" _sr_pdf_dll_sha)
 
-macro(_sr_pdf_fail _why)
+# 失败一律先打一行机器可读的原因码（可 grep），再给可执行的修法。
+# code 取 file(DOWNLOAD) 的 curl 返回码；本层判定用负数码区分（-1 本地哈希不符 / -2 归档缺件）。
+# 失败一律先打一行机器可读的原因码（可 grep），再给可执行的修法。
+# code 取 file(DOWNLOAD) 的 curl 返回码；本层判定用负数码区分（-1 本地哈希不符 / -2 归档缺件）。
+macro(_sr_pdf_fail _why _code)
+    set(_sr_pdf_offline "0")
+    if(_sr_pdf_dl_msg MATCHES "resolve|Could not resolve|offline|Timeout|timed out")
+        set(_sr_pdf_offline "1")
+    endif()
     message(FATAL_ERROR
+        "PDFIUM_FETCH_FAILED code=${_code} url=${_sr_pdf_url} cache=${_sr_pdf_cache} offline=${_sr_pdf_offline} dll_sha=want:${_sr_pdf_dll_sha}/have:${_sr_pdf_have_sha}\n"
         "PDF 支持所需的 pdfium ${_sr_pdf_version} 不可用：${_why}\n"
-        "修复方式（二选一）：\n"
+        "修复方式（任选其一）：\n"
         "  · 把 pdfium ${_sr_pdf_version} 的 dll 放到 ${_sr_pdf_dll}（sha256 须为 ${_sr_pdf_dll_sha}）；\n"
+        "  · 或放一份归档到 ${_sr_pdf_cache}/pdfium-win-x64.tgz（sha256 ${_sr_pdf_archive_sha}），configure 会自愈；\n"
         "  · 或用 -DSR_SKIP_PDF=ON 显式关闭 PDF（应用内会显示 PDF 未启用）。")
 endmacro()
 
