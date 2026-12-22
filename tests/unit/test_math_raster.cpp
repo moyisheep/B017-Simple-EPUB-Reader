@@ -25,7 +25,7 @@ namespace fs = std::filesystem;
 
 // 语料里被 Content MathML 降级口径计为 unsupported 的块数（2026-12-22 实测钉死，
 // 见文件末尾语料断言的说明；改口径必须同批改这个常数）。
-static constexpr int EXPECTED_CONTENT_UNSUPPORTED = 34;   // 逐块清单见 .build/mathml/mathfallback_out/corpus_unsupported.txt
+static constexpr int EXPECTED_CONTENT_UNSUPPORTED = 11;   // 逐块清单见 .build/mathml/mathfallback_out/corpus_unsupported.txt
 
 static int g_fail = 0;
 static golden::Tally g_golden_tally; // golden 三态汇总（集成线写进批次报告）
@@ -853,14 +853,17 @@ int main(int argc, char** argv) {
             if (op.kind == srmath::OpKind::Text) ++fullTexts;
         CHECK(fullTexts >= 4);   // '=' 'x' '+' '2' '3'
 
-        // ② 含表外运算符（quotient）：整块判为不可呈现，绝不出伪公式。
+        // ② 含表外运算符（momentabout，qualifier 里仍无呈现映射的一个）：整块判为不可呈现。
         //    前提自证：先断言夹具标签**确实在表外**——将来谁把它加进表，这条先红并
         //    直接指出「夹具失效」，而不是让 unsupported>0 以一个像引擎回归的形态失败。
-        CHECK(!srmath::content_tag_presentable("quotient"));
+        //    （B 类补表后 quotient/rem 已变成表内，这条护栏正是靠先红提示夹具该换了。）
+        CHECK(!srmath::content_tag_presentable("momentabout"));
         CHECK(srmath::content_tag_presentable("tendsto"));    // 表内哨兵：tendsto 现在有 → 字形
         CHECK(srmath::content_tag_presentable("factorial"));  // 表内哨兵：factorial 现在有 ! 字形
+        CHECK(srmath::content_tag_presentable("quotient"));   // B 类补表哨兵：quotient 现在有 ÷ 字形
+        CHECK(srmath::content_tag_presentable("mean"));       // B 类补表哨兵：mean 现在有 mean 字形
         auto unmapped = srmath::layout_mathml(
-            "<apply><quotient/><ci>x</ci><ci>a</ci></apply>");
+            "<apply><moment/><momentabout/><ci>x</ci></apply>");
         CHECK(unmapped.unsupported > 0);
 
         // ③ 只含 token 不含运算符：不受影响，仍正常渲染
@@ -869,13 +872,13 @@ int main(int argc, char** argv) {
         CHECK(tokensOnly.unsupported == 0);
 
         // ④ 反向自证：同一块，把表内运算符换成表外，unsupported 必须由 0 变正。
-        //    夹具前提自证同上：rem 必须在表外、plus 必须在表内。
-        CHECK(!srmath::content_tag_presentable("rem"));
+        //    夹具前提自证同上：momentabout 必须在表外、plus 必须在表内。
+        CHECK(!srmath::content_tag_presentable("momentabout"));
         CHECK(srmath::content_tag_presentable("plus"));
         auto mapped = srmath::layout_mathml(
             "<apply><plus/><ci>x</ci><cn>2</cn></apply>");
         auto notMapped = srmath::layout_mathml(
-            "<apply><rem/><ci>x</ci><cn>2</cn></apply>");
+            "<apply><moment/><momentabout/><ci>x</ci><cn>2</cn></apply>");
         CHECK(mapped.unsupported == 0);
         CHECK(notMapped.unsupported > mapped.unsupported);
     }

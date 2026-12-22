@@ -1647,9 +1647,15 @@ const ContentOpTag kContentOps[] = {
     // 关系
     {"eq", "="},        {"neq", "\u2260"},   {"lt", "<"},        {"gt", ">"},
     {"leq", "\u2264"},  {"geq", "\u2265"},  {"approx", "\u2248"},
+    {"notprsubset", "\u2284"},                 // A ⊄ B
+    {"factorof", "\u2223"},                    // a | b（整除关系）
     // 算术
     {"plus", "+"},      {"minus", "\u2212"}, {"times", "\u00d7"}, {"divide", "/"},
     {"power", "^"},     {"root", "\u221a"},  {"factorial", "!"},
+    // quotient 是整除（floor(a/b)），用 ÷ 呈现是近似，不是精确除法：别把它当精确映射引用。
+    {"quotient", "\u00f7"},
+    // rem 是取余，惯例写作 mod。
+    {"rem", "mod"},
     // 微积分与大型运算符
     {"int", "\u222b"},   {"sum", "\u2211"},   {"product", "\u220f"},
     {"partialdiff", "\u2202"}, {"diff", "d"}, {"limit", "lim"},
@@ -1663,8 +1669,13 @@ const ContentOpTag kContentOps[] = {
     {"and", "\u2227"},   {"or", "\u2228"},      {"not", "\u00ac"},
     {"xor", "\u2295"},   {"implies", "\u21d2"}, {"equivalent", "\u21d4"},
     {"forall", "\u2200"}, {"exists", "\u2203"},
+    // 积与布尔常量
+    {"cartesianproduct", "\u00d7"}, {"scalarproduct", "\u00b7"},
+    {"vectorproduct", "\u00d7"},    {"outerproduct", "\u2297"},
+    {"true", "\u22a4"},             {"false", "\u22a5"},
     // 常量与数集
     {"infinity", "\u221e"}, {"emptyset", "\u2205"}, {"pi", "\u03c0"},
+    {"notanumber", "NaN"},
     {"exponentiale", "e"}, {"imaginaryi", "i"}, {"eulergamma", "\u03b3"},
     {"integers", "\u2124"}, {"reals", "\u211d"}, {"rationals", "\u211a"},
     {"naturalnumbers", "\u2115"}, {"complexes", "\u2102"}, {"primes", "\u2119"},
@@ -1673,14 +1684,21 @@ const ContentOpTag kContentOps[] = {
     {"sin", "sin"}, {"cos", "cos"}, {"tan", "tan"}, {"sinh", "sinh"},
     {"cosh", "cosh"}, {"tanh", "tanh"}, {"arcsin", "arcsin"}, {"arccos", "arccos"},
     {"arctan", "arctan"}, {"ln", "ln"}, {"log", "log"}, {"logbase", "log"},
+    {"arcsinh", "arcsinh"}, {"arg", "arg"},
+    {"real", "\u211c"}, {"imaginary", "\u2111"},
     {"exp", "exp"}, {"abs", "|"}, {"max", "max"}, {"min", "min"}, {"gcd", "gcd"},
     {"lcm", "lcm"}, {"floor", "\u230a\u230b"}, {"ceiling", "\u2308\u2309"},
     {"determinant", "det"}, {"transpose", "^T"},
+    // 统计量（Content MathML §4.4.7 的 mean/sdev/variance/median/mode 示例）：
+    // sdev 用 σ 呈现是近似，丢了 sdev(X) 的参数下标语义。
+    {"mean", "mean"}, {"sdev", "\u03c3"}, {"variance", "\u03c3\u00b2"},
+    {"median", "median"}, {"mode", "mode"},
 };
 
 // 只做分组/承载 token、本身不产出字形也不改语义的语义标签：允许按子序列呈现。
-// 判据是「丢掉它不丢字形也不改运算符流」；其余语义标签（selector/mean/variance/
-// moment/ident/domain/...）不在表内，会被计为 unsupported → 整块降级为 alt 文本。
+// 判据是「丢掉它不丢字形也不改运算符流」；其余语义标签（selector/moment/
+// momentabout/ident/domain/codomain/image/conjugate）不在表内，会被计为 unsupported
+// → 整块降级为 alt 文本。
 const char* const kContentStructural[] = {
     "apply", "bind", "bvar", "condition", "degree", "domainofapplication",
     "lowlimit", "uplimit", "ci", "cn", "csymbol", "semantics", "annotation",
