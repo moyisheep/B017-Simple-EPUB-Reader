@@ -22,6 +22,7 @@ struct Point {
     float ratio = -1.0f;      // 章内比例 0..1（跨排版找回；<0 = 未知）
     int64_t charOffset = -1;  // 章内纯文本字符偏移（旁证，口径见 Book/BookPosition.h）
     int pixelOffset = 0;      // 跳转前滚动量（同章返回逐像素复用）
+    float docHeight = 0.0f;   // 跳转前章高：与 pixelOffset 配对，跨章返回时判定「同一排版」
     std::string snippet;      // 锚点上下文纯文本窗口
     std::string fingerprint;  // 锚点纯文本 blake16
 };

@@ -348,11 +348,22 @@ void record_flush_now()
 void apply_pending_anchor()
 {
     if (!g_host.active->pendingAnchor) return;
+    if (!g_host.active->book) {
+        g_host.active->pendingAnchor = false;
+        return;
+    }
+    // 排版未完成：换章过程中 doc 会先被清空、doc_h 落到 0/1，而每次文档重建都会
+    // 走一遍 apply_pending_anchor。原先在这里就把 pendingAnchor 清掉，实测跨章
+    // 返回（返回栈弹栈）的位置被这一趟"空排版"吃掉——弹栈后坐标回到章首、scroll=0，
+    // 栈本身（depth/spine）却是对的。标记改为"有真排版才消费"。
+    if (!g_host.active->doc || g_host.active->doc_h <= 1.0f) return;
     g_host.active->pendingAnchor = false;
-    if (!g_host.active->book) return;
     const int vh = std::max(1, g_host.canvas ? g_host.canvas->GetClientSize().GetHeight() : 1);
     const float avail = std::max(0.0f, g_host.active->doc_h - static_cast<float>(vh));
-    if (avail <= 1.0f) return;
+    if (avail <= 1.0f) {          // 章高不足一屏：没有可滚的余量，落章首
+        g_host.active->scroll_y = 0.0f;
+        return;
+    }
 
     // 零级（像素级）：同一排版下直接落保存的像素偏移——用户要求重开后位置差
     // ≤2px，而比例路径按字符比重算必然带几十 px 漂移。排版变了才往下走片段/比例。

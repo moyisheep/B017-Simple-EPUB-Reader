@@ -216,6 +216,7 @@ void nav_history_push_current()
     point.ratio = anchor.ratio;
     point.charOffset = anchor.charOffset;
     point.pixelOffset = static_cast<int>(g_host.active->scroll_y);
+    point.docHeight = g_host.active->doc_h;
     point.snippet = anchor.snippet;
     point.fingerprint = anchor.fingerprint;
     g_host.active->navHistory.push(point);
@@ -252,6 +253,9 @@ bool nav_history_back()
     g_host.active->pendingSnippet = point.snippet;
     g_host.active->pendingFingerprint = point.fingerprint;
     g_host.active->pendingLastOffset = point.pixelOffset;
+    // 章高一起带上：resolve_exact_offset 用它判「排版没变」，才能零级逐像素落回；
+    // 缺这个值时只能靠 offset/ratio 反推可用高度，多一层量化误差。
+    g_host.active->pendingDocH = point.docHeight;
     g_host.active->scroll_y = 0.0f;
     render_current_chapter();
     return true;
