@@ -516,6 +516,94 @@ void case_corpus(const fs::path& data_dir)
     }
 }
 
+// <title> 退出 chapterPlain 之后的搜索语义（竖排②的衍生判据）：
+//   1) 只出现在 <title> 里的词必须 0 命中——标题不是正文，搜到它就会跳到不存在的位置；
+//   2) 正文里可见的章标题仍要命中，且命中数从「title 一份 + 正文一份」的 2 次降到 1 次。
+// 0 命中只有在同一条通道对正文词命中 1 次时才算证据（否则与「根本没搜」不可区分）。
+void case_title_search(const fs::path& dir)
+{
+    std::printf("[case] <title> 与搜索命中（标题词 / 重复标题）\n");
+    const std::string html =
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+        "<title>Zorblax 唯一标题词</title></head>"
+        "<body><h1>第一篇　計篇</h1><p>孫子曰 兵者國之大事 keyword</p></body></html>";
+    const fs::path path = dir / "title_search.html";
+    write_text(path, html);
+
+    auto book = BookFactory::create(path.string());
+    check(book != nullptr, "HTML(title) 创建成功");
+    if (!book) return;
+    check(book->load(path.string()), "HTML(title) 载入成功");
+    if (book->get_spine().empty()) {
+        check(false, "HTML(title) 有章节");
+        return;
+    }
+    const std::string plain = book->get_plain_text(0);
+    std::printf("  plain=%zu 字节\n", plain.size());
+
+    const std::size_t body_hits = count_hits(plain, "keyword");
+    check(body_hits == 1, "通道自证：正文词 keyword 命中 1 次");
+    check(plain.find("Zorblax") == std::string::npos, "<title> 文本不进 chapterPlain");
+    check(body_hits > 0 && count_hits(plain, "zorblax") == 0,
+          "只出现在 <title> 的词 0 命中（同通道正文词命中过）");
+    const std::size_t dup = count_hits(plain, "第一篇");
+    check(dup == 1, "正文与 title 同名的章标题只命中 1 次");
+    std::printf("  keyword=%zu zorblax=%zu 第一篇=%zu\n", body_hits,
+                count_hits(plain, "zorblax"), dup);
+}
+
+// 真夹具复核：竖排孙子六章每章 <title> 与正文 h2 同名，改前每章「計篇」命中 2 次。
+// 夹具属于竖排线程（tests/fixtures/vertical/），本树未必有，缺了就打印查找路径后跳过。
+void case_vertical_fixture(const fs::path& data_dir)
+{
+    std::printf("[case] 竖排夹具：章标题不再重复命中\n");
+    std::vector<fs::path> cands;
+    if (const char* env = std::getenv("SR_VERTICAL_FIXTURE"); env && *env)
+        cands.emplace_back(env);
+    cands.emplace_back("tests/fixtures/vertical/sunzi-vertical.epub");
+    cands.emplace_back("../tests/fixtures/vertical/sunzi-vertical.epub");
+    cands.emplace_back(data_dir / "tests/fixtures/vertical/sunzi-vertical.epub");
+
+    fs::path found;
+    for (const fs::path& c : cands) {
+        std::error_code ec;
+        if (fs::exists(c, ec)) { found = c; break; }
+    }
+    if (found.empty()) {
+        std::printf("  [SKIP] 竖排夹具不在本树，查找路径：");
+        for (const fs::path& c : cands) std::printf("%s ", c.string().c_str());
+        std::printf("（可用 SR_VERTICAL_FIXTURE 指定）\n");
+        return;
+    }
+    auto book = BookFactory::create(found.string());
+    if (!book || !book->load(found.string())) {
+        std::printf("  [SKIP] 竖排夹具打不开：%s\n", found.string().c_str());
+        return;
+    }
+    const auto& spine = book->get_spine();
+    check(spine.size() >= 6, "竖排夹具至少 6 章");
+    // 每章正文 h2 是「第N篇　X篇」，title 同串；改前同串出现 2 次，改后 1 次。
+    int checked_chapters = 0;
+    std::size_t total_dup = 0;
+    for (int i = 0; i < static_cast<int>(spine.size()) && i < 6; ++i) {
+        const std::string plain = book->get_plain_text(i);
+        if (plain.empty()) continue;
+        const std::size_t hits = count_hits(plain, "篇");
+        const std::size_t head_hits = count_hits(plain, u8"第一篇");
+        const std::size_t body_probe = count_hits(plain, u8"孫子");
+        std::printf("  ch%d plain=%zu 篇=%zu 第一篇=%zu 孫子=%zu\n", i + 1, plain.size(),
+                    hits, head_hits, body_probe);
+        // 每章标题里有两处「篇」（第N篇 + X篇），正文别处不再出现 ⇒ 恒为 2。
+        check(hits == 2, "每章「篇」只在章标题出现 2 次（title 不再复制一份）");
+        check(body_probe > 0 || i == 0, "章内正文词有命中（通道自证）");
+        total_dup += hits;
+        ++checked_chapters;
+    }
+    check(checked_chapters >= 5, "竖排夹具逐章检查过（非空断言）");
+    std::printf("  checked=%d 篇合计=%zu（6 章应为 12）\n", checked_chapters, total_dup);
+    check(total_dup == 12, "六章「篇」合计 12 次（= 2 × 6 章标题）");
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -533,6 +621,8 @@ int main(int argc, char** argv)
     std::printf("test_book_plain_text（SIMP-30 统一文本通道）\n");
     case_txt(dir);
     case_html(dir);
+    case_title_search(dir);
+    case_vertical_fixture(data_dir);
     case_corpus(data_dir);
     case_delta(data_dir);
     std::printf("%s：%d 通过，%d 失败\n", g_fail == 0 ? "OK" : "FAILED", g_pass, g_fail);

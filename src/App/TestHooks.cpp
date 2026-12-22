@@ -3520,6 +3520,76 @@ static void poll_test_hooks_body()
                    << " out=" << out;
             }
         }
+        if (std::filesystem::exists(dir + "sr_test_punct.txt")) {
+            // 竖排句读位置判据的一次性取证：首行 = 画布 PNG 文件名（可空）。
+            // 输出 sr_test_punct_dump.txt：
+            //   canvaspx  pngW pngH clientW clientH   —— 画布缓冲(设备像素) ↔ 客户区 DIP
+            //   punctbuf  cp x y size                 —— 字框在**画布缓冲**里的左上角与边长
+            // 坐标按绘制侧那条算式算（`set_transform_scale(zoom, zoom, −(effX+offset_x_doc),
+            // −offset_y_doc)`），不用 doc_point_to_client——后者是命中/选区口径，竖排下
+            // 与绘制差一截，按它裁切会罩到邻字。
+            std::string name;
+            {
+                std::ifstream f(dir + "sr_test_punct.txt");
+                std::getline(f, name);
+            }
+            std::filesystem::remove(dir + "sr_test_punct.txt", hookEc);
+            while (!name.empty() && (name.back() == 13 || name.back() == 10)) name.pop_back();
+            const int pngW = (g_host.active && g_host.active->target)
+                                 ? g_host.active->target->width() : 0;
+            const int pngH = (g_host.active && g_host.active->target)
+                                 ? g_host.active->target->height() : 0;
+            const wxSize csz = g_host.canvas ? g_host.canvas->GetClientSize() : wxSize(0, 0);
+            const float shotScale = (pngW > 0 && csz.x > 0)
+                                        ? static_cast<float>(pngW) / csz.x : 1.0f;
+            std::ofstream rf(dir + "sr_test_punct_dump.txt", std::ios::trunc);
+            int punctCells = 0;
+            if (rf) {
+                const float zm = std::max(0.05f, g_host.active->zoom);
+                const float effXp = vertical_offset_x() + g_host.active->offset_x_doc;
+                const float effYp = g_host.active->offset_y_doc;
+                rf << "canvaspx\t" << pngW << "\t" << pngH << "\t" << csz.x << "\t" << csz.y
+                   << "\n";
+                rf << "geom\t" << zm << "\t" << effXp << "\t" << effYp << "\t"
+                   << g_host.active->verticalMargin << "\t"
+                   << (g_host.active->verticalLayoutValid ? 1 : 0) << "\n";
+                if (g_host.active->verticalLayoutValid) {
+                    const reading::VerticalLayout& vl = g_host.active->verticalLayout;
+                    const float cell = vl.column_width > 0.0f ? vl.column_width : 0.0f;
+                    for (const auto& col : vl.columns) {
+                        if (punctCells >= 8) break;
+                        for (const auto& g : col.glyphs) {
+                            if (punctCells >= 8) break;
+                            if (!reading::is_cjk_punctuation(g.cp)) continue;
+                            const float bx = (g.x + g.dx + effXp) * zm * shotScale;
+                            const float by = (g.y + g.dy + g_host.active->verticalMargin + effYp) *
+                                             zm * shotScale;
+                            rf << "punctbuf\t" << g.cp << "\t" << std::lround(bx) << "\t"
+                               << std::lround(by) << "\t" << std::lround(cell * zm * shotScale)
+                               << "\n";
+                            ++punctCells;
+                        }
+                    }
+                }
+                rf << "punctcells\t" << punctCells << "\n";
+            }
+            if (normalize_shot_name(name) && g_host.active->target) {
+                std::string d = dir;
+                while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
+                const std::string out = fs_parent_u8(d) + "/shots/" + name;
+                std::string shotErr;
+                const bool dirReady = ensure_shot_dir(out, shotErr);
+                if (g_host.canvas) {
+                    g_host.canvas->Refresh(false);
+                    if (wxTheApp) wxTheApp->Yield(true);
+                }
+                const bool ok = dirReady && g_host.active->target->save_png(out) &&
+                                shot_written(out, shotErr);
+                std::ofstream rd(dir + "sr_test_punct_result.txt", std::ios::trunc);
+                if (rd) rd << "ok=" << (ok ? 1 : 0) << " cells=" << punctCells
+                           << " scale=" << shotScale << " out=" << out;
+            }
+        }
         if (std::filesystem::exists(dir + "sr_test_home_png.txt")) {
             // 自绘主页取证：离屏位图直绘（非屏幕拷贝、无输入注入）。
             // 首行 = 输出文件名（存 smoke/shots/）；第二行可选“宽x高”（逻辑像素）。
