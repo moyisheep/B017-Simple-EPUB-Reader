@@ -2485,7 +2485,10 @@ static void poll_test_hooks_body()
             }
             std::filesystem::remove(dir + "sr_test_resize.txt", hookEc);
             std::ofstream rf(dir + "sr_test_resize_done.txt", std::ios::trunc);
-            wxWindow* top = g_host.canvas ? g_host.canvas->GetParent() : nullptr;
+            // \u8d70\u5230\u9876\u5c42\uff1a\u753b\u5e03\u7684\u76f4\u63a5\u7236\u7a97\u53e3\u4e0d\u662f frame\uff0c\u53ea\u8c03\u5b83\u4f1a\u8ba9\u72b6\u6001\u680f\u4ecd\u505c\u5728\u539f\u5bbd
+            // \uff082026-12-22 \u5b9e\u6d4b\uff1a\u8bf7 1600 \u65f6 canvas=1584x900 \u4f46\u72b6\u6001\u680f sz_x \u4ecd\u4e3a 1024\uff09\u3002
+            wxWindow* top = g_host.canvas ? g_host.canvas : nullptr;
+            while (top && top->GetParent()) top = top->GetParent();
             if (top && w > 200 && h > 200) {
                 top->SetClientSize(w, h);
                 if (wxTheApp) wxTheApp->Yield(true);
