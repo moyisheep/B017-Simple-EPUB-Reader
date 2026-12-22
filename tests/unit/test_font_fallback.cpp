@@ -225,6 +225,57 @@ int main() {
         metrics->delete_font(h);
     }
 
+    // ---- 句读墨迹框审计（竖排③的判据来源）----
+    // 竖排把标点墨迹摆到字框右上要靠这个 ink 框反解位移，所以它必须是**真实轮廓墨迹**：
+    //   a) 不许是整格——带内嵌点阵的字面（MingLiU 等）在默认加载下返回整格 metrics，
+    //      看起来与 .notdef 的方框一模一样，据此定位等于按一个不存在的墨迹平移；
+    //   b) 全角空格（U+3000）本就没有墨迹，必须判「量不到」——它若还有四边齐全的 ink，
+    //      立刻红，这是防 .notdef 回潮的反向判据。
+    {
+        const float px = 18.0f;
+        struct InkCase { const char* name; std::uint32_t cp; bool expect_ink; };
+        const InkCase inkCases[] = {
+            { "。", 0x3002, true }, { "，", 0xFF0C, true }, { "：", 0xFF1A, true },
+            { "、", 0x3001, true }, { "「", 0x300C, true }, { "…", 0x2026, true },
+            { "全角空格", 0x3000, false },
+        };
+        for (const Setting& st : settings) {
+            const litehtml::uint_ptr h = make_font(metrics.get(), st.family, px);
+            const auto rec = sdl::lookup_font(h);
+            if (rec) {
+                for (const InkCase& c : inkCases) {
+                    const FT_Face face = sdl::font_library().covering_face(*rec, c.cp);
+                    const FT_UInt gid = face ? sdl::char_index(face, c.cp) : 0;
+                    float l = 0, t = 0, r = 0, b = 0;
+                    const bool got = gid != 0 &&
+                                     sdl::glyph_ink_box(face, gid, px, &l, &t, &r, &b);
+                    const float w = got ? (r - l) : 0.0f;
+                    const float hgt = got ? (b - t) : 0.0f;
+                    std::printf("  ink %-10s U+%04X gid=%u got=%d box=%.1f,%.1f,%.1f,%.1f  %s\n",
+                                c.name, c.cp, static_cast<unsigned>(gid), got ? 1 : 0,
+                                l, t, r, b, st.name);
+                    if (c.expect_ink) {
+                        const std::string what = std::string("标点墨迹框必须量到真实轮廓：") +
+                                                 c.name + " " + st.name;
+                        expect(got, what.c_str());
+                        // 整格（≈em × em）就是点阵 strike/.notdef 的特征。
+                        const std::string what2 = std::string("标点墨迹框不许是整格：") +
+                                                  c.name + " " + st.name;
+                        expect(got && w < px * 0.9f && hgt < px * 0.9f, what2.c_str());
+                        const std::string what3 =
+                            std::string("标点墨迹框必须落在字身内：") + c.name + " " + st.name;
+                        expect(got && w > 0.0f && hgt > 0.0f, what3.c_str());
+                    } else {
+                        const std::string what = std::string("无墨迹字形必须判量不到：") +
+                                                 c.name + " " + st.name;
+                        expect(!got, what.c_str());
+                    }
+                }
+            }
+            metrics->delete_font(h);
+        }
+    }
+
     std::printf("test_font_fallback: %s（失败 %d）\n", g_fail ? "FAILED" : "OK", g_fail);
     return g_fail ? 1 : 0;
 }
