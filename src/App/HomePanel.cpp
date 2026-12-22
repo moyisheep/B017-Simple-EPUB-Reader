@@ -184,7 +184,9 @@ Fonts make_fonts()
     f.pill     = uikit::Font(px(12.5), true);
     // 三枚文字链接与主按钮（12.5 bold）同高同色→层级没拉开：
     // 只动一个杠杆——字号降一档（颜色本就已经是 ink2 次级）。
-    f.nav      = uikit::Font(px(11.5));
+    // 与主按钮（12.5 bold）拉开层级：11.5 在 1.25 倍下只差 1.2 px（判据要 ≥2 px），
+    // 所以取 10.5（= 13.1 px，差 2.5 px）；字号层级里 10–11 正是「区块标题/辅助链接」那一档。
+    f.nav      = uikit::Font(px(10.5));
     f.eye      = uikit::Font(px(11.5));
     f.title    = uikit::Font(px(24), true);
     f.meta     = uikit::Font(px(12.5));
