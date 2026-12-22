@@ -394,6 +394,12 @@ public:
                 rgba[o + 2] = v;
                 rgba[o + 3] = 255;
             }
+    // 整图解码次数（取证用：渲染浪费审计的 decode 分母；零行为影响）。
+    static std::atomic<long long>& img_decode_count() {
+        static std::atomic<long long> c{0};
+        return c;
+    }
+
         }
     }
 
@@ -443,7 +449,8 @@ public:
 
     bool decode_full(DecodedImg& img, const char* baseurl, const std::string& src,
                      int want_long_side = 0) {
-        // 页族格式：按目标显示长边直接取像素面，省掉「编码成字节再解回」的往返。
+
+        img_decode_count().fetch_add(1, std::memory_order_relaxed);        // 页族格式：按目标显示长边直接取像素面，省掉「编码成字节再解回」的往返。
         if (book_ && want_long_side > 0) {
             std::vector<std::uint8_t> rgba;
             int pw = 0, ph = 0;

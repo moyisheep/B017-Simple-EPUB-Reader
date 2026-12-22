@@ -237,6 +237,19 @@ std::size_t face_registry_count();
 // 注意：本缓存 budgeted=false（不进总预算），因此 free 函数 mem 的
 // MemoryBudget::snapshot() 里**不会**出现 sdl-glyph，要查它只看这个入口。
 mem::CacheSnapshot glyph_cache_snapshot();
+// 「一次绘制要重做多少文本整形工作」的累计计数（取走即清零，仅供取证；默认零开销）。
+// 背景：plan_segments（UTF-8 解码 + 逐码点字面解析 + 分段）与 covering_face
+// （每次先取 g_ft_mutex 做 charmap 查询）都在每次 draw_text 里重跑一遍，
+// 没有按文本缓存——这里把它计数化，供「渲染浪费」审计量化。
+struct ShapeCallStats {
+    long long shape_calls = 0;       // plan_segments 调用次数
+    long long shape_codepoints = 0;  // 分段时遍历的码点数
+    long long cover_lookups = 0;     // covering_face 调用次数（含缓存命中）
+    long long cover_fc_matches = 0;  // 真正落到 fontconfig 匹配的次数
+    long long draw_text_calls = 0;   // SdlRenderTarget::draw_text 调用次数
+};
+ShapeCallStats take_shape_call_stats();
+void note_draw_text_call();
 
 // 数学字面（STIX General，随 exe_dir/fonts 部署）；FreeType 加载，四样式缓存。
 FT_Face math_face(bool bold, bool italic);

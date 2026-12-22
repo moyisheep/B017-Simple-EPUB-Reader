@@ -27,6 +27,15 @@
 namespace render {
 namespace sdl_detail {
 
+// ---- SIMP-22 渲染浪费审计计数（累积、取走即清零；定义必须在首个使用点之前）----
+// 量化「一次绘制要重做多少文本整形工作」：plan_segments 无文本缓存、covering_face
+// 每次先取 g_ft_mutex 做 charmap 查询，这两项都在每次 draw_text 里重跑。
+static std::atomic<long long> g_shape_calls{0};
+static std::atomic<long long> g_shape_codepoints{0};
+static std::atomic<long long> g_cover_lookups{0};
+static std::atomic<long long> g_cover_fc_matches{0};
+static std::atomic<long long> g_draw_text_calls{0};
+
 // ---- fontconfig 全局缓存 ----
 // FcInitLoadConfigAndFonts 会扫描全部系统字体，开销极大；进程级只加载一次。
 // 码点→回退字面缓存：同一码点只做一次 fontconfig 覆盖匹配。
@@ -370,6 +379,7 @@ FT_Face fc_cover_face(FontLibrary& lib, const std::vector<std::string>& families
 
 FT_Face FontLibrary::covering_face(const SdlFontRec& rec, std::uint32_t cp)
 {
+    g_cover_lookups.fetch_add(1, std::memory_order_relaxed);
     // FT_Face 不是线程安全的：与 set_face_size/加载字形等其他线程共享字面时，
     // 查 charmap 也必须在 g_ft_mtx 下进行。
     {
@@ -395,6 +405,7 @@ FT_Face FontLibrary::covering_face(const SdlFontRec& rec, std::uint32_t cp)
         if (it != g_cov_face_cache.end()) return it->second ? it->second : rec.base;
     }
 
+    g_cover_fc_matches.fetch_add(1, std::memory_order_relaxed);
     const FT_Face found = fc_cover_face(*this, families, cp, is_cjk_char(cp) != 0);
 
     {
@@ -968,6 +979,22 @@ void glyph_cache_trace_arm()
 }
 } // namespace
 
+ShapeCallStats take_shape_call_stats()
+{
+    ShapeCallStats s;
+    s.shape_calls = g_shape_calls.exchange(0, std::memory_order_relaxed);
+    s.shape_codepoints = g_shape_codepoints.exchange(0, std::memory_order_relaxed);
+    s.cover_lookups = g_cover_lookups.exchange(0, std::memory_order_relaxed);
+    s.cover_fc_matches = g_cover_fc_matches.exchange(0, std::memory_order_relaxed);
+    s.draw_text_calls = g_draw_text_calls.exchange(0, std::memory_order_relaxed);
+    return s;
+}
+
+void note_draw_text_call()
+{
+    g_draw_text_calls.fetch_add(1, std::memory_order_relaxed);
+}
+
 GlyphCacheStats take_glyph_cache_stats()
 {
     GlyphCacheStats s;
@@ -1098,6 +1125,7 @@ std::vector<FontSegment> plan_segments(const SdlFontRec& rec, const char* text,
 {
     std::vector<FontSegment> segs;
     if (!text || n == 0) return segs;
+    g_shape_calls.fetch_add(1, std::memory_order_relaxed);
     FontLibrary& lib = font_library();
 
     // 先整段解码：中文标点是否跟随汉字取决于**邻接**码点，逐码点原地决定看不到后一个字符。
@@ -1109,6 +1137,7 @@ std::vector<FontSegment> plan_segments(const SdlFontRec& rec, const char* text,
         const std::size_t adv = utf8_next_cp(text, n, i, &cp);
         cps.push_back(Decoded{i, i + adv, cp});
         i += adv;
+        g_shape_codepoints.fetch_add(1, std::memory_order_relaxed);
     }
 
     // 汉字字面：首次需要时解析一次（覆盖 U+4E2D 的字面就是本段正文的汉字字面）。

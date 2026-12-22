@@ -467,6 +467,23 @@ size_t prep_chapter_count();
 std::string prepare_chapter_cached(Book* book, int spine);  // 文本书相邻章预处理缓存（HostContract_Reading.cpp 跨 TU 调用）
 int ui_layout_count();
 int worker_layout_count();
+
+// SIMP-22 渲染浪费审计：一次动作的绘制/排版计数快照（只读，默认零行为影响）。
+// 「整帧重绘」与三类缓存命中分开计，否则「paint 次数」看不出一次滚动到底重画了几屏。
+struct WasteCounts {
+    long long paint_frames = 0;   // on_paint 进入次数
+    long long paint_home = 0;     // 主页自绘（无离屏目标）
+    long long paint_drag = 0;     // 选区拖拽快速路径（基帧 memcpy + 高亮）
+    long long paint_unit = 0;     // 单元条带缓存命中（页族/FXL 连续）
+    long long paint_band = 0;     // 滚动高带缓存命中
+    long long paint_strip = 0;    // 连续流条带复用命中（只画新露出的一带）
+    long long paint_full = 0;     // 整帧重绘（begin + clear + doc->draw 整视口）
+    long long layout_ui = 0;      // UI 线程排版次数
+    long long layout_worker = 0;  // worker 排版次数
+    long long present_convert = 0;  // RGBA→RGB 整帧转换次数
+};
+WasteCounts peek_waste_counts();
+void reset_waste_counts();
 bool pl_current_pending();
 // 目录模型重建耗时（含 nav 点摊平 + 树构建 + 编号；不含可见行物化）。
 // 钩子取证用：判据要求「换成分段/全量加载后，打开目录不差于改前」。

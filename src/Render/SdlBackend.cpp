@@ -375,6 +375,7 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
                                 const litehtml::web_color& color,
                                 const litehtml::position& pos)
 {
+    sdl_detail::note_draw_text_call();
     // 记录可能在别的线程被 delete_font 摘除：共享所有权保证本次绘制期间有效。
     const std::shared_ptr<const sdl_detail::SdlFontRec> rec =
         sdl_detail::lookup_font(hFont);

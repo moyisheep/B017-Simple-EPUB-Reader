@@ -567,19 +567,30 @@ void invariant_chapter_height(const Config& c)
 // ============================================================================
 // I3：负 text-indent 的首字不被内容盒裁掉（真实绘制，墨迹判据）
 // ============================================================================
+// 探针产物目录：按队规只许落工作区内（ctest 的工作目录是构建树 .build/<线程>），
+// 不使用系统临时目录（那在工作区外）。
+static std::filesystem::path probe_dir()
+{
+    std::error_code ec;
+    const std::filesystem::path d =
+        std::filesystem::current_path(ec) / "_testtmp" / "layout_invariants";
+    if (ec) return {};
+    std::filesystem::create_directories(d, ec);
+    return ec ? std::filesystem::path{} : d;
+}
+
 // 首行带内的最左墨迹列（-1 = 无墨）。单独实现以避免把后续行的墨迹算进来。
 int render_first_band_left(const std::string& html, int width, int height, int& ink_count,
                            bool& ok)
 {
     namespace fs = std::filesystem;
     std::error_code ec;
-    fs::path dir = fs::temp_directory_path(ec);
-    if (ec) {
+    const fs::path dir = probe_dir();
+    if (dir.empty()) {
         ok = false;
         return -1;
     }
-    dir /= "SimpleReader-out";
-    fs::create_directories(dir, ec);
+    std::filesystem::create_directories(dir, ec);
     const fs::path ppm = dir / "layout_invariants_band.ppm";
     ok = render::render_html_to_ppm(html, ppm.string(), width, height);
     if (!ok) return -1;

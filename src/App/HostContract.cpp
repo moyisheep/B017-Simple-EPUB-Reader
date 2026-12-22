@@ -485,6 +485,10 @@ static bool pan_x_available();                     // 横向平移是否可用�
 void pan_x_by(float physPx);                        // 版心水平平移（物理 px；中间键/Shift+滚轮/钩子共用）
 void jump_to_global(double g);                 // 虚拟滚动条：全局坐标 → 章内定位
 int gPrefetchDirection = 1;             // 预排版方向：+1 向下 / -1 向上
+// SIMP-22 渲染浪费审计：绘制路径分档计数（默认累加、只读；不是计时，取值成本可忽略）。
+// 定义必须在 on_paint 之前（同一 TU 的 C2065 防线），取值/清零见 peek/reset_waste_counts。
+static std::atomic<long long> g_paintHome{0}, g_paintDrag{0}, g_paintUnit{0}, g_paintBand{0},
+                               g_paintStrip{0}, g_paintFull{0};
 uint64_t metrics_typography_hash(int layoutW);
 
 
@@ -2186,6 +2190,7 @@ void on_paint(wxPaintEvent&) {
             plat::debug_log(buf);
             std::fputs(buf, stderr);
         }
+        g_paintHome.fetch_add(1, std::memory_order_relaxed);
         paint_stats_log(0.0, 0.0, 0.0, 0.0, 0.0, homeMs, 0.0, 3);
         return;
     }
@@ -2207,6 +2212,7 @@ void on_paint(wxPaintEvent&) {
             ++g_host.active->displayFrameSeq;
             present_display_frame(dc, g_host.active);
         }
+        g_paintDrag.fetch_add(1, std::memory_order_relaxed);
         maybe_start_paged_prefetch();
         return;
     }
@@ -2217,6 +2223,7 @@ void on_paint(wxPaintEvent&) {
     if (unit_cache_try_present(dc, w, h, w_phys, h_phys, dsf)) {
         const auto t_end = std::chrono::steady_clock::now();
         auto bms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
+        g_paintUnit.fetch_add(1, std::memory_order_relaxed);
         paint_stats_log(bms(t_auto - t0), bms(t_dc - t_auto), 0.0, 0.0, 0.0,
                         bms(t_end - t_dc), 0.0, 2);
         maybe_start_paged_prefetch();
@@ -2227,6 +2234,7 @@ void on_paint(wxPaintEvent&) {
     if (band_cache_try_present(dc, w, h, w_phys, h_phys, dsf)) {
         const auto t_end = std::chrono::steady_clock::now();
         auto bms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
+        g_paintBand.fetch_add(1, std::memory_order_relaxed);
         paint_stats_log(bms(t_auto - t0), bms(t_dc - t_auto), 0.0, 0.0, 0.0,
                         bms(t_end - t_dc), 0.0, 1);
         maybe_start_paged_prefetch();
@@ -2235,10 +2243,12 @@ void on_paint(wxPaintEvent&) {
 
     // ---- 连续文本流滚动条带复用：只重绘新露出的像素带 ----
     if (stream_strip_try_present(dc, w, h, w_phys, h_phys, dsf)) {
+        g_paintStrip.fetch_add(1, std::memory_order_relaxed);
         maybe_start_paged_prefetch();
         return;
     }
 
+    g_paintFull.fetch_add(1, std::memory_order_relaxed);
     const SceneTiming scene = paint_scene_to_target(w, h, w_phys, h_phys, dsf);
     const auto t_draw = std::chrono::steady_clock::now();
 
@@ -5468,6 +5478,30 @@ std::string current_book_format()
 size_t prep_chapter_count() { return gPrepChapters.size(); }
 int ui_layout_count() {
     return g_uiLayoutCount.load(std::memory_order_relaxed);
+}
+WasteCounts peek_waste_counts() {
+    WasteCounts c;
+    c.paint_frames = static_cast<long long>(g_paintFrames.load(std::memory_order_relaxed));
+    c.paint_home = g_paintHome.load(std::memory_order_relaxed);
+    c.paint_drag = g_paintDrag.load(std::memory_order_relaxed);
+    c.paint_unit = g_paintUnit.load(std::memory_order_relaxed);
+    c.paint_band = g_paintBand.load(std::memory_order_relaxed);
+    c.paint_strip = g_paintStrip.load(std::memory_order_relaxed);
+    c.paint_full = g_paintFull.load(std::memory_order_relaxed);
+    c.layout_ui = g_uiLayoutCount.load(std::memory_order_relaxed);
+    c.layout_worker = g_workerLayoutCount.load(std::memory_order_relaxed);
+    c.present_convert = static_cast<long long>(g_host.paintConvertCount);
+    return c;
+}
+void reset_waste_counts() {
+    g_paintHome.store(0, std::memory_order_relaxed);
+    g_paintDrag.store(0, std::memory_order_relaxed);
+    g_paintUnit.store(0, std::memory_order_relaxed);
+    g_paintBand.store(0, std::memory_order_relaxed);
+    g_paintStrip.store(0, std::memory_order_relaxed);
+    g_paintFull.store(0, std::memory_order_relaxed);
+    g_uiLayoutCount.store(0, std::memory_order_relaxed);
+    g_workerLayoutCount.store(0, std::memory_order_relaxed);
 }
 int worker_layout_count() {
     return g_workerLayoutCount.load(std::memory_order_relaxed);

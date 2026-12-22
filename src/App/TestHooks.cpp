@@ -971,6 +971,62 @@ static void poll_test_hooks_body()
         }
     }
     {
+        // SIMP-22 渲染浪费审计：绘制/整形/解码计数快照（请求文件首行写 reset 或 dump）。
+        // dump 会把「自上次 dump 以来」的增量写进结果文件，然后清零——因此按
+        // 「reset → 做一个动作 → dump」的顺序取一次动作的计数分母。
+        if (std::filesystem::exists(dir + "sr_test_waste.txt")) {
+            std::string verb = "dump";
+            { std::ifstream f(dir + "sr_test_waste.txt"); if (f) std::getline(f, verb); }
+            while (!verb.empty() && (verb.back() == '\r' || verb.back() == '\n')) verb.pop_back();
+            std::filesystem::remove(dir + "sr_test_waste.txt", hookEc);
+            if (verb == "reset") {
+                reset_waste_counts();
+                (void)render::sdl_detail::take_glyph_cache_stats();
+                (void)render::sdl_detail::take_shape_call_stats();
+                PortableContainer::img_decode_count().store(0, std::memory_order_relaxed);
+                { std::ofstream rf(dir + "sr_test_waste_dump.txt", std::ios::trunc); rf << "reset=1\n"; }
+            } else {
+                const WasteCounts w = peek_waste_counts();
+                const render::sdl_detail::GlyphCacheStats gs =
+                    render::sdl_detail::take_glyph_cache_stats();
+                const render::sdl_detail::ShapeCallStats ss =
+                    render::sdl_detail::take_shape_call_stats();
+                const long long decodes =
+                    PortableContainer::img_decode_count().exchange(0, std::memory_order_relaxed);
+                reset_waste_counts();
+                std::ofstream rf(dir + "sr_test_waste_dump.txt", std::ios::trunc);
+                if (rf) {
+                    TabState* a = g_host.active;
+                    rf << "paint_frames=" << w.paint_frames
+                       << " paint_home=" << w.paint_home
+                       << " paint_drag=" << w.paint_drag
+                       << " paint_unit=" << w.paint_unit
+                       << " paint_band=" << w.paint_band
+                       << " paint_strip=" << w.paint_strip
+                       << " paint_full=" << w.paint_full << '\n';
+                    rf << "layout_ui=" << w.layout_ui
+                       << " layout_worker=" << w.layout_worker
+                       << " present_convert=" << w.present_convert << '\n';
+                    rf << "glyph_lookups=" << gs.lookups
+                       << " glyph_misses=" << gs.misses << '\n';
+                    rf << "shape_calls=" << ss.shape_calls
+                       << " shape_codepoints=" << ss.shape_codepoints
+                       << " cover_lookups=" << ss.cover_lookups
+                       << " cover_fc_matches=" << ss.cover_fc_matches
+                       << " draw_text_calls=" << ss.draw_text_calls << '\n';
+                    rf << "img_decodes=" << decodes << '\n';
+                    rf << "book=" << (a && a->book ? 1 : 0)
+                       << " spine=" << (a ? a->cur_spine : -1)
+                       << " scroll=" << (a ? a->scroll_y : -1.0f)
+                       << " doc_h=" << (a ? a->doc_h : -1.0f)
+                       << " vh=" << viewport_h_doc()
+                       << " zoom=" << (a ? a->zoom : -1.0f) << '\n';
+                    rf.flush();
+                }
+            }
+        }
+    }
+    {
         // C 阶段冒烟：字体选择页导出 PNG（第 1 行输出路径，第 2 行可选过滤词）。
         if (std::filesystem::exists(dir + "sr_test_fontpage.txt")) {
             std::string out, query;
