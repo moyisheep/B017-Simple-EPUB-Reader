@@ -296,9 +296,11 @@ void case_offsets(Book& book, const std::string& tag)
             continue;
         }
 
-        // 逐段核对恒等式
+        // 逐段核对恒等式。首段之前的间隔要**整段**计入：新文本从首段开头起算，
+        // 那里根本没有「对应的分隔符」可以减 1——旧口径在首段之前可能还有 <title>
+        // 之类的整块文本（②之后不再进纯文本），差量就是它的全长。
         std::size_t gap = legacy_start[0];  // 首段之前的间隔
-        std::size_t cumulative = 0;         // Σ(gap−1)
+        std::size_t cumulative = gap;       // 首段前整段计入（不是 gap−1）
         std::size_t anno_bytes = gap > 1 ? gap - 1 : 0;
         for (std::size_t k = 0; k < paras.size(); ++k) {
             if (k > 0) {
@@ -593,26 +595,28 @@ void case_vertical_fixture(const fs::path& data_dir)
     }
     const auto& spine = book->get_spine();
     check(spine.size() >= 6, "竖排夹具至少 6 章");
-    // 每章正文 h2 是「第N篇　X篇」，title 同串；改前同串出现 2 次，改后 1 次。
+    // 判据不押「某字出现几次」这种与正文内容强耦合的量：夹具各章正文里可能另有同字。
+    // 真正的不变量是——**章标题（首段）在整章纯文本里只出现一次**。改前 <title> 与
+    // 正文标题各出一份 ⇒ 同一串出现 2 次，这条会红。
     int checked_chapters = 0;
-    std::size_t total_dup = 0;
+    std::size_t dup_chapters = 0;
     for (int i = 0; i < static_cast<int>(spine.size()) && i < 6; ++i) {
         const std::string plain = book->get_plain_text(i);
         if (plain.empty()) continue;
-        const std::size_t hits = count_hits(plain, "篇");
-        const std::size_t head_hits = count_hits(plain, u8"第一篇");
+        const std::string heading = plain.substr(0, plain.find('\n'));
+        if (heading.empty()) continue;
+        const std::size_t head_hits = count_hits(plain, heading);
         const std::size_t body_probe = count_hits(plain, u8"孫子");
-        std::printf("  ch%d plain=%zu 篇=%zu 第一篇=%zu 孫子=%zu\n", i + 1, plain.size(),
-                    hits, head_hits, body_probe);
-        // 每章标题里有两处「篇」（第N篇 + X篇），正文别处不再出现 ⇒ 恒为 2。
-        check(hits == 2, "每章「篇」只在章标题出现 2 次（title 不再复制一份）");
+        std::printf("  ch%d plain=%zu heading=%zu hits=%zu 孫子=%zu\n", i + 1,
+                    plain.size(), heading.size(), head_hits, body_probe);
+        check(head_hits == 1, "章标题（首段）在整章纯文本里只出现 1 次");
         check(body_probe > 0 || i == 0, "章内正文词有命中（通道自证）");
-        total_dup += hits;
+        if (head_hits != 1) ++dup_chapters;
         ++checked_chapters;
     }
     check(checked_chapters >= 5, "竖排夹具逐章检查过（非空断言）");
-    std::printf("  checked=%d 篇合计=%zu（6 章应为 12）\n", checked_chapters, total_dup);
-    check(total_dup == 12, "六章「篇」合计 12 次（= 2 × 6 章标题）");
+    std::printf("  checked=%d 标题重复章数=%zu\n", checked_chapters, dup_chapters);
+    check(dup_chapters == 0, "六章章标题都不重复");
 }
 
 } // namespace
