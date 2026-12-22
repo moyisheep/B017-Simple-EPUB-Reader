@@ -451,6 +451,24 @@ ScrollCurve g_curve;
 double g_lastInputMs = 0.0;
 bool g_firstPixPending = false;
 
+// 逐帧全字段日志（SR_SCROLL_FRAMES=1 → settings/scroll_frames.txt）：
+// 尖峰归因需要「那一帧 + 前后各几帧」的完整字段，只有 dt/step 看不出是长任务还是累积爆发。
+void scroll_frame_log(double frameMs, int rows, double y, int inflight, long long wkL,
+                      long long uiL, int spine) {
+    static const bool on = std::getenv("SR_SCROLL_FRAMES") != nullptr;
+    if (!on) return;
+    static FILE* fp = plat::fopen_utf8(settings_dir() + "scroll_frames.txt", "wb");
+    if (!fp) return;
+    static const auto t0 = std::chrono::steady_clock::now();
+    const double t = std::chrono::duration<double, std::milli>(
+                         std::chrono::steady_clock::now() - t0)
+                         .count();
+    std::fprintf(fp, "frame t=%.1f ms=%.2f rows=%d y=%.1f spine=%d inflight=%d wkL=%lld uiL=%lld",
+                 t, frameMs, rows, y, spine, inflight, wkL, uiL);
+    std::fputc(10, fp);
+    std::fflush(fp);
+}
+
 // 三次 Hermite：h00·p0 + h10·Td·v0 + h01·p1（末速为零，零过冲的结构性来源）。
 double curve_pos(const ScrollCurve& c, double t) {
     if (c.Td <= 0.0) return c.p1;
@@ -734,6 +752,9 @@ void on_scroll_anim_tick() {
     }
     smooth_dbg_log("tick", now - ss.lastMs, moved, g_host.active->scroll_y);
     smooth_dbg_log("dur", msOf(t2 - tPaint0), rows, 0.0f);
+    scroll_frame_log(msOf(t2 - tPaint0), rows, static_cast<double>(g_host.active->scroll_y),
+                     static_cast<int>(g_prelaidRequested.size()), worker_layout_count(),
+                     ui_layout_count(), g_host.active->cur_spine);
     ss.expected = g_host.active->scroll_y;
     ss.lastMs = now;
     ss.target = static_cast<float>(g_curve.p1);
