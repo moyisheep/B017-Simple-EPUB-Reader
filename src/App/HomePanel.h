@@ -110,6 +110,7 @@ public:
     wxRect geom_row(int i) const { return (i >= 0 && i < 8) ? m_rows[i] : wxRect(); }
     const wxRect& geom_card() const { return m_data.hasContinue ? m_panel : m_empty; }
     const wxRect& geom_shelf_rule() const { return m_sideFootRule; }
+    const wxRect& geom_progress() const { return m_progress; }
 
     // 命中测试：客户端物理像素坐标；无命中返回 kActNone。
     int Hit(int x, int y) const;
