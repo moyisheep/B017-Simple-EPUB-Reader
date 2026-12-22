@@ -4254,6 +4254,19 @@ void update_status_context()
     std::vector<status_fields::Seg> segs;   // 窄窗口自适应丢弃由 StatusBarView 负责
     float lineProgress = 0.0f;              // 顶边进度线（与 progress 字段同源口径）
     const bool inBook = g_host.active->book && !g_host.active->homeActive;
+    // 错误态可辨识（2026-12-22）：开书失败与「主页无书」在状态栏上原本完全一样
+    // （book=0、章名空、只剩帧率/渲染），用户无从判断是没开还是没打开成功。
+    // 失败时补一个独立字段键 open_failed（主页没有这个字段），文案带文件名。
+    if (!inBook && g_host.active && !g_host.active->lastError.empty()) {
+        std::string leaf = g_host.active->path.empty() ? std::string()
+                                                       : fs_filename_u8(g_host.active->path);
+        // 用已有键（data/lang 不在版本库里，新键在别人机器上会澄成原键名）。
+        std::string txt = std::string(lang::tr_or("msg.open_failed_detail", "Open failed: "));
+        if (!leaf.empty()) txt += leaf + "  ";
+        txt += g_host.active->lastError;
+        chapter = wxString::FromUTF8(txt.c_str());
+        segs.push_back({"open_failed", wxString::FromUTF8(txt.c_str()).utf8_string()});
+    }
     if (inBook) {
         if (g_cfg.status_item_visible("current")) {
             const int n = static_cast<int>(g_host.active->book->get_spine().size());
@@ -4317,13 +4330,26 @@ void update_status_context()
             }
             lineProgress = std::clamp(whole, 0.0f, 1.0f);
             if (g_cfg.status_item_visible("progress")) {
-                const int pct = static_cast<int>(lineProgress * 100.0f + 0.5f);
-                segs.push_back({"progress", wxString::Format(wxT("%d%%"), pct).utf8_string()});
+                // 一位小数：整数刻度下 1% 常常等于两屏多滚动，读数看着像死值。
+                segs.push_back({"progress",
+                    wxString::Format(wxT("%.1f%%"), lineProgress * 100.0f).utf8_string()});
             }
         }
         // 当前格式与版本（如 "MOBI v7" / "EPUB v3"）：数据源 Book::format_info()
         //（docs/format-toc-fix 与 BookFormatInfo 交付）；kStatusKeys 的 format 键
         // 此前从未渲染，属遗漏接线。
+        // 位置：第 N/M 节。M 是 spine 单元数（TXT 续块/漫画每页都算一个单元），
+        // 真正的「章」要等 BookChapter 表，所以文案用「节」不用「章」。
+        if (g_host.active->book && g_cfg.status_item_visible("section")) {
+            const int nsec = static_cast<int>(g_host.active->book->get_spine().size());
+            if (nsec > 0) {
+                const int cur = std::clamp(g_host.active->cur_spine + 1, 1, nsec);
+                segs.push_back({"section",
+                    (wxString::FromUTF8(std::string(lang::tr_or("status.current_progress",
+                                                              "Position: ")).c_str()) +
+                     wxString::Format(wxT("%d/%d"), cur, nsec)).utf8_string()});
+            }
+        }
         if (g_cfg.status_item_visible("format") && g_host.active->book) {
             const BookFormatInfo fi = g_host.active->book->format_info();
             std::string flabel = fi.format_name;
