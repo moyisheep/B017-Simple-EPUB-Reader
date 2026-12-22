@@ -381,6 +381,9 @@ void on_paint(wxPaintEvent&);
 void register_portable_contract();
 std::string tip_normalize_ws(const std::string& in);
 void hide_tooltip();
+// 取证：浮层真正从隐藏变显示的累计次数（已显示时的重复 Show 不计）。
+int tooltip_show_count();
+void tooltip_show_count_reset();
 void show_tooltip_now();
 void schedule_tooltip(const std::string& text, const wxPoint& pos, int delayMs = -1);
 // 锚点就地预览的缓存计数器（进状态 dump，用来证明 DOM 查询被压掉了）。

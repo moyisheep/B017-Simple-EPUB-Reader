@@ -1440,6 +1440,11 @@ bool hover_text_lookup(const void* doc, const std::string& id, std::string& out)
     return true;
 }
 
+// 浮层显示次数：只给取证用（判「鼠标横扫状态栏不得触发 Show/Hide 循环」）。
+static std::atomic<int> g_tooltipShows{ 0 };
+int tooltip_show_count() { return g_tooltipShows.load(std::memory_order_relaxed); }
+void tooltip_show_count_reset() { g_tooltipShows.store(0, std::memory_order_relaxed); }
+
 // ---- moved from wx_portable_host.cpp line 3287 ----
 void hide_tooltip()
 {
@@ -1481,6 +1486,7 @@ void show_tooltip_now()
     }
     g_host.tooltip->Fit();
     g_host.tooltip->SetPosition(g_host.tooltipPos + wxPoint(12, 16));
+    if (!g_host.tooltip->IsShown()) g_tooltipShows.fetch_add(1, std::memory_order_relaxed);
     g_host.tooltip->Show();
 }
 

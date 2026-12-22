@@ -3507,10 +3507,15 @@ wxWindow* create_host(wxWindow* parent) {
     // v2 状态栏：底部一行自建——章节主字段左侧自然伸展，右侧排版元信息贴边，
     // 中间一条细竖分隔；高度紧凑（不高于工具栏行高），左右内边距统一 8px。
     g_host.statusRow = new StatusBarView(root);
-    // Ctrl+hover 查看完整字段：走 schedule_tooltip 统一 tooltip_ctrl_hover 门控。
-    g_host.statusRow->Bind(wxEVT_MOTION, [](wxMouseEvent&) {
-        if (g_host.statusRow && !g_host.statusRow->FullMeta().empty())
-            schedule_tooltip(g_host.statusRow->FullMeta(), wxGetMousePosition());
+    // 状态栏**不挂任何悬停提示**（2026-12-22 用户报「悬停状态栏会弹出标题且不断闪烁」）：
+    // 原实现在 wxEVT_MOTION 里 schedule_tooltip(FullMeta)，鼠标每动一像素就重排一次
+    // 300 ms 定时器；浮层弹出后落点又在光标附近，合成的进出事件把它反复 show/hide。
+    // 状态栏是常驻信息条，信息就在行内，悬停提示只会闪；需要全量字段走右键菜单。
+    // 硬约束：状态栏区域内的鼠标移动**不得触发任何 Show/Hide**——这里只做一次收尾，
+    // 把从画布那边带过来的待弹浮层收起（进入时一次，不是循环）。
+    g_host.statusRow->Bind(wxEVT_ENTER_WINDOW, [](wxMouseEvent& e) {
+        hide_tooltip();
+        e.Skip();
     });
     // 状态栏右键菜单：静墨 IA——「字段」二级子菜单（逐字段勾选显隐）+
     // 「隐藏状态栏」；菜单只列本行实际渲染的字段（持久化键集 = AppSettings.cpp
