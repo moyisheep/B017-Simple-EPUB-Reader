@@ -978,7 +978,9 @@ std::string TocListView::ProbeHoverLoop()
 wxColour TocListView::DepthInk(const theme::ThemeTokens& tk, int depth) const
 {
     // 一级主色，往下逐级降一档（向底色混合）：0.70 / 0.50 / 0.40。
-    const double keep = depth <= 0 ? 1.0 : depth == 1 ? 0.70 : depth == 2 ? 0.50 : 0.40;
+    // 层级只用「一档」差：100 / 80 / 65 / 55%。旧的 70/50/40 越深越灰，
+    // 深层目录直接看不清（审评扣分项）；缩进与编号不变。
+    const double keep = depth <= 0 ? 1.0 : depth == 1 ? 0.80 : depth == 2 ? 0.65 : 0.55;
     const auto mix = [&](unsigned char fg, unsigned char bg) {
         return static_cast<unsigned char>(std::lround(bg + (fg - bg) * keep));
     };
