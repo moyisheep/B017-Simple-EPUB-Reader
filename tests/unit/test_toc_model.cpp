@@ -18,11 +18,11 @@ static int g_fail = 0;
 using toc_model::Model;
 // 行序列 → 节点下标序列：折叠断言一律比「节点序列」而不是行数——行数相同但行内容错位
 // （父行被子项顶掉之类）也能被抓到。
-static std::vector<int> seq_of(const std::vector<Row>& rows)
+static std::vector<int> seq_of(const std::vector<toc_model::Row>& rows)
 {
     std::vector<int> out;
     out.reserve(rows.size());
-    for (const Row& r : rows) out.push_back(r.node);
+    for (const toc_model::Row& r : rows) out.push_back(r.node);
     return out;
 }
 using toc_model::Node;
