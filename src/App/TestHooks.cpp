@@ -3011,6 +3011,46 @@ static void poll_test_hooks_body()
                     rf << "\n";
                 }
             }
+            // 闪烁的逐帧证据：「闪」在单张图里不存在，必须看偏移序列与覆盖窗计数。
+            // 请求内容：`row=<行> ms=<时长>`，结果按 30ms 采一次，写 offset/marquee_row/tip_visible。
+            if (std::filesystem::exists(dir + "sr_test_hover_seq.txt")) {
+                int row = 0;
+                int durMs = 900;
+                {
+                    std::ifstream f(dir + "sr_test_hover_seq.txt");
+                    std::string line;
+                    while (std::getline(f, line)) {
+                        if (line.rfind("row=", 0) == 0) row = std::atoi(line.c_str() + 4);
+                        else if (line.rfind("ms=", 0) == 0) durMs = std::atoi(line.c_str() + 3);
+                    }
+                }
+                std::filesystem::remove(dir + "sr_test_hover_seq.txt", hookEc);
+                std::ofstream rf(dir + "sr_test_hover_seq_result.txt", std::ios::trunc);
+                if (rf && g_host.toc) {
+                    g_host.toc->StartMarqueeForProbe(row);
+                    const int shows0 = g_host.toc->TipShowCount();
+                    const int hides0 = g_host.toc->TipHideCount();
+                    int prev = -1;
+                    int backwards = 0;
+                    int changes = 0;
+                    rf << "row=" << row << " dur_ms=" << durMs << "\n";
+                    for (int t = 0; t <= durMs; t += 30) {
+                        const int off = g_host.toc->MarqueeOffsetForProbe();
+                        const bool vis = g_host.toc->TipVisible();
+                        if (prev >= 0 && off < prev) ++backwards;   // 只该在「回行首」时出现
+                        if (prev >= 0 && off != prev) ++changes;
+                        prev = off;
+                        rf << "t=" << t << " off=" << off << " tip=" << (vis ? 1 : 0) << "\n";
+                        wxTheApp->Yield(true);
+                        wxMilliSleep(30);
+                    }
+                    rf << "changes=" << changes << " backwards=" << backwards
+                       << " tip_shows=" << (g_host.toc->TipShowCount() - shows0)
+                       << " tip_hides=" << (g_host.toc->TipHideCount() - hides0)
+                       << " marquee_span=" << g_host.toc->MarqueeSpanOf(row) << "\n";
+                    g_host.toc->StartMarqueeForProbe(-1);
+                }
+            }
             // 悬停呈现取证：模式 + 行可用宽/标题实测宽（判断是否需要滚动或折行）。
             if (std::filesystem::exists(dir + "sr_test_toc_preview.txt")) {
                 std::filesystem::remove(dir + "sr_test_toc_preview.txt", hookEc);

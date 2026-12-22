@@ -794,6 +794,19 @@ void TocListView::SetMarqueeOffsetForProbe(int px)
     Refresh(false);
 }
 
+void TocListView::StartMarqueeForProbe(int row)
+{
+    // 探针走的必须是产品路径：悬停行 + 同一套 span 计算 + 同一个定时器。
+    m_hover = (row >= 0 && row < static_cast<int>(m_rows.size())) ? row : -1;
+    m_marqueeTimer.Stop();
+    m_marqueeRow = m_hover;
+    m_marqueeOffset = 0;
+    m_marqueeDwell = 0;
+    m_marqueeSpan = MarqueeSpanOf(m_hover);
+    if (m_marqueeSpan > 0) m_marqueeTimer.Start(33);
+    Refresh(false);
+}
+
 void TocListView::OnMarqueeTimer(wxTimerEvent&)
 {
     if (m_marqueeRow < 0 || m_marqueeSpan <= 0) { m_marqueeTimer.Stop(); return; }
@@ -832,6 +845,8 @@ std::string TocListView::ProbeRowWidths()
         const int title = TitlePx(dc, row);
         out += "row=" + std::to_string(row) + " depth=" + std::to_string(r.depth) +
                " room=" + std::to_string(room) + " title=" + std::to_string(title) +
+               " top=" + std::to_string(RowTopOf(row)) +
+               " h=" + std::to_string(RowHeightAt(row)) +
                " need_scroll=" + (title > room ? "1" : "0") + " has_kids=" +
                (n.children.empty() ? "0" : "1") + " label=" + n.label + "\n";
     }

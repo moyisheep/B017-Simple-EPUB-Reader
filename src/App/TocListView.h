@@ -99,6 +99,9 @@ public:
     HoverMode Mode() const;
     int MarqueeSpanOf(int row) const;
     int HoverRowForProbeRow() const { return m_hover; }
+    void StartMarqueeForProbe(int row);   // 与 OnMotion 同一条启动路径（不许另写一套）
+    int RowTopAt(int row) const { return RowTopOf(row); }
+    int RowHeightPx(int row) const { return RowHeightAt(row); }
     int MarqueeOffsetForProbe() const { return m_marqueeOffset; }
     void SetMarqueeOffsetForProbe(int px);
     int TipShowCount() const { return m_tipShows; }
