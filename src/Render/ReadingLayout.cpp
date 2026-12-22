@@ -385,7 +385,14 @@ VerticalLayout layout_vertical(const std::u32string& text,
                                const std::vector<std::size_t>* source_offsets) {
     VerticalLayout out;
     if (font_size <= 0.0f || col_height <= 0.0f) return out;
-    const float stepY = font_size * std::max(1.0f, line_height);
+    // 列内字进 = 1 em：与浏览器 Range 度量、JLReq 的「字送り」一致。旧实现用
+    // `font_size * line_height` 当步进，把行距重复算进了字进——16 px 字号 + 1.5 行距
+    // 排出来字进 24 px（1.5 em），整篇字距偏松、列数偏少。line-height 现在只决定
+    // 列距（列与列的推进）：col_gap 由调用方按 `font_size * (line_height - 1)` 给出，
+    // 传负值则在此按同一口径回退。
+    const float stepY = font_size;
+    const float colGap = col_gap >= 0.0f ? col_gap
+                                         : font_size * (std::max(1.0f, line_height) - 1.0f);
     const float colW = font_size;                 // 全角 em 列宽
     const float topPad = font_size * 0.15f;
     const float hangPx = font_size * kHangEm;
@@ -519,7 +526,7 @@ VerticalLayout layout_vertical(const std::u32string& text,
     float maxBottom = 0.0f;
     for (size_t i = 0; i < cols.size(); ++i) {
         VerticalColumn& vc = out.columns[i];
-        vc.x = origin_right_x - colW - static_cast<float>(i) * (colW + col_gap);
+        vc.x = origin_right_x - colW - static_cast<float>(i) * (colW + colGap);
         vc.top = topPad;
         vc.bottom = cols[i].y;
         maxBottom = std::max(maxBottom, vc.bottom);
@@ -531,7 +538,7 @@ VerticalLayout layout_vertical(const std::u32string& text,
     }
     out.column_width = colW;
     out.width = static_cast<float>(cols.size()) * colW +
-                static_cast<float>(cols.size() - 1) * col_gap;
+                static_cast<float>(cols.size() - 1) * colGap;
     out.height = maxBottom;
     return out;
 }
