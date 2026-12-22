@@ -89,6 +89,8 @@ public:
     void DrawPolygon(size_t n, const wxPoint* pts, int xoffset, int yoffset, int fillStyle = wxODDEVEN_RULE);
     void DrawText(const wxString& text, int x, int y);
     void DrawText(const wxString& text, const wxPoint& p) { DrawText(text, p.x, p.y); }
+    // 侧排文字（顺时针 90°）：(x,y) 为文字块左上角，长度向下。
+    void DrawTextRot90(const wxString& text, int x, int y);
     void DrawBitmap(const wxBitmap& bmp, int x, int y, bool useMask = false);
     void DrawBitmap(const wxBitmap& bmp, const wxPoint& p) { DrawBitmap(bmp, p.x, p.y, false); }
 

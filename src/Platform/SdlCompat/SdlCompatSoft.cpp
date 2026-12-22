@@ -399,6 +399,21 @@ void SrSoftCanvas::blendCoverage(const std::uint8_t* cov, int cw, int ch, int cp
     }
 }
 
+void SrSoftCanvas::blendCoverageRot90(const std::uint8_t* cov, int cw, int ch, int cpitch,
+                                       int physX, int physY, SrRGBA c) {
+    for (int r = 0; r < ch; ++r) {
+        const int xx = physX - r;
+        if (xx < cx0_ || xx >= cx1_ || xx < 0 || xx >= w_) continue;
+        const std::uint8_t* src = cov + static_cast<size_t>(r) * cpitch;
+        for (int col = 0; col < cw; ++col) {
+            const int yy = physY + col;
+            if (yy < cy0_ || yy >= cy1_ || yy < 0 || yy >= h_) continue;
+            const int a = static_cast<int>(src[col]) * c.a / 255;
+            if (a > 0) blend(xx, yy, c, a);
+        }
+    }
+}
+
 void SrSoftCanvas::blitDevice(const std::uint8_t* rgba, int w, int h, int physX, int physY, bool opaque)
 {
     if (!rgba || w <= 0 || h <= 0) return;

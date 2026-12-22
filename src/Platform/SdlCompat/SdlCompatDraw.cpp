@@ -216,6 +216,49 @@ void draw_text(SrSoftCanvas* canvas, const std::wstring& text, float x, float yT
     });
 }
 
+// 侧排文字：与 draw_text 同一套字形缓存，但逐字按顺时针 90° 摸转后沿 +y 推进。
+// (x, yTop) 是转后文字块的左上角：长度向下、厚度向右（厚度 = 行高）。
+void draw_text_rot90(SrSoftCanvas* canvas, const std::wstring& text, float x, float yTop,
+                      const wxFont& f, const wxColour& colour)
+{
+    if (!canvas || text.empty()) return;
+    const float px = font_pixel_size(f);
+    if (px <= 0.0f) return;
+    FT_Face primary = primary_typeface(f.face_, f.weight_, f.italic_);
+    if (!primary) return;
+    const double ds = canvas->curScale();
+    const float devpx = static_cast<float>(px * ds);
+    float ascMetric = 0.0f;
+    render::sdl_detail::face_line_metrics(primary, devpx, &ascMetric, nullptr);
+    const double originX = canvas->mapX(x) + ascMetric;
+    double penY = canvas->mapY(yTop);
+    const SrRGBA col = to_rgba(colour);
+    for_each_run(text, primary, f.weight_, f.italic_,
+                 [&](FT_Face tf, const char* data, size_t len) {
+        if (!tf) return;
+        size_t i = 0;
+        while (i < len) {
+            unsigned char c = static_cast<unsigned char>(data[i]);
+            uint32_t cp = c; size_t adv = 1;
+            if (c < 0x80) { cp = c; adv = 1; }
+            else if ((c & 0xE0) == 0xC0 && i+1 < len) { cp=((c&0x1Fu)<<6)|(data[i+1]&0x3Fu); adv=2; }
+            else if ((c & 0xF0) == 0xE0 && i+2 < len) { cp=((c&0x0Fu)<<12)|((data[i+1]&0x3Fu)<<6)|(data[i+2]&0x3Fu); adv=3; }
+            else if ((c & 0xF8) == 0xF0 && i+3 < len) { cp=((c&0x07u)<<18)|((data[i+1]&0x3Fu)<<12)|((data[i+2]&0x3Fu)<<6)|(data[i+3]&0x3Fu); adv=4; }
+            FT_UInt gi = render::sdl_detail::char_index(tf, cp);
+            const render::sdl_detail::CachedGlyphPtr cg = render::sdl_detail::get_glyph(tf, gi, devpx);
+            if (cg && cg->valid) {
+                // 把横排的 (笔位+字形左边距, 基线-字形顶) 撞到旋转坐标：
+                // x0 = originX + bitmap_top（每一行向左一像素），y0 = 笔位 + bitmap_left。
+                canvas->blendCoverageRot90(cg->bitmap.data(), cg->width, cg->rows, cg->pitch,
+                    static_cast<int>(std::lround(originX + cg->bitmap_top)),
+                    static_cast<int>(std::lround(penY)) + cg->bitmap_left, col);
+            }
+            if (cg) penY += cg->advance_x;
+            i += adv;
+        }
+    });
+}
+
 float text_height(const wxFont& f)
 {
     const float px = font_pixel_size(f);
@@ -427,6 +470,14 @@ void wxDC::DrawText(const wxString& text, int x, int y)
     if (!c) return;
     draw_text(c, text.wstr(), static_cast<float>(x), static_cast<float>(y),
                  d_->font, d_->textFg);
+}
+
+void wxDC::DrawTextRot90(const wxString& text, int x, int y)
+{
+    SrSoftCanvas* c = dc_ensure_canvas(*this);
+    if (!c) return;
+    draw_text_rot90(c, text.wstr(), static_cast<float>(x), static_cast<float>(y),
+                    d_->font, d_->textFg);
 }
 
 void wxDC::DrawBitmap(const wxBitmap& bmp, int x, int y, bool useMask)

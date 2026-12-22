@@ -48,6 +48,9 @@ public:
     void Checkmark(int x, int y, int w, int h, const wxColour& c, double stroke);
     void Chevron(int cx, int cy, int size, bool down, const wxColour& c, double stroke);
     void Text(const wxString& s, int x, int y, const wxFont& f, const wxColour& c);
+    // 侧排文字：整串顺时针转 90°，沿 +y（向下）推进。字形由 GC 的旋转矩阵按物理分辨率
+    // 重新栅格化，不是把横排位图重采样。`x` 是行内起点的右缘，`y` 是文字块顶端。
+    void TextRot90(const wxString& s, int x, int y, const wxFont& f, const wxColour& c);
     wxSize Measure(const wxString& s, const wxFont& f);
     wxDC& dc() { return dc_; }
 

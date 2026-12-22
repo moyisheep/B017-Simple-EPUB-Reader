@@ -53,6 +53,10 @@ public:
     // ---- 字形覆盖混合（物理坐标；文本由 draw_text 驱动）----
     void blendCoverage(const std::uint8_t* cov, int cw, int ch, int cpitch,
                        int physX, int physY, SrRGBA c);
+    // 字形覆盖混合（顺时针 90°）：源像素 (r,c) 落到 (physX-r, physY+c)。
+    // 90° 只是像素重排，不做重采样；字形仍按物理分辨率栅格化。
+    void blendCoverageRot90(const std::uint8_t* cov, int cw, int ch, int cpitch,
+                            int physX, int physY, SrRGBA c);
 
 private:
     struct State {

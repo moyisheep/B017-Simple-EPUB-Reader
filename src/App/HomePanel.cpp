@@ -66,7 +66,7 @@ constexpr int kShelfHeights[3] = { 86, 122, 96 };          // 三本的高度序
 // 需要 33 DIP 净宽，40 宽才有 7 DIP 余量，不再靠压缩间距硬塞。
 // 审评：4 根脊占近一半横向预算只为装饰。收到 3 根、总宽 ≤150 DIP；
 // **减根数不减脊宽**：实宽 = base × 1.1 = 41.8/46.2/41.8，仍 ≥40 → 作者竖排不变短。
-constexpr int kShelfWidths[3]  = { 38, 42, 38 };
+constexpr int kShelfWidth = 41;
 constexpr int kShelfInkPadX    = 4;    // 文字距书脊左右边缘
 constexpr int kShelfInkPadY    = 8;    // 文字距书脊上下边缘
 constexpr int kShelfColGap     = 5;    // 两排之间的间距（盒间距；墨迹间隙实测见报告）
@@ -82,9 +82,10 @@ constexpr int kCardProgH  = 2;    // 记录态贴底进度条高度（细到不�
 constexpr int kCardProgInsetX = 12;   // 左右各内缩，不顶到卡片圆角
 constexpr int kCardProgInsetY = 6;    // 离卡片下边缘的距离（不压边框）
 
-int shelf_slot_w(int i)
+int shelf_slot_w(int /*i*/)
 {
-    return static_cast<int>(std::lround(kShelfWidths[i] * kShelfScale));
+    // 侧排后一行字只占字高那么宽，脊宽因此与书名长短无关：常量 41 DIP，三根一样宽。
+    return kShelfWidth;
 }
 
 int shelf_total_w()
@@ -832,9 +833,23 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
         for (int i = 0; i < shelfN; ++i) {
             const wxRect& br = m_rows[i];
             const Row& row = d.rows[static_cast<size_t>(i)];
-            const ShelfTone tone =
+            const ShelfTone baseTone =
                 shelf_slot_tone(i, row.path.empty() ? row.title : row.path, dark);
-            const wxColour coverInk = spine_ink(tone);
+            // 悬停/选中只改脊底色：整体朝远离底色的方向挪 20 级（逐通道≥12），
+            // 不描边、不改几何 → 命中区稳定，书脊也不会被边线切成「框」。
+            const bool hot = (m_hover == kActRow + i || m_sel == kActRow + i);
+            ShelfTone tone = baseTone;
+            if (hot) {
+                const int dir = (static_cast<int>(baseTone.r) + baseTone.g + baseTone.b) / 3 < 128
+                                    ? +20
+                                    : -20;
+                auto mv = [&](unsigned char v) {
+                    return static_cast<unsigned char>(
+                        std::clamp(static_cast<int>(v) + dir, 0, 255));
+                };
+                tone = ShelfTone{ mv(baseTone.r), mv(baseTone.g), mv(baseTone.b) };
+            }
+            const wxColour coverInk = spine_ink(baseTone);
             const wxRect r = R(br);
             // 底部轻微投影：书"坐"在架上，不是浮着的色块。
             cv.Rect(wxRect(r.x + W(1), r.y + r.height, r.width, W(1)), s.line);
@@ -848,10 +863,6 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
                     wxColour(std::min(255, static_cast<int>(tone.r) + 18),
                              std::min(255, static_cast<int>(tone.g) + 18),
                              std::min(255, static_cast<int>(tone.b) + 18)));
-            if (m_hover == kActRow + i || m_sel == kActRow + i) {
-                // 悬停/选中：只加一层淡描边，不改变几何 → 命中区稳定、不会闪。
-                cv.RoundStroke(r, W(3), s.accent, W(1.5));
-            }
             Data::CoverFit& fit = d.coverFit[i];
             fit = Data::CoverFit{};
             const wxString title = uikit::U8(row.title);
@@ -869,14 +880,13 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
                 m_coverMeta[i] = wxRect();
                 continue;
             }
-            // ---- 两排竖排：**右列书名、左列作者·时长** ----
-            // 理由：中文竖排右起为先读 → 书名在右（靠书脊中线一侧），作者·时长在左（贴书脊接缝，
-            // 作次要信息）；两列间距 2 DIP，四边留白 上/下 ≥8、左/右 ≥4（见 kShelfInkPad*）。
+            // ---- 侧排：整串转 90°，**右列书名、左列作者·时长** ----
+            // 书脊上读字是「字头朝外、从上往下」，所以是整串旋转（字形也跟着转），不是逐字堆叠；
+            // 旋转后一行字只占一个行高，脊宽才能写成常量（kShelfWidth）。
             const wxSize gName = cv.Measure(wxString::FromUTF8("\xE5\xAD\x97"), f.cover);
             const wxSize gMeta = cv.Measure(wxString::FromUTF8("\xE5\xAD\x97"), f.coverMeta);
-            const int colNameW = std::max(1, static_cast<int>(std::lround(gName.x / sc)));
-            const int colMetaW = std::max(1, static_cast<int>(std::lround(gMeta.x / sc)));
-            // 两列作为一个整体水平居中：宽脊不会一边挤一边空（左右留白因此相等且 ≥4）。
+            const int colNameW = std::max(1, static_cast<int>(std::lround(gName.y / sc)));
+            const int colMetaW = std::max(1, static_cast<int>(std::lround(gMeta.y / sc)));
             const int blockW = colMetaW + kShelfColGap + colNameW;
             const int blockX = br.x + (br.width - blockW) / 2;
             const int leftX2 = blockX;
@@ -885,40 +895,28 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
             m_coverName[i] = wxRect(rightX, br.y + kShelfInkPadY, colNameW, innerH);
             m_coverMeta[i] = wxRect(leftX2, br.y + kShelfInkPadY, colMetaW, innerH);
 
-            // 逐字从上往下堆；放不下先量 `…` 再截，末尾留省略号而不是切半个字。
-            auto stack = [&](const std::string& text, const wxFont& fo, int colX, int colW,
-                             const wxColour& ink, bool countFit, wxFont& dummy) {
-                (void)dummy;
-                const wxSize g = cv.Measure(wxString::FromUTF8("\xE5\xAD\x97"), fo);
-                const int step = std::max(1, static_cast<int>(std::lround(g.y / sc * 0.95)));
-                const int cap = std::max(1, innerH / step);
-                wxString shown = uikit::U8(text);
-                bool cut = false;
-                if (static_cast<int>(shown.length()) > cap) {
-                    shown = shown.Left(static_cast<size_t>(std::max(1, cap - 1)));
-                    shown = trim_open_tail(shown);   // 半截括号整段砍掉 + 行末不留悬空开括号
-                    shown += wxString::FromUTF8("\xE2\x80\xA6");
-                    cut = true;
-                }
+            // 侧排一行字：长度上限 = 书脊可用高，超出按整字截断并留一个 `…`。
+            auto rot = [&](const std::string& text, const wxFont& fo, int colX, int colW,
+                           const wxColour& ink, bool countFit) {
+                const wxString full = uikit::U8(text);
+                const wxString shown = uikit::Ellipsize(cv, full, fo, W(innerH));
+                const bool cut = shown.length() < full.length();
+                const wxSize m = cv.Measure(shown, fo);
                 if (countFit) {
-                    fit.capacity = cap;
+                    fit.capacity = static_cast<int>(full.length());
                     fit.shown = static_cast<int>(shown.length()) - (cut ? 1 : 0);
                     fit.ellipsis = cut;
                 }
-                int y = br.y + kShelfInkPadY + std::max(0, (innerH - cap * step) / 2);
-                for (size_t k = 0; k < static_cast<size_t>(shown.length()); ++k) {
-                    const wxString ch = shown.Mid(k, 1);
-                    const int cw = cv.Measure(ch, fo).x;
-                    cv.Text(ch, X(colX) + (W(colW) - cw) / 2, Y(y), fo, ink);
-                    y += step;
-                }
+                const int lenDip = static_cast<int>(std::lround(m.x / sc));
+                const int startY = br.y + kShelfInkPadY + std::max(0, (innerH - lenDip) / 2);
+                const int xLeft = X(colX) + std::max(0, (W(colW) - m.y) / 2);
+                cv.TextRot90(shown, xLeft, Y(startY), fo, ink);
             };
-            const wxColour metaInk = ink_on(tone, 0.34);
+            const wxColour metaInk = ink_on(baseTone, 0.34);
             d.coverNameLen[i] = static_cast<int>(uikit::U8(row.title).length());
             d.coverMetaLen[i] = static_cast<int>(uikit::U8(row.coverMeta).length());
-            wxFont noop1 = f.cover, noop2 = f.coverMeta;
-            stack(row.title, f.cover, rightX, colNameW, coverInk, true, noop1);
-            stack(row.coverMeta, f.coverMeta, leftX2, colMetaW, metaInk, false, noop2);
+            rot(row.title, f.cover, rightX, colNameW, coverInk, true);
+            rot(row.coverMeta, f.coverMeta, leftX2, colMetaW, metaInk, false);
         }
         for (int i = shelfN; i < kMaxRows; ++i) {
             d.coverFit[i] = Data::CoverFit{};

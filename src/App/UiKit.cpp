@@ -89,6 +89,14 @@ Canvas::~Canvas()
     }
 }
 
+void Canvas::TextRot90(const wxString& s, int x, int y, const wxFont& f, const wxColour& c)
+{
+    // 底层将字形按物理分辨率栅格化后整体顺时针转 90°（像素重排，不重采样），
+    // 所以字形仍是清晰的，而不是把横排位图拉伸成竖条。(x,y) = 文字块左上角。
+    dc_.SetFont(f);
+    dc_.SetTextForeground(c);
+    dc_.DrawTextRot90(s, x, y);
+}
 void Canvas::FlushGc()
 {
     if (gc_) gc_->Flush();
