@@ -21,6 +21,18 @@
 
 namespace stats_model {
 
+// 近 N 天（含今天）滚动窗口合计，单位与 perDayUs 一致（微秒）。
+// 口径单点：实现与测试都走这里，避免"界面按滚动窗口、导出处按日历月"两套数。
+inline double rolling_days_us(const std::map<int64_t, double>& perDayUs, int64_t todayNum, int days)
+{
+    double sum = 0.0;
+    for (int k = 0; k < days; ++k) {
+        const auto it = perDayUs.find(todayNum - k);
+        if (it != perDayUs.end()) sum += it->second;
+    }
+    return sum;
+}
+
 struct BookStat {
     std::string key;          // 分组稳定键：活书=path；孤儿=snap_path；失联=book:<id>
     std::string path;

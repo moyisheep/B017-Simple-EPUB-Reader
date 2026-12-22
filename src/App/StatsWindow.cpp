@@ -1120,6 +1120,8 @@ private:
             const std::vector<statnum::Parts> col0{ vals[0], vals[2] };
             const std::vector<statnum::Parts> col1{ vals[1], vals[3] };
             const int cellField[2] = { IntFieldPx(cv, col0, cellF), IntFieldPx(cv, col1, cellF) };
+            // 口径已是滚动窗口（近 7 天 / 近 30 天），文案沿用集成线既有键；
+            // 第 4 列保留「日均」（列宽对齐由上面 IntFieldPx 保证）。
             const char* labKeys[4] = { "stats.overview.today", "stats.range.week",
                                        "stats.range.month", "stats.overview.day_avg" };
             const char* labDefs[4] = { "今日", "近 7 天", "近 30 天", "日均" };

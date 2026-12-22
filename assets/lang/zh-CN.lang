@@ -248,7 +248,7 @@ home.hint|双击主页空白处即可打开文件
 home.section.continue|继续阅读
 home.section.recent|最近阅读
 home.section.actions|快捷入口
-home.stat.week|本周
+home.stat.week|近 7 天
 home.stat.streak|连续天数
 home.stat.books|书目
 home.unit.books|本
@@ -278,9 +278,9 @@ stats.summary.total|总阅读时长：
 stats.summary.today|今日阅读时长：
 stats.summary.streak|连续阅读天数：
 stats.summary.streak_unit| 天
-stats.summary.week_total|本周合计：
+stats.summary.week_total|近 7 天合计：
 stats.summary.daily_avg|日均：
-stats.summary.month|本月合计：
+stats.summary.month|近 30 天合计：
 stats.summary.books_count|累计书目：
 stats.summary.data_dir|数据目录：
 stats.summary.dir_missing|（无法定位「文档」目录）
@@ -627,7 +627,7 @@ dlg.prefs.mru_max|最近书目条数
 dlg.prefs.autoscroll_speed|滚屏速度（像素/秒，0 = 关闭）
 dlg.prefs.advanced_fail|无法用系统默认编辑器打开 settings.toml
 home.recent.empty|（暂无最近书目）
-home.stat.month|本月
+home.stat.month|近 30 天
 home.stat.today|今日
 msg.load_failed_body|无法打开该文件：可能是不支持的格式、文件损坏或解包器遇到错误。
 msg.load_failed_detail|详细信息：
@@ -707,8 +707,8 @@ stats.chapter.empty_book|还没有章节阅读记录
 stats.chapter.col.pct|占比
 stats.overview.total|总阅读时长
 stats.overview.today|今日
-stats.overview.week|本周
-stats.overview.month|本月
+stats.overview.week|近 7 天
+stats.overview.month|近 30 天
 stats.overview.streak|连续阅读
 stats.overview.day_avg|日均
 stats.overview.books|累计书目

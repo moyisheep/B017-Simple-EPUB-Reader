@@ -311,14 +311,10 @@ static Model load_uncached(const std::string& dir8, int days)
     m.todaySec = todayIt == m.perDayUs.end() ? 0 : static_cast<int64_t>(todayIt->second / US + 0.5);
 
     if (hasNow) {
-        int64_t monthUs = 0;
-        for (const auto& [dayNum, us] : m.perDayUs) {
-            const std::time_t daySec = static_cast<std::time_t>(dayNum * 86400 - 43200);
-            std::tm dl {};
-            if (localtime_port(daySec, dl) &&
-                dl.tm_year == nowLt.tm_year && dl.tm_mon == nowLt.tm_mon)
-                monthUs += static_cast<int64_t>(us);
-        }
+        // 滚动窗口口径（规范 §10.4）：这里的数就是「近 30 天」，不是本地日历月。
+        // 日历月会让 1 号和 31 号给出同样好看的数，读者无法据此比较；滚动窗口与
+        // 时间轴（last30）同一套语义，界面与 CSV/导出也只有一个口径。
+        const double monthUs = rolling_days_us(m.perDayUs, todayNum, 30);
         m.monthSec = static_cast<int64_t>(monthUs / US + 0.5);
     }
 

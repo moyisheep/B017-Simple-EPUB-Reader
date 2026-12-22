@@ -250,7 +250,7 @@ home.hint|Double-click the blank area to open a file
 home.section.continue|Continue reading
 home.section.recent|Recent
 home.section.actions|Quick actions
-home.stat.week|This week
+home.stat.week|Last 7 daysThis week
 home.stat.streak|Day streak
 home.stat.books|Books
 home.unit.books|books
@@ -280,9 +280,9 @@ stats.summary.total|Total:
 stats.summary.today|Today: 
 stats.summary.streak|Streak: 
 stats.summary.streak_unit| days
-stats.summary.week_total|This week: 
+stats.summary.week_total|Last 7 days: This week: 
 stats.summary.daily_avg|Daily avg:
-stats.summary.month|This month:
+stats.summary.month|Last 30 days: This month:
 stats.summary.books_count|Books: 
 stats.summary.data_dir|Data folder: 
 stats.summary.dir_missing|(cannot locate Documents folder)
@@ -629,7 +629,7 @@ dlg.prefs.mru_max|Recent books limit
 dlg.prefs.autoscroll_speed|Scroll speed (px/s, 0 = off)
 dlg.prefs.advanced_fail|Could not open settings.toml with the default editor
 home.recent.empty|(No recent books)
-home.stat.month|This Month
+home.stat.month|Last 30 daysThis Month
 home.stat.today|Today
 msg.load_failed_body|Cannot open this file: unsupported format, corrupted file, or a decoder error.
 msg.load_failed_detail|Details:
@@ -709,8 +709,8 @@ stats.chapter.empty_book|No chapter reading records yet
 stats.chapter.col.pct|Share
 stats.overview.total|Total reading time
 stats.overview.today|Today
-stats.overview.week|This week
-stats.overview.month|This month
+stats.overview.week|Last 7 daysThis week
+stats.overview.month|Last 30 daysThis month
 stats.overview.streak|Current streak
 stats.overview.day_avg|Daily average
 stats.overview.books|Total books

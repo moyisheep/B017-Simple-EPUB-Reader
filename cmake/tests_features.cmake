@@ -94,6 +94,17 @@ target_include_directories(test_stats_markdown PRIVATE
 target_compile_features(test_stats_markdown PRIVATE cxx_std_17)
 add_test(NAME stats_markdown COMMAND test_stats_markdown)
 
+# F15：统计窗口口径（近 7 天 / 近 30 天必须是滚动窗口，不是日历周/月）。
+# 纯函数用例：不碰 sqlite、不依赖系统时间，口径钉在 stats_model::rolling_days_us 上。
+add_executable(test_stats_windows
+    tests/unit/test_stats_windows.cpp
+)
+target_include_directories(test_stats_windows PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+)
+target_compile_features(test_stats_windows PRIVATE cxx_std_17)
+add_test(NAME stats_windows COMMAND test_stats_windows)
+
 # F14：章节时长聚合（纯聚合 + 只读 sqlite 容错；链接 recorder 取 sqlite 头/库）。
 add_executable(test_chapter_stats
     tests/unit/test_chapter_stats.cpp

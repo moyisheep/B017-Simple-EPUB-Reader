@@ -133,8 +133,8 @@ struct StatsData
     bool    booksOk = false;
     int64_t totalSec = 0;
     int64_t todaySec = 0;
-    int64_t monthSec = 0;     // 本月（本地日历月）；旧口径，重设计后改用 last30Sec
-    int64_t last30Sec = 0;    // 近 30 个本地日（滚动）合计秒数
+    int64_t monthSec = 0;     // 本月（本地日历月）；旧口径，滚动口径见 last30Sec
+    int64_t last30Sec = 0;    // 近 30 个本地日（滚动）合计秒数 —— 界面与导出的「近 30 天」用这个
     int64_t dayAvgSec = 0;    // 近 7 日合计 / 近 7 日活跃天数
     int     streak   = 0;
     int     bookCount = 0;    // Books.db 累计书目数（全表计数，不受 TopN 截断）
