@@ -164,38 +164,6 @@ litehtml::document::ptr create_document_cached(const litehtml::estring& html, li
     return doc;
 }
 
-// Prelayout worker 专用建档：每线程各留一份已解析的 master/user 表。
-// 为什么不复用 create_document_cached：那张表由 mutex 保护、跨线程共享一份
-// litehtml::css，而 worker 有 1–3 条线程并发建档；thread_local 既拿到「样式表只
-// 解析一次」的收益，又不需要假设 litehtml::css 在并发匹配期是只读的。
-// 跳过缓存的条件与 create_document_cached 逐条一致（@font-face/@media/@import
-// 与 SR_TEST_NO_CSS_CACHE），所以两条路径的版式口径不会分叉。
-litehtml::document::ptr create_document_worker(const char* html,
-                                              litehtml::document_container* container,
-                                              const std::string& user_css)
-{
-    struct Cache {
-        std::string                    user_key;
-        std::shared_ptr<litehtml::css> master;
-        std::shared_ptr<litehtml::css> user;
-    };
-    static thread_local Cache cache;
-    const std::string master_css_text(litehtml::master_css);
-    const char* no_cache = std::getenv("SR_TEST_NO_CSS_CACHE");
-    if ((no_cache && no_cache[0] && std::string(no_cache) != "0") ||
-        !pre_parsable(master_css_text) || !pre_parsable(user_css)) {
-        return litehtml::document::createFromString({ html, litehtml::encoding::utf_8 }, container,
-                                                    litehtml::master_css, user_css);
-    }
-    if (!cache.master || !cache.user || cache.user_key != user_css) {
-        cache.master   = parse_stylesheet(master_css_text, litehtml::cascade_scope_user_agent);
-        cache.user     = parse_stylesheet(user_css, litehtml::cascade_scope_author);
-        cache.user_key = user_css;
-    }
-    return litehtml::document::createFromString({ html, litehtml::encoding::utf_8 }, container,
-                                               cache.master, cache.user);
-}
-
 // B1：平滑滚动帧节拍已迁 HostScroll.cpp（声明见 HostInternal.h）。
 
 // UTF-8 字节串安全取文件名/扩展名/父目录：Windows 下 fs::path 窄构造按 ANSI(ACP)
@@ -248,89 +216,16 @@ uint64_t fnv1a64(const std::string& s) {
     }
     return h;
 }
-
-// 文档系可见视口尺寸（文档 CSS px）：客户端 DIP / zoom。D3 单一坐标口径。
-float viewport_w_doc() {
-    const int w = g_host.canvas ? std::max(1, g_host.canvas->GetClientSize().x) : 1;
-    return std::max(1.0f, static_cast<float>(w) / std::max(0.25f, g_host.active->zoom));
-}
-float viewport_h_doc() {
-    const int h = g_host.canvas ? std::max(1, g_host.canvas->GetClientSize().y) : 1;
-    return std::max(1.0f, static_cast<float>(h) / std::max(0.25f, g_host.active->zoom));
-}
 void update_viewport_geometry();  // 声明见 HostInternal.h（SIMP-22：视图接缝也要调它）
 
-// 分页设计 B：连续/分页正交轴（setting.toml [reading_view] continuous 为权威）。
-// 与四模式自由组合；page_mode 只是本轴向既有 pg_*/scroll 链路的镜像。
-bool continuous_active() {
-    if (!g_host.active->viewPrefsLoaded) reading_prefs_reload();
-    return g_host.active->viewPrefs.continuous;
-}
-
 // ============================================================
-// 分页设计 B：Single（layout_mode=0）页维度几何门控
+// 页族书点击翻页：左 25% 上一页 / 右 25% 下一页 / 中间 50% 不翻页。
 //
-// 四模式 × 翻页轴组合语义（与 ReadingLayout.h「分页设计 B」注释同源）：
-//   Single + Paged      → 当前页 contain 居中占满视口，视口只含这一页；翻页 ±1 spine。
-//   Single + Continuous → 页按文档高度纵向无缝堆叠，跨 spine 滚动衔接（余量携带）。
-//   Facing/Book/Comic   → 三条 spread 通道原样生效，本几何不介入；翻页仍整 spread。
-// 门控限定：Single 布局 + 页族书（每 spine = 一页，非 FXL）+ 无竖排/双页修饰。
-// 流式书的单页仍沿用既有 pg_* 视口切页口径（layout_w 文档高按视口切分）。
+// 只对「一屏一页」的页族书生效（PDF/CBZ/CBR/DjVu + FXL 单页）：这类书翻页是
+// 最高频操作，点左右翻页是阅读器通用手势。流式书不纳入——点击区要留给选区与
+// 链接。中间 50% 留给选区/链接/后续手势；拖动选区、已有选区、命中链接时一律
+// 不翻页（见 LEFT_UP 门控）。与滚轮「先滚到边界再翻页」不同：点击是立即翻页。
 // ============================================================
-bool single_page_geometry_active() {
-    if (!g_host.active->viewPrefsLoaded) reading_prefs_reload();
-    if (g_host.active->viewPrefs.layout_mode != 0) return false;
-    if (!g_host.active->book || g_host.active->homeActive) return false;
-    if (!g_host.active->book->is_paged() || g_host.active->book->is_fxl()) return false;
-    if (reading_comic_spread_active() || reading_fxl_spread_active() ||
-        reading_vertical_active() || reading_flow_spread_active()) return false;
-    return true;
-}
-
-// ============================================================
-// FXL 固定版式书的连续滚动（跨页纵向平铺）
-//
-// 旧实现把 FXL 同时排除在两条连续通道之外：single_page_geometry_active 只认
-// is_paged（图像序列书），continuous_handoff_eligible 显式排除 is_fxl。于是
-// "连续"开关对 FXL 书完全无效——页面按整页 contain 适配视口后 doc_h-vh≈0，
-// 滚轮 dy 被钳回 0（scroll_by_impl 旧注释："其余连续态（FXL 等）沿用本章内钳制
-// 旧行为"），真机表现为"连续滚动不起作用"。
-//
-// 本门控：FXL 书 + Single 布局 + 连续开启 + 无双页/竖排修饰 → 页按页宽缩放，
-// 相邻页纵向平铺，滚轮跨页无缝衔接（复用 reading::cont 章带模型，与页族书同款，
-// 章带坐标统一为文档 px：当前页 [0,cur_h)、下一页 [cur_h,cur_h+next_h)）。
-// ============================================================
-bool fxl_continuous_active() {
-    if (!g_host.active->viewPrefsLoaded) reading_prefs_reload();
-    if (!continuous_active()) return false;
-    if (!g_host.active->book || g_host.active->homeActive) return false;
-    if (!g_host.active->book->is_fxl()) return false;
-    if (g_host.active->viewPrefs.layout_mode != 0) return false;   // 仅单页布局
-    if (reading_fxl_spread_active() || reading_comic_spread_active() ||
-        reading_vertical_active() || reading_flow_spread_active()) return false;
-    return true;
-}
-
-// ============================================================
-// FXL 单页翻页形态：FXL + 单页布局 + 未开连续 + 无双页/竖排修饰。
-//
-// 与 fxl_continuous_active 互补，二者覆盖 FXL 书的两种阅读形态。这个形态下
-// 一个 spine 项就是一整页（版式固定、页内无滚动空间），所以翻页 = 换章（±1）。
-// 旧实现没有这门控，page_delta 四条分支都不认它，落到末尾 scroll_by(±(vh-40))，
-// 而整页 contain 适配后 doc_h-vh≈0 → 滚轮/翻页键/滚动条翻页全是空操作，真机
-// 表现为「FXL 书停在第一页，只能靠目录跳」（19 本样本 100% 复现）。
-// ============================================================
-bool fxl_page_active() {
-    if (!g_host.active->viewPrefsLoaded) reading_prefs_reload();
-    if (!g_host.active->book || g_host.active->homeActive) return false;
-    if (!g_host.active->book->is_fxl()) return false;
-    if (fxl_continuous_active()) return false;
-    if (g_host.active->viewPrefs.layout_mode != 0) return false;   // 仅单页布局
-    if (reading_fxl_spread_active() || reading_comic_spread_active() ||
-        reading_vertical_active() || reading_flow_spread_active()) return false;
-    return true;
-}
-
 static bool click_turn_active() {
     if (!g_host.active->book || g_host.active->homeActive) return false;
     if (!continuous_active()) {
@@ -345,14 +240,6 @@ static void click_turn_at(int client_x) {
     const int w = std::max(1, g_host.canvas->GetClientSize().GetWidth());
     if (client_x < w / 4) { page_delta(-1); return; }
     if (client_x >= w - w / 4) { page_delta(+1); return; }
-}
-
-// ------ 输入与键位（键位派发 / Esc 链 / 长按连翻 / 滚轮）已搬至 HostInput.cpp ------
-// 搬移是纯机械操作（SIMP-34 重构），符号与行为不变；基线见 src/Tests/hostcontract_baseline.txt。
-
-// 文档高 → 单元显示高：非双栏连续模式即文档真实高。
-float unit_height_from_doc(float docH) {
-    return docH;
 }
 
 // S-3：滚动模式单点判定（唯一真源）。旧实现三条并列门控散落各处各写一遍，
@@ -1188,9 +1075,6 @@ void flush_selection_pending(bool force)
     refresh_selection_region();
 }
 
-// 边缘自动滚动定时器的 id（与菜单/命令 id 不重叠）。
-constexpr int kSelScrollTimerId = 1505;
-
 // P2：边缘自动滚动。拖到视口上下 24 DIP 边带内时按侵入深度 ramp（60 px/s ~ 约 2 档），
 // 每次 tick 滚一次再用同一个待决点重新解算 —— 选区跟着正文走，不会错位。
 wxTimer* g_selScrollTimer = nullptr;
@@ -1218,13 +1102,8 @@ void update_sel_scroll_timer(float speed)
         return;
     }
     if (!g_selScrollTimer) {
-        // 必须带 owner：SdlCompat 的 wxTimer 派发是 owner->ProcessEventLocally，owner 为空时
-        // 直接 continue（`SdlCompatCore.cpp:338-339`）——无 owner 的定时器永远不会 tick。
-        // 故意不析构（静态析构顺序不可控）；owner 用画布，绑定也挂在画布上，按 id 过滤。
-        g_selScrollTimer = new wxTimer(g_host.canvas, kSelScrollTimerId);
-        g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent& ev) {
-            if (ev.GetTimerId() == kSelScrollTimerId) sel_scroll_tick();
-        });
+        g_selScrollTimer = new wxTimer();   // 故意不析构：静态析构顺序不可控
+        g_selScrollTimer->Bind(wxEVT_TIMER, [](wxTimerEvent&) { sel_scroll_tick(); });
     }
     if (!g_selScrollTimer->IsRunning()) g_selScrollTimer->Start(30);
 }
@@ -1437,16 +1316,6 @@ struct SceneTiming {
 
 // 本帧光栅缩放（device px / 逻辑 px）：文档纵向偏移按它对齐到整设备像素。
 static float g_paintDsf = 1.0f;
-
-// 文档系纵坐标对齐到整设备像素。滚动条带复用按「整设备行」平移基帧，而整帧重绘
-// 若让 litehtml 用分数偏移逐字形取整，两路结果会差 1px：打开菜单/右键菜单触发的
-// 整窗重绘看起来就像「页面整体上移一点点」，再点一下画布又贴回去。统一对齐后
-// 任何一次重绘都落在同一像素网格。
-float snap_doc_y(float y_doc) {
-    const float k = host_device_scale();
-    if (!(k > 0.0f)) return y_doc;
-    return static_cast<float>(std::round(static_cast<double>(y_doc) * k) / k);
-}
 
 // 文档系 → 设备行的换算比（zoom × 本次绘制的内容缩放）。条带绘制与整帧绘制
 // 共用同一比例，切片裁剪带与绘制偏移才能落在同一设备行网格上。
@@ -3180,15 +3049,10 @@ wxWindow* create_host(wxWindow* parent) {
     // v2 状态栏：底部一行自建——章节主字段左侧自然伸展，右侧排版元信息贴边，
     // 中间一条细竖分隔；高度紧凑（不高于工具栏行高），左右内边距统一 8px。
     g_host.statusRow = new StatusBarView(root);
-    // 状态栏**不挂任何悬停提示**（2026-12-22 用户报「悬停状态栏会弹出标题且不断闪烁」）：
-    // 原实现在 wxEVT_MOTION 里 schedule_tooltip(FullMeta)，鼠标每动一像素就重排一次
-    // 300 ms 定时器；浮层弹出后落点又在光标附近，合成的进出事件把它反复 show/hide。
-    // 状态栏是常驻信息条，信息就在行内，悬停提示只会闪；需要全量字段走右键菜单。
-    // 硬约束：状态栏区域内的鼠标移动**不得触发任何 Show/Hide**——这里只做一次收尾，
-    // 把从画布那边带过来的待弹浮层收起（进入时一次，不是循环）。
-    g_host.statusRow->Bind(wxEVT_ENTER_WINDOW, [](wxMouseEvent& e) {
-        hide_tooltip();
-        e.Skip();
+    // Ctrl+hover 查看完整字段：走 schedule_tooltip 统一 tooltip_ctrl_hover 门控。
+    g_host.statusRow->Bind(wxEVT_MOTION, [](wxMouseEvent&) {
+        if (g_host.statusRow && !g_host.statusRow->FullMeta().empty())
+            schedule_tooltip(g_host.statusRow->FullMeta(), wxGetMousePosition());
     });
     // 状态栏右键菜单：静墨 IA——「字段」二级子菜单（逐字段勾选显隐）+
     // 「隐藏状态栏」；菜单只列本行实际渲染的字段（持久化键集 = AppSettings.cpp
@@ -3196,10 +3060,8 @@ wxWindow* create_host(wxWindow* parent) {
     // 故不入菜单，避免无效开关）。勾选态 = status_item_visible，翻转后写回
     // [statusbar] 并 save_global 原子落盘，再重排状态行。
     static const char* const kStatusMenuKeys[] = {
-        // 常驻左区取消后 "current"（章名）不再有对应字段，从菜单里移除，
-        // 避免出现"勾了没反应"的死开关；"encoding" 补进来（现在是默认关、可勾选）。
-        "section", "page", "progress", "format", "font_size", "line_height", "encoding",
-        "time", "zoom", "doc_width", "frame_rate", "render_speed" };
+        "page", "progress", "section", "frame_rate", "render_speed", "current", "format", "zoom",
+        "font_size", "line_height", "doc_width", "time" };
     auto status_context_menu = []() {
         static constexpr int kMenuIdBase = wxID_HIGHEST + 100;
         static constexpr int kHideId = wxID_HIGHEST + 120;
@@ -3560,12 +3422,6 @@ wxWindow* create_host(wxWindow* parent) {
                 }
             }
             const wxPoint scr = g_host.canvas->ClientToScreen(e.GetPosition());
-            // dwell 预览：待弹期间鼠标位移超过 6 DIP 就取消，避免「一边移动一边弹」。
-            if (g_host.tooltipTimer && g_host.tooltipTimer->IsRunning() &&
-                (std::abs(scr.x - g_host.tooltipPos.x) > 6 ||
-                 std::abs(scr.y - g_host.tooltipPos.y) > 6)) {
-                hide_tooltip();
-            }
             if (target != g_host.lastHoverEl) {
                 g_host.lastHoverEl = target;
                 if (!target) { hover_leave(); }
@@ -3641,6 +3497,7 @@ wxWindow* create_host(wxWindow* parent) {
                 g_host.active->selArmed = false;
                 g_host.active->selDragging = false;
                 g_host.active->selection.end();
+                return;
             }
         }
         // 页族书单击翻页（左 25% / 右 25%）：仅真正的单击、无既有选区、未命中链接时。
@@ -3664,33 +3521,6 @@ wxWindow* create_host(wxWindow* parent) {
     // B5：画布键盘导航。SIMP-34 起键位只在 keymap::table() 里登记一次，
     // 这里不再写 if (key == ...)：手势 → 动作 → 派发，三件事各在一处。
     g_host.canvas->Bind(wxEVT_KEY_DOWN, [](wxKeyEvent& e) {
-        // L1-b：Ctrl+C / Ctrl+Insert 复制当前选区。
-        if (e.ControlDown() && (e.GetKeyCode() == 'C' || e.GetKeyCode() == WXK_INSERT)) {
-            copy_selection_impl();
-            return;
-        }
-        // L1-b 补丁：Esc 有选区时清除选区并重绘；无选区放行（e.Skip），不吃事件，
-        // 不干扰查找浮层自身的 Esc 关闭路径。
-        if (e.GetKeyCode() == WXK_ESCAPE) {
-            if (!g_host.active->selection.empty() || !g_host.active->textSel.empty()) {
-                esc_clear_selection();
-                return;
-            }
-            e.Skip();
-            return;
-        }
-        // v7 搜索结果导航：n / N（Back 用 Shift）与 F3 / Shift+F3 都在当前搜索会话的
-        // 命中之间前后跳；浮层关闭后仍然有效（close_find_bar_impl 不再清命中集）。
-        // 只在有书、不在主页、且未按 Ctrl/Alt 时吃键——避免影响输入与其它快捷键。
-        if (g_host.active->book && !g_host.active->homeActive && !e.ControlDown() &&
-            !e.AltDown()) {
-            const int key = e.GetKeyCode();
-            if (key == 'N' || key == WXK_F3) {
-                find_next_impl(!e.ShiftDown());   // n / F3 = 下一条；N / Shift+F3 = 上一条
-                return;
-            }
-        }
-        // 自绘主页：上下选行、回车进入；其余按键（PgDn/Home/End 等）落到既有滚动链。
         // 自绘主页是另一套 IA（上下选行、回车进入），先于阅读作用域处理；
         // 其余按键（PgDn/Home/End 等）落到下面的 keymap 阅读作用域。
         if (g_host.active && g_host.active->homeActive) {
@@ -4408,32 +4238,6 @@ static wxString open_time_text()
                             open_time_value(g_host.openFrameMs));
 }
 
-// 窗口标题 = 书名 + 章名（2026-12-22）。章名此前只出现在状态栏左侧，与「书名」在
-// 标题栏的分工重复；补到标题栏后，状态栏左侧改放位置信息。
-// 只在文案变化时 SetTitle：本函数每次滚动/翻页都会被调用。
-static void sync_window_title(const wxString& chapter)
-{
-    static wxString last;
-    if (!g_host.canvas) return;
-    std::string book = g_host.active && !g_host.active->title.empty()
-        ? g_host.active->title
-        : std::string();
-    // 标题栏不显示扩展名（active->title 存的是文件名）。
-    const std::size_t dot = book.find_last_of('.');
-    if (dot != std::string::npos && dot > 0 && book.size() - dot <= 5) book.resize(dot);
-    wxString title = wxString::FromUTF8(g_cfg.appName);
-    if (!book.empty()) title += wxString(wxT(" - ")) + wxString::FromUTF8(book.c_str());
-    if (!chapter.empty()) title += wxString(wxT(" · ")) + chapter;
-    if (title == last) return;
-    last = title;
-    for (wxWindow* w = g_host.canvas; w; w = w->GetParent()) {
-        if (auto* frame = dynamic_cast<wxFrame*>(w)) {
-            frame->SetTitle(title);
-            break;
-        }
-    }
-}
-
 void update_status_context()
 {
     if (!g_host.statusRow) return;
@@ -4464,21 +4268,10 @@ void update_status_context()
                 name = g_host.active->book->get_chapter_name_by_id(g_host.active->cur_spine);
             // 章名不再拼 "i/n"：页码段（第 i/n 页）与「共 n 章」已经是同一事实，
             // 两处并排会被读成「文字重叠/重复」（用户截图即此）。章名缺失时才回退成序号。
-            // 2026-12-22：状态栏不再有常驻左区。章名只进窗口标题栏（见 sync_window_title），
-            // 「节 N/M」降级为普通可勾选字段（默认开），所有字段同一条流水线。
-            sync_window_title(wxString::FromUTF8(name.c_str()));
-            chapter.clear();
-        }
-        // 「节 N/M」现在是普通字段（默认开），排在流水线最前——它是唯一提供
-        // 「章内位置」的字段；M 是 spine 单元数，真章要等 BookChapter 表，故写「节」。
-        if (g_cfg.status_item_visible("section")) {
-            const int nsec = static_cast<int>(g_host.active->book->get_spine().size());
-            if (nsec > 0) {
-                const int cur = std::clamp(g_host.active->cur_spine + 1, 1, nsec);
-                segs.push_back({"section",
-                    (wxString::FromUTF8(std::string(lang::tr("status.section")).c_str()) +
-                     wxString::Format(wxT("%d/%d"), cur, nsec)).utf8_string()});
-            }
+            if (!name.empty())
+                chapter = wxString::FromUTF8(name);
+            else
+                chapter = wxString::Format(wxT("%d/%d"), g_host.active->cur_spine + 1, n);
         }
         // meta 字段顺序按重要性排列：页码 → 总进度 → 缩放 → 字号 → 行距 →
         // 文档宽 → 阅读时长。页码纳入 visible 体系（[statusbar] page 键）。
@@ -4536,6 +4329,17 @@ void update_status_context()
         // 当前格式与版本（如 "MOBI v7" / "EPUB v3"）：数据源 Book::format_info()
         //（docs/format-toc-fix 与 BookFormatInfo 交付）；kStatusKeys 的 format 键
         // 此前从未渲染，属遗漏接线。
+        // 位置：第 N/M 节。M 是 spine 单元数（TXT 续块/漫画每页都算一个单元），
+        // 真正的「章」要等 BookChapter 表，所以文案用「节」不用「章」。
+        if (g_host.active->book && g_cfg.status_item_visible("section")) {
+            const int nsec = static_cast<int>(g_host.active->book->get_spine().size());
+            if (nsec > 0) {
+                const int cur = std::clamp(g_host.active->cur_spine + 1, 1, nsec);
+                segs.push_back({"section",
+                    (wxString::FromUTF8(std::string(lang::tr("status.section")).c_str()) +
+                     wxString::Format(wxT("%d/%d"), cur, nsec)).utf8_string()});
+            }
+        }
         if (g_cfg.status_item_visible("format") && g_host.active->book) {
             const BookFormatInfo fi = g_host.active->book->format_info();
             std::string flabel = fi.format_name;
