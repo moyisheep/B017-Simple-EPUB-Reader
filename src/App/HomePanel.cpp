@@ -348,10 +348,14 @@ bool inside(const wxRect& r, double x, double y)
 } // namespace
 
 // 对外包装：截断去悬空开括号的规则既是绘制路径的一部，也是可被用例直接验的函数。
-// 对外规则 = 先砍掉未闭合的括号段，再剥掉尾部的悬空开括号/顿号/空格。
-wxString trim_open_tail(const wxString& in)
-{
-    return trim_open_tail_impl(balance_brackets(in));
+// 对外规则 = 先砍掉未闭合的括号段，再剥掉尾部的悬空开括号/顿号/空格。
+
+wxString trim_open_tail(const wxString& in)
+
+{
+
+    return trim_open_tail_impl(balance_brackets(in));
+
 }
 
 // ---------------------------------------------------------------------------
