@@ -2155,6 +2155,31 @@ static void poll_test_hooks_body()
                    << " bad=" << fit_bad
                    << (pageCols == 0 ? " PAGE-EMPTY"
                                         : (fit_bad == 0 ? " PAGE-INSIDE" : " PAGE-OVERFLOW")) << "\n";
+                // 上面这条 `pagefit` 量的是**文档前 pageCols 列**，只在 scroll=0 成立：
+                // 竖排进格（verticalScrollX>0）后前几列已被滚出左边界，它必然报 PAGE-OVERFLOW
+                // （2026-12-22 实测：同章 +1 页后 bad=11，而画布有墨、列距 46 未变）。
+                // 正确不变量：当前版心盒对应的那几列必须整列落在画布内；盒在文档坐标是
+                // [-scroll, pageW-scroll]（与 colalign 同源），必须按 scroll 偏移后再判。
+                const float scroll_fit = vertical_offset_x();
+                const float fit_box_l = doc_point_to_client(-scroll_fit, 0.0f).x;
+                const float fit_box_r = doc_point_to_client(pageW - scroll_fit, 0.0f).x;
+                int fitv_bad = 0;
+                int fitv_cols = 0;
+                if (fit_box_l < -0.5f || fit_box_r > static_cast<float>(canvasW) + 0.5f) ++fitv_bad;
+                for (const auto& colv : layout.columns) {
+                    const float c_l = doc_point_to_client(colv.x, 0.0f).x;
+                    const float c_r = doc_point_to_client(
+                        colv.x + static_cast<float>(g_cfg.font_size), 0.0f).x;
+                    if (!(c_r > fit_box_l + 0.5f && c_l < fit_box_r - 0.5f)) continue;
+                    ++fitv_cols;
+                    if (c_l < -0.5f || c_r > static_cast<float>(canvasW) + 0.5f) ++fitv_bad;
+                }
+                rf << "pagefit_v scroll=" << scroll_fit << " box=[" << fit_box_l << ","
+                   << fit_box_r << "] canvasW=" << canvasW << " cols=" << fitv_cols
+                   << " bad=" << fitv_bad
+                   << (fitv_cols == 0 ? " PAGEV-EMPTY"
+                                      : (fitv_bad == 0 ? " PAGEV-INSIDE" : " PAGEV-OUTSIDE"))
+                   << "\n";
                 // 列格自检（跨来源）：一页必须是**整数列**，且页内不许出现半截列。
                 // 门限量的是「字形盒相对版心盒」的位置：枚举列用 layout，版心盒宽来自
                 // vertical_page_columns × vertical_pitch（不经过 column_at，也不经过命中）。

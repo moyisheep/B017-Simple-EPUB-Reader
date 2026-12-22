@@ -154,8 +154,17 @@ private:
         }
         if (minMetaSegs > 1) minMetaW += sepW * (minMetaSegs - 1);
 
-        // 两个区各自有界：章节名最多到「窗口宽 − 右保底区 − 两个边距 − 间隔」，超出尾省略。
-        const int chapMaxW = std::max(0, sz.x - kPadX * 2 - minMetaW - kGap);
+        // 章名上限按「当前实际启用的**全部字段**」反推（2026-12-22 修）：
+        // 旧实现只扣 keep_keys()（page/progress）的宽度，于是章名被允许吃到 87% 窗宽，
+        // 其余字段随后被 fit() 按 drop_order 静默丢弃——用户看到的就是「章名很长、
+        // 右边孤零零一个页码、中间空一片」。现在：章名先按全部字段实测宽让位，
+        // 只保留 kChapMin 的下限；两者之和仍超窗才是真放不下（那时才该丢字段）。
+        int metaNeedW = 0;
+        for (size_t i = 0; i < m_segs.size(); ++i) {
+            metaNeedW += measure(m_segs[i].text);
+            if (i + 1 < m_segs.size()) metaNeedW += sepW;
+        }
+        const int chapMaxW = std::max(kChapMin, sz.x - kPadX * 2 - metaNeedW - kGap);
         wxString chapShown = chap;
         dc.SetFont(chapFont);
         while (chapShown.length() > 1 &&
@@ -226,7 +235,10 @@ private:
         }
 
         // 诊断（缺陷②取证）：两区各自的横坐标区间与宽度；overlap 由区间直接判定。
+        m_dropped = static_cast<int>(m_segs.size() - kept.size());
         m_lastDiag = "sz_x=" + std::to_string(sz.x) + " chap_w=" + std::to_string(chapW) +
+                     " meta_need_w=" + std::to_string(metaNeedW) +
+                     " dropped=" + std::to_string(m_dropped) +
                      " chap_shown_w=" + std::to_string(chapShownW) + " chap_x=" +
                      std::to_string(kPadX) + ".." + std::to_string(kPadX + chapShownW) +
                      " min_meta_w=" + std::to_string(minMetaW) + " meta_w=" +
@@ -246,15 +258,21 @@ private:
 public:
     // 钩子取证：上一帧的两区布局（缺陷②）。
     const std::string& LastDiag() const { return m_lastDiag; }
+    // 钩子取证：上一帧被 fit() 丢掉的字段数（0 = 全部字段都画上了）。
+    // 判据要求「长章名时也不许静默丢字段」，所以这个数必须是 0 而不是「看起来没重叠」。
+    int DroppedCount() const { return m_dropped; }
 
 private:
 
     static constexpr int kPadX = 12;
     static constexpr int kGap = 20;
+    // 章名最小可读宽（≈6 个汉字）：低于它就宁可丢字段，也不把章名压成一个省略号。
+    static constexpr int kChapMin = 96;
 
     std::string m_chapter;
     std::vector<status_fields::Seg> m_segs;
     float m_progress = 0.0f;
     std::string m_full;
     std::string m_lastDiag;   // 上一帧布局诊断（钩子取证）
+    int m_dropped = 0;         // 上一帧被丢弃的字段数
 };

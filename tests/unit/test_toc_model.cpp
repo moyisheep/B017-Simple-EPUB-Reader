@@ -16,6 +16,15 @@ static int g_fail = 0;
 } } while (0)
 
 using toc_model::Model;
+// 行序列 → 节点下标序列：折叠断言一律比「节点序列」而不是行数——行数相同但行内容错位
+// （父行被子项顶掉之类）也能被抓到。
+static std::vector<int> seq_of(const std::vector<Row>& rows)
+{
+    std::vector<int> out;
+    out.reserve(rows.size());
+    for (const Row& r : rows) out.push_back(r.node);
+    return out;
+}
 using toc_model::Node;
 using toc_model::Row;
 
@@ -434,6 +443,97 @@ int main()
         CHECK(deep == 4);   // L4 兄弟 ×1 + L5 ×2 + L6 ×1：样本数必须 > 0，且与夹具层级数一致
     }
 
+    // ---- 折叠态不变式（2026-12-22）----------------------------------------
+    // 三列表：A / A.1 / A.1.1 / A.2 / A.2.1 / B，可折叠父 = A、A.1、A.2。
+    // 顺序：先证样本非空 → 再证折叠真的藏 → 最后证来回一趟不失真。
+    {
+        const std::vector<int> dparents = { -1, 0, 1, 0, 3, -1 };
+        const std::vector<int> dspines = { 0, 1, 1, 1, 1, 2 };
+        const std::vector<std::string> dlabels = { "A", "A.1", "A.1.1", "A.2", "A.2.1", "B" };
+        const std::vector<std::string> dkeys = { "dA", "dA1", "dA11", "dA2", "dA21", "dB" };
+        const std::vector<std::string> dhrefs = { "a", "a#1", "a#11", "a#2", "a#21", "b" };
+        Model c;
+        toc_model::build(c, dparents, dspines, dlabels, dkeys, dhrefs, 3);
+        toc_model::finalize(c);
+        // 样本有效性：真有 6 个节点、2 个根，且有两层可折叠父——否则下面全是空转。
+        CHECK(c.nodes.size() == 6);
+        CHECK(c.roots.size() == 2);
+        CHECK(toc_model::has_children(c, 0));
+        CHECK(toc_model::has_children(c, 1));
+        CHECK(!toc_model::has_children(c, 2));
+
+        std::vector<Row> all, folded;
+        toc_model::expand_all(c);
+        toc_model::visible_rows(c, all);
+        const std::vector<int> allSeq = seq_of(all);
+        CHECK(all.size() == 6);
+        CHECK(allSeq.size() == 6);
+
+        // 1) 折叠 A：A 自己还在，A 的全部后代（1..4）一行都不许出现。
+        toc_model::set_expanded(c, 0, false);
+        toc_model::visible_rows(c, folded);
+        CHECK(folded.size() == 2);
+        CHECK(seq_of(folded) == (std::vector<int>{ 0, 5 }));
+        for (int desc : { 1, 2, 3, 4 }) {
+            const std::vector<int> now = seq_of(folded);
+            CHECK(std::find(now.begin(), now.end(), desc) == now.end());
+        }
+        CHECK(folded.front().node == 0);   // 藏的是内容，不是父行自己
+
+        // 2) 往返：再展开 A，行序列必须与全展开逐项相同（顺序也不许变）。
+        toc_model::set_expanded(c, 0, true);
+        toc_model::visible_rows(c, folded);
+        CHECK(seq_of(folded) == allSeq);
+
+        // 3) 折叠父不许改写后代的展开态：隐藏 ≠ 复位。
+        CHECK(c.nodes[1].expanded);
+        CHECK(c.nodes[3].expanded);
+        toc_model::set_expanded(c, 0, false);
+        CHECK(c.nodes[1].expanded);
+        toc_model::set_expanded(c, 0, true);
+        toc_model::visible_rows(c, folded);
+        CHECK(seq_of(folded) == allSeq);
+
+        // 4) 中间层折叠：折叠 A.1 只藏 A.1.1，A.2 及其子项照旧。
+        toc_model::set_expanded(c, 1, false);
+        toc_model::visible_rows(c, folded);
+        CHECK(seq_of(folded) == (std::vector<int>{ 0, 1, 3, 4, 5 }));
+        toc_model::set_expanded(c, 1, true);
+        toc_model::visible_rows(c, folded);
+        CHECK(seq_of(folded) == allSeq);
+
+        // 5) collapse_all：行数 == 根数；并先断言根少于节点，防这条恒真。
+        CHECK(c.roots.size() < c.nodes.size());
+        toc_model::collapse_all(c);
+        toc_model::visible_rows(c, folded);
+        CHECK(folded.size() == c.roots.size());
+        CHECK(seq_of(folded) == c.roots);
+
+        // 6) 展开态持久化：全折叠后没有展开键；恢复键后行序列复原。
+        CHECK(toc_model::expanded_keys(c).empty());
+        toc_model::expand_all(c);
+        const std::vector<std::string> keep = toc_model::expanded_keys(c);
+        CHECK(keep.size() == 3);
+        Model c2;
+        toc_model::build(c2, dparents, dspines, dlabels, dkeys, dhrefs, 3);
+        toc_model::finalize(c2);
+        toc_model::collapse_all(c2);
+        toc_model::apply_expanded_keys(c2, keep, 512, -1);
+        std::vector<Row> restored;
+        toc_model::visible_rows(c2, restored);
+        CHECK(seq_of(restored) == allSeq);
+
+        // 7) reveal 深层：折叠全部后 reveal(A.1.1) 必须露出整条祖先链，自身仍折叠。
+        toc_model::collapse_all(c2);
+        toc_model::reveal(c2, 2, false);
+        std::vector<Row> revealed;
+        toc_model::visible_rows(c2, revealed);
+        const std::vector<int> rseq = seq_of(revealed);
+        CHECK(std::find(rseq.begin(), rseq.end(), 0) != rseq.end());
+        CHECK(std::find(rseq.begin(), rseq.end(), 1) != rseq.end());
+        CHECK(std::find(rseq.begin(), rseq.end(), 2) != rseq.end());
+        CHECK(!c2.nodes[2].expanded);
+    }
     if (g_fail == 0) std::printf("test_toc_model: OK\n");
     return g_fail == 0 ? 0 : 1;
 }
