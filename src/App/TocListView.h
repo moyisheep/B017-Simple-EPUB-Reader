@@ -58,6 +58,8 @@ public:
     // 悬浮全名：单行横向延伸的覆盖窗（栏内只盖本行，越栏后按正文行距网格加高）。
     bool SaveHoverProbe(const std::string& path, std::string* diag = nullptr);
     bool TipVisible() const;
+    // 取证：浮层屏幕矩形（与目录面板矩形同一坐标系：屏幕坐标）。
+    wxRect TipScreenRectForProbe() const;
     // 取证：取第一行被截断的可见行号（-1 = 没有），供探针直接触发覆盖窗。
     int FirstTruncatedRow() const;
     // 当前可见区内被截断的行（上限 maxRows）：探针要同时覆盖「文字驱动」与「行宽驱动」两条分支。
@@ -197,6 +199,8 @@ private:
     void SetExpandedRow(int row);
     void DrawExpandedOverlay(wxDC& dc);
     void ShowHoverTip(int row);
+    // 键盘聚焦行的全名揭示（被截断时才弹浮层）。
+    void RevealFocusedTitle();
     std::vector<wxString> WrapLabel(wxDC& dc, const wxString& text, int maxW, int maxLines) const;
 
     void OnPaint(wxPaintEvent&);

@@ -442,6 +442,20 @@ void TocListView::SetExpandedRow(int row)
 
 bool TocListView::TipVisible() const { return m_tip.Visible(); }
 
+wxRect TocListView::TipScreenRectForProbe() const { return m_tip.ScreenRect(); }
+
+// 键盘导航同样揭示全名（WCAG 2.2.2 不要求非悬停手段；Material/Primer 都把「聚焦」
+// 算作揭示触发器）。只有真被截断的行才弹，不裁断的行不加干扰。
+void TocListView::RevealFocusedTitle()
+{
+    if (m_sel < 0 || m_sel >= static_cast<int>(m_truncated.size()) ||
+        !m_truncated[static_cast<size_t>(m_sel)]) {
+        m_tip.Hide();
+        return;
+    }
+    ShowHoverTip(m_sel);
+}
+
 int TocListView::FirstTruncatedRow() const
 {
     const int end = VisibleEnd();
@@ -507,9 +521,10 @@ void TocListView::ShowHoverTip(int row)
     int bandH = RowHeightAt(row);
     if (m_bodyLinePx > 0) bandH = ((bandH + m_bodyLinePx - 1) / m_bodyLinePx) * m_bodyLinePx;
     const int minW = std::max(8, GetClientSize().x - PadX());
-    const wxPoint anchor = ClientToScreen(wxPoint(PadX(), RowTopOf(row)));
-    ++m_tipShows;
-    m_tip.Show(this, wxString::FromUTF8(n.label.c_str()), font, col(tk.window_bg), col(tk.border),
+    // 浮层贴到面板**右外侧**：与该行同高，但不压任何目录行（旧值从 PadX 起画，即盖在行上）。
+    const wxPoint anchor =
+        ClientToScreen(wxPoint(GetClientSize().x + 24, RowTopOf(row)));
+    ++m_tipShows;    m_tip.Show(this, wxString::FromUTF8(n.label.c_str()), font, col(tk.window_bg), col(tk.border),
                tipV9 ? DepthInk(tk, r.depth) : col(ink), anchor, bandH, minW);
 }
 
@@ -1728,12 +1743,12 @@ void TocListView::OnWheel(wxMouseEvent& e)
 void TocListView::OnKey(wxKeyEvent& e)
 {
     switch (e.GetKeyCode()) {
-    case WXK_UP:        MoveSelection(-1, false); break;
-    case WXK_DOWN:      MoveSelection(+1, false); break;
-    case WXK_PAGEUP:    ScrollTo(m_top - VisRows()); break;
-    case WXK_PAGEDOWN:  ScrollTo(m_top + VisRows()); break;
-    case WXK_HOME:      ScrollTo(0); break;
-    case WXK_END:       ScrollTo(MaxTop()); break;
+    case WXK_UP:        MoveSelection(-1, false); RevealFocusedTitle(); break;
+    case WXK_DOWN:      MoveSelection(+1, false); RevealFocusedTitle(); break;
+    case WXK_PAGEUP:    ScrollTo(m_top - VisRows()); RevealFocusedTitle(); break;
+    case WXK_PAGEDOWN:  ScrollTo(m_top + VisRows()); RevealFocusedTitle(); break;
+    case WXK_HOME:      ScrollTo(0); RevealFocusedTitle(); break;
+    case WXK_END:       ScrollTo(MaxTop()); RevealFocusedTitle(); break;
     case WXK_RETURN:
     case WXK_SPACE:     if (m_sel >= 0 && OnActivate) OnActivate(m_sel); break;
     case WXK_LEFT:
