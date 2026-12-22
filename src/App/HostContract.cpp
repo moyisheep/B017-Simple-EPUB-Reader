@@ -1577,6 +1577,9 @@ void flush_selection_pending(bool force)
     refresh_selection_region();
 }
 
+// 边缘自动滚动定时器的 id（与菜单/命令 id 不重叠）。
+constexpr int kSelScrollTimerId = 1505;
+
 // P2：边缘自动滚动。拖到视口上下 24 DIP 边带内时按侵入深度 ramp（60 px/s ~ 约 2 档），
 // 每次 tick 滚一次再用同一个待决点重新解算 —— 选区跟着正文走，不会错位。
 wxTimer* g_selScrollTimer = nullptr;
@@ -1604,8 +1607,13 @@ void update_sel_scroll_timer(float speed)
         return;
     }
     if (!g_selScrollTimer) {
-        g_selScrollTimer = new wxTimer();   // 故意不析构：静态析构顺序不可控
-        g_selScrollTimer->Bind(wxEVT_TIMER, [](wxTimerEvent&) { sel_scroll_tick(); });
+        // 必须带 owner：SdlCompat 的 wxTimer 派发是 owner->ProcessEventLocally，owner 为空时
+        // 直接 continue（`SdlCompatCore.cpp:338-339`）——无 owner 的定时器永远不会 tick。
+        // 故意不析构（静态析构顺序不可控）；owner 用画布，绑定也挂在画布上，按 id 过滤。
+        g_selScrollTimer = new wxTimer(g_host.canvas, kSelScrollTimerId);
+        g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent& ev) {
+            if (ev.GetTimerId() == kSelScrollTimerId) sel_scroll_tick();
+        });
     }
     if (!g_selScrollTimer->IsRunning()) g_selScrollTimer->Start(30);
 }
