@@ -58,13 +58,15 @@ bool home_cover_horizontal()
 
 constexpr int kShelfGap    = 10;   // 书与书之间的缝
 constexpr int kShelfMaxH   = 122;  // 最高一本（空态插画里最高那本的高度）
-constexpr int kShelfHeights[4] = { 86, 122, 96, 108 };    // 四本的高度序列（沿用插画）
+constexpr int kShelfHeights[3] = { 86, 122, 96 };          // 三本的高度序列（沿用插画前三本）
 // 记录态书脊要放下**两排**竖排字（书名 11 DIP + 作者·时长 9 DIP + 2 间距 + 左右各 4），
 // 所以按插画顺序加宽到 32–42 DIP：顺序与相对高低保留，只放大。空态**同宽**——
 // 两态切换时书组不整体跳动（Captain 让我判：同宽更稳，取同宽）。
 // 再放宽一档（32→40）：9 DIP 的信息列 + 11 DIP 的书名列 + 5 DIP 列距 + 左右各 4
 // 需要 33 DIP 净宽，40 宽才有 7 DIP 余量，不再靠压缩间距硬塞。
-constexpr int kShelfWidths[4]  = { 40, 46, 50, 40 };
+// 审评：4 根脊占近一半横向预算只为装饰。收到 3 根、总宽 ≤150 DIP；
+// **减根数不减脊宽**：实宽 = base × 1.1 = 41.8/46.2/41.8，仍 ≥40 → 作者竖排不变短。
+constexpr int kShelfWidths[3]  = { 38, 42, 38 };
 constexpr int kShelfInkPadX    = 4;    // 文字距书脊左右边缘
 constexpr int kShelfInkPadY    = 8;    // 文字距书脊上下边缘
 constexpr int kShelfColGap     = 5;    // 两排之间的间距（盒间距；墨迹间隙实测见报告）
@@ -88,15 +90,15 @@ int shelf_slot_w(int i)
 int shelf_total_w()
 {
     int w = -kShelfGap;
-    for (int i = 0; i < 4; ++i) w += shelf_slot_w(i) + kShelfGap;
+    for (int i = 0; i < 3; ++i) w += shelf_slot_w(i) + kShelfGap;
     return w;
 }
 
 // 四本书的槽位：**右缘对齐 + 底边齐架线**，两态共用同一份计算 → 位置/尺寸必然一致。
-void layout_shelf_slots(wxRect out[4], int artRight, int baseY)
+void layout_shelf_slots(wxRect out[3], int artRight, int baseY)
 {
     int bx = artRight - shelf_total_w();
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 3; ++i) {
         const int bw = shelf_slot_w(i);
         out[i] = wxRect(bx, baseY - kShelfHeights[i], bw, kShelfHeights[i]);
         bx += bw + kShelfGap;
@@ -180,7 +182,9 @@ Fonts make_fonts()
     f.word     = uikit::Font(px(13.5), true);
     f.tag      = uikit::Font(px(11.5));
     f.pill     = uikit::Font(px(12.5), true);
-    f.nav      = uikit::Font(px(12.5));
+    // 三枚文字链接与主按钮（12.5 bold）同高同色→层级没拉开：
+    // 只动一个杠杆——字号降一档（颜色本就已经是 ink2 次级）。
+    f.nav      = uikit::Font(px(11.5));
     f.eye      = uikit::Font(px(11.5));
     f.title    = uikit::Font(px(24), true);
     f.meta     = uikit::Font(px(12.5));
@@ -418,10 +422,12 @@ Data load_data()
         d.lastSeen    = stats_fmt_relative(b.lastOpenUs, sd.todayNum);
         // 进度 = 章节序号/总章数；分母缺失或为 0 按无数据处理（不画占位 0%）。
         if (b.spineCount > 0) {
+            const int chapter = std::clamp(b.lastSpine + 1, 0, b.spineCount);
             const int pct = static_cast<int>(std::lround(
-                100.0 * static_cast<double>(std::clamp(b.lastSpine + 1, 0, b.spineCount)) /
-                static_cast<double>(b.spineCount)));
+                100.0 * static_cast<double>(chapter) / static_cast<double>(b.spineCount)));
             d.progressPct = std::clamp(pct, 0, 100);
+            d.spineNo = chapter;
+            d.spineTotal = b.spineCount;
         }
     }
 
@@ -595,9 +601,9 @@ void Panel::Layout(uikit::Canvas& cv, int width, int height, double scale)
         layout_shelf_slots(m_rows, m_x0 + m_contentW - kHomePadX,
                            m_empty.y + m_empty.height - padBot);
         m_sideFootRule = wxRect(m_rows[0].x - 6, m_rows[0].y + m_rows[0].height,
-                                m_rows[3].x + m_rows[3].width - m_rows[0].x + 12, 1);
+                                m_rows[2].x + m_rows[2].width - m_rows[0].x + 12, 1);
         // 空态的占位书没有文字，但填充区要给取证（可见度断言要在 PNG 上量 ΔL）。
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < 3; ++i) {
             m_coverFill[i] = m_rows[i];
             m_coverName[i] = m_coverMeta[i] = wxRect();
         }
@@ -729,9 +735,14 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
 
         // 层级：书名（空态标题字号）= 焦点；正文压成**一行**；进度是一条细轨。
         put_ell(d.bookTitle, f.emptyTitle, s.ink1, m_title, 0);
+        // 「上次读到哪」跟在百分比后面，不新增行：读者最在意的一个量。
         std::string metaLine = d.bookMeta;
         if (d.progressPct >= 0) {
             metaLine += "  ·  " + std::to_string(d.progressPct) + "%";
+        }
+        if (d.spineTotal > 0 && d.spineNo > 0) {
+            metaLine += "  ·  第 " + std::to_string(d.spineNo) + "/" +
+                        std::to_string(d.spineTotal) + " 章";
         }
         put_ell(metaLine, f.meta, s.ink3, m_meta, 0);
         if (d.progressPct >= 0) {
@@ -911,7 +922,7 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
         // 书架图形：**与"有记录"态同一处、同一尺寸**（槽位来自同一份 layout_shelf_slots），
         // 只是没有书名。空态允许四根全是空书——有记录态不许留空装饰条。
         const bool darkEmpty = theme::is_dark();
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < 3; ++i) {
             const wxRect& br = m_rows[i];
             const ShelfTone tone =
                 shelf_slot_tone(i, std::string("empty") + std::to_string(i), darkEmpty);
@@ -928,7 +939,7 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
                              std::min(255, static_cast<int>(tone.b) + 18)));
         }
         cv.Line(X(m_rows[0].x - 8), Y(m_rows[0].y + m_rows[0].height),
-                X(m_rows[3].x + m_rows[3].width), Y(m_rows[0].y + m_rows[0].height), s.line, W(1));
+                X(m_rows[2].x + m_rows[2].width), Y(m_rows[0].y + m_rows[0].height), s.line, W(1));
     }
 
     // ---- 页脚 ----

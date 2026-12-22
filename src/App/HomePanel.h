@@ -44,6 +44,9 @@ struct Data {
     bool hasContinue = false;
     // 章节进度百分比；<0 表示无数据（无章节序号或无总章数）→ 整块省略。
     int progressPct = -1;
+    // 「上次读到哪」（审评扣分项）：章序号 / 总章数，与百分比同一行。
+    int spineNo = 0;          // 1 基；0 = 无数据
+    int spineTotal = 0;
     std::string title;        // 字标
     std::string subtitle;     // 副标题
     std::string hint;         // 页脚右侧提示
