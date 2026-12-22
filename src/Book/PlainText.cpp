@@ -21,10 +21,15 @@ bool is_block_tag(const std::string& tag)
     return false;
 }
 
-// 内容整体不进纯文本的标签：读音（rt/rtc/rp）与不可见块（style/script）。
+// 内容整体不进纯文本的标签：读音（rt/rtc/rp）、不可见块（style/script）与文档头（head）。
+// head 整块跳过：里面除了 <title> 还有 meta/link/style，而 <title> 是元数据不是正文——
+// 漏掉它会让「纯文本派生的排版」（竖排按 chapterPlain 排）把章标题排两遍（<title> 与
+// <h1> 各一次），字数/搜索命中也会多算一次。畸形书把正文写进 head 的情况按既有
+// skip 语义处理：整块丢弃，直到 </head>；未闭合则其后内容一并丢弃（与 script/style 同口径）。
 bool is_dropped_tag(const std::string& tag)
 {
-    return tag == "rt" || tag == "rtc" || tag == "rp" || tag == "script" || tag == "style";
+    return tag == "rt" || tag == "rtc" || tag == "rp" || tag == "script" || tag == "style" ||
+           tag == "head" || tag == "title";
 }
 
 // RubyMarkup 会把 <rt> 改写成 <span class="ruby-anno" …>读音</span>，
