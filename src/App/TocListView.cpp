@@ -563,12 +563,38 @@ void TocListView::ShowHoverTip(int row)
     wxClientDC dc(this);
     dc.SetFont(font);
     const int padX = std::max(8, static_cast<int>(8 * DpiS()));
-    const int textW = dc.GetTextExtent(wxString::FromUTF8(n.label.c_str())).x;
-    m_tipOverlayText = n.label;
+    // 宽度上限 = min(完整标题所需, 窗口宽 − 32 DIP)：不论标题多长都不能盖到半屏。
+    int winW = 0;
+    {
+        wxWindow* w = this;
+        while (w && w->GetParent()) w = w->GetParent();
+        if (w) winW = static_cast<int>(std::lround(w->GetClientSize().x / DpiS()));
+    }
+    const int capW = std::max(120, winW > 0 ? winW - 32 : 0);
+    const wxString full = wxString::FromUTF8(n.label.c_str());
+    const int fullW = dc.GetTextExtent(full).x;
+    wxString shown = full;
+    if (fullW + 2 * padX > static_cast<int>(std::lround(capW * DpiS()))) {
+        // 尾部省略；保底保留 60% 字符（与滚动条提示同一口径）。
+        const wxString ell = wxString::FromUTF8("â¦");
+        const int budget = static_cast<int>(std::lround(capW * DpiS())) - 2 * padX -
+                           dc.GetTextExtent(ell).x;
+        int lo = 1, hi = static_cast<int>(full.length());
+        while (lo < hi) {
+            const int mid = (lo + hi + 1) / 2;
+            if (dc.GetTextExtent(full.Left(static_cast<size_t>(mid))).x <= budget) lo = mid;
+            else hi = mid - 1;
+        }
+        const int floorN = std::max(1, static_cast<int>(std::lround(full.length() * 0.6)));
+        shown = full.Left(static_cast<size_t>(std::max(lo, std::min(floorN, static_cast<int>(full.length()) - 1)))) + ell;
+    }
+    const int textW = dc.GetTextExtent(shown).x;
+    m_tipOverlayText = shown.utf8_string();
     m_tipOverlayFont = font;
     m_tipOverlayInk = tipV9 ? DepthInk(tk, r.depth) : col(ink);
+    const int boxW = std::min(static_cast<int>(std::lround(capW * DpiS())), textW + 2 * padX);
     m_tipOverlayRect = wxRect(GetClientSize().x + std::max(12, static_cast<int>(16 * DpiS())),
-                             RowTopOf(row), textW + 2 * padX, RowHeightAt(row));
+                             RowTopOf(row), boxW, RowHeightAt(row));
     m_tipOverlayActive = true;
     m_tipPaintCount = 0;
     (void)bandH; (void)minW; (void)anchor;
