@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstring>
 
 namespace {
 
@@ -170,15 +171,19 @@ public:
         Build();
         const wxRect g = Place(anchorScreen, placeRight);
         const bool moved = g.GetSize() != before.GetSize() || g.GetTopLeft() != before.GetTopLeft();
+        // 反向测试开关：SR_MENU_SWITCH_FIX=0 时退回旧行为（不藏露、不并集重画），
+        // 用于证明 frame_paints/sw_covered 这两个计数器测的确实是这条修复。
+        const char* fixEnv = std::getenv("SR_MENU_SWITCH_FIX");
+        const bool fixOn = !(fixEnv && std::strcmp(fixEnv, "0") == 0);
         // 尺寸/位置一变就「先藏再摆再露」：只 SetSize 时，让出来的那块区域要靠底层窗口
         // 自己重画，而底层弹层不覆盖那里 → 旧子菜单的下半截会留在屏幕上，
         // 看起来就像**两个子菜单同时开着**（用户报的就是这个）。
-        if (moved) Hide();
+        if (moved && fixOn) Hide();
         SetPosition(g.GetTopLeft());
         SetSize(g.GetSize());
-        if (moved) Show();
+        if (moved && fixOn) Show();
         BlitFrame();
-        if (moved && m_anchor) {
+        if (moved && m_anchor && fixOn) {
             if (wxWindow* top = wxGetTopLevelParent(m_anchor)) {
                 const wxRect uni = before.Union(GetScreenRect());
                 const wxPoint tl = top->ScreenToClient(uni.GetTopLeft());
@@ -884,6 +889,8 @@ std::string live_state()
     }
     return out;
 }
+
+wxRect last_switch_old() { return UiMenuPopup::switch_rec().last_old; }
 
 // 取证：对根弹层的第 row 行「悬停」（走 OpenSubmenu/CloseChild 同一条路径）
 bool hover_root_row(int row)

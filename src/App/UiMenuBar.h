@@ -41,6 +41,7 @@ void close_all();
 bool save_probe(const char* utf8Path);
 std::string live_state();      // 存活弹层一屏状态（含孤儿）
 bool hover_root_row(int row);  // 对根弹层第 row 行按「悬停」处理
+wxRect last_switch_old();      // 上一次切换前的弹层矩形（屏幕坐标）
 #endif
 
 } // namespace uimenu

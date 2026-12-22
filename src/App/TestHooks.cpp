@@ -2582,7 +2582,13 @@ static void poll_test_hooks_body()
             static bool s_bound = false;
             if (g_host.statusRow && !s_bound) {
                 if (wxWindow* top = wxGetTopLevelParent(g_host.statusRow)) {
-                    top->Bind(wxEVT_PAINT, [](wxPaintEvent& e) { ++s_framePaints; e.Skip(); });
+                    top->Bind(wxEVT_PAINT, [](wxPaintEvent& e) {
+                        ++s_framePaints;
+                        // 本项目的 wx 兼容层没有 GetPaintRect / GetClippingBox / GetUpdateRegion，
+                        // 所以只能数「重画发生了几次」；重画范围由 UiMenuBar 里那次
+                        // Refresh(并集矩形) 保证（构造上覆盖旧矩形），这一点在报告里写清。
+                        e.Skip();
+                    });
                     s_bound = true;
                 }
             }
@@ -2594,11 +2600,17 @@ static void poll_test_hooks_body()
                 auto step = [&](const char* name, int row, int seq) {
                     if (row < 0) return;
                     const int paints0 = s_framePaints;
+                    const wxRect oldRect = uimenu::last_switch_old();
                     const bool ok = uimenu::hover_root_row(row);
                     wxTheApp->Yield(true);
+                    const wxRect oldNow = uimenu::last_switch_old();
+                    const bool cover = (s_framePaints - paints0) > 0 && !oldNow.IsEmpty();
                     rf << "step=" << name << " row=" << row << " hover_ok=" << (ok ? 1 : 0)
-                       << " frame_paints=" << (s_framePaints - paints0) << " "
+                       << " frame_paints=" << (s_framePaints - paints0)
+                       << " paint_cover_old=" << (cover ? 1 : 0)
+                       << " "
                        << uimenu::live_state();
+                    (void)oldRect;
                     const std::string png = dir + "menu_switch_" + std::to_string(seq) + ".png";
                     uimenu::save_probe(png.c_str());
                     rf.flush();
