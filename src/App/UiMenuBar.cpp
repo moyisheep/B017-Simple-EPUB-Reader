@@ -4,6 +4,7 @@
 // 图标列 22，快捷键右对齐（条目标签以 \t 分隔快捷键文本）。
 // 绘制元素（勾、单选点、子菜单箭头）全部矢量，不依赖符号字体。
 #include "UiMenuBar.h"
+#include "ChromeMetrics.h"
 
 #include "../Core/Theme.h"
 #include "../Platform/Platform.h"   // plat::ui_scale_factor：探针按设备像素分配位图
@@ -79,11 +80,12 @@ void menu_filter_release();
 // 顶栏委托 + 失活检测（OnFrameActivate）。
 namespace {
 
-// 菜单口径与目录 v9 对齐（用户定稿）：**同一字号、零 bold、单一行高**。
-// 改前是三套节奏——顶栏 30 DIP、弹层 28 DIP、目录 24 DIP，且菜单字号跟随系统
-// 默认（12/13/14 不定）。现在三处共用下面两个常量。
-constexpr int kMenuTextDip = 14;   // 与 v9 目录行同字号
-constexpr int kMenuRowDip  = 24;   // v9 目录单一行高（2.0em）
+// 字号/行高来自 chrome_metrics（见 ChromeMetrics.h）：chrome 文案与状态栏同一套字号。
+// 历史：这里曾是 14 DIP「与 v9 目录行同字号」——那条口径是**目录侧栏**的，
+// 把它套到 chrome 上会得到「菜单比系统菜单大 42%」（实测墨迹 18 px vs 13 px、
+// 菜单带 31 px vs SM_CYMENU 20 px）。目录 v8/v9 的字号不受此改动影响。
+constexpr int kMenuTextDip = chrome_metrics::text_dip;
+constexpr int kMenuRowDip  = chrome_metrics::menu_row_dip;
 
 wxFont menu_text_font(wxWindow* w)
 {
