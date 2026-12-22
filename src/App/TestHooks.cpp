@@ -1763,9 +1763,26 @@ static void poll_test_hooks_body()
 
             if (hideFirst) { cmds::execute(cmds::Cmd::ToggleMenuBar); pump(3); }
             const int barBefore = menuShown(), rowBefore = rowShown();
-            unsigned long long hashBefore = 0, hashOut = 0;
-            int bw = 0, bh = 0;
+            int cyBefore = -1, chBefore = -1, clBefore = -1;
+            geom(&cyBefore, &chBefore, &clBefore);
+            unsigned long long hashBefore = 0, hashOut = 0, hashIdle = 0;
+            int bw = 0, bh = 0, iw2 = 0, ih2 = 0;
             const bool capBefore = capHash("fs_before.png", &hashBefore, &bw, &bh);
+            // 噪声基线：什么都不动，再抓一帧。两帧不同说明「逐字节相同」这条判据在本条
+            // 二进制上不可能成立（光标闪烁、悬停高亮等），必须先量出这个底噪再谈残影。
+            pump(2);
+            capHash("fs_idle.png", &hashIdle, &iw2, &ih2);
+            const bool noiseFree = capBefore && hashBefore == hashIdle;
+            auto scrollState = [&]() {
+                char b[96];
+                std::snprintf(b, sizeof(b), "off=%.1f vw=%.1f vh=%.1f",
+                              g_host.active ? g_host.active->offset_y_doc : -1.0,
+                              static_cast<double>(viewport_w_doc()),
+                              static_cast<double>(viewport_h_doc()));
+                return std::string(b);
+            };
+            const std::string scrollBefore = scrollState();
+
 
             if (!frame) {
                 rf << "frame=0 verdict=NO_FRAME" << "\n";
@@ -1787,6 +1804,7 @@ static void poll_test_hooks_body()
                 int cyOut = -1, chOut = -1, clOut = -1;
                 geom(&cyOut, &chOut, &clOut);
                 int ow = 0, oh = 0;
+                const std::string scrollAfter = scrollState();
                 capHash("fs_after.png", &hashOut, &ow, &oh);
 
                 const bool chromeHidden = barIn == 0 && rowIn == 0;
@@ -1808,9 +1826,15 @@ static void poll_test_hooks_body()
                 rf << "frame_identical=" << (frameSame ? 1 : 0)
                    << " hash_before=" << hashBefore << " hash_after=" << hashOut << "\n";
                 rf << "note=hash_is_FNV1a_over_client_RGB_not_file_bytes; see fs_before.png/fs_after.png" << "\n";
-                const bool pass = capBefore && fsIn == 1 && chromeHidden && canvasFull &&
-                                  fsOut == 0 && chromeBack && frameSame;
-                rf << "verdict=" << (pass ? "PASS" : "FAIL") << "\n";
+                rf << "noise_free=" << (noiseFree ? 1 : 0)
+                   << " hash_idle=" << hashIdle
+                   << " canvasY_before=" << cyBefore << " canvasH_before=" << chBefore
+                   << " clientH_before=" << clBefore << "\n";
+                rf << "scroll_before=[" << scrollBefore << "] scroll_after=[" << scrollAfter << "] scroll_same=" << (scrollBefore == scrollAfter ? 1 : 0) << "\n";
+                const bool pass = capBefore && noiseFree && fsIn == 1 && chromeHidden &&
+                                  canvasFull && fsOut == 0 && chromeBack && frameSame;
+                rf << "verdict=" << (pass ? "PASS"
+                                       : (capBefore && !noiseFree ? "NOISY" : "FAIL")) << "\n";
             }
         }
     }
