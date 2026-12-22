@@ -1074,13 +1074,49 @@ Box layout_underover(const MNode& n, int fs) {
     return b;
 }
 
+// MathML Core §3.4.2：`accent` / `accentunder` 决定上面的附加符号是「重音符」还是「上下限」。
+// 判据差异：**重音符贴得更近、且不缩小**；上下限间隙更松、按脚本体缩小（现有 0.7 缩放）。
+// 属性缺省时按惯例判断：单字符 <mo> 且该字符是常见重音符 ⇒ 当重音符（¯ ^ ~ ˙ ¨ → 等）。
+bool accented_script(const MNode& n, const char* attr_name) {
+    if (const std::string* v = find_attr(n, attr_name)) {
+        const std::string s = lower_tag(*v);
+        if (s == "true") return true;
+        if (s == "false") return false;
+    }
+    if (n.ch.size() < 2) return false;
+    const MNode& scr = n.ch[1];
+    if (scr.tag != "mo" || utf8_cp_count(scr.text) != 1) return false;
+    std::uint32_t cp = 0;
+    if (!utf8_single_cp(scr.text, cp)) return false;
+    switch (cp) {
+        case 0x005E:   // ^
+        case 0x007E:   // ~
+        case 0x00AF:   // ¯
+        case 0x02C6:   // ˆ
+        case 0x02DC:   // ˜
+        case 0x02D9:   // ˙
+        case 0x00A8:   // ¨
+        case 0x0302: case 0x0303: case 0x0304: case 0x0307:
+        case 0x20D7:   // ⃗ 向量箭头
+        case 0x2192:   // →
+        case 0x203E:   // ‾
+        case 0x02C7:   // ˇ
+        case 0x02C9:   // ˉ
+            return true;
+        default:
+            return false;
+    }
+}
+
 Box layout_over(const MNode& n, int fs) {
     if (!t_displaystyle && movable_limits(n))
         return layout_inline_limits(n, fs, false, true);
     Box b;
     Box op = n.ch.size() > 0 ? layout(n.ch[0], fs) : Box{};
     Box over = n.ch.size() > 1 ? layout(n.ch[1], fs) : Box{};
-    const int gap = std::max(1, fs / 9);
+    // 重音符贴得更近（Core §3.4.2 与 TeXbook 的 accent 间距），上下限保留原间隙。
+    const bool is_accent = accented_script(n, "accent");
+    const int gap = is_accent ? std::max(1, fs / 18) : std::max(1, fs / 9);
     // accent（mover 单字符上划线/帽号）：over 盒含整行 ascent+descent，但 ¯/^ 等
     // 字形墨迹只占基线上方几 px，descent 空白会把上划线推离主体。压缩 over 的
     // 下行空白，使墨迹底贴近 op 顶。
@@ -1088,6 +1124,12 @@ Box layout_over(const MNode& n, int fs) {
     if (n.ch.size() > 1 && n.ch[1].ch.empty() &&
         utf8_cp_count(n.ch[1].text) <= 1)
         overTrim = std::max(0, (over.h - over.base) - 2);
+    // 重音符还要吃掉字形盒里的上留白：¯ ^ ~ 这类字形的墨迹挤在 em 盒顶部，只裁 descent
+    // 仍留一大段空白（真机 56px 实测墨迹间隙 92px，其中 ~72px 是 accent 盒内的空）。按
+    // 「只保留 0.3em 盒高」压缩，再由真机截图复核是否压到墨迹（压到就退回 0.45em）。
+    if (is_accent)
+        overTrim = std::max(overTrim,
+                            std::min(over.h - 2, over.h - static_cast<int>(std::lround(fs * 0.30))));
     b.w = std::max(op.w, over.w) + PAD;
     b.h = over.h - overTrim + gap + op.h;
     b.base = over.h - overTrim + gap + op.base;
@@ -1105,7 +1147,8 @@ Box layout_under(const MNode& n, int fs) {
     Box b;
     Box op = n.ch.size() > 0 ? layout(n.ch[0], fs) : Box{};
     Box under = n.ch.size() > 1 ? layout(n.ch[1], scaled(fs, 0.7)) : Box{};
-    const int gap = std::max(1, fs / 9);
+    const bool is_accent = accented_script(n, "accentunder");
+    const int gap = is_accent ? std::max(1, fs / 18) : std::max(1, fs / 9);
     b.w = std::max(op.w, under.w) + PAD;
     b.h = op.h + gap + under.h;
     b.base = op.base;
