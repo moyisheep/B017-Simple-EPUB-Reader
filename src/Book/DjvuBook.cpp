@@ -1647,7 +1647,6 @@ std::vector<uint8_t> DjVuBook::render_page_rgba(size_t page_index, int target_lo
             }
         }
         impl->color_layers.put(color_key, color, color_layer_bytes(*color));
-        color_hit = true;
     }
     const auto t_bg = std::chrono::steady_clock::now();
     layers.bg = color->bg;
