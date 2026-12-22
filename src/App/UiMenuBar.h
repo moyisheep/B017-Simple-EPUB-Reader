@@ -39,6 +39,8 @@ void close_all();
 // 弹层是独立顶层窗口，只能从自己的 client DC 合成。返回是否写盘成功。
 // 产品构建里这个函数整体不存在（SR_ENABLE_TEST_HOOKS 由 CMake 只在 hooks=ON 时定义）。
 bool save_probe(const char* utf8Path);
+std::string live_state();      // 存活弹层一屏状态（含孤儿）
+bool hover_root_row(int row);  // 对根弹层第 row 行按「悬停」处理
 #endif
 
 } // namespace uimenu

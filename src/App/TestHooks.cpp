@@ -2516,6 +2516,54 @@ static void poll_test_hooks_body()
     {
         // 顶栏菜单切换回归钩子（切换时先显示新弹层再收旧弹层，顺序变化易回归）。
         // 输入：若干顶级索引，逐个 OpenMenu 模拟悬停切换，最后关闭。
+        // 子菜单切换残影取证：打开顶级菜单 → 悬停 a 行（开子菜单）→ 悬停 b 行（换子菜单）
+        // → 可选的 c 行。每一步都记「存活/可见弹层数」，这就是"同一时刻只有一个子菜单"的数值判据。
+        if (std::filesystem::exists(dir + "sr_test_menu_switch.txt")) {
+            int top = 0, a = -1, b = -1, c = -1;
+            {
+                std::ifstream f(dir + "sr_test_menu_switch.txt");
+                std::string line;
+                while (std::getline(f, line)) {
+                    if (line.rfind("top=", 0) == 0) top = std::atoi(line.c_str() + 4);
+                    else if (line.rfind("a=", 0) == 0) a = std::atoi(line.c_str() + 2);
+                    else if (line.rfind("b=", 0) == 0) b = std::atoi(line.c_str() + 2);
+                    else if (line.rfind("c=", 0) == 0) c = std::atoi(line.c_str() + 2);
+                }
+            }
+            std::filesystem::remove(dir + "sr_test_menu_switch.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_menu_switch_result.txt", std::ios::trunc);
+            UiMenuBar* bar = nullptr;
+            std::function<void(wxWindow*)> find = [&](wxWindow* w) {
+                if (bar || !w) return;
+                for (wxWindow* ch : w->GetChildren()) {
+                    if (auto* bb = dynamic_cast<UiMenuBar*>(ch)) { bar = bb; return; }
+                    find(ch);
+                }
+            };
+            if (g_host.statusRow) find(wxGetTopLevelParent(g_host.statusRow));
+            if (rf && bar) {
+                bar->OpenMenu(top);
+                wxTheApp->Yield(true);
+                rf << "step=open " << uimenu::live_state();
+                rf.flush();
+                auto step = [&](const char* name, int row, int seq) {
+                    if (row < 0) return;
+                    const bool ok = uimenu::hover_root_row(row);
+                    wxTheApp->Yield(true);
+                    rf << "step=" << name << " row=" << row << " hover_ok=" << (ok ? 1 : 0)
+                       << " " << uimenu::live_state();
+                    const std::string png = dir + "menu_switch_" + std::to_string(seq) + ".png";
+                    uimenu::save_probe(png.c_str());
+                    rf.flush();
+                };
+                step("a", a, 1);
+                step("b", b, 2);
+                step("c", c, 3);
+                rf << "done=1\n";
+            } else if (rf) {
+                rf << "bar=0\n";
+            }
+        }
         if (std::filesystem::exists(dir + "sr_test_menubar.txt")) {
             std::vector<int> idxs;
             {

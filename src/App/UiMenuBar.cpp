@@ -118,11 +118,18 @@ public:
         });
         m_hoverTimer.SetOwner(this);
         if (m_root) g_root = this;
+#if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
+        live().push_back(this);   // 取证：孤儿弹层也要能被数出来
+#endif
     }
 
     ~UiMenuPopup() override
     {
         if (g_root == this) g_root = nullptr;
+#if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
+        auto& v = live();
+        v.erase(std::remove(v.begin(), v.end(), this), v.end());
+#endif
         if (m_ownsMenu) delete m_menu;
     }
 
@@ -199,6 +206,25 @@ public:
     // MSW 弹层不接收焦点（wxPopupWindow::SetFocus 被屏蔽）：键盘事件仍落在
     // 主窗口，由全局事件过滤器转发进弹层链（见下方 MenuKeyFilter）。
     UiMenuPopup* child_popup() const { return m_child; }
+#if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
+    int MenuItemCount() const { return static_cast<int>(m_rows.size()); }
+    // 存活弹层登记表：包含不在链上的孤儿（"上一个子菜单还留在屏幕上"正是这种形态）。
+    static std::vector<UiMenuPopup*>& live()
+    {
+        static std::vector<UiMenuPopup*> v;
+        return v;
+    }
+    // 取证：按行悬停——与鼠标/定时器走同一条 OpenSubmenu/CloseChild 路径。
+    void HoverOpenSubmenu(int row)
+    {
+        if (row < 0 || row >= static_cast<int>(m_rows.size())) return;
+        m_hover = row;
+        const Row& r = m_rows[static_cast<size_t>(row)];
+        if (r.submenu) OpenSubmenu(row);
+        else CloseChild();
+        Refresh(false);
+    }
+#endif
     wxWindow* anchor_window() const { return m_anchor; }
     void ForwardKey(wxKeyEvent& e) { OnKey(e); }
     void SetMnemonicSink(std::function<void(wxChar)> fn) { m_mnemonicSink = std::move(fn); }
@@ -785,6 +811,36 @@ bool save_probe(const char* utf8Path)
 void close_all()
 {
     if (UiMenuPopup* root = UiMenuPopup::root_popup()) root->CloseChain();
+}
+
+// 取证：当前存活弹层（含孤儿）的一屏状态。判据「同一时刻可见弹层数」就取 shown。
+std::string live_state()
+{
+    std::string out;
+    const auto& v = UiMenuPopup::live();
+    int shown = 0;
+    for (UiMenuPopup* p : v) if (p && p->IsShown()) ++shown;
+    out += "live=" + std::to_string(v.size()) + " shown=" + std::to_string(shown) + "\n";
+    int i = 0;
+    for (UiMenuPopup* p : v) {
+        if (!p) continue;
+        const wxRect r = p->GetScreenRect();
+        out += "p" + std::to_string(i++) + " shown=" + std::to_string(p->IsShown() ? 1 : 0) +
+               " x=" + std::to_string(r.x) + " y=" + std::to_string(r.y) +
+               " w=" + std::to_string(r.width) + " h=" + std::to_string(r.height) +
+               " rows=" + std::to_string(p->MenuItemCount()) + "\n";
+    }
+    return out;
+}
+
+// 取证：对根弹层的第 row 行「悬停」（走 OpenSubmenu/CloseChild 同一条路径）
+bool hover_root_row(int row)
+{
+    UiMenuPopup* p = UiMenuPopup::root_popup();
+    if (!p) return false;
+    p->HoverOpenSubmenu(row);
+    if (wxTheApp) wxTheApp->Yield(true);
+    return true;
 }
 
 } // namespace uimenu
