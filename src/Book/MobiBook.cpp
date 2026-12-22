@@ -472,11 +472,15 @@ namespace mobi {
     }
 
         bool MobiBook::load(const bookio::Source& source) {
-        if (!source.has_path()) {
+        if (!source.has_path() && !source.has_memory()) {
             m_load_error_kind = LoadErrorKind::UnsupportedInMemory;
             return false;
         }
-        const std::string& mobi_path = source.path();
+        const bool from_memory = source.has_memory();
+        // 内存来源没有真实路径：用 name_hint 兜底（仅供标题/路径展示，不参与 IO）。
+        const std::string mobi_path = from_memory
+            ? (source.name_hint().empty() ? std::string("memory.mobi") : source.name_hint())
+            : source.path();
         std::lock_guard<std::recursive_mutex> lk(mtx_);
         clear();
 
@@ -484,7 +488,20 @@ namespace mobi {
         // （只有"打不开/文件过小"这两条早期失败会看到，正常路径永远不暴露）。
         book_path_ = normalizePath(mobi_path);
 
-        if (!readFile(mobi_path)) {
+        if (from_memory) {
+            // 同一套解析路径：只把背衬从 FILE* 换成内存缓冲，read_at/read_vec 行为不变。
+            const auto& mem = source.memory_ref();
+            if (!mem || mem->empty() || !m_file.open_memory(mem)) {
+                m_file_size_ = 0;
+                m_load_error_kind = LoadErrorKind::Corrupt;
+                m_load_error = "内存来源为空，不是有效的 MOBI/PRC 容器";
+                record_failure(bookfail::LoadErrorStage::Probe, "MOBI-01",
+                               "内存来源为空", mobi_path);
+                return false;
+            }
+            m_file_size_ = m_file.size();
+            m_cache_mtime = 0;   // 内存来源无磁盘时间戳
+        } else if (!readFile(mobi_path)) {
             std::error_code ec;
             const bool exists = std::filesystem::exists(std::filesystem::u8path(mobi_path), ec);
             m_load_error_kind = exists ? LoadErrorKind::Corrupt : LoadErrorKind::NotFound;
@@ -506,7 +523,7 @@ namespace mobi {
             return false;
         }
 
-        {
+        if (!from_memory) {
             std::error_code ec;
             const auto ft = std::filesystem::last_write_time(std::filesystem::u8path(mobi_path), ec);
             m_cache_mtime = ec ? 0 : static_cast<uint64_t>(ft.time_since_epoch().count());

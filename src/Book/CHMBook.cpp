@@ -1562,12 +1562,16 @@ CHMBook::~CHMBook() = default;
 // ==================== 加载 ====================
 
 bool CHMBook::load(const bookio::Source& source) {
-    if (!source.has_path()) {
-        m_error = "CHM 只支持路径来源（需要真实文件句柄）";
+    if (!source.has_path() && !source.has_memory()) {
+        m_error = "CHM 需要文件路径或内存来源";
         m_errorKind = LoadErrorKind::UnsupportedInMemory;
         return false;
     }
-    const std::string& path = source.path();
+    const bool from_memory = source.has_memory();
+    // 内存来源没有真实路径：name_hint 仅供标题/路径展示。
+    const std::string path = from_memory
+        ? (source.name_hint().empty() ? std::string("memory.chm") : source.name_hint())
+        : source.path();
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     impl->clear_state();
     m_error.clear();
@@ -1583,12 +1587,17 @@ bool CHMBook::load(const bookio::Source& source) {
             ? path8.substr(0, slash + 1) : "./";
     }
 
-    if (!impl->file.open(path8)) {
-        m_error = "无法打开 CHM 文件（路径、权限或占用）：" + path8;
-        m_errorKind = LoadErrorKind::NotFound;
+    const bool opened = from_memory
+        ? (source.memory_ref() != nullptr && impl->file.open_memory(source.memory_ref()))
+        : impl->file.open(path8);
+    if (!opened) {
+        m_error = from_memory ? std::string("内存来源为空，不是有效的 CHM 容器")
+                              : ("无法打开 CHM 文件（路径、权限或占用）：" + path8);
+        m_errorKind = from_memory ? LoadErrorKind::Corrupt : LoadErrorKind::NotFound;
         // 文件不可达：与 bookfail::default_code(NotFound) 同一个码，避免同一件事
         // 在「解析器标注」与「兜底码」两处出现两个编号。
-        record_failure(bookfail::LoadErrorStage::Probe, "FS-01", "无法打开文件", path8);
+        if (!from_memory)
+            record_failure(bookfail::LoadErrorStage::Probe, "FS-01", "无法打开文件", path8);
         return false;
     }
     impl->file_size_ = impl->file.size();

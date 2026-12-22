@@ -148,31 +148,31 @@ std::shared_ptr<Book> BookFactory::create_memory(const std::string& name_hint,
     // 只返回真正支持内存来源的实现（TXT/MD/HTML/EPUB/CBZ）；
     // 其余格式返回 nullptr，调用方必须回退到路径来源，不得因换通道静默丢掉解析覆盖。
     if (!head.empty()) {
-        if (starts(head, "AT&TFORM")) return nullptr;   // DjVu：仅路径来源
-        if (starts(head, "ITSF"))     return nullptr;   // CHM：仅路径来源
-        if (starts(head, "%PDF"))     return nullptr;   // PDF：仅路径来源
-        if (starts(head, "Rar!"))     return nullptr;   // CBR：仅路径来源
+        if (starts(head, "AT&TFORM")) return nullptr;   // DjVu：仅路径来源（归 SIMP-13）
+        if (starts(head, "ITSF"))     return std::make_shared<CHMBook>();
+        if (starts(head, "%PDF"))     return std::make_shared<PDFBook>();
+        if (starts(head, "Rar!"))     return nullptr;   // CBR：解码器吃连续缓冲，仅路径来源
         if (starts(head, "PK\x03") || starts(head, "PK\x05\x06") || starts(head, "PK\x07\x08")) {
             if (is_epub_zip(head) || zip_mem_has_container_xml(data, size))
                 return std::make_shared<EPUBBook>();
             return std::make_shared<CBZBook>();
         }
         if (head.size() >= 68 && std::memcmp(head.data() + 60, "BOOKMOBI", 8) == 0)
-            return nullptr;   // MOBI：仅路径来源
+            return std::make_shared<mobi::MobiBook>();
     }
 
     if (ext == ".epub") return std::make_shared<EPUBBook>();
     if (ext == ".mobi" || ext == ".azw" || ext == ".azw3" || ext == ".prc")
-        return nullptr;
-    if (ext == ".djvu" || ext == ".djv") return nullptr;
+        return std::make_shared<mobi::MobiBook>();
+    if (ext == ".djvu" || ext == ".djv") return nullptr;   // 归 SIMP-13
     if (ext == ".txt" || ext == ".log") return std::make_shared<TextBook>();
     if (ext == ".md" || ext == ".markdown") return std::make_shared<MarkdownBook>();
     if (ext == ".html" || ext == ".xhtml" || ext == ".htm" || ext == ".xht")
         return std::make_shared<HtmlBook>();
     if (ext == ".cbz" || ext == ".zip") return std::make_shared<CBZBook>();
     if (ext == ".cbr") return nullptr;
-    if (ext == ".chm") return nullptr;
-    if (ext == ".pdf") return nullptr;
+    if (ext == ".chm") return std::make_shared<CHMBook>();
+    if (ext == ".pdf") return std::make_shared<PDFBook>();
 
     for (size_t i = 0; i < head.size() && i < 8; ++i) {
         const uint8_t c = head[i];

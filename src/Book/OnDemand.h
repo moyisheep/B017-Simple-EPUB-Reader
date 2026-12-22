@@ -14,7 +14,9 @@
 #include <cstdint>
 #include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <list>
+#include <memory>
 #include <unordered_map>
 #include <mutex>
 #include <string>
@@ -53,13 +55,24 @@ public:
         return true;
     }
 
+    // 内存背衬：同一套 read_at/read_vec 语义，不碰磁盘。缓冲归本对象持有。
+    bool open_memory(std::shared_ptr<const std::vector<uint8_t>> bytes) {
+        close();
+        if (!bytes) return false;
+        std::lock_guard<std::mutex> lk(mtx_);
+        mem_ = std::move(bytes);
+        size_ = static_cast<uint64_t>(mem_->size());
+        return true;
+    }
+
     void close() {
         std::lock_guard<std::mutex> lk(mtx_);
         if (f_) { std::fclose(f_); f_ = nullptr; }
+        mem_.reset();
         size_ = 0;
     }
 
-    bool open() const { return f_ != nullptr; }
+    bool open() const { std::lock_guard<std::mutex> lk(mtx_); return f_ != nullptr || mem_ != nullptr; }
     uint64_t size() const { return size_; }
 
     bool range_ok(uint64_t off, uint64_t len) const {
@@ -69,7 +82,13 @@ public:
     // 按偏移读满 len 字节；越界 / 短读返回 false。
     bool read_at(uint64_t off, void* buf, size_t len) const {
         std::lock_guard<std::mutex> lk(mtx_);
-        if (!f_ || !buf || !range_ok(off, len)) return false;
+        if (!buf || !range_ok(off, len)) return false;
+        if (mem_) {
+            if (len == 0) return true;
+            std::memcpy(buf, mem_->data() + off, len);
+            return true;
+        }
+        if (!f_) return false;
         if (len == 0) return true;
         if (plat::fseek64(f_, static_cast<long long>(off), SEEK_SET) != 0) return false;
         return std::fread(buf, 1, len, f_) == len;
@@ -87,6 +106,7 @@ public:
 private:
     mutable std::mutex mtx_;
     FILE* f_ = nullptr;
+    std::shared_ptr<const std::vector<uint8_t>> mem_;   // 内存背衬（与 f_ 互斥）
     uint64_t size_ = 0;
 };
 

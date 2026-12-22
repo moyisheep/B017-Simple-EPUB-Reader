@@ -7,6 +7,7 @@
 #include "../Book/CbrBook.h"
 #include "../Book/CbzBook.h"
 #include "../Book/EPUBBook.h"
+#include "../Book/PdfBook.h"
 #include "../Book/BookSource.h"
 
 #include <filesystem>
@@ -157,6 +158,7 @@ std::unique_ptr<Book> make_book(const std::string& ext) {
     if (ext == "cbr")  return std::make_unique<CBRBook>();
     if (ext == "cbz")  return std::make_unique<CBZBook>();
     if (ext == "epub") return std::make_unique<EPUBBook>();
+    if (ext == "pdf")  return std::make_unique<PDFBook>();
     return nullptr;
 }
 
@@ -213,7 +215,9 @@ bool run_one(const Family& fam, const Candidate& c, const std::string& tag) {
 // 内存来源反向自证：同一份字节分别经文件来源与内存来源打开，
 // 卷标/载入结果/条目内容必须逐字节相同。仅对已支持内存来源的容器族生效。
 void run_memory_equivalence(const Family& fam, const std::vector<Candidate>& cands) {
-    if (std::string(fam.ext) != "cbz" && std::string(fam.ext) != "epub") return;
+    // 已支持内存来源的容器族才能做等价对照；CBR 与 DjVu 仍只有路径通道。
+    const std::string fext = fam.ext;
+    if (fext != "cbz" && fext != "epub" && fext != "mobi" && fext != "chm" && fext != "pdf") return;
     // cands 已按体积降序：从最小往上试，用第一份两条通道都能开的食材。
     for (auto it = cands.rbegin(); it != cands.rend(); ++it) {
         if (it->bytes == 0 || it->bytes > 32ull * 1024 * 1024) continue;
@@ -296,6 +300,7 @@ int main(int argc, char** argv) {
         {"cbr",  "cbr",  {".cbr", ".rar"}},
         {"cbz",  "cbz",  {".cbz", ".zip"}},
         {"epub", "epub", {".epub"}},
+        {"pdf",  "pdf",  {".pdf"}},
     };
 
     for (const auto& fam : families) {

@@ -208,9 +208,8 @@ bool pdfium_unavailable(const std::string& err) {
 
 int main(int argc, char** argv) {
     const std::string td = testdata_dir(argc, argv);
-    const fs::path gdir(gen_dir(argc, argv, td));
-    std::error_code ec;
-    fs::create_directories(gdir, ec);
+    // 用例已全部走内存来源，不再需要生成目录；保留参数解析以免 ctest 传参失效。
+    (void)gen_dir(argc, argv, td);
 
     const std::string small_xhtml =
         "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\">"
@@ -322,12 +321,11 @@ int main(int argc, char** argv) {
         std::memcpy(&mobi[60], "BOOK", 4);
         std::memcpy(&mobi[64], "MOBI", 4);
         wrBE16(&mobi[76], 0xFFFFu);
-        const fs::path p = gdir / "fuzz_mobi_records.mobi";
-        check(write_bytes(p.string(), mobi), "mobi overflow written");
-        check(exercise_path(p.string()), "mobi record overflow no exception");
+        const std::string hint = "fuzz_mobi_records.mobi";
+        check(exercise_mem(hint, mobi), "mobi record overflow no exception");
         std::printf("[sec5] mobi overflow probed\n");
         mobi::MobiBook book;
-        check(!safe_load(book, p.string(), "mobi overflow load threw"),
+        check(!safe_load_mem(book, mobi, hint, "mobi overflow load threw"),
               "mobi record-count overflow rejected");
     }
 
@@ -339,12 +337,11 @@ int main(int argc, char** argv) {
         wr32(&chm[8], 0x58);          // header len
         wrLE64(&chm[0x48], 0x100);    // dir_off
         wrLE64(&chm[0x50], 0x7FFFFFFFFFFFFFFFull);  // dir_len 越界
-        const fs::path p = gdir / "fuzz_chm_dirlen.chm";
-        check(write_bytes(p.string(), chm), "chm overflow written");
-        check(exercise_path(p.string()), "chm dirlen overflow no exception");
+        const std::string hint = "fuzz_chm_dirlen.chm";
+        check(exercise_mem(hint, chm), "chm dirlen overflow no exception");
         std::printf("[sec6] chm overflow probed\n");
         CHMBook book;
-        check(!safe_load(book, p.string(), "chm overflow load threw"),
+        check(!safe_load_mem(book, chm, hint, "chm overflow load threw"),
               "chm dirlen overflow rejected");
     }
 
@@ -353,17 +350,16 @@ int main(int argc, char** argv) {
         std::string pdf = "%PDF-1.4\n";
         pdf += std::string(4096, '\0');
         pdf += "xref\n1 1\n9999999999 00000 n \ntrailer<< /Size 1 /Root 1 0 R >>\n%%EOF\n";
-        const fs::path p = gdir / "fuzz_pdf_xref.pdf";
-        check(write_bytes(p.string(), std::vector<uint8_t>(pdf.begin(), pdf.end())),
-              "pdf forged written");
+        const std::string hint = "fuzz_pdf_xref.pdf";
+        const std::vector<uint8_t> pdf_bytes(pdf.begin(), pdf.end());
         PDFBook book;
-        const bool ok = safe_load(book, p.string(), "forged pdf load threw");
+        const bool ok = safe_load_mem(book, pdf_bytes, hint, "forged pdf load threw");
         std::printf("[sec7] forged pdf probed\n");
         if (!ok && pdfium_unavailable(book.get_error())) {
             std::printf("[fuzz-pdf] SKIP (pdfium unavailable: %s)\n",
                         book.get_error().c_str());
         } else {
-            check(exercise_path(p.string()), "forged pdf no exception");
+            check(exercise_mem(hint, pdf_bytes), "forged pdf no exception");
             check(!ok, "forged pdf rejected cleanly");
         }
     }

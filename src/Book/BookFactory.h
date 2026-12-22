@@ -15,8 +15,9 @@ public:
 
     // 按 name_hint 的扩展名/魔数创建实现（**内存来源**）：全程不碰磁盘。
     // 用于模糊测试/安全回归——同一份样本不必落盘就能走真实的解析链路。
-    // 只覆盖已支持内存来源的格式（TXT/MD/HTML/EPUB/CBZ）；其余格式——
-    // MOBI/CHM/PDF/CBR/DjVu——返回 nullptr，调用方必须回退到文件来源，不得静默丢掉覆盖。
+    // 只覆盖已支持内存来源的格式：TXT/MD/HTML/EPUB/CBZ/MOBI/CHM/PDF；
+    // CBR（RAR 解码器吃连续缓冲）与 DjVu（归 SIMP-13）返回 nullptr，
+    // 调用方必须回退到文件来源，不得静默丢掉覆盖。
     static std::shared_ptr<Book> create_memory(const std::string& name_hint,
                                                const std::uint8_t* data,
                                                std::size_t size);

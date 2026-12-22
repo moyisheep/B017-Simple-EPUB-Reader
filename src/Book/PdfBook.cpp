@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <list>
 #include <mutex>
 #include <string>
@@ -589,6 +590,8 @@ struct PDFBook::Impl {
     bookutil::RandomAccessFile file;   // 磁盘句柄背衬（按需 seek/read，不常驻整册）
     // 最旧 DLL 无回调通道时的降级背衬：仅 mem 通道使用，随 doc 存活，close_doc 释放。
     std::vector<uint8_t> mem_doc_keepalive;
+    // 内存来源走 LoadMemDocument 时持有调用方缓冲（不拷贝），随 doc 存活。
+    std::shared_ptr<const std::vector<uint8_t>> mem_src;
     FPDF_DOCUMENT doc = nullptr;
     FPDF_AVAIL avail = nullptr;       // dataavail 通道（与 doc 同生命周期）
     PDF_FILEACCESS file_access{};     // 回调结构须随 doc 存活（parser 随时读块）
@@ -629,6 +632,7 @@ struct PDFBook::Impl {
         // mem 降级通道不复制缓冲：doc 关闭后再释放 keepalive。
         mem_doc_keepalive.clear();
         mem_doc_keepalive.shrink_to_fit();
+        mem_src.reset();
         file.close();
     }
 
@@ -812,11 +816,15 @@ PDFBook::PDFBook() : impl(std::make_unique<Impl>()) {}
 PDFBook::~PDFBook() { clear(); }
 
 bool PDFBook::load(const bookio::Source& source) {
-    if (!source.has_path()) {
-        impl->set_error("PDF 只支持路径来源", LoadErrorKind::UnsupportedInMemory);
+    if (!source.has_path() && !source.has_memory()) {
+        impl->set_error("PDF 需要文件路径或内存来源", LoadErrorKind::UnsupportedInMemory);
         return false;
     }
-    const std::string& path = source.path();
+    const bool from_memory = source.has_memory();
+    // 内存来源没有真实路径：name_hint 仅供标题/路径展示。
+    const std::string path = from_memory
+        ? (source.name_hint().empty() ? std::string("memory.pdf") : source.name_hint())
+        : source.path();
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     clear();
     const PdfiumApi& api = pdfium_api();
@@ -824,6 +832,33 @@ bool PDFBook::load(const bookio::Source& source) {
     if (path.empty()) { impl->set_error("路径为空"); return false; }
     const std::string path8 = path;   // 入参即 UTF-8，内部统一 UTF-8 保存（错误文案同域）
 
+    // 内存来源：直接 LoadMemDocument，缓冲归 Impl::mem_src 持有到 close_doc。
+    if (from_memory) {
+        const auto& mem = source.memory_ref();
+        if (!mem || mem->empty()) {
+            impl->set_error("内存来源为空，不是有效的 PDF", LoadErrorKind::Corrupt);
+            return false;
+        }
+        if (!api.LoadMemDocument) {
+            impl->set_error("PDF 引擎缺少内存加载入口（FPDF_LoadMemDocument）", LoadErrorKind::Io);
+            return false;
+        }
+        impl->mem_src = mem;
+        impl->doc = api.LoadMemDocument(impl->mem_src->data(), impl->mem_src->size(), nullptr);
+        if (impl->doc) {
+            openstage::mark_unpacked();
+        } else {
+            const unsigned long e = api.GetLastError();
+            const LoadErrorKind kind =
+                (e == 4 || e == 5) ? LoadErrorKind::Encrypted
+              : (e == 2)           ? LoadErrorKind::NotFound
+                                   : LoadErrorKind::Corrupt;
+            impl->set_error("FPDF 打开内存 PDF 失败（err=" + std::to_string(e) +
+                            "：" + pdf_err_text(e) + "）：" + path8, kind);
+            impl->close_doc();
+            return false;
+        }
+    } else {
     // 打开文件句柄：背衬为磁盘文件，pdfium 经回调按需 seek/read，不整册入内存。
     if (!impl->file.open(path8)) {
         impl->set_error("无法打开文件：" + path8, LoadErrorKind::NotFound);
@@ -879,6 +914,7 @@ bool PDFBook::load(const bookio::Source& source) {
         impl->close_doc();
         return false;
     }
+    }   // else：文件通道
 
     // 页数
     impl->page_count = api.GetPageCount(impl->doc);
