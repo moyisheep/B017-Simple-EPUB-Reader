@@ -59,7 +59,14 @@ bool home_cover_horizontal()
 constexpr int kShelfGap    = 10;   // 书与书之间的缝
 constexpr int kShelfMaxH   = 122;  // 最高一本（空态插画里最高那本的高度）
 constexpr int kShelfHeights[4] = { 86, 122, 96, 108 };    // 四本的高度序列（沿用插画）
-constexpr int kShelfWidths[4]  = { 17, 24, 26, 14 };      // 四本的宽度序列（沿用插画）
+// 记录态书脊要放下**两排**竖排字（书名 11 DIP + 作者·时长 9 DIP + 2 间距 + 左右各 4），
+// 所以按插画顺序加宽到 32–42 DIP：顺序与相对高低保留，只放大。空态**同宽**——
+// 两态切换时书组不整体跳动（Captain 让我判：同宽更稳，取同宽）。
+constexpr int kShelfWidths[4]  = { 32, 38, 42, 32 };
+constexpr int kShelfInkPadX    = 4;    // 文字距书脊左右边缘
+constexpr int kShelfInkPadY    = 8;    // 文字距书脊上下边缘
+constexpr int kShelfColGap     = 2;    // 两排之间的间距
+constexpr int kShelfRadius     = 3;    // 书脊圆角
 constexpr int kShelfArtW = 17 + 24 + 26 + 14 + 3 * 6;     // 插画原宽（99）
 // 参照图（1282 px / 1.25）量测 → 按卡宽 716 / 参照卡宽 894 折算后，插画≈原尺寸 1.1×。
 constexpr double kShelfScale = 1.1;                       // 插画等比放大倍数（两态共用）
@@ -111,7 +118,7 @@ struct Fonts {
     wxFont word, tag, pill, nav, eye, title, meta, go, pct;
     wxFont big, unit, num, key, footLab, footVal;
     wxFont sec, idx, rowTitle, rowMeta, pageFoot;
-    wxFont summary, cover;
+    wxFont summary, cover, coverMeta;
     wxFont emptyTitle, emptyText, emptyCta, emptyLink;
 };
 
@@ -138,8 +145,9 @@ Fonts make_fonts()
     f.rowTitle = uikit::Font(px(14.5));
     f.rowMeta  = uikit::Font(px(12.5));
     f.summary  = uikit::Font(px(11.5));
-    // 书脊竖排字（12.5 DIP）：132 px 高的条能放 7–9 个字，比横排的 3–5 个字多一倍。
-    f.cover     = uikit::Font(px(12.5), true);
+    // 书脊两排竖排字：书名 11 DIP 中等字重 / 作者·时长 9 DIP 次级色（Captain 指定的层次）。
+    f.cover     = uikit::Font(px(11.0));
+    f.coverMeta = uikit::Font(px(9.0));
     f.pageFoot = uikit::Font(px(11));
     f.emptyTitle = uikit::Font(px(32), true);
     f.emptyText  = uikit::Font(px(13));
@@ -172,11 +180,12 @@ ShelfTone shelf_slot_tone(int slot, const std::string& key, bool dark)
     const unsigned hash = hash_title(key);
     if (dark) {
         if (slot == kShelfAccentSlot) return ShelfTone{ 210, 210, 210 };
-        const unsigned char v = static_cast<unsigned char>(44 + (hash % 3u) * 8);
+        const unsigned char v = static_cast<unsigned char>(46 + (hash % 3u) * 9);
         return ShelfTone{ v, v, v };
     }
     if (slot == kShelfAccentSlot) return ShelfTone{ 60, 60, 60 };
-    static const unsigned char kLight[3] = { 229, 240, 246 };
+    // 卡片底 ~250：222/230/237 相对亮差 11.0% / 7.8% / 5.1%，都 ≥4%，最浅那根也看得见。
+    static const unsigned char kLight[3] = { 222, 230, 237 };
     const unsigned char v = kLight[hash % 3u];
     return ShelfTone{ v, v, v };
 }
@@ -349,6 +358,17 @@ Data load_data()
         r.title = b.title;
         r.meta  = home_meta_line(b, sd, true);
         r.path  = b.path;
+        // 书脊第二排只要「作者 · 阅读时长」（不要相对时间，书脊放不下也没必要）。
+        {
+            std::string cm;
+            if (!b.author.empty()) cm = escape_html(b.author);
+            const std::string dur = stats_fmt_duration(b.totalSec);
+            if (!dur.empty() && dur != lang::tr("stats.dur.zero")) {
+                if (!cm.empty()) cm += " \xC2\xB7 ";
+                cm += escape_html(dur);
+            }
+            r.coverMeta = cm;
+        }
         d.rows.push_back(std::move(r));
     }
     d.loaded = true;
@@ -510,6 +530,11 @@ void Panel::Layout(uikit::Canvas& cv, int width, int height, double scale)
                            m_empty.y + m_empty.height - padBot);
         m_sideFootRule = wxRect(m_rows[0].x - 6, m_rows[0].y + m_rows[0].height,
                                 m_rows[3].x + m_rows[3].width - m_rows[0].x + 12, 1);
+        // 空态的占位书没有文字，但填充区要给取证（可见度断言要在 PNG 上量 ΔL）。
+        for (int i = 0; i < 4; ++i) {
+            m_coverFill[i] = m_rows[i];
+            m_coverName[i] = m_coverMeta[i] = wxRect();
+        }
         const int footTextH = line_h(cv, f.pageFoot, sc);
         m_pageFootRule = wxRect(m_x0, m_empty.y + m_empty.height + 20, m_contentW, 1);
         m_pageFoot = wxRect(m_x0, m_empty.y + m_empty.height + 20 + 11, m_contentW, footTextH);
@@ -721,8 +746,9 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
             Data::CoverFit& fit = d.coverFit[i];
             fit = Data::CoverFit{};
             const wxString title = uikit::U8(row.title);
+            m_coverFill[i] = br;
             if (horiz) {
-                // 横排（对照用，`SR_HOME_COVER_HORIZ=1`）：单行 + 省略号。
+                // 横排（对照用，`SR_HOME_COVER_HORIZ=1`）：单行 + 省略号，单排。
                 const wxRect inner(br.x + 6, br.y + 10, std::max(10, br.width - 10),
                                    line_h(cv, f.cover, sc));
                 const wxString cut = uikit::Ellipsize(cv, title, f.cover, W(inner.width));
@@ -730,34 +756,67 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
                 fit.ellipsis = cut.length() < title.length();
                 fit.shown = static_cast<int>(cut.length()) - (fit.ellipsis ? 1 : 0);
                 cv.Text(cut, X(inner.x), Y(inner.y), f.cover, coverInk);
+                m_coverName[i] = inner;
+                m_coverMeta[i] = wxRect();
                 continue;
             }
-            // 竖排：逐字**从条顶往下**堆叠（中文书脊本来就这样），横向居中；
-            // 放不下时"先量 `…` 再截"，末尾留省略号而不是切半个字。
-            const int padTop = 9, padBot = 9;
-            const int innerH = std::max(1, br.height - padTop - padBot);
-            const wxSize c0 = cv.Measure(wxString::FromUTF8("\xE5\xAD\x97"), f.cover);
-            const int step = std::max(1, static_cast<int>(std::lround(c0.y * 0.95)));
-            const int cap = std::max(1, innerH / step);
-            fit.capacity = cap;
-            wxString shown = title;
-            int lines = static_cast<int>(shown.length());
-            if (lines > cap) {
-                shown = shown.Left(static_cast<size_t>(std::max(1, cap - 1)))
-                        + wxString::FromUTF8("\xE2\x80\xA6");
-                lines = cap;
-                fit.ellipsis = true;
-            }
-            fit.shown = static_cast<int>(shown.length()) - (fit.ellipsis ? 1 : 0);
-            int y = br.y + padTop + std::max(0, (innerH - lines * step) / 2);
-            for (size_t k = 0; k < static_cast<size_t>(shown.length()); ++k) {
-                const wxString ch = shown.Mid(k, 1);
-                const int cw = cv.Measure(ch, f.cover).x;
-                cv.Text(ch, X(br.x) + (W(br.width) - cw) / 2, Y(y), f.cover, coverInk);
-                y += step;
-            }
+            // ---- 两排竖排：**右列书名、左列作者·时长** ----
+            // 理由：中文竖排右起为先读 → 书名在右（靠书脊中线一侧），作者·时长在左（贴书脊接缝，
+            // 作次要信息）；两列间距 2 DIP，四边留白 上/下 ≥8、左/右 ≥4（见 kShelfInkPad*）。
+            const wxSize gName = cv.Measure(wxString::FromUTF8("\xE5\xAD\x97"), f.cover);
+            const wxSize gMeta = cv.Measure(wxString::FromUTF8("\xE5\xAD\x97"), f.coverMeta);
+            const int colNameW = std::max(1, static_cast<int>(std::lround(gName.x / sc)));
+            const int colMetaW = std::max(1, static_cast<int>(std::lround(gMeta.x / sc)));
+            // 两列作为一个整体水平居中：宽脊不会一边挤一边空（左右留白因此相等且 ≥4）。
+            const int blockW = colMetaW + kShelfColGap + colNameW;
+            const int blockX = br.x + (br.width - blockW) / 2;
+            const int leftX2 = blockX;
+            const int rightX = blockX + colMetaW + kShelfColGap;
+            const int innerH = std::max(1, br.height - 2 * kShelfInkPadY);
+            m_coverName[i] = wxRect(rightX, br.y + kShelfInkPadY, colNameW, innerH);
+            m_coverMeta[i] = wxRect(leftX2, br.y + kShelfInkPadY, colMetaW, innerH);
+
+            // 逐字从上往下堆；放不下先量 `…` 再截，末尾留省略号而不是切半个字。
+            auto stack = [&](const std::string& text, const wxFont& fo, int colX, int colW,
+                             const wxColour& ink, bool countFit, wxFont& dummy) {
+                (void)dummy;
+                const wxSize g = cv.Measure(wxString::FromUTF8("\xE5\xAD\x97"), fo);
+                const int step = std::max(1, static_cast<int>(std::lround(g.y / sc * 0.95)));
+                const int cap = std::max(1, innerH / step);
+                wxString shown = uikit::U8(text);
+                bool cut = false;
+                if (static_cast<int>(shown.length()) > cap) {
+                    shown = shown.Left(static_cast<size_t>(std::max(1, cap - 1)))
+                            + wxString::FromUTF8("\xE2\x80\xA6");
+                    cut = true;
+                }
+                if (countFit) {
+                    fit.capacity = cap;
+                    fit.shown = static_cast<int>(shown.length()) - (cut ? 1 : 0);
+                    fit.ellipsis = cut;
+                }
+                int y = br.y + kShelfInkPadY + std::max(0, (innerH - cap * step) / 2);
+                for (size_t k = 0; k < static_cast<size_t>(shown.length()); ++k) {
+                    const wxString ch = shown.Mid(k, 1);
+                    const int cw = cv.Measure(ch, fo).x;
+                    cv.Text(ch, X(colX) + (W(colW) - cw) / 2, Y(y), fo, ink);
+                    y += step;
+                }
+            };
+            // 信息列：书名色往书脊底色里压 55%，保证在任何底色的脊上都读得出来（暗脊浅、浅脊深）。
+            const wxColour metaInk(
+                (coverInk.Red() * 55 + tone.r * 45) / 100,
+                (coverInk.Green() * 55 + tone.g * 45) / 100,
+                (coverInk.Blue() * 55 + tone.b * 45) / 100);
+            wxFont noop1 = f.cover, noop2 = f.coverMeta;
+            stack(row.title, f.cover, rightX, colNameW, coverInk, true, noop1);
+            stack(row.coverMeta, f.coverMeta, leftX2, colMetaW, metaInk, false, noop2);
         }
-        for (int i = shelfN; i < kMaxRows; ++i) d.coverFit[i] = Data::CoverFit{};
+        for (int i = shelfN; i < kMaxRows; ++i) {
+            d.coverFit[i] = Data::CoverFit{};
+            m_coverName[i] = m_coverMeta[i] = m_coverFill[i] = wxRect();
+        }
+        (void)spine_ink;
         // 架线：书坐在这条线上（与空态同一条）。
         cv.Line(X(m_sideFootRule.x), Y(m_sideFootRule.y),
                 X(m_sideFootRule.x + m_sideFootRule.width), Y(m_sideFootRule.y), s.line, W(1));

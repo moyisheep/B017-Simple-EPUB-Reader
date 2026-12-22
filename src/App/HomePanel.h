@@ -36,6 +36,7 @@ struct Row {
     std::string title;
     std::string meta;   // 作者 · 相对时间 · 已读时长（缺项自动省略）
     std::string path;   // 空串 = 该行退化为「打开文件」
+    std::string coverMeta;   // 书脊第二排：作者 · 本书阅读时长（缺项自动省略）
 };
 
 struct Data {
@@ -111,6 +112,10 @@ public:
     const wxRect& geom_card() const { return m_data.hasContinue ? m_panel : m_empty; }
     const wxRect& geom_shelf_rule() const { return m_sideFootRule; }
     const wxRect& geom_progress() const { return m_progress; }
+    // 书脊两排文字（书名 / 作者·时长）的矩形，供钩子断言"矩形在书脊内且互不重叠"。
+    wxRect geom_cover_name(int i) const { return (i >= 0 && i < 4) ? m_coverName[i] : wxRect(); }
+    wxRect geom_cover_meta(int i) const { return (i >= 0 && i < 4) ? m_coverMeta[i] : wxRect(); }
+    wxRect geom_cover_fill(int i) const { return (i >= 0 && i < 4) ? m_coverFill[i] : wxRect(); }
 
     // 命中测试：客户端物理像素坐标；无命中返回 kActNone。
     int Hit(int x, int y) const;
@@ -150,6 +155,8 @@ private:
     wxRect m_rows[8];                      // 右列「最近阅读」书名行（点击直接打开）
     wxRect m_pageFootRule, m_pageFoot;
     wxRect m_empty, m_emptyCta;
+    // 书脊两排文字 + 填充区（Draw 是 const，绘制时顺手记下来给钩子取证）。
+    mutable wxRect m_coverName[4], m_coverMeta[4], m_coverFill[4];
 };
 
 // 进程内唯一主页面板（UI 线程独占）。
