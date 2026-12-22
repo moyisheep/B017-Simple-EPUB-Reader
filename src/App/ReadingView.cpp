@@ -148,7 +148,7 @@ public:
         // 分页模式：滚轮 → 翻一页（原 wheel_step 第 6 支）。
         if (pg_is_paged()) { page_delta(step_px > 0 ? 1 : -1); return; }
         // B：滚轮增量按物理 px 交给平滑滚动入口。
-        smooth_scroll_wheel(step_px);
+        smooth_scroll_wheel(wheel_scroll_delta(step_px));
     }
 
     void turn_page(int delta) override
@@ -189,7 +189,7 @@ public:
         // 双页 spread：滚轮整 spread 翻（原 wheel_step 第 2 支）。
         if (reading_comic_spread_active()) { spread_nav(step_px > 0 ? 1 : -1); return; }
         if (pg_is_paged()) { page_delta(step_px > 0 ? 1 : -1); return; }
-        smooth_scroll_wheel(step_px);
+        smooth_scroll_wheel(wheel_scroll_delta(step_px));
     }
 
     void turn_page(int delta) override
@@ -235,7 +235,7 @@ public:
             return;
         }
         if (pg_is_paged()) { page_delta(step_px > 0 ? 1 : -1); return; }
-        smooth_scroll_wheel(step_px);
+        smooth_scroll_wheel(wheel_scroll_delta(step_px));
     }
 
     void turn_page(int delta) override

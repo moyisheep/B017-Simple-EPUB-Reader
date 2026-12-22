@@ -601,6 +601,8 @@ void scroll_by(int dy);
 void scroll_anim_stop(bool commit);
 void scroll_anim_shutdown();
 void smooth_scroll_wheel(int dy_px);
+// SIMP-34：滚轮加速度只作用于连续平滑滚动这一支（视图层调用前过一遍）。
+int wheel_scroll_delta(int step_px);
 void sync_display_frame(TabState* a);
 void on_scroll_anim_tick();
 void on_scroll_prefetch_tick();

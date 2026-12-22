@@ -141,6 +141,11 @@ public:
     wxEvent* Clone() const override { return new wxMouseEvent(*this); }
 };
 
+// 键盘自动重复标记：SDL 把「按住不放」的系统重复也发成 KEY_DOWN（e.key.repeat=true）。
+// 应用层要自己掌控重复节奏（首触发 300 ms、之后固定速率），必须能区分「真按下」与
+// 「系统重复」，否则两套重复会叠加速率。放在高位，与修饰键位互不影响。
+static constexpr int kKeyFlagAutoRepeat = 0x40000000;
+
 class wxKeyEvent : public wxEvent {
 public:
     int m_keyCode = WXK_NONE;
@@ -156,6 +161,8 @@ public:
     bool MetaDown() const { return (m_flags & wxMouseEvent::FL_META) != 0; }
     bool CmdDown() const { return ControlDown(); }
     bool HasAnyModifiers() const { return (m_flags & (wxMouseEvent::FL_CTRL | wxMouseEvent::FL_SHIFT | wxMouseEvent::FL_ALT | wxMouseEvent::FL_META)) != 0; }
+    // 是否由系统的「按住重复」产生（不是用户新按下的一次）。
+    bool IsAutoRepeat() const { return (m_flags & kKeyFlagAutoRepeat) != 0; }
     bool IsCommandEvent() const override { return false; }
     bool ShouldPropagate() const override { return !m_propagationStopped; }
     wxEvent* Clone() const override { return new wxKeyEvent(*this); }

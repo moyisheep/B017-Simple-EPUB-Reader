@@ -3092,15 +3092,16 @@ static wxWindow* key_target()
     return nullptr;
 }
 
-static void dispatch_key_down(int code, int flags, Uint32 windowID)
+static void dispatch_key_down(int code, int flags, Uint32 windowID, bool autoRepeat = false)
 {
     (void)windowID;
     wxWindow* target = key_target();
     if (!target) return;
 
     // 1) CHAR_HOOK（全局 filter 在 ProcessEvent 内先行）
+    const int flagsWithRepeat = autoRepeat ? (flags | kKeyFlagAutoRepeat) : flags;
     wxKeyEvent hook(wxEVT_CHAR_HOOK, code);
-    hook.m_flags = flags;
+    hook.m_flags = flagsWithRepeat;
     hook.SetEventObject(target);
     target->ProcessEvent(hook);
     if (!hook.GetSkipped()) return;
@@ -3118,7 +3119,7 @@ static void dispatch_key_down(int code, int flags, Uint32 windowID)
 
     // 3) KEY_DOWN（沿焦点链传播）
     wxKeyEvent kd(wxEVT_KEY_DOWN, code);
-    kd.m_flags = flags;
+    kd.m_flags = flagsWithRepeat;
     kd.SetEventObject(target);
     target->ProcessEvent(kd);
 }
@@ -3630,7 +3631,7 @@ void plat::window_handle_sdl_event(const SDL_Event& e)
             break;
         case SDL_EVENT_KEY_DOWN:
             dispatch_key_down(map_keycode(e.key.key), mod_flags(e.key.mod),
-                                 e.key.windowID);
+                                 e.key.windowID, e.key.repeat);
             break;
         case SDL_EVENT_KEY_UP:
             dispatch_key_up(map_keycode(e.key.key), mod_flags(e.key.mod));

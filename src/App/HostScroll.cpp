@@ -438,6 +438,21 @@ void scroll_anim_stop(bool commit) {
     sync_nav();
 }
 
+// 测试钩子读数：当前平滑滚动「目标」的全局位置。滚轮加速度这类判据要比的是
+// 「这一次事件让应用决定滚多少」，用 target 而不是最终落点：target 在同一调用栈里
+// 就能读到，不受重绘耗时、章高回投（prefix 漂移）影响。
+double smooth_target_g_for_test()
+{
+    const auto& ss = g_host.smoothScroll;
+    if (!g_host.active) return 0.0;
+    const double here = g_host.active->bookMetrics.prefix(g_host.active->cur_spine) +
+                        static_cast<double>(g_host.active->scroll_y);
+    if (!ss.active) return here;          // 没有动画时「目标」就是当前位置（不是过期 targetG）
+    if (ss.global) return ss.targetG;
+    return g_host.active->bookMetrics.prefix(g_host.active->cur_spine) +
+           static_cast<double>(ss.target);
+}
+
 // 测试钩子专用（SIMP-34 F3）：把平滑滚动置成「active 但没有节拍」。
 // 复现「平台定时器被别的消费者锁死」这种故障形态，断言滚轮会退化成普通滚动。
 void smooth_scroll_stall_for_test()

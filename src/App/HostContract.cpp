@@ -376,15 +376,205 @@ static void click_turn_at(int client_x) {
 }
 
 // ============================================================
+// 长按连翻（阅读体验清单第 10 条）：翻页/滚行键的重复节拍。
+// 首触发延迟 300 ms，之后 33 ms 一次（约 30 Hz；系统键盘重复率没有跨平台读取接口，
+// 这里用固定值，口径写在报告里）。松开键立刻停，不产生「松手后多翻一页」的尾巴。
+// 节拍用 wxTimer（UI 线程派发），不碰 plat 精确定时器 —— 避免再引入任何
+// 「回调线程里停表」的生命周期问题（SIMP-34 F1/F2 的教训）。
+// ============================================================
+namespace {
+constexpr int kRepeatTimerId = wxID_HIGHEST + 91;
+constexpr int kRepeatDelayMs = 300;
+constexpr int kRepeatIntervalMs = 33;
+
+int g_repeatKey = 0;          // 0 = 没有进行中的长按
+long long g_repeatDispatches = 0;   // 重复节拍实际执行次数（测试钩子读数）
+bool g_repeatFired = false;   // 首触发是否已经发生（决定下一次用延迟还是固定间隔）
+wxTimer* g_repeatTimer = nullptr;
+bool g_repeatTickBound = false;
+
+bool repeat_owns_key(int key)
+{
+    switch (key) {
+    case WXK_PAGEUP: case WXK_PAGEDOWN: case WXK_UP: case WXK_DOWN:
+    case WXK_LEFT: case WXK_RIGHT: case WXK_SPACE:
+        return true;
+    default: return false;
+    }
+}
+} // namespace
+
+// F18 竖排：方向键/翻页键映射到列轴。vertical-rl 里「向前」是往左（下一列在左边），
+// 所以 LEFT = 前进、RIGHT = 后退；一页的步长 = 版心宽（与 page_delta 同口径）。
+// 返回 true = 该键被阅读导航消费。
+static bool nav_key_action(int key)
+{
+    if (!g_host.active) return false;
+    if (reading_vertical_active()) {
+        const float pageW = vertical_page_width();
+        switch (key) {
+        case WXK_LEFT:  vertical_scroll_by(60.0f);  return true;
+        case WXK_RIGHT: vertical_scroll_by(-60.0f); return true;
+        case WXK_UP:    vertical_scroll_by(-60.0f); return true;
+        case WXK_DOWN:  vertical_scroll_by(60.0f);  return true;
+        case WXK_PAGEUP:   vertical_scroll_by(-pageW); return true;
+        case WXK_PAGEDOWN: vertical_scroll_by(pageW);  return true;
+        case WXK_SPACE:    vertical_scroll_by(pageW);  return true;
+        default: break;
+        }
+    }
+    switch (key) {
+    case WXK_PAGEUP:   page_delta(-1); return true;
+    case WXK_PAGEDOWN: page_delta(+1); return true;
+    case WXK_HOME:
+        g_host.active->scroll_y = 0.0f;
+        if (g_host.canvas) g_host.canvas->Refresh(false);
+        sync_nav();
+        return true;
+    case WXK_END: {
+        const float vh = viewport_h_doc();
+        g_host.active->scroll_y = std::clamp(g_host.active->doc_h, 0.0f,
+                                             std::max(0.0f, g_host.active->doc_h - vh));
+        if (g_host.canvas) g_host.canvas->Refresh(false);
+        sync_nav();
+        return true;
+    }
+    case WXK_UP:        scroll_by(-40); return true;
+    case WXK_DOWN:     scroll_by(+40); return true;
+    case WXK_LEFT:     if (pg_is_paged() || fxl_page_active()) { page_delta(-1); return true; } return false;
+    case WXK_RIGHT:    if (pg_is_paged() || fxl_page_active()) { page_delta(+1); return true; } return false;
+    case WXK_SPACE:    page_delta(+1); return true;
+    default: return false;
+    }
+}
+
+namespace {
+
+void repeat_tick(wxTimerEvent&);
+
+void repeat_timer_create()
+{
+    if (g_repeatTimer || !g_host.canvas) return;
+    g_repeatTimer = new wxTimer(g_host.canvas, kRepeatTimerId);
+    if (!g_repeatTickBound) {
+        g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent& e) { repeat_tick(e); }, kRepeatTimerId);
+        g_repeatTickBound = true;
+    }
+}
+
+void repeat_stop()
+{
+    g_repeatKey = 0;
+    g_repeatFired = false;
+    if (g_repeatTimer) g_repeatTimer->Stop();
+}
+
+void repeat_tick(wxTimerEvent&)
+{
+    if (g_repeatKey == 0 || !g_host.active) {
+        repeat_stop();
+        return;
+    }
+    if (!nav_key_action(g_repeatKey)) {
+        repeat_stop();
+        return;
+    }
+    ++g_repeatDispatches;
+    if (!g_repeatFired) {
+        g_repeatFired = true;
+        g_repeatTimer->Start(kRepeatIntervalMs);   // 首触发之后切到固定速率
+    }
+}
+
+void repeat_begin(int key)
+{
+    if (!repeat_owns_key(key)) return;
+    repeat_timer_create();
+    if (!g_repeatTimer) return;
+    if (g_repeatKey == key && g_repeatTimer->IsRunning()) return;   // 同键长按只算一次
+    g_repeatKey = key;
+    g_repeatFired = false;
+    g_repeatTimer->Start(kRepeatDelayMs);          // 首触发延迟
+}
+
+bool repeat_stop_if(int key)
+{
+    if (g_repeatKey != 0 && key == g_repeatKey) {
+        repeat_stop();
+        return true;
+    }
+    return false;
+}
+
+} // namespace
+
+// 测试钩子读数：重复节拍实际执行次数（长按连翻的判据要数「翻了几次」，
+// 不能只看最终位置——位置相同也可能是翻两页再退回一页）。
+long long key_repeat_count_for_test() { return g_repeatDispatches; }
+void key_repeat_reset_for_test() { g_repeatDispatches = 0; repeat_stop(); }
+
+// ============================================================
 // 滚轮步进单一出口：真机滚轮与测试钩子同一条路径。
 // 旧实现把这段分支内联在 on_wheel lambda 里，钩子只能直接调 smooth_scroll_wheel，
 // 于是「分页翻页 / FXL 翻页」这些语义在取证时永远测不到（钩子看到的只是滚动）。
 // step_px 为物理 px，正 = 向下。Ctrl 缩放与 Shift 平移仍由调用方处理。
 // ============================================================
+// ============================================================
+// 滚轮加速度（阅读体验清单第 10 条）：连续快滚时位移递增，单格仍是基准量。
+// 口径：相邻两次滚轮间隔 ≤150 ms 视为同一串；一串里前 3 格用基准量，第 4 格起
+// 每格 +0.5 倍，上限 3 倍（3:1 的比值足以让长距离快滚明显更快，又不至于失控）。
+// 单次事件位移上限 = 一屏（设备像素）——连续滚动里任何一次滚轮都不许跳过整章。
+// ============================================================
+namespace {
+double g_wheelLastMs = 0.0;
+int g_wheelBurst = 0;
+int g_wheelLastSign = 0;
+constexpr double kWheelBurstGapMs = 150.0;
+constexpr int kWheelAccelFreeEvents = 3;
+constexpr float kWheelAccelMax = 3.0f;
+
+int wheel_accel_scale(int step_px)
+{
+    const double now = std::chrono::duration<double, std::milli>(
+                           std::chrono::steady_clock::now().time_since_epoch())
+                           .count();
+    const int sign = step_px > 0 ? 1 : -1;
+    if (g_wheelLastMs > 0.0 && now - g_wheelLastMs <= kWheelBurstGapMs &&
+        sign == g_wheelLastSign) {
+        ++g_wheelBurst;
+    } else {
+        g_wheelBurst = 1;
+    }
+    g_wheelLastMs = now;
+    g_wheelLastSign = sign;
+    float factor = 1.0f;
+    if (g_wheelBurst > kWheelAccelFreeEvents) {
+        factor = std::min(kWheelAccelMax,
+                          1.0f + 0.5f * static_cast<float>(g_wheelBurst - kWheelAccelFreeEvents));
+    }
+    int step = static_cast<int>(std::lround(static_cast<double>(step_px) *
+                                            static_cast<double>(factor)));
+    // 上限按「文档 px 的一屏」折成物理 px：wheel_step 的入参是物理 px，下游只除 zoom
+    // （不再除 dsf），所以这里也不能把 dsf 乘进去，否则会放过 1.25 屏。
+    const float vhDoc = viewport_h_doc();
+    const float zoom = g_host.active ? g_host.active->zoom : 1.0f;
+    const int cap = std::max(40, static_cast<int>(std::lround(
+        static_cast<double>(vhDoc) * static_cast<double>(zoom))));
+    return std::clamp(step, -cap, cap);
+}
+} // namespace
+
+// 滚轮加速度的公开出口：只给「连续平滑滚动」这一支用（见 ReadingView.cpp 的
+// FlowView/PagedView::wheel）。翻页、竖排列推进、spread 翻页都不该被加速。
+int wheel_scroll_delta(int step_px) { return wheel_accel_scale(step_px); }
+
 void wheel_step(int step_px) {
     // SIMP-22：分派下沉到视图（原先这里的六支 if 链按书族拆进 ReadingView.cpp，
     // 每支的语句与顺序逐字保留）。本函数仍是滚轮的唯一入口。
     if (step_px == 0) return;
+    // SIMP-22 把分派下沉到视图（active_view().wheel），所以这里不再有六支 if 链。
+    // 滚轮加速度在视图层只作用于「连续平滑滚动」那一支：FlowView/PagedView 里调
+    // smooth_scroll_wheel 之前过 wheel_scroll_delta()，翻页/竖排那几支不受影响。
     active_view().wheel(step_px);
 }
 
@@ -3745,38 +3935,20 @@ wxWindow* create_host(wxWindow* parent) {
             }
         }
         autoscroll_note_interaction();   // F8：键盘交互临时暂停
-        // F18 竖排：方向键/翻页键映射到列轴。vertical-rl 里「向前」是往左（下一列在左边），
-        // 所以 LEFT = 前进、RIGHT = 后退；一页的步长 = 版心宽（与 page_delta 同口径）。
-        if (reading_vertical_active()) {
-            const float pageW = vertical_page_width();
-            switch (e.GetKeyCode()) {
-            case WXK_LEFT:  vertical_scroll_by(60.0f);  return;
-            case WXK_RIGHT: vertical_scroll_by(-60.0f); return;
-            case WXK_UP:    vertical_scroll_by(-60.0f); return;
-            case WXK_DOWN:  vertical_scroll_by(60.0f);  return;
-            case WXK_PAGEUP:   vertical_scroll_by(-pageW); return;
-            case WXK_PAGEDOWN: vertical_scroll_by(pageW);  return;
-            case WXK_SPACE:    vertical_scroll_by(pageW);  return;
-            default: break;
-            }
+        // 长按连翻（阅读体验清单第 10 条）：翻页/滚行键由本进程自己起重复节拍
+        // （首触发 300 ms，之后固定速率），系统产生的「按住重复」一律忽略，
+        // 否则两套节奏叠加，按住一秒会翻出两倍以上的页。
+        const int keyCode = e.GetKeyCode();
+        if (e.IsAutoRepeat() && repeat_owns_key(keyCode)) return;
+        if (nav_key_action(keyCode)) {
+            repeat_begin(keyCode);
+            return;
         }
-        switch (e.GetKeyCode()) {
-        case WXK_PAGEUP:   page_delta(-1); return;
-        case WXK_PAGEDOWN: page_delta(+1); return;
-        case WXK_HOME:      g_host.active->scroll_y = 0.0f; g_host.canvas->Refresh(false); sync_nav(); return;
-        case WXK_END: {
-            const float vh = viewport_h_doc();
-            g_host.active->scroll_y = std::clamp(g_host.active->doc_h, 0.0f,
-                                         std::max(0.0f, g_host.active->doc_h - vh));
-            g_host.canvas->Refresh(false); sync_nav(); return;
-        }
-        case WXK_UP:        scroll_by(-40); return;
-        case WXK_DOWN:     scroll_by(+40); return;
-        case WXK_LEFT:     if (pg_is_paged() || fxl_page_active()) { page_delta(-1); return; } break;
-        case WXK_RIGHT:    if (pg_is_paged() || fxl_page_active()) { page_delta(+1); return; } break;
-        case WXK_SPACE:    page_delta(+1); return;
-        default: break;
-        }
+        e.Skip();
+    });
+    // 松开立刻停：不留「松手后又多翻一页」的尾巴。
+    g_host.canvas->Bind(wxEVT_KEY_UP, [](wxKeyEvent& e) {
+        if (repeat_stop_if(e.GetKeyCode())) return;
         e.Skip();
     });
     // #5：画布右键上下文菜单。静墨 IA：选择 → 查找 → 视图开关（目录/滚屏，
