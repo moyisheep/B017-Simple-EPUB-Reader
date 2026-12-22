@@ -545,6 +545,10 @@ void open_trace_paint_done();
 // SR_TRACE=open 是否开启（供排版 worker 等其它 TU 决定是否打细分点）。
 bool open_trace_on();
 // C4：SR_TRACE=open 门控的通用 trace 行（互斥保护，可自 worker 线程调用）。
+// Prelayout worker 建档（每线程各留一份已解析样式表；跳过条件同 create_document_cached）。
+litehtml::document::ptr create_document_worker(const char* html,
+                                              litehtml::document_container* container,
+                                              const std::string& user_css);
 void open_trace_line(const std::string& line);
 // R3-2：按书重建目录树（open_book 与切标签快路径共用；tocOverride 为冷缓存目录）。
 void toc_rebuild_tree(const std::shared_ptr<Book>& book, const std::string& path,

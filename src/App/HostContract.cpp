@@ -163,6 +163,38 @@ litehtml::document::ptr create_document_cached(const litehtml::estring& html, li
     return doc;
 }
 
+// Prelayout worker 专用建档：每线程各留一份已解析的 master/user 表。
+// 为什么不复用 create_document_cached：那张表由 mutex 保护、跨线程共享一份
+// litehtml::css，而 worker 有 1–3 条线程并发建档；thread_local 既拿到「样式表只
+// 解析一次」的收益，又不需要假设 litehtml::css 在并发匹配期是只读的。
+// 跳过缓存的条件与 create_document_cached 逐条一致（@font-face/@media/@import
+// 与 SR_TEST_NO_CSS_CACHE），所以两条路径的版式口径不会分叉。
+litehtml::document::ptr create_document_worker(const char* html,
+                                              litehtml::document_container* container,
+                                              const std::string& user_css)
+{
+    struct Cache {
+        std::string                    user_key;
+        std::shared_ptr<litehtml::css> master;
+        std::shared_ptr<litehtml::css> user;
+    };
+    static thread_local Cache cache;
+    const std::string master_css_text(litehtml::master_css);
+    const char* no_cache = std::getenv("SR_TEST_NO_CSS_CACHE");
+    if ((no_cache && no_cache[0] && std::string(no_cache) != "0") ||
+        !pre_parsable(master_css_text) || !pre_parsable(user_css)) {
+        return litehtml::document::createFromString({ html, litehtml::encoding::utf_8 }, container,
+                                                    litehtml::master_css, user_css);
+    }
+    if (!cache.master || !cache.user || cache.user_key != user_css) {
+        cache.master   = parse_stylesheet(master_css_text, litehtml::cascade_scope_user_agent);
+        cache.user     = parse_stylesheet(user_css, litehtml::cascade_scope_author);
+        cache.user_key = user_css;
+    }
+    return litehtml::document::createFromString({ html, litehtml::encoding::utf_8 }, container,
+                                               cache.master, cache.user);
+}
+
 // B1：平滑滚动帧节拍已迁 HostScroll.cpp（声明见 HostInternal.h）。
 
 // UTF-8 字节串安全取文件名/扩展名/父目录：Windows 下 fs::path 窄构造按 ANSI(ACP)

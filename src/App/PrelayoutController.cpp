@@ -261,9 +261,8 @@ private:
                     job.ctx->book.get(), std::move(html), base, job.prep);
                 res->plain = html_to_plain(html);
                 mark(preprocessMs);
-                auto doc = litehtml::document::createFromString(
-                    { html.c_str(), litehtml::encoding::utf_8 },
-                    res->container.get(), litehtml::master_css, job.user_css);
+                // 样式表只解析一次（每线程一份），见 create_document_worker 的注释。
+                auto doc = create_document_worker(html.c_str(), res->container.get(), job.user_css);
                 mark(createMs);
                 if (doc) {
                     res->container->sync_private_fonts();
