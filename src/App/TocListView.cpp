@@ -46,12 +46,17 @@ TocListView::TocListView(wxWindow* parent)
     m_sink.Bind(this);
     m_sink.on_change = [this] { OnFilterChanged(); };
     m_sink.on_key = [this](wxKeyEvent& e) { return OnFilterKey(e); };
-    m_hoverTimer.SetOwner(this);
-    m_marqueeTimer.SetOwner(this);
-    m_growTimer.SetOwner(this);
-    Bind(wxEVT_TIMER, &TocListView::OnHoverTimer, this, m_hoverTimer.GetId());
-    Bind(wxEVT_TIMER, &TocListView::OnMarqueeTimer, this, m_marqueeTimer.GetId());
-    Bind(wxEVT_TIMER, &TocListView::OnGrowTimer, this, m_growTimer.GetId());
+    // 定时器必须显式给 id：SetOwner 之后 GetId() 仍是 wxID_ANY，按它 bind 会一条都不匹配
+    // （实测现象：marquee 的 offset 恒为 0，看起来像"没滚"，其实是事件没到处理器）。
+    static constexpr int kHoverTimerId = wxID_HIGHEST + 701;
+    static constexpr int kMarqueeTimerId = wxID_HIGHEST + 702;
+    static constexpr int kGrowTimerId = wxID_HIGHEST + 703;
+    m_hoverTimer.SetOwner(this, kHoverTimerId);
+    m_marqueeTimer.SetOwner(this, kMarqueeTimerId);
+    m_growTimer.SetOwner(this, kGrowTimerId);
+    Bind(wxEVT_TIMER, &TocListView::OnHoverTimer, this, kHoverTimerId);
+    Bind(wxEVT_TIMER, &TocListView::OnMarqueeTimer, this, kMarqueeTimerId);
+    Bind(wxEVT_TIMER, &TocListView::OnGrowTimer, this, kGrowTimerId);
     Bind(wxEVT_PAINT, &TocListView::OnPaint, this);
     Bind(wxEVT_LEFT_DOWN, &TocListView::OnDown, this);
     Bind(wxEVT_LEFT_UP, &TocListView::OnUp, this);
