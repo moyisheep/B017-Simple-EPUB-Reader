@@ -22,6 +22,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -211,6 +212,50 @@ static SrTop* top_by_sdl_id(Uint32 windowID)
 }
 
 static void window_abs_logical(wxWindow* w, SrTop* t, int& ox, int& oy);
+
+// SIMP-38 取证：点击图片 → 查看器 链在平台层的那几跳（命中测试/直写落屏）。
+// env SR_IMGCHAIN=<绝对路径> 才写；未设时每次一次 static 判断。
+static void imgchain_log(const char* tag, const char* fmt, ...)
+{
+    static const char* path = std::getenv("SR_IMGCHAIN");
+    if (!path || !*path) return;
+    FILE* f = std::fopen(path, "a");
+    if (!f) return;
+    const long long us = static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+    std::fprintf(f, "us=%lld ts=%.3f tag=%s ", us, static_cast<double>(us) / 1000.0, tag);
+    va_list ap;
+    va_start(ap, fmt);
+    std::vfprintf(f, fmt, ap);
+    va_end(ap);
+    std::fputc('\n', f);
+    std::fclose(f);
+}
+
+// SIMP-38 取证：列出压在某物理矩形上、本帧可见的子窗口（含深层），
+// 用来回答「直写只覆盖画布时，还有谁被丢掉了」。
+static void collect_visible_in(wxWindow* w, SrTop* t, const SrIRect& rect, std::string& out,
+                               wxWindow* skip)
+{
+    if (!w) return;
+    for (wxWindow* c : w->children_) {
+        if (!c || !c->impl_ || c->impl_->hidden || is_toplevel_type(c)) continue;
+        int cx = 0, cy = 0;
+        window_abs_logical(c, t, cx, cy);
+        const SrIRect cr = SrIRect::MakeLTRB(cx, cy, cx + c->impl_->rect.width,
+                                             cy + c->impl_->rect.height);
+        if (c != skip && c->IsShown() && cr.fLeft < rect.fRight && cr.fRight > rect.fLeft &&
+            cr.fTop < rect.fBottom && cr.fBottom > rect.fTop) {
+            char b[128];
+            std::snprintf(b, sizeof(b), "%p@%d,%d %dx%d ov=%d", (void*)c, cx, cy,
+                          c->impl_->rect.width, c->impl_->rect.height,
+                          c->impl_->overlay ? 1 : 0);
+            if (!out.empty()) out += " | ";
+            out += b;
+        }
+        collect_visible_in(c, t, rect, out, skip);
+    }
+}
 
 static void mark_dirty(wxWindow* w)
 {
@@ -652,6 +697,32 @@ static void window_abs_logical(wxWindow* w, SrTop* t, int& ox, int& oy)
     }
 }
 
+// SIMP-38：绘制顺序（与 paint_one 同序：本窗先画、再画子树，兄弟按 children_ 正序）
+// 里排在 canvas **之后**、可见、且与 canvas 矩形相交的窗口，其像素会被这一帧的直写
+// 丢掉（直写只覆盖画布那一片，skipReadback 又只转换画布以外的脏区）。查看器覆盖层
+// 就是这种情况：它是 canvasWrap 的第二层子窗、并非 overlay 标志，旧判据（只看顶层
+// 第一层子窗的 overlay）因此放行 → 点图后查看器永远上不了屏。
+static bool painted_after_overlap(wxWindow* w, SrTop* t, wxWindow* canvas, const SrIRect& cr,
+                                  bool& seen)
+{
+    for (wxWindow* c : w->children_) {
+        if (!c || !c->impl_ || c->impl_->hidden || is_toplevel_type(c)) continue;
+        if (c == canvas) {
+            seen = true;   // 画布自身的子树属于画布内容，直写会整片替换，不算覆盖层
+            continue;
+        }
+        if (seen && c->IsShown()) {
+            int cx = 0, cy = 0;
+            window_abs_logical(c, t, cx, cy);
+            if (cx < cr.fRight && cx + c->impl_->rect.width > cr.fLeft &&
+                cy < cr.fBottom && cy + c->impl_->rect.height > cr.fTop)
+                return true;
+        }
+        if (painted_after_overlap(c, t, canvas, cr, seen)) return true;
+    }
+    return false;
+}
+
 bool plat::direct_present_eligible(wxWindow* w)
 {
     if (std::getenv("SR_NO_DIRECT_PRESENT")) return false;   // 调试开关
@@ -673,6 +744,12 @@ bool plat::direct_present_eligible(wxWindow* w)
                     cr.fTop < wr.fBottom && cr.fBottom > wr.fTop)
                     return false;
             }
+            // 任意深度：只要画布之后还有可见窗口压在画布上（查看器覆盖层等），就不直写。
+            bool seen = false;
+            if (painted_after_overlap(tt->win, tt, w, wr, seen)) {
+                imgchain_log("direct_block", "w=%p reason=late-child-overlap", (void*)w);
+                return false;
+            }
         }
     }
     SrTop* t = top_of(w);
@@ -682,8 +759,12 @@ bool plat::direct_present_eligible(wxWindow* w)
     const SrIRect& d = t->dirtyRect;
     // 必须整幅脏：条带/单元缓存的落屏只把脏区那一片从缓存拷进工作帧，脏区之外仍是
     // 上一帧内容；直写是整幅写屏，脏区不完整会把旧内容写回窗口（页面文字重影）。
-    return d.fLeft <= wr.fLeft && d.fTop <= wr.fTop &&
-           d.fRight >= wr.fRight && d.fBottom >= wr.fBottom;
+    const bool ok = d.fLeft <= wr.fLeft && d.fTop <= wr.fTop &&
+                    d.fRight >= wr.fRight && d.fBottom >= wr.fBottom;
+    imgchain_log("direct_eligible", "w=%p ok=%d dirty=%d,%d-%d,%d wrect=%d,%d-%d,%d",
+                 (void*)w, ok ? 1 : 0, d.fLeft, d.fTop, d.fRight, d.fBottom, wr.fLeft, wr.fTop,
+                 wr.fRight, wr.fBottom);
+    return ok;
 }
 
 
@@ -1312,6 +1393,15 @@ static void paint_toplevel(SrTop* t)
 
     // 直写落屏已上屏：跳过软件缓冲→SDL 转换。
     if (t->skipReadback) {
+        if (std::getenv("SR_IMGCHAIN")) {
+            // SIMP-38 取证（env 门控，生产路径零开销）：直写只覆盖画布那一片，
+            // 其它压在上面的子窗口本帧像素会被丢弃——把它们的清单记下来。
+            std::string visible;
+            collect_visible_in(t->win, t, t->directRect, visible, nullptr);
+            imgchain_log("skip_readback", "n=%lld direct=%d,%d-%d,%d subs=%s",
+                         plat::paint_count, t->directRect.fLeft, t->directRect.fTop,
+                         t->directRect.fRight, t->directRect.fBottom, visible.c_str());
+        }
         if (srPaintTrace) {
             std::fprintf(stderr, "[paint] skipReadback direct=%d,%d-%d,%d\n",
                          t->directRect.fLeft, t->directRect.fTop,
@@ -3319,6 +3409,11 @@ static void dispatch_mouse(SrTop* t, wxEventType type, int x, int y, int flags,
     ev.m_clickCount = clickCount;
     ev.set_flags(flags);
     ev.SetEventObject(target);
+    if (type == wxEVT_LEFT_DOWN || type == wxEVT_LEFT_UP) {
+        imgchain_log("plat_mouse", "type=%s top=%p hit=%p local=%d,%d topxy=%d,%d capture=%p",
+                     type == wxEVT_LEFT_DOWN ? "DOWN" : "UP", (void*)t->win, (void*)target,
+                     local.x, local.y, x, y, (void*)g_capture);
+    }
 
     std::weak_ptr<int> alive = target->m_alive;
     target->ProcessEvent(ev);
@@ -3361,6 +3456,26 @@ static void dispatch_mouse(SrTop* t, wxEventType type, int x, int y, int flags,
     if (type == wxEVT_LEFT_UP && g_capture && is_alive(g_capture)) {
         if (wxDynamicCast(g_capture, wxTextCtrl)) g_capture->ReleaseMouse();
     }
+}
+
+// SIMP-38 取证：按平台真实命中测试派发一次左键（canvas 客户区 DIP 坐标）。
+// 与真实鼠标只差「SDL 事件解析」这一层，因此能回答「事件落到哪个窗口」。
+void plat::probe_click_at(void* canvas, int cx, int cy)
+{
+    wxWindow* w = static_cast<wxWindow*>(canvas);
+    SrTop* t = w ? top_of(w) : nullptr;
+    if (!t) {
+        imgchain_log("probe_click", "reason=no-top canvas=%p", canvas);
+        return;
+    }
+    int ox = 0, oy = 0;
+    window_abs_logical(w, t, ox, oy);
+    const int x = ox + cx, y = oy + cy;
+    imgchain_log("probe_click", "canvas=%p abs=%d,%d at=%d,%d hit=%p", canvas, ox, oy, x, y,
+                 (void*)hit_test(t->win, x, y));
+    dispatch_mouse(t, wxEVT_MOTION, x, y, wxMouseEvent::FL_MOTION, 1, 0);
+    dispatch_mouse(t, wxEVT_LEFT_DOWN, x, y, 0, 1, 0);
+    dispatch_mouse(t, wxEVT_LEFT_UP, x, y, 0, 1, 0);
 }
 
 static void handle_motion(SrTop* t, const SDL_Event& e)

@@ -14,6 +14,7 @@
 #include "ScrollMarks.h"       // 轨道上的章节分隔刻度（纯几何）
 #include "UiMenuBar.h"          // 自绘菜单顶栏 + 主题化右键菜单弹层
 #include "ImageViewer.h"        // 插图查看器（点图打开覆盖层查看）
+#include "ImgChainProbe.h"     // SIMP-38：down→hit→create→first_paint 时间戳
 #include "AccelDefs.h"          // 右键菜单回显快捷键：与加速器表同源
 #include "KeyMap.h"              // SIMP-34：阅读作用域单一来源键位表
 #include "GotoCommands.h"       // Ctrl+G 跳转（右键「跳转…」）
@@ -2557,6 +2558,14 @@ struct PaintTimer {
         // 首帧段在此闭合：整帧已画完（含落屏），才叫用户看到第一帧。
         open_trace_paint_done();
         open_first_frame_painted();   // 首帧画完即闭合门控：让路只作用于开书期
+        if (imgprobe::on()) {
+            imgprobe::log("paint_frame", imgprobe::fmt("n=%lld ms=%.3f viewer=%d",
+                                                       plat::paint_count,
+                                                       std::chrono::duration<double, std::milli>(
+                                                           std::chrono::steady_clock::now() - t0)
+                                                           .count(),
+                                                       imgview::visible() ? 1 : 0));
+        }
         if (!g_host.frameRateEnabled) return;
         const double ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - t0).count();
@@ -3913,6 +3922,11 @@ wxWindow* create_host(wxWindow* parent) {
         return v && *v && std::string(v) != "0";
     }();
     g_host.canvas->Bind(wxEVT_LEFT_DOWN, [](wxMouseEvent& e) {
+        imgprobe::log("down", imgprobe::fmt("x=%d y=%d home=%d doc=%d canvas=%p focus=%p",
+                                            e.GetX(), e.GetY(),
+                                            g_host.active->homeActive ? 1 : 0,
+                                            g_host.active->doc ? 1 : 0, (void*)g_host.canvas,
+                                            (void*)wxWindow::FindFocus()));
         selKeepAfterUp = false;
         hide_tooltip();
         if (g_host.active->homeActive) {
@@ -4098,13 +4112,27 @@ wxWindow* create_host(wxWindow* parent) {
             click_target = ri_find_target(g_host.active->doc->root_render(),
                                           static_cast<int>(p.x), static_cast<int>(p.y));
             click_on_link = static_cast<bool>(click_target);
+            imgprobe::log("up", imgprobe::fmt(
+                "x=%d y=%d doc=%.2f,%.2f target=%d tag=%s dragged=%d hadsel=%d",
+                e.GetX(), e.GetY(), static_cast<double>(p.x), static_cast<double>(p.y),
+                click_target ? 1 : 0,
+                click_target ? click_target->get_tagName() : "-",
+                click_dragged ? 1 : 0, click_had_selection ? 1 : 0));
             g_host.active->doc->on_lbutton_up(p.x, p.y, e.GetX(), e.GetY(), g_noop_redraw_box);
         }
         // 插图查看：单击图片打开覆盖查看器（命中 img 元素，与链接同样不触发翻页）。
         // 关闭时把焦点交还画布，否则 Esc 之后 PgDn 打进空窗口——Ctrl+G 上吃过这个亏。
-        if (!click_dragged && click_target &&
+        // SR_NO_IMG_HIT=1 是取证开关（反向臂）：关掉命中判定后查看器必须完全不弹。
+        static const bool imgHitOff = [] {
+            const char* v = std::getenv("SR_NO_IMG_HIT");
+            return v && *v && std::string(v) != "0";
+        }();
+        if (!imgHitOff && !click_dragged && click_target &&
             std::strcmp(click_target->get_tagName(), "img") == 0) {
             const char* srcAttr = click_target->get_attr("src");
+            imgprobe::log("open_call", imgprobe::fmt("src=%.120s has_src=%d",
+                                                     srcAttr ? srcAttr : "-",
+                                                     (srcAttr && *srcAttr) ? 1 : 0));
             if (srcAttr && *srcAttr &&
                 imgview::open_from_cache(srcAttr, [] {
                     if (g_host.canvas) {
@@ -4116,6 +4144,12 @@ wxWindow* create_host(wxWindow* parent) {
                 g_host.active->selDragging = false;
                 g_host.active->selection.end();
             }
+        } else {
+            imgprobe::log("open_skip", imgprobe::fmt("dragged=%d target=%d tag=%s",
+                                                     click_dragged ? 1 : 0,
+                                                     click_target ? 1 : 0,
+                                                     click_target ? click_target->get_tagName()
+                                                                  : "-"));
         }
         // 页族书单击翻页（左 25% / 右 25%）：仅真正的单击、无既有选区、未命中链接时。
         if (!click_dragged && !click_had_selection && !click_on_link) click_turn_at(e.GetX());

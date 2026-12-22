@@ -3,6 +3,7 @@
 
 #include "HostImageUtil.h"
 #include "HostInternal.h"
+#include "ImgChainProbe.h"   // SIMP-38：open → first_paint 时间戳
 #include "../Core/Theme.h"
 #include "../Render/ImageScaler.h"
 #include "../Render/SdlFont.h"   // 夜间图片调暗增益（与阅读页同一条）
@@ -42,6 +43,8 @@ struct Viewer {
     bool dragged = false;
     int last_x = 0, last_y = 0;
     std::function<void()> on_close;
+    long long t_open_us = 0;          // SIMP-38：建窗时刻（steady_clock 微秒）
+    bool first_paint_logged = false;  // SIMP-38：首帧只记一次
 };
 
 Viewer* g_viewer = nullptr;
@@ -79,6 +82,7 @@ void relayout(Viewer& v, int keep_x, int keep_y) {
 
 void compose(Viewer& v) {
     if (v.view_w <= 0 || v.view_h <= 0 || v.w <= 0 || v.h <= 0) return;
+    const long long t0 = imgprobe::on() ? imgprobe::now_us() : 0;
     const std::size_t px = static_cast<std::size_t>(v.view_w) * static_cast<std::size_t>(v.view_h);
     v.frame.assign(px * 4, 0);
     const theme::ThemeTokens tok = theme::current();
@@ -104,10 +108,20 @@ void compose(Viewer& v) {
     // 否则全屏看插图会突然跳回亮色（同一张图两种亮度）。
     render::DimScope dim_scope(render::sdl_detail::image_dim_gain());
     render::blit_scaled(dst, dst_rect, src, src_rect, sampler, 255);
+    if (t0) {
+        imgprobe::log("compose", imgprobe::fmt("ms=%.3f view=%dx%d img=%dx%d scale=%.4f "
+                                               "dst=%d,%d,%d,%d sampler=%d",
+                                               static_cast<double>(imgprobe::now_us() - t0) / 1000.0,
+                                               v.view_w, v.view_h, v.w, v.h, v.scale, v.dst_x,
+                                               v.dst_y, v.dst_w, v.dst_h,
+                                               static_cast<int>(sampler)));
+    }
 }
 
 void viewer_paint(Viewer& v) {
     if (!v.panel) return;
+    long long tb = 0;
+    if (imgprobe::on()) tb = imgprobe::now_us();
     wxPaintDC dc(v.panel);
     if (!v.frame.empty() && (v.frame_dirty || !v.bmp.IsOk())) {
         wxImage img = host_image::rgba_to_wx_image(v.frame.data(), v.view_w, v.view_h);
@@ -117,6 +131,17 @@ void viewer_paint(Viewer& v) {
         }
     }
     if (v.bmp.IsOk()) dc.DrawBitmap(v.bmp, 0, 0, false);
+    if (tb && !v.first_paint_logged) {
+        v.first_paint_logged = true;
+        const long long now = imgprobe::now_us();
+        const wxSize cs = v.panel->GetClientSize();
+        imgprobe::log("first_paint", imgprobe::fmt("d_open_us=%lld bmp_ms=%.3f client=%dx%d "
+                                                   "shown=%d",
+                                                   now - v.t_open_us,
+                                                   static_cast<double>(now - tb) / 1000.0,
+                                                   cs.GetWidth(), cs.GetHeight(),
+                                                   static_cast<int>(v.panel->IsShown())));
+    }
 }
 
 void sync_view_metrics(Viewer& v) {
@@ -306,9 +331,21 @@ bool open(std::vector<std::uint8_t> rgba, int w, int h, void* parent,
     v->dst_x = clamp_off((v->view_w - v->dst_w) / 2, v->dst_w, v->view_w);
     v->dst_y = clamp_off((v->view_h - v->dst_h) / 2, v->dst_h, v->view_h);
     v->frame_dirty = true;
+    v->t_open_us = imgprobe::on() ? imgprobe::now_us() : 0;
     panel->Show(true);
     panel->Raise();
     panel->SetFocus();
+    if (v->t_open_us) {
+        const wxSize cs = panel->GetClientSize();
+        imgprobe::log("create", imgprobe::fmt("panel=%p parent=%p at=%d,%d req=%dx%d "
+                                              "client=%dx%d view=%dx%d scale=%.4f",
+                                              static_cast<void*>(panel),
+                                              static_cast<void*>(static_cast<wxWindow*>(parent)),
+                                              x, y, cw, ch, cs.GetWidth(), cs.GetHeight(),
+                                              v->view_w, v->view_h, v->scale));
+        redraw(*v);
+        return true;
+    }
     redraw(*v);
     return true;
 }
@@ -374,8 +411,14 @@ bool has_focus() {
 
 // ---- 宿主接线：从正文图片缓存取像素并打开（点击与测试钩子共用）----
 bool open_from_cache(const std::string& src_key_or_src, std::function<void()> on_close) {
+    const long long t0 = imgprobe::on() ? imgprobe::now_us() : 0;
     ui_portable::PortableContainer* pc = ui_portable::active_doc_container();
-    if (!pc || !ui_portable::g_host.canvas) return false;
+    if (!pc || !ui_portable::g_host.canvas) {
+        imgprobe::log("cache", imgprobe::fmt("reason=no-container pc=%d canvas=%d src=%.120s",
+                                             pc ? 1 : 0, ui_portable::g_host.canvas ? 1 : 0,
+                                             src_key_or_src.c_str()));
+        return false;
+    }
     const auto& imgs = pc->images();
     auto it = imgs.end();
     if (imgs.count(src_key_or_src)) {
@@ -396,17 +439,40 @@ bool open_from_cache(const std::string& src_key_or_src, std::function<void()> on
             }
         }
     }
-    if (it == imgs.end()) return false;
-    if (!pc->ensure_image_full(it->first)) return false;   // 头信息条目按需取像素
+    if (it == imgs.end()) {
+        imgprobe::log("cache", imgprobe::fmt("reason=key-miss entries=%zu src=%.120s base=%.80s",
+                                             imgs.size(), src_key_or_src.c_str(),
+                                             pc->current_base_url().c_str()));
+        return false;
+    }
+    const long long t_dec0 = imgprobe::on() ? imgprobe::now_us() : 0;
+    if (!pc->ensure_image_full(it->first)) {   // 头信息条目按需取像素
+        imgprobe::log("cache", imgprobe::fmt("reason=decode-fail src=%.120s", it->first.c_str()));
+        return false;
+    }
+    const long long t_dec1 = imgprobe::on() ? imgprobe::now_us() : 0;
     const auto& im = it->second;
-    if (im.w <= 0 || im.h <= 0 || im.rgba.empty()) return false;
+    if (im.w <= 0 || im.h <= 0 || im.rgba.empty()) {
+        imgprobe::log("cache", imgprobe::fmt("reason=no-pixels src=%.120s w=%d h=%d bytes=%zu",
+                                             it->first.c_str(), im.w, im.h, im.rgba.size()));
+        return false;
+    }
     std::vector<std::uint8_t> pixels = im.rgba;            // 拷贝：查看器要独立持有像素
     wxWindow* parent = ui_portable::g_host.canvas->GetParent();
     if (!parent) return false;
     const wxPoint pos = ui_portable::g_host.canvas->GetPosition();
     const wxSize sz = ui_portable::g_host.canvas->GetSize();
-    return open(std::move(pixels), im.w, im.h, parent, pos.x, pos.y, sz.GetWidth(),
-                sz.GetHeight(), std::move(on_close));
+    const bool ok = open(std::move(pixels), im.w, im.h, parent, pos.x, pos.y, sz.GetWidth(),
+                         sz.GetHeight(), std::move(on_close));
+    if (t0) {
+        imgprobe::log("cache", imgprobe::fmt("reason=ok key=%.120s img=%dx%d decode_ms=%.3f "
+                                             "total_ms=%.3f ok=%d",
+                                             it->first.c_str(), im.w, im.h,
+                                             static_cast<double>(t_dec1 - t_dec0) / 1000.0,
+                                             static_cast<double>(imgprobe::now_us() - t0) / 1000.0,
+                                             ok ? 1 : 0));
+    }
+    return ok;
 }
 
 int client_w() { return g_viewer ? g_viewer->client_w : 0; }

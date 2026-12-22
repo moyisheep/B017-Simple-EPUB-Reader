@@ -116,6 +116,11 @@ double ui_scale_factor();
 // 设置倍率并让所有顶层窗口按新 DIP 尺寸重新布局 + 全量重绘（立即生效，无需重启）。
 void apply_ui_scale(double scale);
 
+// ---------- 点击取证探针（SIMP-38：platform/SdlCompat/SdlCompatWindow.cpp） ----------
+// 按平台真实命中测试派发一次左键按下+抬起；canvas 为客户区内 DIP 坐标的参照窗口。
+// 与真实鼠标只差 SDL 事件解析这一层，用来回答「点到底落到哪个窗口」。
+void probe_click_at(void* canvas, int cx, int cy);
+
 // ---------- 全屏尸检探针（platform/SdlCompat/SdlCompatWindow.cpp） ----------
 // 一行窗口状态：flags=0x.. tops=N client=WxH dpi=.. fs=0/1。
 // 全屏切换的验收必须能区分「真的切了」和「调用被吞了」，否则 20 轮跑的是空转。

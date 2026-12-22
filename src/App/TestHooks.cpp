@@ -533,6 +533,7 @@ struct ImgviewScript {
     bool finished = false;
     std::size_t index = 0;
     int wait_ticks = 0;
+    int wait_book_ticks = 0;   // SIMP-38：wait_book 已等 tick 数
     std::vector<std::string> lines;
     std::string dir;
 };
@@ -576,6 +577,18 @@ std::string imgview_state_line() {
                   st.img_w, st.img_h, st.dst_x, st.dst_y, st.dst_w, st.dst_h, st.src_x, st.src_y,
                   focusName);
     return buf;
+}
+
+// SIMP-38：当前文档里全部 <img>（文档序），供 imgs / click_pick 共用。
+void imgview_collect_imgs(std::vector<litehtml::element::ptr>& out) {
+    out.clear();
+    std::function<void(const litehtml::element::ptr&)> walk =
+        [&](const litehtml::element::ptr& el) {
+            if (!el) return;
+            if (std::strcmp(el->get_tagName(), "img") == 0) out.push_back(el);
+            for (const auto& c : el->children()) walk(c);
+        };
+    if (g_host.active && g_host.active->doc) walk(g_host.active->doc->root());
 }
 
 void imgview_script_step(const std::string& dir) {
@@ -622,6 +635,40 @@ void imgview_script_step(const std::string& dir) {
         int ticks = 1;
         iss >> ticks;
         sc.wait_ticks = std::max(1, ticks);
+        return;
+    }
+    if (cmd == "wait_book") {
+        // 等到正文文档真的排出来（doc_h>1），否则 imgs/click_pick 读到的是空文档。
+        int max_ticks = 600;
+        iss >> max_ticks;
+        const bool ready = g_host.active && g_host.active->doc &&
+                           static_cast<float>(g_host.active->doc->height()) > 1.0f;
+        if (!ready) {
+            if (++sc.wait_book_ticks > max_ticks) {
+                os << "wait_book timeout ticks=" << sc.wait_book_ticks << "\n";
+                os.flush();
+                return;
+            }
+            --sc.index;   // 本行重跑
+            return;
+        }
+        os << "wait_book ok doc_h=" << static_cast<int>(static_cast<float>(g_host.active->doc->height())) << "\n";
+        os.flush();
+        sc.wait_book_ticks = 0;
+        return;
+    }
+    if (cmd == "page_next") {
+        // 走真实键盘翻页（WXK_PAGEDOWN → 画布 KEY_DOWN handler）。
+        int n = 1;
+        iss >> n;
+        for (int i = 0; i < n; ++i) {
+            if (!g_host.canvas) break;
+            wxKeyEvent ev(wxEVT_KEY_DOWN, WXK_PAGEDOWN);
+            ev.SetEventObject(g_host.canvas);
+            g_host.canvas->ProcessEvent(ev);
+            if (wxTheApp) wxTheApp->Yield(true);
+        }
+        log_state("page_next " + std::to_string(n), true);
         return;
     }
     if (cmd == "open") {
@@ -727,6 +774,80 @@ void imgview_script_step(const std::string& dir) {
         os.flush();
         return;
     }
+    if (cmd == "imgs") {
+        // SIMP-38：列出当前文档里每个 <img> 的文档盒与当前视图下的客户区矩形，
+        // 供脚本挑「图中心」坐标（判据 A 的命中矩形与光标坐标同源）。
+        std::vector<litehtml::element::ptr> imgs;
+        imgview_collect_imgs(imgs);
+        const sel::ViewMapping vm = current_view_mapping();
+        for (std::size_t i = 0; i < imgs.size(); ++i) {
+            const litehtml::position pos = imgs[i]->get_placement();
+            const sel::Point a = sel::doc_to_client(pos.x, pos.y, vm);
+            const sel::Point b = sel::doc_to_client(pos.x + pos.width, pos.y + pos.height, vm);
+            const char* src = imgs[i]->get_attr("src");
+            os << "img" << i << " src=" << (src ? src : "-") << " doc="
+               << static_cast<int>(pos.x) << "," << static_cast<int>(pos.y) << " "
+               << static_cast<int>(pos.width) << "x" << static_cast<int>(pos.height)
+               << " client=" << static_cast<int>(a.x) << "," << static_cast<int>(a.y) << "-"
+               << static_cast<int>(b.x) << "," << static_cast<int>(b.y) << "\n";
+        }
+        os << "imgs=" << imgs.size() << " doc_h="
+           << (g_host.active && g_host.active->doc ? static_cast<int>(static_cast<float>(g_host.active->doc->height())) : 0)
+           << "\n";
+        os.flush();
+        return;
+    }
+    if (cmd == "click_pick") {
+        // 单击第 N 张图（按文档序）的中心。默认走平台真实命中测试；尾参数 canvas = 直接
+        // 派给画布 handler（绕过平台 hit_test），用来把「事件被谁接走」与「命中/建窗」分开。
+        int idx = 0;
+        std::string via;
+        iss >> idx >> via;
+        std::vector<litehtml::element::ptr> imgs;
+        imgview_collect_imgs(imgs);
+        bool sent = false;
+        int cx = -1, cy = -1;
+        char rect[128] = "-";
+        if (idx >= 0 && static_cast<std::size_t>(idx) < imgs.size() && g_host.canvas) {
+            const litehtml::position pos = imgs[idx]->get_placement();
+            const sel::ViewMapping vm = current_view_mapping();
+            const sel::Point c = sel::doc_to_client(pos.x + pos.width / 2.0f,
+                                                    pos.y + pos.height / 2.0f, vm);
+            const sel::Point a = sel::doc_to_client(pos.x, pos.y, vm);
+            const sel::Point b = sel::doc_to_client(pos.x + pos.width, pos.y + pos.height, vm);
+            cx = static_cast<int>(c.x);
+            cy = static_cast<int>(c.y);
+            std::snprintf(rect, sizeof(rect), "%d,%d-%d,%d", static_cast<int>(a.x),
+                          static_cast<int>(a.y), static_cast<int>(b.x), static_cast<int>(b.y));
+            if (via == "canvas") {
+                auto* h = g_host.canvas->GetEventHandler();
+                wxMouseEvent down(wxEVT_LEFT_DOWN);
+                down.SetPosition(wxPoint(cx, cy));
+                down.SetEventObject(g_host.canvas);
+                h->ProcessEvent(down);
+                wxMouseEvent up(wxEVT_LEFT_UP);
+                up.SetPosition(wxPoint(cx, cy));
+                up.SetEventObject(g_host.canvas);
+                h->ProcessEvent(up);
+            } else {
+                plat::probe_click_at(g_host.canvas, cx, cy);
+            }
+            sent = true;
+        }
+        os << "click_pick " << idx << " via=" << (via.empty() ? "platform" : via)
+           << (sent ? " ok" : " miss") << " at=" << cx << "," << cy << " client_rect=" << rect
+           << " " << imgview_state_line() << "\n";
+        os.flush();
+        return;
+    }
+    if (cmd == "platform_click") {
+        // 走平台真实命中测试派发（SIMP-38）：与真实鼠标只差 SDL 事件解析。
+        int x = 0, y = 0;
+        iss >> x >> y;
+        plat::probe_click_at(g_host.canvas, x, y);
+        log_state("platform_click " + std::to_string(x) + "," + std::to_string(y), true);
+        return;
+    }
     if (cmd == "click" || cmd == "click_view") {
         int x = 0, y = 0;
         iss >> x >> y;
@@ -759,6 +880,31 @@ void imgview_script_step(const std::string& dir) {
         os.flush();
         return;
     }
+    if (cmd == "winpng") {
+        // SIMP-38：抓**窗口表面**（SDL 上屏的那一份），与 imgview::save_png（合成帧）
+        // 分属两层像素；两者不一致就是「画了但没上屏」。
+        std::string name;
+        iss >> name;
+        std::string d = sc.dir;
+        while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
+        std::string shotErr;
+        const std::string out = fs_parent_u8(d) + "/shots/" + name;
+        const bool dirReady = ensure_shot_dir(out, shotErr);
+        bool ok = false;
+        if (dirReady && g_host.canvas) {
+            for (int i = 0; i < 2; ++i) {
+                g_host.canvas->Refresh(false);
+                g_host.canvas->Update();
+                if (wxTheApp) wxTheApp->Yield(true);
+            }
+            ok = plat::dump_window_png(g_host.canvas, out);
+        }
+        os << "winpng " << name << (ok ? " ok" : " miss") << " dir=" << (dirReady ? 1 : 0)
+           << " err=" << (dirReady ? std::string("-") : shotErr) << " out=" << out << " "
+           << imgview_state_line() << "\n";
+        os.flush();
+        return;
+    }
     if (cmd == "close") {
         imgview::close();
         log_state("close", true);
@@ -782,6 +928,9 @@ static void poll_test_hooks_body()
     poll_hooks_part2(dir);
     poll_hooks_part3(dir);
     poll_hooks_part4(dir);
+    // SIMP-38：插图查看器脚本钩子（sr_test_imgview.txt）此前**没有被任何地方调用**，
+    // 文件永远不被消费（「看起来有、其实没做」的又一例）。接到同一轮 poll 里。
+    imgview_script_step(dir);
 
 }
 

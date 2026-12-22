@@ -5,6 +5,7 @@
 
 #include "HostImageUtil.h"
 #include "NavSelectionCount.h"
+#include "ImgChainProbe.h"   // SIMP-38：命中矩形与光标坐标同口径取证
 #include "PgMath.h"
 #include "../Book/TextUtil.h"   // bookutil::item_separator（隐藏文字层分隔符推断）
 
@@ -1687,7 +1688,14 @@ litehtml::element::ptr ri_find_target(const std::shared_ptr<litehtml::render_ite
         y >= (int)bp.top() && y < (int)bp.bottom()) {
         for (auto el = ri->src_el(); el; el = el->parent()) {
             const char* t = el->get_tagName();
-            if (t && (std::strcmp(t, "a") == 0 || std::strcmp(t, "img") == 0)) return el;
+            if (t && (std::strcmp(t, "a") == 0 || std::strcmp(t, "img") == 0)) {
+                imgprobe::log("hitbox", imgprobe::fmt(
+                    "x=%d y=%d l=%d t=%d r=%d b=%d tag=%s inside=%d",
+                    x, y, (int)bp.left(), (int)bp.top(), (int)bp.right(), (int)bp.bottom(), t,
+                    (x >= (int)bp.left() && x < (int)bp.right() && y >= (int)bp.top() &&
+                     y < (int)bp.bottom()) ? 1 : 0));
+                return el;
+            }
         }
     }
     return nullptr;
