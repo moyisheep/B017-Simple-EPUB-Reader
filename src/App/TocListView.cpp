@@ -807,6 +807,16 @@ void TocListView::StartMarqueeForProbe(int row)
     Refresh(false);
 }
 
+void TocListView::StartGrowForProbe(int row)
+{
+    m_growTimer.Stop();
+    m_growPending = -1;
+    m_growRow = (row >= 0 && row < static_cast<int>(m_rows.size())) ? row : -1;
+    RebuildHeights();
+    if (m_growRow >= 0) m_hover = m_growRow;
+    Refresh(false);
+}
+
 void TocListView::OnMarqueeTimer(wxTimerEvent&)
 {
     if (m_marqueeRow < 0 || m_marqueeSpan <= 0) { m_marqueeTimer.Stop(); return; }

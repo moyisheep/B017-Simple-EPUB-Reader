@@ -100,6 +100,7 @@ public:
     int MarqueeSpanOf(int row) const;
     int HoverRowForProbeRow() const { return m_hover; }
     void StartMarqueeForProbe(int row);   // 与 OnMotion 同一条启动路径（不许另写一套）
+    void StartGrowForProbe(int row);      // 同上：直接落 grow 的最终态（跳过 180ms 迟滞）
     int RowTopAt(int row) const { return RowTopOf(row); }
     int RowHeightPx(int row) const { return RowHeightAt(row); }
     int MarqueeOffsetForProbe() const { return m_marqueeOffset; }

@@ -3122,6 +3122,8 @@ static void poll_test_hooks_body()
                     g_host.toc->HoverRowForProbe(std::atoi(e.c_str() + 6));
                 else if (e.rfind("marquee=", 0) == 0)   // 摆到滚动动画的某一帧（中段/结尾）
                     g_host.toc->SetMarqueeOffsetForProbe(std::atoi(e.c_str() + 8));
+                else if (e.rfind("grow=", 0) == 0)      // grow 原型的最终态（跳过迟滞）
+                    g_host.toc->StartGrowForProbe(std::atoi(e.c_str() + 5));
             }
             if (g_host.toc && normalize_shot_name(name)) {
                 while (!name.empty() && (name.back() == '\r' || name.back() == '\n')) name.pop_back();
