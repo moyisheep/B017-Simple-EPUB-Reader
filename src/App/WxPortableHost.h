@@ -16,6 +16,7 @@
 
 class wxWindow;
 class wxMenuBar;
+class wxFrame;
 
 namespace ui_portable {
 
