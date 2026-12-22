@@ -82,6 +82,10 @@ struct SrTop {
     wxMenuBar* menubar = nullptr;
 };
 
+// 前向声明：切全屏后要重算顶层逻辑矩形（定义在本文件后段）。SIMP-17 的全屏路径
+// 在 1017 行附近先用到它，没有声明就是 C3861。
+static void after_geometry_change(SrTop* t);
+
 static std::vector<SrTop*> g_tops;
 static std::vector<wxWindow*> g_deferred_delete;
 static wxWindow* g_focus = nullptr;
