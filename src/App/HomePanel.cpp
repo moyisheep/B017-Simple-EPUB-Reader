@@ -432,17 +432,9 @@ Data load_data()
         r.title = b.title;
         r.meta  = home_meta_line(b, sd, true);
         r.path  = b.path;
-        // 书脊第二排只要「作者 · 阅读时长」（不要相对时间，书脊放不下也没必要）。
-        {
-            std::string cm;
-            if (!b.author.empty()) cm = escape_html(b.author);
-            const std::string dur = stats_fmt_duration(b.totalSec);
-            if (!dur.empty() && dur != lang::tr("stats.dur.zero")) {
-                if (!cm.empty()) cm += " \xC2\xB7 ";
-                cm += escape_html(dur);
-            }
-            r.coverMeta = cm;
-        }
+        // 书脊第二排**只放第一段（作者）**：竖排一列能放的字符有限，把「作者 · 时长」拼一起
+        // 在 40–50 DIP 的脊上会被截成半截词（实测出现过孤零零一个「秒」）。放不下整体省略。
+        r.coverMeta = b.author.empty() ? std::string() : escape_html(b.author);
         d.rows.push_back(std::move(r));
     }
     d.loaded = true;
