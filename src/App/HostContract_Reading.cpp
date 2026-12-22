@@ -314,6 +314,7 @@ static litehtml::document::ptr sync_layout_unit(int spine, float& out_height) {
         { html.c_str(), litehtml::encoding::utf_8 },
         a->container.get(), litehtml::master_css,
         build_user_css(single_page_geometry_active()));
+    disable_litehtml_selection(doc);
     if (doc) {
         a->container->sync_private_fonts();
         doc->render(static_cast<litehtml::pixel_t>(layoutW));
@@ -532,6 +533,7 @@ litehtml::document* ensure_cont_next_doc(int spine, float& out_height) {
     g_host.active->contNextDoc = litehtml::document::createFromString(
         { html.c_str(), litehtml::encoding::utf_8 },
         g_host.active->container.get(), litehtml::master_css, build_user_css(single_page_geometry_active()));
+    disable_litehtml_selection(g_host.active->contNextDoc);
     if (g_host.active->contNextDoc) {
         g_host.active->container->sync_private_fonts();
         g_host.active->contNextDoc->render(static_cast<litehtml::pixel_t>(layoutW));
@@ -588,6 +590,7 @@ litehtml::document* ensure_cont_prev_doc(int spine, float& out_height) {
     g_host.active->contPrevDoc = litehtml::document::createFromString(
         { html.c_str(), litehtml::encoding::utf_8 },
         g_host.active->container.get(), litehtml::master_css, build_user_css(single_page_geometry_active()));
+    disable_litehtml_selection(g_host.active->contPrevDoc);
     if (g_host.active->contPrevDoc) {
         g_host.active->container->sync_private_fonts();
         g_host.active->contPrevDoc->render(static_cast<litehtml::pixel_t>(layoutW));

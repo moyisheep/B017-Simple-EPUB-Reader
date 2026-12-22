@@ -275,6 +275,14 @@ void blend_selection_highlight(wxImage& frame, float dsf);
 // blend_find_hit_highlight() 把 accent_soft 叠到基帧上（不改排版、只改像素）。
 bool find_hit_highlight_active();
 void blend_find_hit_highlight(wxImage& frame, float dsf);
+// litehtml 自带 word 级选区（document::allow_selection）。阅读器的选区是自研的字符级模型，
+// 每个文档建档后一律关掉：① 不让两套状态机同时跑（上游每次按下都会 walk 词表建一份选区）；
+// ② 若书的 CSS 里出现 ::selection，上游会把高亮画进正文栅格，与本应用的叠加式高亮叠成两层。
+inline void disable_litehtml_selection(const litehtml::document::ptr& doc)
+{
+    if (doc) doc->allow_selection(false);
+}
+
 // ---- 字符级文本选择（扁平章节索引，见 ChapterTextIndex）----
 // 惰性构建；document 对象变化（换章 / 改宽度）即重建，zoom 不触发。
 void ensure_text_index();

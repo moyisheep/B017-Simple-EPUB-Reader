@@ -132,19 +132,26 @@ litehtml::document::ptr create_document_cached(const litehtml::estring& html, li
         g_master_parsed.reset();
         g_user_parsed.reset();
         g_user_css_key.clear();
-        return litehtml::document::createFromString(html, container, litehtml::master_css, user_css);
+        litehtml::document::ptr uncached =
+            litehtml::document::createFromString(html, container, litehtml::master_css, user_css);
+        disable_litehtml_selection(uncached);
+        return uncached;
     }
     {
         std::lock_guard<std::mutex> lock(g_css_cache_mtx);
         if(g_master_parsed && g_user_parsed && g_user_css_key == user_css)
         {
             // 复用已解析的两张表：本次建档只剩 HTML 解析 + 样式应用。
-            return litehtml::document::createFromString(html, container, g_master_parsed, g_user_parsed);
+            litehtml::document::ptr reused =
+                litehtml::document::createFromString(html, container, g_master_parsed, g_user_parsed);
+            disable_litehtml_selection(reused);
+            return reused;
         }
     }
     std::shared_ptr<litehtml::css> master_parsed = parse_stylesheet(master_css_text, litehtml::cascade_scope_user_agent);
     std::shared_ptr<litehtml::css> user_parsed   = parse_stylesheet(user_css, litehtml::cascade_scope_author);
     litehtml::document::ptr        doc = litehtml::document::createFromString(html, container, master_parsed, user_parsed);
+    disable_litehtml_selection(doc);
     if(doc)
     {
         std::lock_guard<std::mutex> lock(g_css_cache_mtx);
@@ -897,6 +904,7 @@ void render_current_chapter() {
         g_host.active->doc = litehtml::document::createFromString(
             { html.c_str(), litehtml::encoding::utf_8 },
             g_host.active->container.get(), litehtml::master_css, user_css);
+        disable_litehtml_selection(g_host.active->doc);
         // UI 线程建档：文档容器是主容器（非 worker 容器），窗口池保活字段清空。
         g_host.active->contDocContainer.reset();
         if (g_host.active->doc) {

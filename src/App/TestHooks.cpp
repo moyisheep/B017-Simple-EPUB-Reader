@@ -2219,11 +2219,74 @@ static void poll_test_hooks_body()
         }
     }
     {
+        // 取证钩子：上游 litehtml 自带 word 选区（document::allow_selection）的「守卫必要性」对照。
+        // 文件格式：on|off x1 y1 x2 y2 steps
+        //   on  = 放开上游选区，并把按下/悬停(拖动)/抬起全转给 litehtml——模拟「将来某条路径把
+        //         拖动中的鼠标移动也转发给上游」的情形：此时书的 CSS 里若有 ::selection，
+        //         上游会把高亮画进正文栅格，与本应用的叠加式高亮叠成两层。
+        //   off = 生产路径的守卫（建档时 allow_selection(false)）下做同样的转发。
+        // 结果写 sr_test_litesel_dump.txt（选区字符数 + 首行文本），像素证据用离屏 target PNG。
+        if (std::filesystem::exists(dir + "sr_test_litesel.txt")) {
+            std::string mode = "off";
+            float x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+            int steps = 6;
+            {
+                std::ifstream f(dir + "sr_test_litesel.txt");
+                if (f) f >> mode >> x1 >> y1 >> x2 >> y2 >> steps;
+            }
+            std::filesystem::remove(dir + "sr_test_litesel.txt", hookEc);
+            std::string selText;
+            std::size_t selChars = 0;
+            if (g_host.active->doc) {
+                const auto noop = [](const litehtml::position&) {};
+                litehtml::document::ptr doc = g_host.active->doc;
+                doc->allow_selection(mode == "on");
+                const auto to_doc = [](float cx, float cy) {
+                    wxMouseEvent ev(wxEVT_MOTION);
+                    ev.SetPosition(wxPoint(static_cast<int>(cx), static_cast<int>(cy)));
+                    return doc_point_from_client(ev);
+                };
+                const sel::Point p1 = to_doc(x1, y1);
+                const sel::Point p2 = to_doc(x2, y2);
+                doc->on_mouse_over(p1.x, p1.y, x1, y1, noop);
+                doc->on_lbutton_down(p1.x, p1.y, x1, y1, noop);
+                for (int i = 1; i <= steps; ++i) {
+                    const float t = static_cast<float>(i) / static_cast<float>(steps);
+                    const float cx = x1 + (x2 - x1) * t;
+                    const float cy = y1 + (y2 - y1) * t;
+                    const sel::Point pi = to_doc(cx, cy);
+                    doc->on_mouse_over(pi.x, pi.y, cx, cy, noop);
+                }
+                doc->on_lbutton_up(p2.x, p2.y, x2, y2, noop);
+                selText = doc->get_selection();
+                selChars = selText.size();
+                doc->allow_selection(false);   // 取证完回到生产态
+            }
+            std::string escaped;
+            for (char c : selText) {
+                if (c == 10) escaped += "<LF>";
+                else if (c == 13) escaped += "<CR>";
+                else escaped += c;
+            }
+            if (escaped.size() > 120) escaped = escaped.substr(0, 120);
+            std::ofstream rf(dir + "sr_test_litesel_dump.txt", std::ios::trunc);
+            if (rf)
+                rf << "mode=" << mode << " sel_chars=" << selChars << " text=[" << escaped << "]"
+                   << std::endl;
+        }
+    }
+    {
         // L1-b 冒烟钩子：合成选区（四个客户区逻辑坐标 x1 y1 x2 y2），供无头采帧验证高亮叠加。
         // 走与真实拖动相同的 selection_set_from_points（两端点各自字符级命中）。
+        // 文件格式：x1 y1 x2 y2 [repaint=0|1]；repaint=1 时量一次「选区变化后的重绘 + 落屏」。
+        // 结果写 sr_test_select_dump.txt（选区区间 / 矩形数 / 重绘 ms / 选区面积 / 选中文本）。
         if (std::filesystem::exists(dir + "sr_test_select.txt")) {
             float x1 = 0, y1 = 0, x2 = 0, y2 = 0;
-            { std::ifstream f(dir + "sr_test_select.txt"); if (f) f >> x1 >> y1 >> x2 >> y2; }
+            int repaint = 0;
+            {
+                std::ifstream f(dir + "sr_test_select.txt");
+                if (f) f >> x1 >> y1 >> x2 >> y2 >> repaint;
+            }
             std::filesystem::remove(dir + "sr_test_select.txt", hookEc);
             sel::ViewMapping vm = current_view_mapping();
             const sel::Point a = sel::client_to_doc(x1, y1, vm);
@@ -2233,7 +2296,31 @@ static void poll_test_hooks_body()
             g_host.active->selection.update(b);
             g_host.active->selection.end();
             selection_set_from_points(a.x, a.y, b.x, b.y);
+            const auto t0 = std::chrono::steady_clock::now();
             if (g_host.canvas) g_host.canvas->Refresh(false);
+            if (repaint && g_host.canvas) {
+                g_host.canvas->Update();
+                wxTheApp->Yield(true);
+            }
+            const double repaintMs = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - t0).count();
+            const std::string selText = extract_selection_text();
+            const std::vector<sel::Rect> rects = selection_hit_rects();
+            double area = 0.0;
+            for (const sel::Rect& r : rects) area += static_cast<double>(r.w) * r.h;
+            const wxSize cs = g_host.canvas ? g_host.canvas->GetClientSize() : wxSize(1, 1);
+            std::ofstream rf(dir + "sr_test_select_dump.txt", std::ios::trunc);
+            if (rf) {
+                rf << "begin=" << g_host.active->textSel.begin
+                   << " end=" << g_host.active->textSel.end
+                   << " valid=" << (g_host.active->textSel.valid ? 1 : 0)
+                   << " rects=" << rects.size() << " repaint=" << repaint
+                   << " repaint_ms=" << repaintMs
+                   << " client=" << cs.GetWidth() << "x" << cs.GetHeight()
+                   << " sel_area_dip2=" << area
+                   << " textlen=" << selText.size() << std::endl;
+                rf << "text=[" << selText << "]" << std::endl;
+            }
         }
     }
     {
@@ -2445,29 +2532,56 @@ static void poll_test_hooks_body()
     {
         // 拖动全生命周期取证：合成真实 wx 鼠标事件（down → motion×N → up），
         // 走与用户完全相同的绑定链路（含 click/drag 阈值判定）。
-        // 文件格式：x1 y1 x2 y2 steps
+        // 文件格式：x1 y1 x2 y2 steps [paint=0|1]
+        //   paint=1 时每步给一次 Yield，让该步的 Refresh 真的落到一帧上——此时 step ms
+        //   含「命中解算 + 重绘 + 落屏」，即用户拖动时的每步成本（默认 0 = 只测解算）。
+        // 结果写 sr_test_drag_dump.txt（每步 ms + 选区字节区间），供基线 p50/p99 计算。
         if (std::filesystem::exists(dir + "sr_test_drag.txt")) {
             float x1 = 0, y1 = 0, x2 = 0, y2 = 0;
             int steps = 8;
-            { std::ifstream f(dir + "sr_test_drag.txt"); if (f) f >> x1 >> y1 >> x2 >> y2 >> steps; }
+            int paintYield = 0;
+            {
+                std::ifstream f(dir + "sr_test_drag.txt");
+                if (f) f >> x1 >> y1 >> x2 >> y2 >> steps >> paintYield;
+            }
             std::filesystem::remove(dir + "sr_test_drag.txt", hookEc);
+            std::vector<double> stepMs;
+            const auto ms_since = [](std::chrono::steady_clock::time_point t0) {
+                return std::chrono::duration<double, std::milli>(
+                           std::chrono::steady_clock::now() - t0).count();
+            };
             if (g_host.canvas && steps > 0) {
                 auto* h = g_host.canvas->GetEventHandler();
                 wxMouseEvent down(wxEVT_LEFT_DOWN);
                 down.SetPosition(wxPoint(static_cast<int>(x1), static_cast<int>(y1)));
                 down.m_leftDown = true;
                 h->ProcessEvent(down);
+                if (paintYield) wxTheApp->Yield(true);
                 for (int i = 1; i <= steps; ++i) {
+                    const auto t0 = std::chrono::steady_clock::now();
                     const float t = static_cast<float>(i) / static_cast<float>(steps);
                     wxMouseEvent mv(wxEVT_MOTION);
                     mv.SetPosition(wxPoint(static_cast<int>(x1 + (x2 - x1) * t),
                                            static_cast<int>(y1 + (y2 - y1) * t)));
                     mv.m_leftDown = true;
                     h->ProcessEvent(mv);
+                    if (paintYield) wxTheApp->Yield(true);
+                    stepMs.push_back(ms_since(t0));
                 }
                 wxMouseEvent up(wxEVT_LEFT_UP);
                 up.SetPosition(wxPoint(static_cast<int>(x2), static_cast<int>(y2)));
                 h->ProcessEvent(up);
+                if (paintYield) wxTheApp->Yield(true);
+            }
+            std::ofstream rf(dir + "sr_test_drag_dump.txt", std::ios::trunc);
+            if (rf) {
+                rf << "steps=" << stepMs.size() << " paint=" << paintYield
+                   << " sel_begin=" << g_host.active->textSel.begin
+                   << " sel_end=" << g_host.active->textSel.end
+                   << " sel_valid=" << (g_host.active->textSel.valid ? 1 : 0)
+                   << " textlen=" << extract_selection_text().size() << std::endl;
+                for (std::size_t i = 0; i < stepMs.size(); ++i)
+                    rf << "step=" << i << " ms=" << stepMs[i] << std::endl;
             }
         }
     }
