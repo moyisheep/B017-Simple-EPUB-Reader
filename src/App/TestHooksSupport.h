@@ -1,0 +1,65 @@
+// C1：从 HostContract.cpp 机械搬迁的测试钩子模块（纯搬迁，行为不变）。
+#include "HostInternal.h"
+#include "KeyMap.h"   // SIMP-34：键位表取证钩子按同一张表解析
+#include "FlowPlan.h"
+#include "HostImageUtil.h"
+#include "UiKit.h"          // uikit::ToU8（IME 钩子回写文本值）
+#include "../Book/TextUtil.h"
+#include <atomic>   // 状态 dump 的采样序号（只增，让读端能判断是否读到旧文件）
+#include "../Platform/Platform.h"   // plat::ui_scale_factor：子窗口采帧按设备像素分配位图
+#include "FootnotePopup.h"
+#include "ImageViewer.h"   // 插图查看器钩子：合成帧落 PNG / 状态取证
+#include "AppTheme.h"
+#include "GotoCommands.h"   // Ctrl+G 跳转条：真实输入/回车路径 + 状态断言
+#include "SettingsWindow.h"
+#include "StatsWindow.h"
+#include "UiMenuBar.h"
+#include "../Engine/FootnoteNotes.h"
+#include "../Render/SdlBackend.h"   // render::run_text_bench：文本单价分解探针
+#include "../Render/SdlFont.h"      // take_glyph_raster_stats：首绘长帧的栅格化分段
+#include "PrelayoutTypes.h"        // g_prelaidRequested：在途预排版请求数（首绘归因）
+#include "DiagChannel.h"    // SIMP-31：命名空间化诊断通道（与文件钩子并行）
+#include "DiagCommands.h"
+
+#include <array>
+#include <chrono>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <sstream>
+#include <functional>
+#include <thread>
+#include <wx/app.h>
+#include <wx/dcclient.h>
+#include <wx/dcmemory.h>
+#include <wx/dcscreen.h>
+#include <wx/image.h>
+
+
+// UiMenuBar.cpp 提供：当前弹层链根/最深层窗口（MSW wxPopupWindow 不进
+
+// SIMP-34 重构：TestHooks.cpp 按区段拆分后，被多个 TU 共用的东西集中声明在这里。
+// **只声明，不定义**：6 个采帧/统计助手仍定义在 TestHooks.cpp，定义体一字未改
+// （原先在文件内匿名 namespace 里，拆开后需要外部链接供各区段 TU 使用）。
+namespace ui_portable {
+
+// UiMenuBar.cpp 提供：当前弹层链根/最深层窗口（MSW wxPopupWindow 不进
+// wxTopLevelWindows，测试钩子无法枚举，只能直取）。
+wxWindow* uimenu_test_popup(bool deepest);
+
+bool normalize_shot_name(std::string& name);
+bool ensure_shot_dir(const std::string& out, std::string& why);
+bool shot_written(const std::string& out, std::string& why);
+void seg_dump(std::ostream& os, const char* name, const SegStat& s);
+void seg_dump_all(std::ostream& os);
+bool capture_find_bar_png(const std::string& out);
+
+// poll_test_hooks_body() 的四个连续区段（顺序即原 body 中的顺序）。
+void poll_hooks_part1(const std::string& dir);
+void poll_hooks_part2(const std::string& dir);
+void poll_hooks_part3(const std::string& dir);
+void poll_hooks_part4(const std::string& dir);
+
+} // namespace ui_portable
