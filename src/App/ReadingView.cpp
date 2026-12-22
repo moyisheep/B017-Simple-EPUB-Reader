@@ -15,6 +15,7 @@
 #include "ReadingView.h"
 
 #include "HostInternal.h"
+#include "PgMath.h"          // pgmath::page_step：整页 ±1 的钳制口径只有这一处实现
 #include "../Core/SelectionModel.h"
 
 namespace ui_portable {
