@@ -162,8 +162,15 @@ static void verify_all(const AppSettings& a, const AppSettings& b)
     static const char* const keys[] = {
         "info", "progress", "current", "time", "font_name", "font_size",
         "line_height", "doc_width", "zoom", "format", "frame_rate", "hover_text" };
-    for (const char* k : keys)
+    for (const char* k : keys) {
+        if (a.status_item_visible(k) != b.status_item_visible(k)) {
+            const int ai = a.statusbar_items.count(k) ? a.statusbar_items.at(k) : -1;
+            const int bi = b.statusbar_items.count(k) ? b.statusbar_items.at(k) : -1;
+            std::printf("[ROUNDTRIP] key=%s a=%d b=%d aItems=%d bItems=%d | ", k,
+                        a.status_item_visible(k) ? 1 : 0, b.status_item_visible(k) ? 1 : 0, ai, bi);
+        }
         CHECK(a.status_item_visible(k) == b.status_item_visible(k));
+    }
     // E4 [keys]：覆盖值/禁用语义/多手势原样回环（按 a 侧集合对比，迁移用例可为空）
     CHECK(a.keys.size() == b.keys.size());
     for (const auto& [k, v] : a.keys)
@@ -228,11 +235,16 @@ static void test_defaults()
     const char* const kStatusKeys[] = {"page", "info", "progress", "current", "time",
                                        "font_name", "font_size", "line_height", "doc_width",
                                        "zoom", "format", "encoding", "frame_rate",
-                                       "render_speed", "hover_text", "open_time"};
+                                       "render_speed", "hover_text", "open_time",
+                                       "section"};
     CHECK(a.statusbar_items.size() == sizeof(kStatusKeys) / sizeof(kStatusKeys[0]));
     for (const char* k : kStatusKeys) {
-        CHECK(a.status_item_visible(k));
-        CHECK(a.statusbar_items.at(k) == 1);
+        // 默认可见性以 AppSettings::status_item_default_off 为准：缩放/版宽/诊断项默认关，
+        // 其余默认开。**不要在这里写死「恒为 1」**——字段默认值改了会让整节假红
+        // （2026-12-23 就是「section 字段没登记进本清单」把这一节拖红的）。
+        const int want = AppSettings::status_item_default_off(k) ? 0 : 1;
+        CHECK(a.statusbar_items.at(k) == want);
+        CHECK(a.status_item_visible(k) == (want != 0));
     }
     CHECK(!a.restore_last_tabs);   // B3：默认不恢复上次标签
     CHECK(!a.enable_tabs);         // S-2：默认关闭多标签页（单阅读视图）

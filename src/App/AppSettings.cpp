@@ -381,8 +381,15 @@ namespace {
 
         toml::table statusbar;
         for (const char* k : kStatusKeys) {
+            // 缺键时必须用与 status_item_visible 同一个默认（缩放/版宽/帧率/渲染耗时/编码/
+            // 阅读时长默认关），否则「没写过 setting.toml」与「写过但缺这个键」两侧口径分叉：
+            // 保存写成 1、读回来变可见，而内存里的默认是不可见。2026-12-23 test_settings_toml
+            // 的 ROUNDTRIP 就是被 time/doc_width/zoom/frame_rate 这四条拖红的。
             const auto it = s.statusbar_items.find(k);
-            statusbar.insert_or_assign(k, (it == s.statusbar_items.end() || it->second != 0) ? 1 : 0);
+            const bool on = (it == s.statusbar_items.end())
+                                ? !AppSettings::status_item_default_off(k)
+                                : (it->second != 0);
+            statusbar.insert_or_assign(k, on ? 1 : 0);
         }
         doc.insert_or_assign("statusbar", std::move(statusbar));
 
