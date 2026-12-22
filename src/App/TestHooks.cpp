@@ -1380,6 +1380,81 @@ static void poll_test_hooks_body()
         }
     }
     {
+        // SIMP-9：正文链接返回栈取证钩子。文件名与「书内链接导航」(sr_test_nav.txt)
+        // 不重名——同名会被先注册的处理器吃掉（见 CREW 同名钩子事故）。
+        // 格式（每行一条，按序执行）：
+        //   click <href>   → navigate_link(href)（与真实点击同一条通道）
+        //   back           → nav_history_back()
+        //   mark <tag>     → 追加一行当前状态到 sr_test_navback_out.txt
+        // 每条命令后 yield 直到排版稳定（跨章跳转要等 worker 落地），最多 200 轮。
+        if (std::filesystem::exists(dir + "sr_test_navback.txt")) {
+            std::vector<std::string> lines;
+            {
+                std::ifstream f(dir + "sr_test_navback.txt");
+                std::string line;
+                while (std::getline(f, line))
+                    if (!line.empty()) lines.push_back(line);
+            }
+            std::filesystem::remove(dir + "sr_test_navback.txt", hookEc);
+            std::ofstream out(dir + "sr_test_navback_out.txt", std::ios::trunc);
+            const auto settle = [] {
+                for (int i = 0; i < 200; ++i) {
+                    if (wxTheApp) wxTheApp->Yield(true);
+                    const bool anchored = g_host.active->pendingAnchor;
+                    const bool fragment = !g_host.active->pendingFragment.empty();
+                    if (!anchored && !fragment && g_host.active->doc) return i;
+                }
+                return 200;
+            };
+            const auto mark = [&out](const std::string& tag) {
+                out << "tag=" << (tag.empty() ? "-" : tag)
+                    << " spine=" << g_host.active->cur_spine
+                    << " scroll=" << g_host.active->scroll_y
+                    << " doc_h=" << g_host.active->doc_h
+                    << " depth=" << g_host.active->navHistory.size()
+                    << " n=" << (g_host.active->book
+                           ? static_cast<int>(g_host.active->book->get_spine().size()) : 0)
+                    << "\n";
+                out.flush();   // 每行 flush：脚本常以强杀收尾，攒批会整批丢失
+            };
+            out << "steps=" << lines.size() << "\n";
+            for (const std::string& line : lines) {
+                const std::size_t sp = line.find(' ');
+                const std::string verb = line.substr(0, sp);
+                const std::string arg = sp == std::string::npos ? std::string()
+                                                                : line.substr(sp + 1);
+                if (verb == "click") {
+                    navigate_link(arg);
+                    settle();
+                } else if (verb == "click-spine") {
+                    // 跨章用例：按 spine 序号模拟一次"跨章链接跳转"（压栈 + 切章）。
+                    // ⚠️ 它**压栈+切章，绕过链接解析**（不解析 href、不走 navigate_link）。
+                    // 只用它验返回栈与跨章恢复；**不要拿它证明"链接跳转正常"**——
+                    // 那条要走上面的 `click <href>`。（将来谁用它测链接，会测错东西。）
+                    const int target = std::atoi(arg.c_str());
+                    if (g_host.active->book &&
+                        target >= 0 &&
+                        target < static_cast<int>(g_host.active->book->get_spine().size())) {
+                        nav_history_push_current();
+                        g_host.active->cur_spine = target;
+                        g_host.active->pendingFragment.clear();
+                        g_host.active->scroll_y = 0.0f;
+                        render_current_chapter();
+                    }
+                    settle();
+                } else if (verb == "back") {
+                    const bool ok = nav_history_back();
+                    settle();
+                    out << "back_ok=" << (ok ? 1 : 0) << "\n";
+                    out.flush();
+                } else if (verb == "mark") {
+                    mark(arg);
+                }
+            }
+            mark("end");
+        }
+    }
+    {
         // 冒烟钩子：合成滚轮滚动（首行步数、次行每步 dy），每步 wxYield 让
         // 预取/绘制按真实事件循环推进；结果写 sr_test_scroll_done.txt。
         if (std::filesystem::exists(dir + "sr_test_scroll.txt")) {
