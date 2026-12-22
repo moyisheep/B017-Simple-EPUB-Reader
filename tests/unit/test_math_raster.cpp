@@ -25,7 +25,7 @@ namespace fs = std::filesystem;
 
 // 语料里被 Content MathML 降级口径计为 unsupported 的块数（2026-12-22 实测钉死，
 // 见文件末尾语料断言的说明；改口径必须同批改这个常数）。
-static constexpr int EXPECTED_CONTENT_UNSUPPORTED = 33;   // 见 .build/mathml/audit_corpus_unsupported.py 的逐块清单
+static constexpr int EXPECTED_CONTENT_UNSUPPORTED = 34;   // 逐块清单见 .build/mathml/mathfallback_out/corpus_unsupported.txt
 
 static int g_fail = 0;
 static golden::Tally g_golden_tally; // golden 三态汇总（集成线写进批次报告）
@@ -621,9 +621,84 @@ int main(int argc, char** argv) {
         if (cf) {
             std::string json((std::istreambuf_iterator<char>(cf)), std::istreambuf_iterator<char>());
             // 极简 JSON 字符串数组提取：找 "math":"..." 值（转义 \" 与 \\）。
+            // 语料判定的三件事（2026-12-22）：
+            //  a. 逐块统计 unsupported / not-ok；
+            //  b. 反向自证一：unsupported>0 ⟺「块里确有表外标签」（独立栈式扫描）；
+            //  c. 反向自证二：把表外标签替换成表内运算符后 unsupported 必须归零。
+            // 扫描器是**独立实现**（不调用引擎的 count_unsupported），否则校验就成了同义反复。
             int total = 0, bad = 0, notOk = 0;
             int premiseMismatch = 0;      // unsupported 与「是否有表外标签」不等价的块数
-            int mappedVariantBad = 0;     // 把表外标签换成表内运算符后仍 unsupported 的块数
+            int mappedVariantBad = 0;     // 表外标签替换成表内后仍 unsupported 的块数
+
+            // 独立栈式扫描：跳过注释 / 处理指令 / DOCTYPE / 空名标签，
+            // 整段跳过 annotation-xml、svg 子树（其内部是任意 XML）。
+            auto unmapped_tags = [](const std::string& s) {
+                std::vector<std::string> out;
+                int skip = 0;
+                for (size_t i = 0; i + 1 < s.size(); ++i) {
+                    if (s[i] != '<') continue;
+                    if (s.compare(i, 4, "<!--") == 0) {
+                        const size_t e = s.find("-->", i + 4);
+                        i = (e == std::string::npos) ? s.size() : e + 2;
+                        continue;
+                    }
+                    if (s[i + 1] == '?' || s[i + 1] == '!') {   // <?xml …?> / <!DOCTYPE …>
+                        const size_t e = s.find('>', i);
+                        i = (e == std::string::npos) ? s.size() : e;
+                        continue;
+                    }
+                    size_t j = i + 1;
+                    const bool closing = (s[j] == '/');
+                    if (closing) ++j;
+                    const size_t b = j;
+                    while (j < s.size() &&
+                           (std::isalnum(static_cast<unsigned char>(s[j])) || s[j] == ':' ||
+                            s[j] == '-' || s[j] == '_'))
+                        ++j;
+                    if (j == b) continue;   // 空名标签（<>、</>）：不是数学标签，别当表外
+                    std::string tag = s.substr(b, j - b);
+                    for (char& c : tag)
+                        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                    const size_t colon = tag.rfind(':');
+                    if (colon != std::string::npos) tag = tag.substr(colon + 1);
+                    const size_t gt = s.find('>', j);
+                    const bool selfclose = gt != std::string::npos && gt > 0 && s[gt - 1] == '/';
+                    const bool foreign = (tag == "annotation-xml" || tag == "svg");
+                    if (skip > 0) {
+                        if (foreign) {
+                            if (closing) --skip;
+                            else if (!selfclose) ++skip;
+                        }
+                    } else if (foreign) {
+                        if (!selfclose) skip = 1;
+                    } else if (!closing && !srmath::content_tag_presentable(tag)) {
+                        out.push_back(tag);
+                    }
+                    if (gt != std::string::npos) i = gt;
+                }
+                return out;
+            };
+
+            // 标签边界感知的替换：只换「完整标签名」，否则 `<in`… 会命中 `<integers`，
+            // `<moment` 会命中 `<momentabout`（0x 会造出 `<plusi`/`<plusabout` 这种坏标签，
+            // 替换后自然仍 unsupported —— 那是替换器的 bug，不是判据问题）。
+            auto replace_tag = [](std::string& dst, const std::string& tag, const std::string& to) {
+                for (const char* lead : {"</", "<"}) {
+                    const std::string from = std::string(lead) + tag;
+                    size_t at = 0;
+                    while ((at = dst.find(from, at)) != std::string::npos) {
+                        const size_t end = at + from.size();
+                        const bool boundary =
+                            end >= dst.size() ||
+                            !(std::isalnum(static_cast<unsigned char>(dst[end])) ||
+                              dst[end] == ':' || dst[end] == '-' || dst[end] == '_');
+                        if (!boundary) { at = end; continue; }
+                        dst.replace(at, from.size(), std::string(lead) + to);
+                        at += std::string(lead).size() + to.size();
+                    }
+                }
+            };
+
             size_t pos = 0;
             const std::string key = "\"math\": \"";
             while ((pos = json.find(key, pos)) != std::string::npos) {
@@ -649,79 +724,28 @@ int main(int argc, char** argv) {
                     std::printf("[not-ok] block=%d\n", total - 1);
                 }
 
-                // 反向自证一：unsupported>0 必须**只**由表外标签产生。
-                // 逐标签用同一个谓词判（与 count_unsupported 同源），两者必须等价。
-                auto tag_names = [](const std::string& s) {
-                    std::vector<std::string> out;
-                    for (size_t i = 0; i + 1 < s.size(); ++i) {
-                        if (s[i] != '<') continue;
-                        size_t j = i + 1;
-                        if (j < s.size() && (s[j] == '/' || s[j] == '?' || s[j] == '!')) ++j;
-                        const size_t b = j;
-                        while (j < s.size() && (std::isalnum(static_cast<unsigned char>(s[j])) ||
-                                                s[j] == ':' || s[j] == '-' || s[j] == '_')) ++j;
-                        if (j == b) continue;
-                        std::string tag = s.substr(b, j - b);
-                        for (char& c : tag) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                        const size_t colon = tag.rfind(':');
-                        if (colon != std::string::npos) tag = tag.substr(colon + 1);
-                        out.push_back(tag);
-                        i = j - 1;
-                    }
-                    return out;
-                };
-                // 外语内容（annotation-xml / svg 子树里的标签）不参与呈现判定，
-                // 与 count_unsupported 的 content_foreign_container 同口径。
-                static const char* kForeign[] = {"svg", "path", "rect", "circle", "ellipse",
-                                                 "line", "polyline", "polygon", "g", "text",
-                                                 "image", "defs", "stop", "use"};
-                bool hasUnpresentable = false;
-                for (const auto& tag : tag_names(val)) {
-                    bool foreign = false;
-                    for (const char* f : kForeign) if (tag == f) { foreign = true; break; }
-                    if (!foreign && !srmath::content_tag_presentable(tag)) { hasUnpresentable = true; break; }
-                }
+                const std::vector<std::string> unmapped = unmapped_tags(val);
+                const bool hasUnpresentable = !unmapped.empty();
                 if ((l.unsupported != 0) != hasUnpresentable) {
                     ++premiseMismatch;
                     std::printf("[premise-mismatch] block=%d engine_unsupported=%d "
                                 "test_unpresentable=%d ok=%d unmapped_tags=",
-                                total - 1, l.unsupported, hasUnpresentable ? 1 : 0,
-                                l.ok ? 1 : 0);
-                    for (const auto& tag : tag_names(val)) {
-                        bool foreign = false;
-                        for (const char* f : kForeign) if (tag == f) { foreign = true; break; }
-                        if (!foreign && !srmath::content_tag_presentable(tag))
-                            std::printf("%s,", tag.c_str());
-                    }
+                                total - 1, l.unsupported, hasUnpresentable ? 1 : 0, l.ok ? 1 : 0);
+                    for (const auto& tag : unmapped) std::printf("%s,", tag.c_str());
                     std::printf("\n");
                 }
 
-                // 反向自证二：把这 33 个块里的表外标签全部替换成表内运算符 plus，
-                // unsupported 必须归零 —— 证明 33 不是别的原因凑出来的。
+                // 反向自证二：把表外标签全部换成表内运算符 plus 后必须归零。
                 if (l.unsupported != 0) {
                     std::string mapped = val;
-                    for (const auto& tag : tag_names(val)) {
-                        if (tag.empty() || tag == "math") continue;
-                        if (srmath::content_tag_presentable(tag)) continue;
-                        bool foreign = false;
-                        for (const char* f : kForeign) if (tag == f) { foreign = true; break; }
-                        if (foreign) continue;
-                        auto replace_all = [](std::string& dst, const std::string& from,
-                                              const std::string& to) {
-                            size_t at = 0;
-                            while ((at = dst.find(from, at)) != std::string::npos) {
-                                dst.replace(at, from.size(), to);
-                                at += to.size();
-                            }
-                        };
-                        replace_all(mapped, "<" + tag, "<plus");
-                        replace_all(mapped, "</" + tag, "</plus");
-                    }
+                    for (const auto& tag : unmapped) replace_tag(mapped, tag, "plus");
                     auto l2 = srmath::layout_mathml(mapped);
                     if (l2.unsupported != 0) {
                         ++mappedVariantBad;
-                        std::printf("[mapped-variant-bad] block=%d after=%d\n", total - 1,
-                                    l2.unsupported);
+                        std::printf("[mapped-variant-bad] block=%d after=%d residual_tags=",
+                                    total - 1, l2.unsupported);
+                        for (const auto& tag : unmapped_tags(mapped)) std::printf("%s,", tag.c_str());
+                        std::printf("\n");
                     }
                 }
             }
@@ -729,20 +753,19 @@ int main(int argc, char** argv) {
                         "premise-mismatch=%d, mapped-variant-bad=%d\n",
                         total, bad, notOk, premiseMismatch, mappedVariantBad);
             CHECK(total >= 600);
-            // unsupported 的口径在 2026-12-22 变了：Content MathML 只放行呈现表
-            // （kContentOps）与结构表（kContentStructural）里的标签，表外语义标签计入
-            // unsupported → 整块降级为 alt 文本，不再输出「丢运算符的伪公式」。
-            // 因此这里不再要求 0，而是把实际值钉成基线（精确值，防漂移）。
+            // 能力提升（不是放宽）：旧基线 bad==0 / not-ok==8 是「语义运算符没有字形」时代的数字。
+            // 现在表内运算符出字形后，原本排不出来的 6 个块变成可渲染（216 plus、249 lambda+integers
+            // +sin、366 eq+int+sin+cos、494 tendsto、582 neq+emptyset、588 infinity），
+            // 只剩 57（mtext 里只有 input+svg）与 72（<mo>U+2061</mo> 零宽）仍是 not-ok；
+            // unsupported 从 33 变成 34，多出来的正是 267 的 svg 之外 <image>（旧审计脚本按标签名
+            // 排除外语内容，漏算了它；引擎规则是只跳过 annotation-xml / svg 子树）。
             CHECK(bad == EXPECTED_CONTENT_UNSUPPORTED);
-            // 反向自证一：unsupported 与「块里确有表外标签」必须逐块等价（否则这 33 个
-            // 数字可能来自别的原因，比如解析失败被误计）。
+            CHECK(notOk == 2);
+            // 反向自证一：unsupported 与「块里确有表外标签」必须逐块等价。
             CHECK(premiseMismatch == 0);
-            // 反向自证二：把那 33 个块的表外标签全换成表内运算符后，unsupported 必须归零。
+            // 反向自证二：替换成表内运算符后必须归零。
             CHECK(mappedVariantBad == 0);
             CHECK(bad > 0);   // 防空断言：语料里确实存在表外标签块，否则上面两条是空转
-            // not-ok 只来自「本来就没有可见内容」的块（<plus/>/<infinity/> 等空语义元素、
-            // 只有 <input>/<svg> 的 mtext、零宽 U+2061）：语料 8 块，属正确行为。
-            CHECK(notOk == 8);
         } else {
             std::printf("[SKIP] mathml corpus not found: %s\n", corpusPath.c_str());
         }
