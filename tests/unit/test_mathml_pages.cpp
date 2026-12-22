@@ -124,12 +124,20 @@ int main() {
     const std::string dir = std::string(SR_TESTDATA_DIR) + "/tests/mathml/pages/";
 
     // ---- 1) 页面级回归 ----
-    struct PageCase { const char* file; int minBlocks; int maxRaster; };
+    // 每页带**精确基线**：presentation 三页 unsupported 必须为 0（有判别力：一旦把语义
+    // 标签错放进可呈现路径就会红）；w3c_mathml3_examples 是**混合语料**（presentation +
+    // Content MathML），Content 表外标签整块降级是正确行为，所以它的基线是精确的 11：
+    //   34 是补 20 行运算符表之前的口径；补表后为 11（剩余 = A 类 ident/domain/codomain/
+    //   image 4 块 + C 类 selector/conjugate/moment 7 块），逐块清单见
+    //   .build/mathml/mathfallback_out/corpus_unsupported.txt。
+    //   not-ok 2 是两处本来就无可见内容的块：57（mtext 里只有 input+svg）、72（<mo>U+2061</mo>）。
+    struct PageCase { const char* file; int minBlocks; int maxRaster;
+                      int expectUnsupported; int expectNotOk; };
     const PageCase pages[] = {
-        { "mozilla_test.html", 25, 12 },
-        { "browser_presentation.html", 18, 12 },
-        { "w3c_mathml3_examples.html", 400, 20 },
-        { "prefixed_mml.html", 4, 4 },
+        { "mozilla_test.html", 25, 12, 0, 0 },
+        { "browser_presentation.html", 18, 12, 0, 0 },
+        { "w3c_mathml3_examples.html", 400, 20, 11, 2 },
+        { "prefixed_mml.html", 4, 4, 0, 0 },
     };
     for (const PageCase& p : pages) {
         const PageStats st = run_page(dir + p.file, p.maxRaster);
@@ -138,8 +146,11 @@ int main() {
                     st.blocks, st.unsupported, st.notOk, st.rasterTried - st.rasterFail,
                     st.rasterTried);
         CHECK(st.blocks >= p.minBlocks);
-        CHECK(st.unsupported == 0);
+        CHECK(st.unsupported == p.expectUnsupported);
+        CHECK(st.notOk == p.expectNotOk);
         CHECK(st.rasterFail == 0);
+        // 可呈现的块全部真的栅格化成功：证明降级只发生在表外块、没伤到能渲染的块。
+        CHECK(st.rasterTried == p.maxRaster);
     }
 
     // ---- 2) mml: 前缀：整棵子树带前缀也要排版成图形，而不是退化文本 ----
