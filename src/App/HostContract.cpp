@@ -2669,8 +2669,16 @@ void on_paint_impl(wxPaintEvent&) {
         if (std::getenv("SR_PAINT_TRACE")) std::fputs(buf, stderr);
     }
 
+    // 开书等待期（Doherty：超 400 ms 必须给反馈）：首页不丢，在首页上加一行状态，
+    // 首帧内容能画的那一刻才切走（就是原来的 homeActive = false 时机，本笔不改状态机）。
+    // 为什么在画布侧而不是状态侧：等待期主线程本来就空着（实测 5 帧、每帧
+    // text=0/draw=0），所以这里多画一页正好填上那段白屏，且不会拖慢建档路径。
+    const bool openingWait = !g_host.active->homeActive && open_first_frame_pending() &&
+                             !g_host.active->doc && g_host.active->book != nullptr &&
+                             g_host.active->lastError.empty();
+
     // 自绘主页：不走 Skia 目标缓冲（无 litehtml 文档），直接用画布 DC 绘制整页。
-    if (g_host.active->homeActive) {
+    if (g_host.active->homeActive || openingWait) {
         const auto t_home0 = std::chrono::steady_clock::now();
         home::panel().Paint(dc, wxRect(0, 0, w, h), g_host.active->scroll_y,
                             static_cast<double>(dsf));
@@ -2682,6 +2690,18 @@ void on_paint_impl(wxPaintEvent&) {
                           homeMs, dsf, g_host.active->doc_h, w, h);
             plat::debug_log(buf);
             std::fputs(buf, stderr);
+        }
+        if (openingWait) {
+            // 一行状态：次要色、副信息字号，不弹窗、不遮罩、不加框（ui-design-rules §1/§2）。
+            wxString name = wxString::FromUTF8(g_host.active->title.c_str());
+            const int dot = name.Find(wxT('.'), true);
+            if (dot > 0) name = name.Left(static_cast<std::size_t>(dot));
+            const wxString line = wxString::FromUTF8("正在打开《") + name + wxString::FromUTF8("》…");
+            dc.SetTextForeground(uikit::Col(theme::current().text_secondary));
+            dc.SetFont(uikit::Font(13.0));
+            dc.SetBackgroundMode(wxBRUSHSTYLE_TRANSPARENT);
+            const wxSize ts = dc.GetTextExtent(line);
+            dc.DrawText(line, std::max(0, (w - ts.x) / 2), 24);
         }
         g_paintHome.fetch_add(1, std::memory_order_relaxed);
         paint_stats_log(0.0, 0.0, 0.0, 0.0, 0.0, homeMs, 0.0, 3);
