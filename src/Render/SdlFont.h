@@ -172,6 +172,10 @@ bool face_line_metrics(FT_Face face, float px, float* ascender, float* descender
 // 取字形 ink 度量（1/64 像素换算为 px）：高度与基线上方 bearing。
 bool glyph_ink_metrics(FT_Face face, FT_UInt glyph, float px, float* height,
                        float* bearing_y);
+// 取字形 ink 包围盒（px，相对笔位原点：x=0、基线 y=0；y 向下为正）。
+// 竖排要把「句读墨迹」放到字框右上，必须知道四边而不只是高与 bearing。
+bool glyph_ink_box(FT_Face face, FT_UInt glyph, float px, float* left, float* top,
+                   float* right, float* bottom);
 
 // HarfBuzz shaping：返回字形 advance 总宽（px）。faux_bold/italic 由调用方处理。
 // 仅作对照基准，不得用于布局决策（布局口径见 linear_advance_css）。

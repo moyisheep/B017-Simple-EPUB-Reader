@@ -6,6 +6,7 @@
 #include "../Core/Lang.h"             // 公式源码标识文案
 #include "../Render/SdlFont.h"          // G10①：sdl_detail::lookup_font / fallback_face_cp（FreeType）
 
+#include <algorithm>   // std::max / std::clamp
 #include <cmath>   // 列轴滚动量对齐：std::fmod / std::floor / std::round
 
 namespace ui_portable {
@@ -1084,10 +1085,18 @@ float vertical_max_scroll(float content_w, float page_w) {
     return std::max(0.0f, content_w - page_w);
 }
 
+// 竖排列间距 = 行距留出的那部分：列内字进恒为 1 em，行距（line_height）决定的是
+// **列距**（列与列之间的推进），所以 gap = 字号 × (行距 − 1)。1.5 时就是 0.5 em。
+// 旧实现写死 14 px，与字号/行距都不联动，列距恒 = 1.875 em（与浏览器 1.5 em 不符）。
+float vertical_col_gap() {
+    const float fs = static_cast<float>(g_cfg.font_size);
+    return fs * (std::max(1.0f, g_cfg.line_height) - 1.0f);
+}
+
 // 列距（相邻两列的步进）= 列宽（字号）+ 列间距，与 layout_vertical 里
-// `colW + col_gap` 同一口径（ReadingLayout.cpp:522）。列布局与翻页步进都从这里取。
+// `colW + colGap` 同一口径。列布局与翻页步进都从这里取（单一口径）。
 float vertical_pitch() {
-    return static_cast<float>(g_cfg.font_size) + 14.0f;
+    return static_cast<float>(g_cfg.font_size) + vertical_col_gap();
 }
 
 // 一页能放下的**整列数**。页宽必须是列距的整数倍：那样每页的左右边界都落在列间隙里，
@@ -1208,13 +1217,11 @@ struct VerticalSdlMetrics : public reading::IVerticalMetrics {
         reading::VerticalPunctMetrics out;
         const auto rec = render::sdl_detail::lookup_font(hf);
         if (!rec || !rec->base) { obs::crumb("vertmetrics", "lookup_font null"); out.center_y_em = 0.10f; return out; }
-        FT_Face face = rec->base;
-        if (render::sdl_detail::char_index(face, cp) == 0) {
-            for (FT_Face f : rec->css_chain)
-                if (f && render::sdl_detail::char_index(f, cp) != 0) { face = f; break; }
-            if (render::sdl_detail::char_index(face, cp) == 0)
-                if (FT_Face fb = render::sdl_detail::fallback_face_cp(cp)) face = fb;
-        }
+        // 字面必须与**绘制**同一条链取：绘制侧走 FontLibrary::covering_face
+        //（base → css_chain → fontconfig 回退），这里曾经自己拼一遍 base→css_chain→
+        // fallback_face_cp，两边的选择可以不同，度量就落到了没有该码点的字面上。
+        FT_Face face = render::sdl_detail::font_library().covering_face(*rec, cp);
+        if (!face) face = rec->base;
         const float em = rec->size > 0.0f ? rec->size : font_size;
         // 度量与字形 ink 都在本线程字面上取，无需外部持 ft_mutex（S3）。
         float ascent = em * 0.8f, descent = em * 0.2f;
@@ -1224,6 +1231,31 @@ struct VerticalSdlMetrics : public reading::IVerticalMetrics {
         float inkH = 0.0f, bearingY = 0.0f;
         if (!render::sdl_detail::glyph_ink_metrics(face, gid, em, &inkH, &bearingY))
             { out.center_y_em = 0.10f; return out; }
+        // CJK 句读：JLReq 3.1.6 要求落在**字框右上**（浏览器实测墨迹中心约
+        // (0.75, 0.22)）。字体里这些墨迹原生画在字身左下，只做「垂直居中」会贴在
+        // 列的下半部（实测 cx≈0.44 / cy≈0.42，判据 x≥0.55、y≤0.45 不通过）。
+        // 这里按 ink 四边反解出位移：把墨迹中心放到 (0.75, 0.22) em 处。
+        if (reading::is_cjk_punctuation(cp)) {
+            float inkLeft = 0.0f, inkTopBox = 0.0f, inkRight = 0.0f, inkBottom = 0.0f;
+            if (!render::sdl_detail::glyph_ink_box(face, gid, em, &inkLeft, &inkTopBox,
+                                                  &inkRight, &inkBottom)) {
+                out.center_y_em = 0.10f;
+                return out;
+            }
+            const float targetX = em * 0.75f;
+            const float targetY = em * 0.22f;
+            // 基线高度必须取**绘制所用字面**（rec->base）的 ascent：墨迹可能来自回退面
+            // （YaHei asc=1.06em），而字框里的基线位置由主字面决定（MingLiU asc≈0.81em）。
+            // 两边混用会整体差 0.25em 左右——实测句读因此落在字框中线而不是右上。
+            float drawAsc = em * 0.8f, drawDesc = em * 0.2f;
+            render::sdl_detail::face_line_metrics(rec->base, em, &drawAsc, &drawDesc);
+            const float inkCenterX = (inkLeft + inkRight) * 0.5f;
+            const float inkCenterY = drawAsc + (inkTopBox + inkBottom) * 0.5f;
+            out.side_em = (targetX - inkCenterX) / em;
+            out.center_y_em = (targetY - inkCenterY) / em;
+            out.advance_em = 1.0f;
+            return out;
+        }
         const float inkTop = -bearingY; // 基线上方为负
         const float boxH = ascent + descent;
         const float centeredTop = -ascent + (boxH - inkH) * 0.5f;
@@ -1270,7 +1302,7 @@ bool paint_vertical_reading(int w, int h) {
     // 页宽必须整列：origin_right_x 用之，裁剪盒与翻页步长也用它。
     const float pageW = static_cast<float>(vertical_page_columns(vertical_page_width())) *
                         vertical_pitch();
-    auto layout = reading::layout_vertical(text, colH, fs, g_cfg.line_height, 14.0f,
+    auto layout = reading::layout_vertical(text, colH, fs, g_cfg.line_height, vertical_col_gap(),
                                            pageW, true, &provider, &source_offsets);
     g_host.active->verticalContentW = layout.width;
 
