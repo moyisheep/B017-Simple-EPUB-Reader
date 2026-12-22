@@ -608,6 +608,29 @@ bool face_line_metrics(FT_Face face, float px, float* ascender, float* descender
     return true;
 }
 
+bool glyph_ink_box(FT_Face face, FT_UInt glyph, float px, float* left, float* top,
+                   float* right, float* bottom)
+{
+    FaceLease lease = lease_face(face);
+    if (!lease) return false;
+    if (!set_size(lease.face, px)) return false;
+    // 必须取**轮廓**度量：带内嵌点阵的字面（如 MingLiU）在 FT_LOAD_DEFAULT 下会命中
+    // 点阵 strike，metrics 变成整格（width=height=em、bearingY=ascent），看起来像
+    // .notdef 的方框——竖排句读据此定位就会按一个不存在的墨迹平移。全角空格这类
+    // 本就无墨迹的字形轮廓为空，这里一并返回 false（调用方必须按「量不到」处理）。
+    if (FT_Load_Glyph(lease.face, glyph, FT_LOAD_NO_BITMAP | FT_LOAD_NO_HINTING) != 0)
+        return false;
+    const FT_Glyph_Metrics& m = lease.face->glyph->metrics;
+    if (m.width <= 0 || m.height <= 0) return false;
+    const float l = static_cast<float>(m.horiBearingX) / 64.0f;
+    const float t = -static_cast<float>(m.horiBearingY) / 64.0f;
+    if (left) *left = l;
+    if (top) *top = t;
+    if (right) *right = l + static_cast<float>(m.width) / 64.0f;
+    if (bottom) *bottom = t + static_cast<float>(m.height) / 64.0f;
+    return true;
+}
+
 bool glyph_ink_metrics(FT_Face face, FT_UInt glyph, float px, float* height, float* bearing_y)
 {
     FaceLease lease = lease_face(face);
