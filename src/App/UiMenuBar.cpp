@@ -890,6 +890,7 @@ void close_all()
     if (UiMenuPopup* root = UiMenuPopup::root_popup()) root->CloseChain();
 }
 
+#if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
 // 取证：当前存活弹层（含孤儿）的一屏状态。判据「同一时刻可见弹层数」就取 shown。
 std::string live_state()
 {
@@ -931,6 +932,7 @@ bool hover_root_row(int row)
     if (wxTheApp) wxTheApp->Yield(true);
     return true;
 }
+#endif  // SR_ENABLE_TEST_HOOKS
 
 } // namespace uimenu
 
