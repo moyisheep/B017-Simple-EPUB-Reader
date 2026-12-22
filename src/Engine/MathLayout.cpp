@@ -1343,7 +1343,13 @@ Box layout_padded(const MNode& n, int fs) {
     const std::string vv = attr_val(n, "voffset");
     if (!vv.empty() && lower_tag(vv) != "auto") {
         const int V = parse_len_px(vv, fs, oldDepth, 0);
-        if (V != 0) b.base = std::clamp(b.base + V, 0, b.h);
+        if (V != 0) {
+            // base 只受「不小于 0」约束：**不许 clamp 到 h**，否则向上位移会被盒高截断
+            // （实测 voffset=0.5em @ fs=100 被截成 17px 而不是 50px）；盒高随基线一起长。
+            b.base += V;
+            if (b.base < 0) b.base = 0;
+            if (b.base > b.h) b.h = b.base;
+        }
     }
     return b;
 }
