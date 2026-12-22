@@ -62,6 +62,21 @@ void stop_timer()
     }
 }
 
+// 停表必须回到 UI 线程做。plat::stop_precise_timer 是 join 语义（等本次回调退出），
+// 在回调线程里调它就是等自己：winmm 的多媒体定时器回调线程是进程级共享的，一旦自锁，
+// 之后本进程所有 timeSetEvent（含平滑滚动的 4 ms 节拍）都不再触发 —— 表现是滚轮
+// 停手约 0.7 s 后彻底不动，且没有任何错误信息。
+void stop_timer_from_ui()
+{
+    if (!wxTheApp) {
+        stop_timer();
+        return;
+    }
+    wxTheApp->CallAfter([] {
+        if (g_alpha >= 1.0f) stop_timer();
+    });
+}
+
 void tick(void*)
 {
     const double t = now_ms();
@@ -78,7 +93,7 @@ void tick(void*)
     if (g_alpha != before) repaint_chrome();
     if (g_alpha >= 1.0f) {
         g_alpha = 1.0f;
-        stop_timer();
+        stop_timer_from_ui();   // 回调线程上不许自停（见该函数注释）
     }
 }
 
