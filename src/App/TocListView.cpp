@@ -1603,6 +1603,11 @@ void TocListView::OnDown(wxMouseEvent& e)
         return;
     }
     if (n.note) return;      // 说明行不可导航
+    // 过滤中点列表其他行 = 直接打开那一章并退出过滤（不让读者先 Esc 再点）。
+    if (!m_filter.empty()) {
+        m_sink.SetValue(wxString());
+        SetFilter(std::string());
+    }
     SetSelectedNode(node, false);
     if (OnActivate) OnActivate(node);
 }
@@ -1718,7 +1723,7 @@ void TocListView::OnKey(wxKeyEvent& e)
     case WXK_RIGHT:
         if (m_sel >= 0 && toc_model::has_children(m_model, m_sel)) ToggleNode(m_sel);
         break;
-    case WXK_F:
+    case 'F':
         if (e.ControlDown()) {          // Ctrl+F 直接进入输入态
             FocusFilter();
             break;
