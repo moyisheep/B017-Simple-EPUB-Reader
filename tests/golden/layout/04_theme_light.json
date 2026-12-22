@@ -1,0 +1,12 @@
+{
+  "sample": "04_theme_light",
+  "size": [640, 110],
+  "line_count": 2,
+  "first_indent_px": 17,
+  "line_height_px": 16,
+  "ink_bbox": [17, 21, 246, 77],
+  "lines": [[21, 17, 196], [62, 17, 246]],
+  "dhash": "0000010200000200",
+  "ahash": "fffff8f8fff8f8ff",
+  "md5": "877ba8c394eb3bb8ecd297eebc2fec21"
+}

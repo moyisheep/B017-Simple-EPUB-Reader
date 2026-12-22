@@ -1,0 +1,12 @@
+{
+  "sample": "06_cjk_emphasis",
+  "size": [360, 124],
+  "line_count": 3,
+  "first_indent_px": 45,
+  "line_height_px": 18,
+  "ink_bbox": [12, 18, 331, 91],
+  "lines": [[18, 45, 331], [46, 12, 331], [74, 12, 37]],
+  "dhash": "00000036152b3300",
+  "ahash": "fffffeff008781ff",
+  "md5": "b2e329de74667de8d00e828b5da1c34b"
+}

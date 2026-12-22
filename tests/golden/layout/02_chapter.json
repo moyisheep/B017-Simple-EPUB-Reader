@@ -1,0 +1,12 @@
+{
+  "sample": "02_chapter",
+  "size": [720, 256],
+  "line_count": 5,
+  "first_indent_px": 24,
+  "line_height_px": 17,
+  "ink_bbox": [24, 46, 448, 196],
+  "lines": [[46, 24, 147], [95, 24, 401], [129, 24, 448], [166, 49, 147], [185, 49, 166]],
+  "dhash": "0001010f05000000",
+  "ahash": "fffdfce0e0fcfcff",
+  "md5": "5de55d7a62f8c8e21d3c20ded33e228c"
+}

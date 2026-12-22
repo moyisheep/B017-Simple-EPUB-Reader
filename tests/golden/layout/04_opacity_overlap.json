@@ -1,0 +1,12 @@
+{
+  "sample": "04_opacity_overlap",
+  "size": [360, 116],
+  "line_count": 1,
+  "first_indent_px": 10,
+  "line_height_px": 80,
+  "ink_bbox": [10, 10, 169, 89],
+  "lines": [[10, 10, 169]],
+  "dhash": "0003030303030303",
+  "ahash": "fffff0f0f0f0f0f9",
+  "md5": "a8022a58effac24bfff30bdbc7c7ba61"
+}

@@ -364,6 +364,34 @@ int main() {
             if (contains(reason, "行高")) named_height = true;
         check(named_height, "字号变化的理由指到「行高」");
 
+        check(golden_base.lines.size() == static_cast<std::size_t>(spec.lines) &&
+                  golden_base.lines[0].left == spec.start_x,
+              "版式指纹带逐行块坐标（lines 数与首行左边界一致）");
+        check(parsed.lines.size() == golden_base.lines.size() &&
+                  parsed.lines[2].top == golden_base.lines[2].top &&
+                  parsed.lines[2].right == golden_base.lines[2].right,
+              "逐行块坐标 JSON 往返一致");
+
+        // 定位「哪一块变了」：只把第 3 行整行下移 2px，理由必须指名第 3 行与它的行带。
+        {
+            Image nudged = base;
+            const int top = spec.line_top + 2 * spec.line_pitch;
+            fill_rect(nudged, 0, top - 1, spec.width - 1, top + spec.glyph_h + 2, 255); // 擦掉原行带
+            for (int g = 0; g < spec.glyphs; ++g) {                                   // 在 +2px 处重画
+                const int x = spec.start_x + g * (spec.glyph_w + spec.glyph_gap);
+                fill_rect(nudged, x, top + 2, x + spec.glyph_w - 1, top + 2 + spec.glyph_h - 1, 30);
+            }
+            const golden::LayoutDiff located = golden::compare_layout(
+                golden_base, golden::layout_fingerprint(nudged, criteria, "page"), criteria);
+            check(!located.equal && located.changed_lines >= 1, "单行下移 2px → 版式不变式报红");
+            bool names_line = false;
+            for (const std::string& reason : located.reasons)
+                if (contains(reason, "第 3 行") && contains(reason, "纵向")) names_line = true;
+            check(names_line, "定位到具体行：理由写明「第 3 行 … 纵向」");
+            check(located.changed_top >= 0 && located.changed_bottom > located.changed_top,
+                  "给出变化行带 y 范围（哪一块变了）");
+        }
+
         golden::LayoutGolden junk;
         std::string junk_error;
         check(!golden::parse_layout_json("{\"sample\": \"x\"}", junk, junk_error) && !junk_error.empty(),

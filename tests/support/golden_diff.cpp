@@ -935,6 +935,7 @@ LayoutGolden layout_fingerprint(const Image& image, const Criteria& criteria,
         x1 = std::max(x1, line.right);
         y0 = std::min(y0, line.top);
         y1 = std::max(y1, line.bottom);
+        golden.lines.push_back({line.top, line.left, line.right});
     }
     golden.ink_bbox[0] = x0;
     golden.ink_bbox[1] = y0;
@@ -953,6 +954,13 @@ std::string layout_json(const LayoutGolden& golden) {
     out << "  \"line_height_px\": " << golden.line_height_px << ",\n";
     out << "  \"ink_bbox\": [" << golden.ink_bbox[0] << ", " << golden.ink_bbox[1] << ", "
         << golden.ink_bbox[2] << ", " << golden.ink_bbox[3] << "],\n";
+    // 逐行块坐标：[[top,left,right], ...]，用来定位「哪一块变了」。
+    out << "  \"lines\": [";
+    for (std::size_t i = 0; i < golden.lines.size(); ++i) {
+        const LayoutGolden::LineBox& box = golden.lines[i];
+        out << (i ? ", " : "") << "[" << box.top << ", " << box.left << ", " << box.right << "]";
+    }
+    out << "],\n";
     out << "  \"dhash\": \"" << fmt("%016llx", static_cast<unsigned long long>(golden.dhash))
         << "\",\n";
     out << "  \"ahash\": \"" << fmt("%016llx", static_cast<unsigned long long>(golden.ahash))
@@ -1018,6 +1026,49 @@ bool json_ints(const std::string& text, const char* key, std::vector<int>& out) 
     return !out.empty();
 }
 
+// 逐行块坐标 [[top,left,right], ...]：允许空数组，格式不对则解析失败（不猜）。
+bool json_line_boxes(const std::string& text, const char* key,
+                     std::vector<LayoutGolden::LineBox>& out) {
+    const std::string needle = std::string("\"") + key + "\"";
+    const std::size_t key_pos = text.find(needle);
+    if (key_pos == std::string::npos) return false;
+    std::size_t index = text.find('[', key_pos);
+    if (index == std::string::npos) return false;
+    ++index;
+    out.clear();
+    while (index < text.size()) {
+        while (index < text.size() && (text[index] == ' ' || text[index] == ',' ||
+                                       text[index] == '\n' || text[index] == '\r' ||
+                                       text[index] == '\t'))
+            ++index;
+        if (index >= text.size()) return false;
+        if (text[index] == ']') return true;
+        if (text[index] != '[') return false;
+        const std::size_t close = text.find(']', index);
+        if (close == std::string::npos) return false;
+        const std::string inner = text.substr(index + 1, close - index - 1);
+        std::istringstream stream(inner);
+        std::string item;
+        int values[3] = {0, 0, 0};
+        int count = 0;
+        while (std::getline(stream, item, ',') && count < 3) {
+            try {
+                values[count++] = std::stoi(trim(item));
+            } catch (...) {
+                return false;
+            }
+        }
+        if (count != 3) return false;
+        LayoutGolden::LineBox box;
+        box.top = values[0];
+        box.left = values[1];
+        box.right = values[2];
+        out.push_back(box);
+        index = close + 1;
+    }
+    return false;
+}
+
 bool json_hash(const std::string& text, const char* key, std::uint64_t& out) {
     std::string value;
     if (!json_scalar(text, key, value)) return false;
@@ -1049,6 +1100,7 @@ bool parse_layout_json(const std::string& text, LayoutGolden& out, std::string& 
     }
     out.width = size[0];
     out.height = size[1];
+    if (!json_line_boxes(text, "lines", out.lines)) { error = "lines 缺失或不是 [[top,left,right],…]"; return false; }
     if (!json_hash(text, "dhash", out.dhash)) { error = "dhash 缺失或不是十六进制"; return false; }
     if (!json_hash(text, "ahash", out.ahash)) { error = "ahash 缺失或不是十六进制"; return false; }
     std::string md5;
@@ -1079,6 +1131,40 @@ LayoutDiff compare_layout(const LayoutGolden& golden, const LayoutGolden& curren
             note(fmt("墨迹包围盒 %s %d → %d px", i < 2 ? (i == 0 ? "x0" : "y0") : (i == 2 ? "x1" : "y1"),
                      golden.ink_bbox[i], current.ink_bbox[i]));
     }
+    // 逐行块坐标：说清楚「哪一块变了」——第几行、行带 y、行首/行末各移动多少。
+    {
+        const std::size_t common = std::min(golden.lines.size(), current.lines.size());
+        int reported = 0;
+        for (std::size_t i = 0; i < common; ++i) {
+            const LayoutGolden::LineBox& g = golden.lines[i];
+            const LayoutGolden::LineBox& c = current.lines[i];
+            if (g.top == c.top && g.left == c.left && g.right == c.right) continue;
+            ++diff.changed_lines;
+            const int top = std::min(g.top, c.top);
+            const int bottom = std::max(g.top, c.top) + std::max(current.line_height_px, 1);
+            diff.changed_top = diff.changed_top < 0 ? top : std::min(diff.changed_top, top);
+            diff.changed_bottom = std::max(diff.changed_bottom, bottom);
+            if (reported < 6) {
+                std::string detail = fmt("第 %d 行（行带 y=%d..%d）", static_cast<int>(i) + 1, g.top,
+                                         g.top + std::max(golden.line_height_px, 1) - 1);
+                if (g.top != c.top) detail += fmt(" 纵向 %d → %d", g.top, c.top);
+                if (g.left != c.left) detail += fmt(" 行首 %d → %d", g.left, c.left);
+                if (g.right != c.right) detail += fmt(" 行末 %d → %d（%+d）", g.right, c.right,
+                                                      c.right - g.right);
+                diff.reasons.push_back(detail);
+                ++reported;
+            }
+        }
+        if (diff.changed_lines > reported)
+            diff.reasons.push_back(fmt("…另有 %d 行结构不同（共 %d 行）", diff.changed_lines - reported,
+                                       diff.changed_lines));
+        if (diff.changed_lines > 0) {
+            diff.equal = false;
+            diff.reasons.push_back(fmt("变化集中在 y=%d..%d（%d 行）", diff.changed_top,
+                                       diff.changed_bottom, diff.changed_lines));
+        }
+    }
+
     const int dhash_distance = popcount64(golden.dhash ^ current.dhash);
     const int ahash_distance = popcount64(golden.ahash ^ current.ahash);
     if (dhash_distance > criteria.dhash_max_distance || ahash_distance > criteria.ahash_max_distance)

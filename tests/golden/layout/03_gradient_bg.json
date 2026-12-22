@@ -1,0 +1,12 @@
+{
+  "sample": "03_gradient_bg",
+  "size": [360, 186],
+  "line_count": 2,
+  "first_indent_px": 10,
+  "line_height_px": 70,
+  "ink_bbox": [10, 10, 169, 159],
+  "lines": [[10, 10, 169], [90, 10, 169]],
+  "dhash": "0007060607070707",
+  "ahash": "fff0f0f0f0f0f0f0",
+  "md5": "2a7bcac1ec810e9f9d7cc9242b5cbcff"
+}

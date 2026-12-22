@@ -1,0 +1,12 @@
+{
+  "sample": "01_radius_clip",
+  "size": [360, 116],
+  "line_count": 1,
+  "first_indent_px": 10,
+  "line_height_px": 80,
+  "ink_bbox": [10, 10, 169, 89],
+  "lines": [[10, 10, 169]],
+  "dhash": "0001010101010101",
+  "ahash": "fffff0f0f0f0f0f9",
+  "md5": "97e5f94a00a3f880944feba6bfb9f531"
+}

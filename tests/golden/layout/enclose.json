@@ -1,0 +1,12 @@
+{
+  "sample": "enclose",
+  "size": [42, 72],
+  "line_count": 1,
+  "first_indent_px": 11,
+  "line_height_px": 51,
+  "ink_bbox": [11, 11, 31, 61],
+  "lines": [[11, 11, 31]],
+  "dhash": "00222a2a22222200",
+  "ahash": "ffc3c3c3dbdbc3ff",
+  "md5": "c24f99d772e0a440be5e229bcb09332b"
+}

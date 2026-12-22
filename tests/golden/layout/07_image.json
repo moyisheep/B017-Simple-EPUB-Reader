@@ -1,0 +1,12 @@
+{
+  "sample": "07_image",
+  "size": [400, 126],
+  "line_count": 1,
+  "first_indent_px": 10,
+  "line_height_px": 90,
+  "ink_bbox": [10, 10, 169, 99],
+  "lines": [[10, 10, 169]],
+  "dhash": "0001010101010101",
+  "ahash": "fff9f0f0f0f0f0f8",
+  "md5": "4631c2c3f2d08744420d652e134bdaa0"
+}

@@ -1,0 +1,12 @@
+{
+  "sample": "table",
+  "size": [90, 138],
+  "line_count": 2,
+  "first_indent_px": 28,
+  "line_height_px": 24,
+  "ink_bbox": [25, 36, 64, 113],
+  "lines": [[36, 28, 64], [90, 25, 64]],
+  "dhash": "0016160016160000",
+  "ahash": "ffc3c3ffc3c3ffff",
+  "md5": "610867e42b20219552aaff1f1dc21d69"
+}

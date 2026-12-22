@@ -1,0 +1,12 @@
+{
+  "sample": "02_box_shadow",
+  "size": [360, 208],
+  "line_count": 2,
+  "first_indent_px": 24,
+  "line_height_px": 73,
+  "ink_bbox": [24, 24, 156, 167],
+  "lines": [[24, 24, 156], [108, 24, 143]],
+  "dhash": "0001010101010101",
+  "ahash": "fff8f0f0f0f0f0ff",
+  "md5": "0968987fadea773d382df16b26b2ff1f"
+}

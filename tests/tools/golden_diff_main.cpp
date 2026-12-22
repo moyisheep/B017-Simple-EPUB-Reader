@@ -6,7 +6,8 @@
 //     --json              输出 JSON（集成线聚合用）
 //     --max-lines <n>     文本报告里行级清单最多几条（默认 12）
 //     --fingerprint <img> 只打印该图的结构指纹（不含比对），用于给报告留证据
-//   golden_diff --update --golden <dir> [--sample <名>] <img.ppm>   重录版式不变式 JSON 基线
+//   golden_diff --index <目录> --golden <dir>                        批量把目录里的 *.ppm 采成 JSON 基线
+//   golden_diff --update --golden <dir> [--sample <名>] <img.ppm>   重录单个样本的 JSON 基线
 //   golden_diff --golden <dir> [--sample <名>] <img.ppm>            与 JSON 基线逐字段精确比对
 //   （版式不变式 0 容差：整页挪 1 DIP / 字号改 1px 都会改到行数/首行缩进/行高/墨迹包围盒之一）
 //     --quiet             只输出判定行
@@ -19,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -55,6 +57,7 @@ int main(int argc, char** argv) {
     const char* criteria_file = nullptr;
     const char* fingerprint = nullptr;
     const char* golden_dir = nullptr;
+    const char* index_dir = nullptr;
     const char* sample_name = nullptr;
     bool update = false;
     bool json = false;
@@ -73,6 +76,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(arg, "--golden") == 0 && i + 1 < argc) golden_dir = argv[++i];
         else if (std::strcmp(arg, "--sample") == 0 && i + 1 < argc) sample_name = argv[++i];
         else if (std::strcmp(arg, "--update") == 0) update = true;
+        else if (std::strcmp(arg, "--index") == 0 && i + 1 < argc) index_dir = argv[++i];
         else if (std::strcmp(arg, "-h") == 0 || std::strcmp(arg, "--help") == 0) return usage();
         else if (arg[0] == '-') {
             std::fprintf(stderr, "未知选项: %s\n", arg);
@@ -99,6 +103,49 @@ int main(int argc, char** argv) {
         print_fingerprint(image, golden::analyze(image, criteria));
         return 0;
     }
+    // ---- 批量采集：把一目录的 *.ppm 逐个写成 JSON 基线（全量基线采集用，不新增脚本） ----
+    if (index_dir) {
+        if (!golden_dir) {
+            std::fprintf(stderr, "--index 需要配合 --golden <输出目录>\n");
+            return usage();
+        }
+        std::error_code ec;
+        std::filesystem::create_directories(golden_dir, ec);
+        int written = 0;
+        int skipped = 0;
+        for (const auto& entry : std::filesystem::directory_iterator(index_dir, ec)) {
+            if (!entry.is_regular_file()) continue;
+            const std::string path = entry.path().string();
+            if (entry.path().extension() != ".ppm") continue;
+            golden::Image image;
+            if (!golden::load_ppm(path, image)) {
+                std::fprintf(stderr, "读不到图像: %s\n", path.c_str());
+                ++skipped;
+                continue;
+            }
+            const std::string sample = entry.path().stem().string();
+            const golden::LayoutGolden fingerprint = golden::layout_fingerprint(image, criteria, sample);
+            const std::string out_path = std::string(golden_dir) + "/" + sample + ".json";
+            std::ofstream out(out_path, std::ios::binary | std::ios::trunc);
+            if (!out) {
+                std::fprintf(stderr, "写不了基线: %s\n", out_path.c_str());
+                return 3;
+            }
+            out << golden::layout_json(fingerprint);
+            std::printf("[golden-index] %-14s 行数 %3d 首行缩进 %4d 行高 %3d 墨迹 (%d,%d)-(%d,%d) md5 %s\n",
+                        sample.c_str(), fingerprint.line_count, fingerprint.first_indent_px,
+                        fingerprint.line_height_px, fingerprint.ink_bbox[0], fingerprint.ink_bbox[1],
+                        fingerprint.ink_bbox[2], fingerprint.ink_bbox[3], fingerprint.md5.c_str());
+            ++written;
+        }
+        if (ec) {
+            std::fprintf(stderr, "目录读取失败 %s: %s\n", index_dir, ec.message().c_str());
+            return 3;
+        }
+        std::printf("golden-index: %d 个样本 → %s（跳过 %d）\n", written, golden_dir, skipped);
+        return written > 0 ? 0 : 1;
+    }
+
     // ---- 版式不变式通道：与落盘的 JSON golden 比对（或 --update 重录） ----
     if (golden_dir) {
         if (image_count != 1) return usage();

@@ -202,6 +202,10 @@ struct LayoutGolden {
     int first_indent_px = 0;       // 首行墨迹左边界（版心左边界 + 首行缩进）
     int line_height_px = 0;        // 行高中位
     int ink_bbox[4] = {0, 0, 0, 0};// 墨迹包围盒 x0,y0,x1,y1
+    // 逐行块坐标（top/left/right，设备像素，0 容差）。有它才能说「哪一块变了」，
+    // 而不是只报「这张图变了」：第 k 行行带 y=…、行首/行末各移动多少。
+    struct LineBox { int top = 0; int left = 0; int right = 0; };
+    std::vector<LineBox> lines;
     std::uint64_t dhash = 0;
     std::uint64_t ahash = 0;
     std::string md5;
@@ -215,7 +219,10 @@ bool parse_layout_json(const std::string& text, LayoutGolden& out, std::string& 
 
 struct LayoutDiff {
     bool equal = true;
-    std::vector<std::string> reasons; // 逐字段差异，人话
+    std::vector<std::string> reasons; // 逐字段差异，人话（含逐行块坐标）
+    int changed_lines = 0;            // 结构上真正变的行数
+    int changed_top = -1;             // 变化行带的 y 范围（定位「哪一块」
+    int changed_bottom = -1;
 };
 LayoutDiff compare_layout(const LayoutGolden& golden, const LayoutGolden& current,
                           const Criteria& criteria);

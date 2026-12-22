@@ -1,0 +1,12 @@
+{
+  "sample": "01_basic",
+  "size": [400, 225],
+  "line_count": 4,
+  "first_indent_px": 22,
+  "line_height_px": 16,
+  "ink_bbox": [20, 46, 337, 169],
+  "lines": [[46, 22, 244], [104, 20, 288], [139, 21, 337], [158, 21, 138]],
+  "dhash": "000333090b0d0500",
+  "ahash": "ffff80ffe1e0e0ff",
+  "md5": "642fc7fedea4b22d21cb64ce47587f23"
+}
