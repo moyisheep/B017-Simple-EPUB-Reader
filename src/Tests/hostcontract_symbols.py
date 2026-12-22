@@ -37,9 +37,12 @@ SKIP_NAMES = {"if", "for", "while", "switch", "catch", "return", "sizeof"}
 
 
 def host_contract_files():
+    """扫 src/App 下**所有** .cpp 的定义。
+    拆分类重构会把定义搬到新文件（如 HostInput.cpp），只扫 HostContract*.cpp 会把
+    「搬走」误报成 MISSING；扫全集才能表达「这个符号仍然恰好定义一次」。"""
     out = []
     for d in DEF_DIRS:
-        out.extend(sorted(glob.glob(os.path.join(d, "HostContract*.cpp"))))
+        out.extend(sorted(glob.glob(os.path.join(d, "*.cpp"))))
     return out
 
 
@@ -55,8 +58,11 @@ def definitions():
     """返回 {函数名: 定义次数}（只统计 HostContract*.cpp）。"""
     defs = {}
     for p in host_contract_files():
-        for line in read(p):
+        src_lines = read(p)
+        for idx, line in enumerate(src_lines):
             if not line or line[0].isspace():
+                continue
+            if line.rstrip().endswith(";"):     # 原型声明不算定义
                 continue
             m = DEF_RE.match(line)
             if not m:
@@ -76,6 +82,8 @@ def call_counts(names):
             if not path.endswith((".cpp", ".h", ".hpp")):
                 continue
             for line in read(path):
+                if line[:1] and not line[0].isspace() and line.rstrip().endswith(";") and DEF_RE.match(line):
+                    continue                    # 头文件/源文件里的声明行不算调用
                 for m in pattern.finditer(line):
                     counts[m.group(1)] = counts.get(m.group(1), 0) + 1
     return counts
