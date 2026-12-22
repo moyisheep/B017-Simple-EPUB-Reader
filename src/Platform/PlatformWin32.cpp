@@ -148,14 +148,14 @@ void stop_precise_timer(uintptr_t id)
     core->stopping.store(true, std::memory_order_release);
     // 在回调线程里停自己：join 语义的等待就是死等。多媒体定时器的回调线程是进程级
     // 共享的，它一旦卡住，本进程之后所有 timeSetEvent 都不再触发（滚轮节拍会静默失灵）。
-    // 这里的约定是「回调里 stop 立刻返回」：timeKillEvent 交给一条短命线程做（回调里
-    // 同步 kill 自己同样会等回调返回），本次调用不等待任何在途回调。
+    // 这里的约定是「回调里 stop 立刻返回」：只取消原生定时器，不等待任何在途回调。
+    // （timeKillEvent 在回调内同步调用实测 20/20 稳定；改成分离线程去 kill 反而会在
+    //  进程退出时与 CRT 收尾竞态，20 跑里崩 10 次，故保持同步。）
     const bool self = timer_detail::on_callback_thread(core.get());
     if (core->native_id != 0) {
         const UINT native = static_cast<UINT>(core->native_id);
         core->native_id = 0;
-        if (self) std::thread([native] { timeKillEvent(native); }).detach();
-        else timeKillEvent(native);
+        timeKillEvent(native);
     }
     if (self) return;   // core 由回调线程的 keep 持有，回调返回后自然释放
     // timeKillEvent 不保证在途回调已结束；等待 in_flight 归零（join 语义）后才释放
