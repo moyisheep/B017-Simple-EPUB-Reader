@@ -793,15 +793,29 @@ static void poll_test_hooks_body()
     std::error_code hookEc;
 
     {
-        std::ifstream f(dir + "sr_test_open.txt");
-        if (f) {
-            std::string path;
-            std::getline(f, path);
-            while (!path.empty() && (path.back() == '\r' || path.back() == '\n')) path.pop_back();
-            if (!path.empty()) open_book(path);
+        // 只有拿到非空路径才算消费。旧写法无论读没读到都 remove()，一次瞬时读失败
+        // （重命名/共享违例、半写）就把开书命令静默吞掉：crumbs 里连 book: open 都不留，
+        // 外部只看到「开书超时」。读空就留给下一 tick 重试；长期为空（写坏的坏文件）
+        // 超时后照样删，免得目录扫描被它一直拉着走。
+        static int s_openEmptyStreak = 0;
+        std::string path;
+        {
+            std::ifstream f(dir + "sr_test_open.txt");
+            if (f) {
+                std::getline(f, path);
+                while (!path.empty() && (path.back() == '\r' || path.back() == '\n')) path.pop_back();
+            }
         }
-        f.close();
-        std::filesystem::remove(dir + "sr_test_open.txt", hookEc);
+        bool consumed = false;
+        if (!path.empty()) {
+            open_book(path);
+            consumed = true;
+            s_openEmptyStreak = 0;
+        } else if (++s_openEmptyStreak > 100) {
+            consumed = true;
+            s_openEmptyStreak = 0;
+        }
+        if (consumed) std::filesystem::remove(dir + "sr_test_open.txt", hookEc);
     }
     {
         std::ifstream f(dir + "sr_test_switch.txt");
