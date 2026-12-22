@@ -3561,10 +3561,10 @@ static void handle_button(SrTop* t, const SDL_Event& e)
         case 3: flags |= down ? wxMouseEvent::FL_RIGHT_DOWN : wxMouseEvent::FL_RIGHT_UP; break;
         default: break;
     }
-    if (down && e.button.button == 1) {
-        if (is_dclick(x, y))
-            dispatch_mouse(t, wxEVT_LEFT_DCLICK, x, y, flags, 2, 0);
-    }
+    // wx 的真实顺序是 DOWN → UP → DCLICK → UP：双击的第二下必须**先**派发 DOWN 再派发
+    // DCLICK。旧顺序（DCLICK→DOWN）让 app 层「双击后那次抬起别清选区」的例外在随后的
+    // DOWN 里被复位，抬起照旧 clear_selection —— 用户看到的就是「双击选词闪一下就没」。
+    const bool dclick = (down && e.button.button == 1) && is_dclick(x, y);
     wxEventType type = wxEVT_NULL;
     switch (e.button.button) {
         case 1: type = down ? wxEVT_LEFT_DOWN : wxEVT_LEFT_UP; break;
@@ -3572,7 +3572,9 @@ static void handle_button(SrTop* t, const SDL_Event& e)
         case 3: type = down ? wxEVT_RIGHT_DOWN : wxEVT_RIGHT_UP; break;
         default: return;
     }
-    dispatch_mouse(t, type, x, y, flags, 0, 0);
+    // 双击的第二下带上 clickCount=2：app 层据此不再把「双击例外」当新单击复位。
+    dispatch_mouse(t, type, x, y, flags, dclick ? 2 : 0, 0);
+    if (dclick) dispatch_mouse(t, wxEVT_LEFT_DCLICK, x, y, flags, 2, 0);
     // 右键抬起补发 CONTEXT_MENU
     if (!down && e.button.button == 3) {
         wxWindow* target = hit_test(t->win, x, y);

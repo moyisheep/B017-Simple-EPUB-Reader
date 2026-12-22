@@ -72,6 +72,15 @@ target_include_directories(test_selection_model PRIVATE
 target_compile_features(test_selection_model PRIVATE cxx_std_17)
 add_test(NAME selection_model COMMAND test_selection_model)
 
+# 兼容层鼠标事件「按下状态」回归：set_flags → LeftIsDown/RightIsDown/MiddleIsDown 必须同步，
+# 否则真实鼠标下所有拖动分支都被当成「已松开」（选区在第一个 MOTION 就被清掉）。
+add_executable(test_mouse_event_state tests/unit/test_mouse_event_state.cpp)
+target_include_directories(test_mouse_event_state PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform/SdlCompat/wx
+)
+target_compile_features(test_mouse_event_state PRIVATE cxx_std_17)
+add_test(NAME mouse_event_state COMMAND test_mouse_event_state)
+
 # A1-2：命令面板中性目录回归（空查询全列 / 子串命中 / 无命中 / 目录完整性）。
 add_executable(test_palette_catalog
     tests/unit/test_palette_catalog.cpp

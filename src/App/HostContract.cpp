@@ -3927,7 +3927,10 @@ wxWindow* create_host(wxWindow* parent) {
                                             g_host.active->homeActive ? 1 : 0,
                                             g_host.active->doc ? 1 : 0, (void*)g_host.canvas,
                                             (void*)wxWindow::FindFocus()));
-        selKeepAfterUp = false;
+        // 双击的第二下也要派发 DOWN（wx 顺序 DOWN → UP → DCLICK → UP），不能在这里把
+        // 双击例外复位掉：否则 DCLICK 选中的词会被紧随的抬起抹掉（「闪一下就没」）。
+        // 平台层给这一下带 clickCount=2，据此区分「新的单击」与「双击的第二下」。
+        if (e.GetClickCount() < 2) selKeepAfterUp = false;
         hide_tooltip();
         if (g_host.active->homeActive) {
             if (g_host.canvas) g_host.canvas->SetFocus();

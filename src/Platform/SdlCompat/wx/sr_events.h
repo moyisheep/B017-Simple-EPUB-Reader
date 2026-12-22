@@ -134,7 +134,17 @@ public:
     bool AltDown() const { return (m_flags & FL_ALT) != 0; }
     bool MetaDown() const { return (m_flags & FL_META) != 0; }
     bool CmdDown() const { return ControlDown(); }
-    void set_flags(int f) { m_flags = f; }
+    // 「按下状态」必须和 flags 同步：wx 里 LeftIsDown() 是「此刻左键是否按着」，
+    // 拖动中的 MOTION 要为真。只存 flags 而让三个成员恒为 false，会让所有
+    // `if (!e.LeftIsDown())` 的拖动分支在真实鼠标下永远走「已松开」那条路
+    // （选区在第一个 MOTION 就被收敛掉、中间键平移/HTML 面板拖选/看图平移同样失效）。
+    void set_flags(int f)
+    {
+        m_flags = f;
+        m_leftDown = (f & FL_LEFT_DOWN) != 0;
+        m_rightDown = (f & FL_RIGHT_DOWN) != 0;
+        m_middleDown = (f & FL_MIDDLE_DOWN) != 0;
+    }
     int flags() const { return m_flags; }
     bool IsCommandEvent() const override { return false; }
     bool ShouldPropagate() const override { return !m_propagationStopped; }
