@@ -504,20 +504,30 @@ void invariant_chapter_height(const Config& c)
     const double vh = static_cast<double>(std::max(1, c.width / 2));   // 视口高取半宽，保证可滚
     const double local = std::clamp(static_cast<double>(rng.range(0, 100)) / 100.0 * ah, 0.0,
                                     std::max(0.0, ah - 1.0));
-    const double g = bm.prefix(anchor) + local;
+    // G 的合法域由 FlowPlan.h 写死：G ∈ [0, max(0, total - viewport_height)]。
+    // prefix(anchor)+local 在「锚点靠近书末」时会越过 max_global（local 最多到 ah-1），
+    // 此时 plan() 按契约把 global 钳下来，计划里的锚点因此是 from_global(clamp(g)) 而不是
+    // from_global(前缀+local)。断言必须对着**钳制后**的锚点做，否则是在要求实现接受域外 G。
+    const double g_raw = bm.prefix(anchor) + local;
+    const double g = flow::clamp_global(bm, g_raw, vh);
+    const flow::Anchor at = flow::from_global(bm, g);
     const flow::Plan plan = flow::plan(bm, g, vh);
+    check(std::fabs(plan.global - g) <= 1.0e-6, "I2 plan 采纳的 global == 钳制后的 G", __LINE__);
 
     check(!plan.slices.empty(), "I2 plan 至少产出一个切片（空断言守卫）", __LINE__);
     if (!plan.slices.empty()) {
         const flow::Slice& first = plan.slices.front();
-        const bool anchor_ok = first.unit == anchor &&
-                               std::fabs(first.top + local) <= 1.0e-6 &&
-                               std::fabs(first.height - ah) <= 1.0e-6;
+        // 首切片必须是「视口顶所在的那一章」：unit 相同、top == -章内偏移、height == 该章显示高。
+        const double at_h = bm.height(at.unit);
+        const bool anchor_ok = first.unit == at.unit &&
+                               std::fabs(first.top + at.local) <= 1.0e-6 &&
+                               std::fabs(first.height - at_h) <= 1.0e-6;
         if (!anchor_ok) {
-            char extra[192];
+            char extra[224];
             std::snprintf(extra, sizeof(extra),
-                          "锚点切片 unit=%d(期望 %d) top=%.3f(期望 %.3f) h=%.3f(期望 %.3f)",
-                          first.unit, anchor, first.top, -local, first.height, ah);
+                          "锚点切片 unit=%d(期望 %d) top=%.3f(期望 %.3f) h=%.3f(期望 %.3f) "
+                          "G=%.3f(原始 %.3f)",
+                          first.unit, at.unit, first.top, -at.local, first.height, at_h, g, g_raw);
             print_config("I2", c, extra);
         }
         check(anchor_ok, "I2 锚点切片 unit/top(len=-local)/height(==ah) 自洽", __LINE__);
@@ -555,15 +565,16 @@ void invariant_chapter_height(const Config& c)
     check(std::fabs(sum_slices - total) <= 1.0e-6 * std::max(1.0, total),
           "I2 全书 Σ 切片高 == total", __LINE__);
 
-    // ⑤ 锚点往返
+    // ⑤ 锚点往返：对**域内**的 G 必须逐位还原（from_global 只按 total 钳，域钳制由调用方做，
+    // 所以这里喂的是已经钳过的 g，而不是原始 g_raw——否则是在要求往返把越界值也还回来）。
     const double round_trip = flow::to_global(bm, flow::from_global(bm, g));
-    const double g_clamped = flow::clamp_global(bm, g, vh);
-    if (std::fabs(round_trip - g_clamped) > 1.0e-6) {
-        char extra[128];
-        std::snprintf(extra, sizeof(extra), "to_global(from_global(%.3f)) = %.3f", g, round_trip);
+    if (std::fabs(round_trip - g) > 1.0e-6) {
+        char extra[160];
+        std::snprintf(extra, sizeof(extra), "to_global(from_global(%.3f)) = %.3f（原始 G=%.3f）", g,
+                      round_trip, g_raw);
         print_config("I2", c, extra);
     }
-    check(std::fabs(round_trip - g_clamped) <= 1.0e-6, "I2 锚点往返 g → anchor → g 恒等",
+    check(std::fabs(round_trip - g) <= 1.0e-6, "I2 锚点往返 g → anchor → g 恒等（G 在域内）",
           __LINE__);
 }
 
