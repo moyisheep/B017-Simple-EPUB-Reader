@@ -1,6 +1,9 @@
 // SIMP-34 重构：TestHooks.cpp 的 poll_test_hooks_body() 按区段拆分（纯机械搬移）。
 // 本文件承载原 body 的第 4/4 段，块顺序与原文一致；没有任何逻辑改动。
 #include "TestHooksSupport.h"
+// 点图全屏取证用（HostContract.cpp 提供）：翻页模式判定与命中下标。
+bool img_click_turn_active();
+int img_click_index_at(int x, int y);
 
 #if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
 
@@ -968,5 +971,166 @@ void poll_hooks_part4(const std::string& dir)
 }
 
 } // namespace ui_portable
+    {
+        // 点图全屏取证：<x> <y>（画布客户区）→ 命中判定明细 + 真打开一次。
+        // 三个门必须分别可见，否则「点了没反应」分不清是翻页模式、无图键表还是没命中。
+        if (std::filesystem::exists(dir + "sr_test_imgpick.txt")) {
+            int x = 0, y = 0;
+            { std::ifstream f(dir + "sr_test_imgpick.txt"); if (f) f >> x >> y; }
+            std::filesystem::remove(dir + "sr_test_imgpick.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_imgpick_result.txt", std::ios::trunc);
+            PortableContainer* pc = active_doc_container();
+            const std::size_t keys = pc ? pc->image_keys().size() : 0;
+            const int idx = img_click_index_at(x, y);
+            rf << "keys=" << keys << " clickTurn=" << (img_click_turn_active() ? 1 : 0)
+               << " idx=" << idx << std::endl;
+            if (idx >= 0) {
+                open_image_viewer(idx);
+                rf << "opened=1" << std::endl;
+            } else {
+                rf << "opened=0" << std::endl;
+            }
+        }
+    }
+            else if (key == "viewer") win = image_viewer_window();
+            // 与真实键盘同一条优先级链：看图窗打开时 Esc 先关它（再按一次才轮到清选区）。
+            if (!image_viewer_handle_key(WXK_ESCAPE)) esc_clear_selection();
+        if (std::filesystem::exists(dir + "sr_test_punct.txt")) {
+            // 竖排句读位置判据的一次性取证：首行 = 画布 PNG 文件名（可空）。
+            // 输出 sr_test_punct_dump.txt：
+            //   canvaspx  pngW pngH clientW clientH   —— 画布缓冲(设备像素) ↔ 客户区 DIP
+            //   punctbuf  cp x y size                 —— 字框在**画布缓冲**里的左上角与边长
+            // 坐标按绘制侧那条算式算（`set_transform_scale(zoom, zoom, −(effX+offset_x_doc),
+            // −offset_y_doc)`），不用 doc_point_to_client——后者是命中/选区口径，竖排下
+            // 与绘制差一截，按它裁切会罩到邻字。
+            std::string name;
+            {
+                std::ifstream f(dir + "sr_test_punct.txt");
+                std::getline(f, name);
+            }
+            std::filesystem::remove(dir + "sr_test_punct.txt", hookEc);
+            while (!name.empty() && (name.back() == 13 || name.back() == 10)) name.pop_back();
+            const int pngW = (g_host.active && g_host.active->target)
+                                 ? g_host.active->target->width() : 0;
+            const int pngH = (g_host.active && g_host.active->target)
+                                 ? g_host.active->target->height() : 0;
+            const wxSize csz = g_host.canvas ? g_host.canvas->GetClientSize() : wxSize(0, 0);
+            const float shotScale = (pngW > 0 && csz.x > 0)
+                                        ? static_cast<float>(pngW) / csz.x : 1.0f;
+            std::ofstream rf(dir + "sr_test_punct_dump.txt", std::ios::trunc);
+            int punctCells = 0;
+            if (rf) {
+                const float zm = std::max(0.05f, g_host.active->zoom);
+                const float effXp = vertical_offset_x() + g_host.active->offset_x_doc;
+                const float effYp = g_host.active->offset_y_doc;
+                rf << "canvaspx\t" << pngW << "\t" << pngH << "\t" << csz.x << "\t" << csz.y
+                   << "\n";
+                rf << "geom\t" << zm << "\t" << effXp << "\t" << effYp << "\t"
+                   << g_host.active->verticalMargin << "\t"
+                   << (g_host.active->verticalLayoutValid ? 1 : 0) << "\n";
+                if (g_host.active->verticalLayoutValid) {
+                    const reading::VerticalLayout& vl = g_host.active->verticalLayout;
+                    const float cell = vl.column_width > 0.0f ? vl.column_width : 0.0f;
+                    for (const auto& col : vl.columns) {
+                        if (punctCells >= 8) break;
+                        for (const auto& g : col.glyphs) {
+                            if (punctCells >= 8) break;
+                            if (!reading::is_cjk_punctuation(g.cp)) continue;
+                            const float bx = (g.x + g.dx + effXp) * zm * shotScale;
+                            const float by = (g.y + g.dy + g_host.active->verticalMargin + effYp) *
+                                             zm * shotScale;
+                            rf << "punctbuf\t" << g.cp << "\t" << std::lround(bx) << "\t"
+                               << std::lround(by) << "\t" << std::lround(cell * zm * shotScale)
+                               << "\n";
+                            ++punctCells;
+                        }
+                    }
+                }
+                rf << "punctcells\t" << punctCells << "\n";
+            }
+            if (normalize_shot_name(name) && g_host.active->target) {
+                std::string d = dir;
+                while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
+                const std::string out = fs_parent_u8(d) + "/shots/" + name;
+                std::string shotErr;
+                const bool dirReady = ensure_shot_dir(out, shotErr);
+                if (g_host.canvas) {
+                    g_host.canvas->Refresh(false);
+                    if (wxTheApp) wxTheApp->Yield(true);
+                }
+                const bool ok = dirReady && g_host.active->target->save_png(out) &&
+                                shot_written(out, shotErr);
+                std::ofstream rd(dir + "sr_test_punct_result.txt", std::ios::trunc);
+                if (rd) rd << "ok=" << (ok ? 1 : 0) << " cells=" << punctCells
+                           << " scale=" << shotScale << " out=" << out;
+            }
+        }
+        // 目录栏点击热区取证：每行 `row=<可见行号> x=<客户区 DIP>`，
+        // y 由行顶 + 行高/2 算出，派发真实的 LEFT_DOWN/LEFT_UP（与鼠标路径同一个 OnDown）。
+        // 每步记录 rows/sel/spine 的变化，用于「右列折叠 / 标题导航 / 最右空白不折叠」三条判据。
+        if (std::filesystem::exists(dir + "sr_test_toc_clickxy.txt")) {
+            std::vector<std::string> lines;
+            {
+                std::ifstream f(dir + "sr_test_toc_clickxy.txt");
+                std::string line;
+                while (std::getline(f, line)) {
+                    while (!line.empty() && (line.back() == '\r' || line.back() == '\n' ||
+                                             line.back() == ' '))
+                        line.pop_back();
+                    if (!line.empty()) lines.push_back(line);
+                }
+            }
+            std::filesystem::remove(dir + "sr_test_toc_clickxy.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_toc_clickxy_result.txt", std::ios::trunc);
+            if (rf) {
+                const int w = g_host.toc ? g_host.toc->GetClientSize().x : 0;
+                rf << "toc=" << (g_host.toc ? 1 : 0) << " w=" << w
+                   << " zone=" << (g_host.toc ? g_host.toc->TriColLeftForProbe() : -1)
+                   << " zone_w=" << (g_host.toc ? g_host.toc->TriZoneWForProbe() : 0)
+                   << " box_w=" << (g_host.toc ? g_host.toc->TriBoxWForProbe() : 0) << "\n";
+                int step = 0;
+                for (const std::string& ln : lines) {
+                    int row = -1;
+                    int cx = -1;
+                    {
+                        const size_t rp = ln.find("row=");
+                        const size_t xp = ln.find("x=");
+                        if (rp != std::string::npos) row = std::atoi(ln.c_str() + rp + 4);
+                        if (xp != std::string::npos) cx = std::atoi(ln.c_str() + xp + 2);
+                    }
+                    if (!g_host.toc || row < 0 || row >= g_host.toc->RowCount() || cx < 0) {
+                        rf << "step" << step << " skipped=1 line=" << ln << "\n";
+                        rf.flush();
+                        ++step;
+                        continue;
+                    }
+                    const int node = g_host.toc->RowNode(row);
+                    const int cy = g_host.toc->RowTopForProbe(row) +
+                                   g_host.toc->RowHeightForProbe(row) / 2;
+                    const int rowsBefore = g_host.toc->RowCount();
+                    const int selBefore = g_host.toc->SelectedNode();
+                    const int spineBefore = g_host.active ? g_host.active->cur_spine : -1;
+                    auto* handler = g_host.toc->GetEventHandler();
+                    wxMouseEvent down(wxEVT_LEFT_DOWN);
+                    down.SetPosition(wxPoint(cx, cy));
+                    down.m_leftDown = true;
+                    handler->ProcessEvent(down);
+                    wxMouseEvent up(wxEVT_LEFT_UP);
+                    up.SetPosition(wxPoint(cx, cy));
+                    handler->ProcessEvent(up);
+                    for (int i = 0; i < 40 && wxTheApp; ++i) wxTheApp->Yield(true);
+                    rf << "step" << step << " row=" << row << " node=" << node
+                       << " x=" << cx << " y=" << cy
+                       << " rows=" << rowsBefore << "->" << g_host.toc->RowCount()
+                       << " sel=" << selBefore << "->" << g_host.toc->SelectedNode()
+                       << " spine=" << spineBefore << "->"
+                       << (g_host.active ? g_host.active->cur_spine : -1) << "\n";
+                    rf.flush();
+                    ++step;
+                }
+                rf << "done=1\n";
+                rf.flush();
+            }
+        }
 
 #endif // SR_ENABLE_TEST_HOOKS
