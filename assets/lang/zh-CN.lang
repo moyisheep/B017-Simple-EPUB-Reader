@@ -708,7 +708,7 @@ stats.books.empty_hint|还没有阅读记录，打开一本书开始记录吧
 stats.rhythm.hint|阅读日历与时段分布
 stats.chapters.select_hint|在书目页选择一本书查看章节
 stats.chapter.empty_book|还没有章节阅读记录
-stats.chapter.col.pct|占比
+stats.chapter.col.pct|占全书
 stats.overview.total|总阅读时长
 stats.overview.today|今日
 stats.overview.week|近 7 天
@@ -745,3 +745,22 @@ ui.find.no_session|没有可跳转的搜索结果
 ui.find.jump_info|第 %d/%d 条
 math.tex_source|公式源码
 viewer.image.decode_failed|这张图解码失败
+stats.hint.calendar|每天一格，越深读得越久
+stats.hint.hours|按会话时长摊到所跨小时
+stats.hint.books|占比 = 占该范围总时长
+stats.hint.completion|按最后位置判定，30 天未打开算弃读；不受范围影响
+stats.hint.trend_day|每根一天合计
+stats.hint.trend_week|每根一周合计
+stats.empty.range_suffix|没有阅读记录
+stats.empty.range_hint|这段时间没有记录；换到「全部」可以看到更早的。
+stats.empty.open_action|打开文件
+stats.empty.goto_books|去书目
+stats.chapters.empty_title|还没有选书
+stats.chapter.empty_hint|读几章再回来，这里会按章列出时长。
+stats.scope.book|本书
+stats.scope.sep| · 
+stats.kpi.sessions|会话数
+stats.unit.times|次
+stats.book.col.title|书名
+stats.book.col.pct|占比
+stats.book.col.dur|时长

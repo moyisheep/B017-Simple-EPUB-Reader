@@ -19,7 +19,10 @@ struct StatsPage
     int     days = 7;              // 0 = 全部
     bool    timeOk = false;
     bool    cancelled = false;
-    bool    empty = true;          // 一条记录都没有（全新用户）
+    bool    empty = true;          // 这个范围内一条记录都没有
+    // 全库记录数（不受范围影响）：empty && totalRows > 0 = 「这段时间没读」，
+    // empty && totalRows == 0 = 「还没读过」——两者空态文案与主操作不同。
+    int64_t totalRows = 0;
     int64_t buildUs = 0;           // 装配耗时（读库 + 聚合）
     // S1：本次启动发生过坏库归档时，统计页常驻一行说明（只显示一次，不是每次启动都弹）。
     bool        dbRecovered = false;

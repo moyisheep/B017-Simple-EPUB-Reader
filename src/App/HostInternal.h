@@ -196,8 +196,11 @@ void show_font_dialog();           // 字体选择页（HTML 列表/预览 + 原
 bool dump_font_page_png(const std::string& path_utf8, const std::string& query);  // 冒烟取证
 bool dump_shortcut_help_png(const std::string& path_utf8);  // 冒烟取证：导出帮助页 PNG
 bool dump_custom_theme_png(const std::string& path_utf8);   // 冒烟取证：导出自定义主题页 PNG
+// 冒烟取证：导出统计页 PNG。current_book 非空时按「本书」作用域显示该书的范围内时长；
+// win_w/win_h <= 0 时沿用 1000x740。
 bool dump_stats_page_png(const std::string& path_utf8, int scroll_y, int page = 0,
-                         int book_index = -1, int sort_col = -1, int sort_desc = -1);  // 冒烟取证：导出统计页 PNG
+                         int book_index = -1, int sort_col = -1, int sort_desc = -1,
+                         const std::string& current_book = {}, int win_w = 0, int win_h = 0);
 bool dump_settings_page_png(const std::string& path_utf8, int scroll_y, int page = 0,
                             const std::string& drop_id = {});  // 冒烟取证：导出设置页 PNG（可展开下拉）
 std::string palette_shortcut_for(const palette::Entry& e);

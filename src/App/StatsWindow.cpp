@@ -51,7 +51,10 @@ using uikit::Col;
 enum PageId { kOverview = 0, kBooks = 1, kChapters = 2, kRhythm = 3 };
 enum RangeId { kRange7 = 0, kRange30 = 1, kRangeAll = 2 };
 enum BookColId { ColRank = 0, ColTitle = 1, ColPct = 2, ColDur = 3, ColOpens = 4, ColAvg = 5, ColLast = 6 };
-enum BtnId { BtnNone = 0, BtnCsv = 1, BtnMd = 2, BtnBack = 3, BtnRange7 = 4, BtnRange30 = 5, BtnRangeAll = 6 };
+enum BtnId { BtnNone = 0, BtnCsv = 1, BtnMd = 2, BtnBack = 3, BtnRange7 = 4, BtnRange30 = 5, BtnRangeAll = 6, BtnEmpty = 7 };
+
+// 空态主操作：同一个按钮三种去向（打开文件 / 切到全部 / 回书目）。
+enum EmptyAction { EmptyNone = 0, EmptyOpenFile = 1, EmptyAllRange = 2, EmptyGoBooks = 3 };
 
 constexpr int kNavCount = 4;
 constexpr int kNavOrder[kNavCount] = { kOverview, kBooks, kChapters, kRhythm };
@@ -202,11 +205,30 @@ public:
         Refresh(false);
     }
 
+    // 范围切换（右上角芯片）：页面不动、只换数据窗口。
+    // 三页（概览 / 书目 / 节律）的全部数值都由它决定，所以这一处必须是活的。
+    void SetRange(int range)
+    {
+        range = std::clamp(range, 0, 2);
+        if (range == range_) return;
+        range_ = range;
+        const int nextDays = days_for_range(range_);
+        if (nextDays == days_) { Refresh(false); return; }
+        days_ = nextDays;
+        // 章节列表是按范围聚合出来的，换范围必须重取（不能留着旧范围的章时长）。
+        loadedPath_.clear();
+        chapters_.clear();
+        chapterOrder_.clear();
+        scroll_ = 0;
+        RecalcLayout();
+        ReloadData();
+    }
+
     void SetPage(int page)
     {
         page = NormalizePage(page);
         if (page == kChapters) EnsureSelectedBook();
-        // 页面切换不再改范围：范围由右上角控件单独驱动（见 SetRange）。
+        // 页面切换不改范围：范围由右上角控件单独驱动（见 SetRange）。
         pageId_ = page;
         scroll_ = 0;
         dragThumb_ = false;
@@ -226,6 +248,9 @@ public:
         BuildBookOrder();
         RecalcLayout();
     }
+
+    // 出图钩子：注入「当前打开的书」（真实运行时来自宿主 active book）。
+    void SetCurrentBookForTest(const std::string& path) { testBookPath_ = path; }
 
     void OpenBookForTest(int orderIndex)
     {
@@ -304,6 +329,20 @@ public:
         } else {
             log += "hour_hover=none ";
         }
+        // 范围芯片：命中区 + 换档（芯片一度只画不响应，判据要落在「点得到 + 真换档」）。
+        {
+            const wxRect r7 = rangeRects_[0];
+            const wxPoint p7(r7.x + r7.width / 2, r7.y + r7.height / 2);
+            log += "range_hit=" + std::to_string(ButtonAt(p7)) + " ";
+            const int before = days_;
+            // 真事件派发（不是直接调 SetRange）：走的就该是鼠标抬起那条路。
+            wxMouseEvent up(wxEVT_LEFT_UP);
+            up.SetPosition(p7);
+            OnLeftUp(up);
+            log += "range_days_before=" + std::to_string(before) +
+                   " range_days_after=" + std::to_string(days_) +
+                   " range_sel=" + std::to_string(range_) + " ";
+        }
         return log + "\n";
     }
 
@@ -328,6 +367,10 @@ public:
         dc.SetBackground(wxBrush(Col(t.window_bg)));
         dc.Clear();
 
+        // 空态按钮的命中区每帧重算：这一帧不是空态，就不能留上一帧的按钮可点。
+        btnEmpty_ = wxRect();
+        emptyAct_ = EmptyNone;
+
         DrawSidebar(cv, sz, t);
         DrawHeader(cv, dc, sz, t);
         if (pageId_ == kChapters) DrawTableHeader(cv, sz, t);
@@ -337,7 +380,10 @@ public:
         if (loading_) {
             const std::string msg = days_ == 0 ? Tr("stats.loading.all", "正在统计全部记录")
                                                : Tr("stats.loading", "正在统计…");
-            DrawEmptyMessage(cv, U8(msg), t);
+            const wxFont lf = uikit::Font(10);
+            const wxSize lm = cv.Measure(U8(msg), lf);
+            cv.Text(U8(msg), ContentX() + (ContentW() - lm.x) / 2,
+                    ContentTop() + ViewH() / 2 - lm.y / 2, lf, Col(t.text_secondary));
         } else switch (pageId_) {
         case kOverview: DrawOverview(cv, t); break;
         case kBooks: DrawBooksPage(cv, t); break;
@@ -370,7 +416,7 @@ private:
     int ViewH() const { return std::max(1, GetClientSize().y - ContentTop()); }
     int MaxScroll() const { return std::max(0, contentH_ - ViewH()); }
 
-    int HeroH() const { return S(148); }
+    int HeroH() const { return S(160); }
     int KpiH() const { return S(82); }
     int SecTitleH() const { return S(28); }
     int Chart7H() const { return S(176); }
@@ -473,7 +519,7 @@ private:
     {
         chapters_.clear();
         chapterOrder_.clear();
-        maxChapterSec_ = 0;
+        chaptersTotalSec_ = 0;
         loadedPath_ = selectedPath_;
         if (selectedPath_.empty()) return;
         if (forceSync_) { LoadChaptersNow(selectedPath_); return; }
@@ -489,8 +535,8 @@ private:
                 if (!alive->load() || !chapterGate_.accept(gen)) return;
                 loadedPath_ = path;
                 chapters_ = std::move(list);
-                maxChapterSec_ = 0;
-                for (const auto& ch : chapters_) maxChapterSec_ = std::max(maxChapterSec_, ch.sec);
+                chaptersTotalSec_ = 0;
+                for (const auto& ch : chapters_) chaptersTotalSec_ += ch.sec;
                 BuildChapterOrder();
                 RecalcLayout();
                 Refresh(false);
@@ -501,8 +547,8 @@ private:
     void LoadChaptersNow(const std::string& path)
     {
         chapters_ = chapter_stats::load_for_book(ui_portable::resolve_data_dir(), path);
-        maxChapterSec_ = 0;
-        for (const auto& ch : chapters_) maxChapterSec_ = std::max(maxChapterSec_, ch.sec);
+        chaptersTotalSec_ = 0;
+        for (const auto& ch : chapters_) chaptersTotalSec_ += ch.sec;
         BuildChapterOrder();
     }
 
@@ -547,7 +593,7 @@ private:
             loadedPath_.clear();
             chapters_.clear();
             chapterOrder_.clear();
-            maxChapterSec_ = 0;
+            chaptersTotalSec_ = 0;
             return;
         }
         int found = -1;
@@ -726,21 +772,104 @@ private:
         cv.RoundStroke(r, S(10), Col(t.border), 1.0);
     }
 
+    // hint = 区块口径（9.5pt、第三级灰、与标题同基线、不新增行）。
+    // 统计页每个图都有一句「这个数是怎么来的」，否则读者只能猜。
     void DrawSectionTitle(uikit::Canvas& cv, int x, int y, const std::string& label,
-                          const theme::ThemeTokens& t)
+                          const theme::ThemeTokens& t, const std::string& hint = {})
     {
+        // 图例圆点保持灰阶：accent 只留给「可点 / 当前选中」（bb87d639 定下的口径），
+        // 图例不是可点元素。区块口径小字（hint）是这笔新加的内容，按它的写法接上。
         cv.Circle(x + S(3), y + S(14), S(2.5), Col(t.text_secondary));
-        cv.Text(U8(label), x + S(14), y + S(4), uikit::Font(10, true), Col(t.text_secondary));
+        const wxFont lf = uikit::Font(10, true);
+        cv.Text(U8(label), x + S(14), y + S(4), lf, Col(t.text_secondary));
+        if (hint.empty()) return;
+        const int hx = x + S(14) + cv.Measure(U8(label), lf).x + S(12);
+        const int avail = (x + ContentW()) - hx;
+        if (avail <= S(48)) return;   // 放不下就整句不画，不画半句
+        const wxFont hf = uikit::Font(9.5);
+        cv.Text(uikit::Ellipsize(cv, U8(hint), hf, avail), hx, y + S(5), hf,
+                Col(t.text_muted));
     }
 
-    void DrawEmptyMessage(uikit::Canvas& cv, const wxString& text,
-                          const theme::ThemeTokens& t)
+    wxColour OnAccentColour(const theme::ThemeTokens& t) const
     {
-        const wxFont f = uikit::Font(10.5);
-        const wxSize m = cv.Measure(text, f);
-        const int cx = ContentX() + ContentW() / 2;
-        const int cy = ContentTop() + ViewH() / 2 - S(20);
-        cv.Text(text, cx - m.x / 2, cy - m.y / 2, f, Col(t.text_secondary));
+        const double lum = (0.2126 * t.accent.r + 0.7152 * t.accent.g + 0.0722 * t.accent.b) / 255.0;
+        return lum > 0.62 ? Col(t.text_primary) : wxColour(255, 255, 255);
+    }
+
+    // 空态：一句说明 + 一个主操作（ui-design-rules §5）。
+    // 骨架与记录态同卡同高，不出现「只剩标题的空块」。按钮命中区记在 btnEmpty_。
+    void DrawEmptyBlock(uikit::Canvas& cv, const theme::ThemeTokens& t,
+                        const std::string& title, const std::string& hint,
+                        const std::string& action, int actId)
+    {
+        const int w = std::min(ContentW(), S(420));
+        const int h = S(168);
+        const wxRect card(ContentX() + (ContentW() - w) / 2, ContentTop() + S(48) - scroll_, w, h);
+        DrawCard(cv, card, t);
+        const wxFont tf = uikit::Font(13, true);
+        const wxFont hf = uikit::Font(9.5);
+        cv.Text(uikit::Ellipsize(cv, U8(title), tf, w - S(48)), card.x + S(24), card.y + S(28),
+                tf, Col(t.text_primary));
+        cv.Text(uikit::Ellipsize(cv, U8(hint), hf, w - S(48)), card.x + S(24), card.y + S(58),
+                hf, Col(t.text_secondary));
+        if (action.empty()) {
+            btnEmpty_ = wxRect();
+            emptyAct_ = EmptyNone;
+            return;
+        }
+        const wxFont bf = uikit::Font(10.5, true);
+        const wxString lab = U8(action);
+        const int lw = cv.Measure(lab, bf).x;
+        const int bw = std::max(S(96), lw + S(40));
+        const wxRect btn(card.x + S(24), card.y + h - S(58), bw, S(34));
+        cv.Round(btn, S(17), Col(t.accent));
+        cv.Text(lab, btn.x + (bw - lw) / 2, btn.y + (S(34) - cv.Measure(lab, bf).y) / 2, bf,
+                OnAccentColour(t));
+        btnEmpty_ = btn;
+        emptyAct_ = actId;
+    }
+
+    // 范围为空 vs 从未记录：两种情况都不是「0」，也都不该显示 0。
+    struct EmptySpec
+    {
+        std::string title;
+        std::string hint;
+        std::string action;
+        int act = EmptyNone;
+    };
+
+    EmptySpec RangeEmptySpec() const
+    {
+        EmptySpec s;
+        if (stats_.totalRows == 0) {
+            s.title = Tr("stats.empty.title", "还没有阅读记录");
+            s.hint = Tr("stats.empty.hint", "读几分钟再回来，这里会开始有数据。");
+            s.action = Tr("stats.empty.open_action", "打开文件");
+            s.act = EmptyOpenFile;
+        } else {
+            s.title = RangeLabel() + Tr("stats.empty.range_suffix", "没有阅读记录");
+            s.hint = Tr("stats.empty.range_hint", "这段时间没有记录；换到「全部」可以看到更早的。");
+            s.action = Tr("stats.range.all", "全部");
+            s.act = EmptyAllRange;
+        }
+        return s;
+    }
+
+    void DrawRangeEmpty(uikit::Canvas& cv, const theme::ThemeTokens& t)
+    {
+        const EmptySpec s = RangeEmptySpec();
+        DrawEmptyBlock(cv, t, s.title, s.hint, s.action, s.act);
+    }
+
+    // 当前打开的书（「本书」作用域的来源）。出图钩子用 testBookPath_ 注入。
+    std::string CurrentBookPath() const
+    {
+        if (!testBookPath_.empty()) return testBookPath_;
+        auto& h = ui_portable::g_host;
+        if (h.active && h.active->book && !h.active->homeActive)
+            return h.active->book->get_book_path();
+        return {};
     }
 
     // ---------------- 顶栏 / 侧栏 ----------------
@@ -923,7 +1052,8 @@ private:
             };
             cell(U8(Tr("stats.chapter.col.title", "章节")), cc.c[0].x, 0, 0, false);
             if (cc.c[1].shown) cell(U8(Tr("stats.chapter.col.dur", "阅读时长")), cc.c[1].x, cc.c[1].w, 1, true);
-            if (cc.c[2].shown) cell(U8(Tr("stats.chapter.col.pct", "占比")), cc.c[2].x, cc.c[2].w, 2, true);
+            if (cc.c[2].shown)
+                cell(U8(Tr("stats.chapter.col.pct", "占全书")), cc.c[2].x, cc.c[2].w, 2, true);
             if (cc.c[3].shown) cell(U8(Tr("stats.chapter.col.frag", "会话段数")), cc.c[3].x, cc.c[3].w, 3, true);
         }
     }
@@ -1036,7 +1166,7 @@ private:
 
     int BooksPageHeight() const
     {
-        return S(8) + (SecTitleH() + BooksH()) + S(24) + (SecTitleH() + S(92)) + S(28);
+        return S(8) + (SecTitleH() + S(24) + BooksH()) + S(24) + (SecTitleH() + S(92)) + S(28);
     }
 
     int RhythmPageHeight() const
@@ -1102,11 +1232,7 @@ private:
         const readstats::Summary& sm = stats_.summary;
 
         if (stats_.empty) {
-            DrawCard(cv, wxRect(x, y, w, HeroH()), t);
-            cv.Text(U8(Tr("stats.empty.title", "还没有阅读记录")), x + S(24), y + S(30),
-                    uikit::Font(13, true), Col(t.text_primary));
-            cv.Text(U8(Tr("stats.empty.hint", "读几分钟再回来，这里会开始有数据。")),
-                    x + S(24), y + S(60), uikit::Font(10), Col(t.text_secondary));
+            DrawRangeEmpty(cv, t);
             return;
         }
 
@@ -1155,7 +1281,30 @@ private:
             Tr("stats.overview.active", "活跃") + " " + std::to_string(sm.active_days) +
             Tr("stats.day_unit", " 天") + " · " + RangeLabel();
         cv.Text(uikit::Ellipsize(cv, U8(heroSub), uikit::Font(9.5), leftW), leftX,
-                hero.y + S(112), uikit::Font(9.5), Col(t.text_secondary));
+                hero.y + S(104), uikit::Font(9.5), Col(t.text_secondary));
+
+        // 作用域对照：本书（当前打开的那本，范围内累计）与今日（全部书目）。
+        // 两个数口径不同，标签必须写出来；没有打开书时「本书」整段不画——
+        // 写 0 会被读成「今天这本书没读」。
+        {
+            std::string scope;
+            const std::string curBook = CurrentBookPath();
+            if (!curBook.empty()) {
+                for (const auto& b : stats_.perBook.books) {
+                    if (b.book_key != curBook) continue;
+                    scope = Tr("stats.scope.book", "本书") + " " +
+                            ui_portable::stats_fmt_short(
+                                static_cast<double>(b.us) / 1000000.0);
+                    break;
+                }
+            }
+            const std::string today = Tr("stats.overview.today", "今日") + " " +
+                ui_portable::stats_fmt_short(static_cast<double>(sm.today_us) / 1000000.0);
+            if (!scope.empty()) scope += Tr("stats.scope.sep", " · ");
+            scope += today;
+            cv.Text(uikit::Ellipsize(cv, U8(scope), uikit::Font(9.5), leftW), leftX,
+                    hero.y + S(128), uikit::Font(9.5), Col(t.text_muted));
+        }
 
         const int panelX = hero.x + static_cast<int>(w * 0.50);
         const int panelW = hero.x + w - S(18) - panelX;
@@ -1210,8 +1359,10 @@ private:
                                          : statnum::missing(),
             sm.median_session_us.is_known() ? statnum::format_duration(sm.median_session_us.value)
                                             : statnum::missing(),
-            sm.day_avg_us.is_known() ? statnum::format_duration_kpi(sm.day_avg_us.value)
-                                     : statnum::missing(),
+            // 第 5 格原为「日均」，与右侧 2x2 的日均同一个数，同一屏出现两次；
+            // 换成会话段数（按 30 分钟间隔切分），补一个 2x2 里没有的量。
+            count_part(static_cast<int64_t>(sm.sessions.size()),
+                       Tr("stats.unit.times", "次").c_str()),
             sm.best_day_us.is_known() ? statnum::format_duration_kpi(sm.best_day_us.value)
                                       : statnum::missing(),
             count_part(stats_.meta.bookCount, Tr("home.unit.books", "本").c_str()),
@@ -1230,10 +1381,10 @@ private:
         for (int c = 0; c < 4; ++c) kpiField[c] = IntFieldPx(cv, kpiCols[c], MonoFont(14, true));
         const char* kpiKeys[8] = {
             "stats.kpi.active_days", "stats.kpi.longest_session", "stats.kpi.avg_session",
-            "stats.kpi.median_session", "stats.kpi.day_avg", "stats.kpi.best_day",
+            "stats.kpi.median_session", "stats.kpi.sessions", "stats.kpi.best_day",
             "stats.kpi.books", "stats.kpi.speed" };
         const char* kpiDefs[8] = { "活跃天数", "最长单次", "平均单次", "中位单次",
-                                   "日均", "最佳单日", "累计书目", "读速" };
+                                   "会话数", "最佳单日", "累计书目", "读速" };
         for (int i = 0; i < 8; ++i) {
             const wxRect r(x + (i % 4) * (kw + gap), y + (i / 4) * (S(82) + gap), kw, S(82));
             if (!kpiNotes[i].empty()) {
@@ -1252,7 +1403,8 @@ private:
         {
             std::string calTitle = Tr("stats.calendar.title", "阅读日历");
             if (heat_truncated()) calTitle += Tr("stats.calendar.recent", "（最近半年）");
-            DrawSectionTitle(cv, x, y, calTitle, t);
+            DrawSectionTitle(cv, x, y, calTitle, t,
+                             Tr("stats.hint.calendar", "每格一天，越深读得越久"));
             const std::string hovered = hoverCal_ >= 0
                 ? calHint_.empty() ? std::string() : calHint_
                 : std::string();
@@ -1307,7 +1459,8 @@ private:
         y += CalH() + S(24);
 
         // 4) 时段分布（跨小时按时长占比摊分）。
-        DrawSectionTitle(cv, x, y, Tr("stats.hours.title", "时段分布"), t);
+        DrawSectionTitle(cv, x, y, Tr("stats.hours.title", "时段分布"), t,
+                         Tr("stats.hint.hours", "按会话时长摊到所跨小时"));
         y += SecTitleH();
         {
             const int h = S(116);
@@ -1349,12 +1502,24 @@ private:
         int w = ContentW();
         int y = HeaderH() + S(8) - scroll_;
         if (stats_.empty) {
-            DrawEmptyMessage(cv, U8(Tr("stats.empty.title", "还没有阅读记录")), t);
+            DrawRangeEmpty(cv, t);
             return;
         }
         // 6) 单册（占比 = 占总时长；点一行下钻到章节）。
-        DrawSectionTitle(cv, x, y, Tr("stats.book.title2", "单册时长"), t);
+        DrawSectionTitle(cv, x, y, Tr("stats.book.title2", "单册时长"), t,
+                         Tr("stats.hint.books", "占比 = 占该范围总时长"));
         y += SecTitleH();
+        {
+            // 列名与下面各行的数值右边界对齐：两个数不再是无标签的裸数字。
+            const wxFont hf = uikit::Font(9.5);
+            cv.Text(U8(Tr("stats.book.col.title", "书名")), x + S(2), y, hf,
+                    Col(t.text_secondary));
+            DrawRight(cv, U8(Tr("stats.book.col.pct", "占比")), x + w - S(150), y + S(6), hf,
+                      Col(t.text_secondary));
+            DrawRight(cv, U8(Tr("stats.book.col.dur", "时长")), x + w - S(2), y + S(6), hf,
+                      Col(t.text_secondary));
+        }
+        y += S(24);
         {
             const auto& books = stats_.perBook.books;
             const int64_t total = std::max<int64_t>(1, stats_.perBook.total_us);
@@ -1392,7 +1557,8 @@ private:
         y += BooksH() + S(24);
 
         // 7) 完成率四态（spine_count = 0 记「未知」，不当 0）。
-        DrawSectionTitle(cv, x, y, Tr("stats.completion.title", "完成情况"), t);
+        DrawSectionTitle(cv, x, y, Tr("stats.completion.title", "完成情况"), t,
+                         Tr("stats.hint.completion", "按最后位置判定，30 天未打开算弃读；不受范围影响"));
         y += SecTitleH();
         {
             const int gap2 = S(10);
@@ -1429,14 +1595,17 @@ private:
         int w = ContentW();
         int y = HeaderH() + S(8) - scroll_;
         if (stats_.empty) {
-            DrawEmptyMessage(cv, U8(Tr("stats.empty.title", "还没有阅读记录")), t);
+            DrawRangeEmpty(cv, t);
             return;
         }
         // 5) 时长趋势（页族书另给页数，文字书只给时长，不造假）。
         {
             const bool paged = stats_.trend.pages.is_known();
             DrawSectionTitle(cv, x, y,
-                             Tr(paged ? "stats.trend.pages" : "stats.trend.time", "阅读时长趋势"), t);
+                             Tr(paged ? "stats.trend.pages" : "stats.trend.time", "阅读时长趋势"), t,
+                             stats_page::trend_bucket_us(days_) > 86400LL * 1000000
+                                 ? Tr("stats.hint.trend_week", "每根一周合计")
+                                 : Tr("stats.hint.trend_day", "每根一天合计"));
             y += SecTitleH();
             const int h = S(116);
             const auto& buckets = stats_.trend.buckets;
@@ -1463,11 +1632,15 @@ private:
     void DrawChapters(uikit::Canvas& cv, const wxSize& sz, const theme::ThemeTokens& t)
     {
         if (selectedBook_ < 0 || selectedBook_ >= static_cast<int>(stats_.meta.books.size())) {
-            DrawEmptyMessage(cv, U8(Tr("stats.chapters.select_hint", "在书目页选择一本书查看章节")), t);
+            DrawEmptyBlock(cv, t, Tr("stats.chapters.empty_title", "还没有选书"),
+                           Tr("stats.chapters.select_hint", "在书目页选择一本书查看章节"),
+                           Tr("stats.empty.goto_books", "去书目"), EmptyGoBooks);
             return;
         }
         if (chapters_.empty()) {
-            DrawEmptyMessage(cv, U8(Tr("stats.chapter.empty_book", "还没有章节阅读记录")), t);
+            DrawEmptyBlock(cv, t, Tr("stats.chapter.empty_book", "这本书还没有章节记录"),
+                           Tr("stats.chapter.empty_hint", "读几章再回来，这里会按章列出时长。"),
+                           Tr("stats.empty.goto_books", "去书目"), EmptyGoBooks);
             return;
         }
         if (chCols_.c[0].w <= 0) chCols_ = ComputeChCols();
@@ -1493,8 +1666,10 @@ private:
             const int cy = rowTop + rowH / 2;
             cv.Text(uikit::Ellipsize(cv, U8(ChapterTitle(ch)), titleF, cc.c[0].w), cc.c[0].x,
                     TextTop(cv, cy, titleF), titleF, Col(t.text_primary));
-            const int pct = maxChapterSec_ > 0
-                ? static_cast<int>(ch.sec * 100 / maxChapterSec_ + 0.5) : 0;
+            // 占比 = 占本书（本范围内各章之和）。原先按「最长章」为分母，同一个
+            // 词在书目页是「占范围总时长」、在这页是「占最长章」，读起来是矛盾的。
+            const int pct = chaptersTotalSec_ > 0
+                ? static_cast<int>(ch.sec * 100 / chaptersTotalSec_ + 0.5) : 0;
             if (cc.c[1].shown) {
                 DrawRight(cv, U8(ui_portable::stats_fmt_duration(ch.sec)), cc.c[1].x + cc.c[1].w - S(4),
                           cy, numF, Col(t.text_primary));
@@ -1545,6 +1720,9 @@ private:
     // ---------------- 命中检测 ----------------
     int ButtonAt(const wxPoint& p) const
     {
+        for (int k = 0; k < 3; ++k)
+            if (rangeRects_[k].Contains(p)) return BtnRange7 + k;
+        if (!btnEmpty_.IsEmpty() && btnEmpty_.Contains(p)) return BtnEmpty;
         if (btnBack_.Contains(p)) return BtnBack;
         if (btnCsv_.Contains(p)) return BtnCsv;
         if (btnMd_.Contains(p)) return BtnMd;
@@ -1756,6 +1934,8 @@ private:
         if (dragThumb_) { EndDrag(); return; }
         const wxPoint p = e.GetPosition();
         const int btn = ButtonAt(p);
+        if (btn >= BtnRange7 && btn <= BtnRangeAll) { SetRange(btn - BtnRange7); return; }
+        if (btn == BtnEmpty) { ActivateEmptyAction(); return; }
         if (btn == BtnCsv || btn == BtnMd) {
             const bool csv = btn == BtnCsv;
             // 导出前按当前范围重装配一份（聚合仍走工作线程），文件框留在 UI 线程。
@@ -1790,6 +1970,21 @@ private:
             }
         }
         e.Skip();
+    }
+
+    // 空态主操作的去向：三个空态共用一颗按钮，去向由当前空态决定。
+    void ActivateEmptyAction()
+    {
+        switch (emptyAct_) {
+        case EmptyOpenFile:
+            if (wxTopLevelWindow* tlw = wxDynamicCast(wxGetTopLevelParent(this), wxTopLevelWindow))
+                tlw->Close();
+            ui_portable::open_file_dialog();
+            return;
+        case EmptyAllRange: SetRange(kRangeAll); return;
+        case EmptyGoBooks:  SetPage(kBooks);     return;
+        default: return;
+        }
     }
 
     void OnWheel(wxMouseEvent& e)
@@ -1887,7 +2082,7 @@ private:
     std::vector<int> chapterOrder_;
     std::string selectedPath_;
     std::string loadedPath_;
-    int64_t maxChapterSec_ = 0;
+    int64_t chaptersTotalSec_ = 0;   // 本书各章时长之和（章节页「占比」的分母）
 
     int pageId_ = kRange7;
     int sortCol_ = ColDur;
@@ -1895,6 +2090,9 @@ private:
     int chSortCol_ = 1;
     bool chSortDesc_ = true;
     int range_ = kRange30;      // 当前范围（标题行右侧芯片）
+    wxRect btnEmpty_;           // 空态主操作命中区（draw 时重算）
+    int emptyAct_ = EmptyNone;  // 当前空态按钮的去向
+    std::string testBookPath_;  // 出图钩子注入的「当前打开的书」
     wxRect rangeRects_[3];      // 范围芯片命中区
     int selectedBook_ = -1;
 
@@ -2024,14 +2222,17 @@ std::string switch_selftest(const std::vector<int>& pages, int settle_ms)
 }
 
 bool render_page_png(const std::string& path_utf8, int scroll_y, int page,
-                     int book_index, int sort_col, int sort_desc)
+                     int book_index, int sort_col, int sort_desc,
+                     const std::string& current_book, int win_w, int win_h)
 {
-    const wxSize sz(1000, 740);
+    // 窗口尺寸由调用方给（交付图是 1280x800）；缺省沿用旧口径 1000x740。
+    const wxSize sz(win_w > 0 ? win_w : 1000, win_h > 0 ? win_h : 740);
     wxFrame frame(nullptr, wxID_ANY, wxT("dump"), wxDefaultPosition, sz);
     frame.Hide();
     StatsPanel panel(&frame, page);
     panel.EnableSyncLoad();
     panel.SetSize(sz);
+    if (!current_book.empty()) panel.SetCurrentBookForTest(current_book);
     if (sort_col >= 0) panel.SetSortForTest(sort_col, sort_desc != 0);
     if (book_index >= 0) panel.OpenBookForTest(book_index);
 

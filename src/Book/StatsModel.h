@@ -100,6 +100,9 @@ struct RowPage {
     bool timeOk = false;
     bool cancelled = false;
     int64_t windowStartUs = 0;   // 实际生效的窗口起点（0 = 全部）
+    // 全库行数（不受窗口影响）：区分「从来没有记录」与「这段时间没有记录」。
+    // 统计页空态要按它分支——「近 7 天没有记录」不等于「还没读过书」。
+    int64_t totalRows = 0;
 };
 RowPage load_rows(const std::string& dir8, int days = 0,
                   const std::atomic<bool>* cancel = nullptr);

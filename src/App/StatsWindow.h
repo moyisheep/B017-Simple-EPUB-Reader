@@ -15,8 +15,11 @@ bool is_open();
 
 // 冒烟取证：无头渲染统计页 PNG。
 // book_index >= 0 时按当前排序选中该书目并打开章节页；sort_col >= 0 时应用排序。
+// current_book 非空时按「本书」作用域显示当前书（真实运行时由宿主 active book 提供）；
+// win_w/win_h <= 0 时沿用旧口径 1000x740。
 bool render_page_png(const std::string& path_utf8, int scroll_y, int page,
-                     int book_index = -1, int sort_col = -1, int sort_desc = -1);
+                     int book_index = -1, int sort_col = -1, int sort_desc = -1,
+                     const std::string& current_book = {}, int win_w = 0, int win_h = 0);
 
 // 钩子自测：同一实例里按 pages 顺序快速切范围，settle_ms 后回读最终档位与显示值。
 // 返回一行可断言文本：pages / final_page / days / shown_us / expected_us / loading。

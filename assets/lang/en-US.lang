@@ -710,7 +710,7 @@ stats.books.empty_hint|No reading records yet — open a book to start tracking.
 stats.rhythm.hint|Reading calendar and hourly distribution
 stats.chapters.select_hint|Select a book on the Books page to view its chapters
 stats.chapter.empty_book|No chapter reading records yet
-stats.chapter.col.pct|Share
+stats.chapter.col.pct|Of book
 stats.overview.total|Total reading time
 stats.overview.today|Today
 stats.overview.week|Last 7 daysThis week
@@ -747,3 +747,22 @@ ui.find.no_session|No search results to jump through
 ui.find.jump_info|Match %d of %d
 math.tex_source|TeX source
 viewer.image.decode_failed|failed to decode this image
+stats.hint.calendar|One cell per day; darker means longer
+stats.hint.hours|Session time spread across the hours it spans
+stats.hint.books|Share = of total time in range
+stats.hint.completion|By last position; 30 days unopened counts as dropped (all time)
+stats.hint.trend_day|One bar per day
+stats.hint.trend_week|One bar per week
+stats.empty.range_suffix| - no reading records
+stats.empty.range_hint|Nothing in this period; switch to All to see earlier records.
+stats.empty.open_action|Open file
+stats.empty.goto_books|Go to Books
+stats.chapters.empty_title|No book selected
+stats.chapter.empty_hint|Read a few chapters and they will be listed here with durations.
+stats.scope.book|This book
+stats.scope.sep| · 
+stats.kpi.sessions|Sessions
+stats.unit.times|
+stats.book.col.title|Book
+stats.book.col.pct|Share
+stats.book.col.dur|Time

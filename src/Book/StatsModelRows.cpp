@@ -58,6 +58,13 @@ RowPage load_rows(const std::string& dir8, int days, const std::atomic<bool>* ca
         st.bind_int64(1, page.windowStartUs - 6LL * 3600 * 1000000);
 
     page.timeOk = true;
+    // 全库行数：只回答「有没有历史记录」，与范围无关（见 RowPage::totalRows）。
+    {
+        srutil::SqliteStmt cnt;
+        if (cnt.prepare(db.get(), "SELECT COUNT(*) FROM reading_time;") &&
+            cnt.step() == SQLITE_ROW)
+            page.totalRows = cnt.col_int64(0);
+    }
     int scanned = 0;
     while (true) {
         // 大库扫描期间每 256 行复查一次取消标志（progress_handler 只是兜底）。

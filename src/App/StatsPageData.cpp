@@ -92,6 +92,7 @@ void build(const std::string& dir8, int days, const std::atomic<bool>* cancel,
 
     out.meta = stats_model::load(dir8, out.days);
     out.empty = page.rows.empty();
+    out.totalRows = page.totalRows;
 
     const readstats::Range range = readstats::range_days(out.days, now_us, params.tz_offset_min);
 
@@ -107,8 +108,11 @@ void build(const std::string& dir8, int days, const std::atomic<bool>* cancel,
     out.trend = readstats::trend(page.rows, params, range, trend_bucket_us(out.days), paged);
     out.perBook = readstats::per_book(page.rows, params, range);
 
+    // 完成情况是「书的当前状态」，不是「这段时间的聚合」：一律按全库书算。
+    // 按窗口算的话「弃读」永远出不来——能从窗口里选中的书，最后一次打开必然在窗口内。
     const int64_t abandon_days = 30;
-    for (const auto& b : out.meta.books) {
+    const stats_model::Model allBooks = (out.days == 0) ? out.meta : stats_model::load(dir8, 0);
+    for (const auto& b : allBooks.books) {
         if (b.openCount <= 0 && b.totalSec <= 0) continue;
         readstats::BookProgress progress;
         progress.book_key = b.path;
