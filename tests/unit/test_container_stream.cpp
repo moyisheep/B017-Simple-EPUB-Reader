@@ -7,6 +7,7 @@
 #include "../Book/CbrBook.h"
 #include "../Book/CbzBook.h"
 #include "../Book/EPUBBook.h"
+#include "../Book/BookSource.h"
 
 #include <filesystem>
 #include <fstream>
@@ -18,6 +19,7 @@
 #include <cstdint>
 #include <cstring>
 #include <algorithm>
+#include <iterator>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -124,6 +126,31 @@ std::vector<uint8_t> read_prefix(const std::string& src, size_t max_bytes) {
     return buf;
 }
 
+std::vector<uint8_t> read_all(const std::string& src) {
+    // 参数是 u8string 窄串：直接传给 ifstream 会按 ACP 解释，Windows 下用 fs::path 走宽路径。
+    std::ifstream in(fs::path(src), std::ios::binary);
+    if (!in) {
+        std::printf("[read_all] open FAILED: %s\n", src.c_str());
+        return {};
+    }
+    in.seekg(0, std::ios::end);
+    const std::streamoff sz = in.tellg();
+    in.seekg(0, std::ios::beg);
+    if (sz <= 0) {
+        std::printf("[read_all] size=%lld path=%s\n", (long long)sz, src.c_str());
+        return {};
+    }
+    std::vector<uint8_t> buf(static_cast<size_t>(sz));
+    in.read(reinterpret_cast<char*>(buf.data()), sz);
+    if (!in) {
+        std::printf("[read_all] read FAILED gcount=%lld path=%s\n",
+                    (long long)in.gcount(), src.c_str());
+        return {};
+    }
+    buf.resize(static_cast<size_t>(in.gcount()));
+    return buf;
+}
+
 std::unique_ptr<Book> make_book(const std::string& ext) {
     if (ext == "mobi") return std::make_unique<mobi::MobiBook>();
     if (ext == "chm")  return std::make_unique<CHMBook>();
@@ -183,6 +210,52 @@ bool run_one(const Family& fam, const Candidate& c, const std::string& tag) {
     return true;
 }
 
+// 内存来源反向自证：同一份字节分别经文件来源与内存来源打开，
+// 卷标/载入结果/条目内容必须逐字节相同。仅对已支持内存来源的容器族生效。
+void run_memory_equivalence(const Family& fam, const std::vector<Candidate>& cands) {
+    if (std::string(fam.ext) != "cbz" && std::string(fam.ext) != "epub") return;
+    // cands 已按体积降序：从最小往上试，用第一份两条通道都能开的食材。
+    for (auto it = cands.rbegin(); it != cands.rend(); ++it) {
+        if (it->bytes == 0 || it->bytes > 32ull * 1024 * 1024) continue;
+        const std::string& path = it->path;
+        std::string name = fs::path(path).filename().string();
+        name += ".";
+        name += fam.ext;
+        auto fa = make_book(fam.ext);
+        if (!fa || !fa->load(path)) continue;
+        const std::vector<uint8_t> bytes = read_all(path);
+        check(!bytes.empty(), "memory equivalence: fixture read non-empty");
+        if (bytes.empty()) return;
+        auto mb = make_book(fam.ext);
+        const bool mok = mb->load(bookio::Source::from_memory(bytes, name));
+        check(mok, "memory equivalence: memory source loads fixture");
+        if (!mok) return;
+        const auto& fs_spine = fa->get_spine();
+        const auto& ms_spine = mb->get_spine();
+        check(!fs_spine.empty(), "memory equivalence: spine non-empty");
+        check(fs_spine.size() == ms_spine.size(), "memory equivalence: same spine length");
+        const size_t n = std::min<size_t>(fs_spine.size(), ms_spine.size());
+        size_t compared = 0, bytes_total = 0;
+        for (size_t i = 0; i < n; ++i) {
+            const std::string a_text = fa->get_string(fs_spine[i].href);
+            const std::string b_text = mb->get_string(ms_spine[i].href);
+            check(a_text == b_text, "memory equivalence: entry text identical");
+            const auto ba = fa->get_binary("", fs_spine[i].href);
+            const auto bb = mb->get_binary("", ms_spine[i].href);
+            check(ba == bb, "memory equivalence: entry binary identical");
+            bytes_total += a_text.size() + ba.size();
+            ++compared;
+        }
+        std::printf("[%s] memory-vs-file: spine=%zu compared=%zu bytes=%zu src=%s\n",
+                    fam.tag, fs_spine.size(), compared, bytes_total,
+                    fs::path(path).filename().string().c_str());
+        check(compared > 0, "memory equivalence: at least one entry compared");
+        check(bytes_total > 0, "memory equivalence: compared content non-trivial");
+        return;
+    }
+    check(false, "memory equivalence: no loadable fixture found");
+}
+
 void run_malformed(const Family& fam, const std::string& real_path,
                    const fs::path& gen_dir) {
     // 空文件
@@ -237,6 +310,7 @@ int main(int argc, char** argv) {
         }
         if (!measured) std::printf("[%s] WARN: no loadable fixture\n", fam.tag);
         run_malformed(fam, cands.front().path, gen_dir);
+        run_memory_equivalence(fam, cands);
     }
 
     if (g_fail) { std::printf("test_container_stream: %d FAILED\n", g_fail); return 1; }

@@ -76,6 +76,8 @@ struct CBZBook::Impl {
     mz_zip_archive zip{};
     bool zip_open = false;
     std::FILE* zip_file = nullptr;   // init_cfile 通道的宽路径 FILE*；miniz 不代管，clear 时 fclose
+    // init_mem 通道的缓冲区：miniz 只借指针，必须持有到 mz_zip_reader_end 之后。
+    std::shared_ptr<std::vector<uint8_t>> zip_mem;
     std::vector<std::string> page_names;    // 页 → zip 条目名（自然排序）
     size_t unsafe_entries = 0;              // S3：被名字闸拒掉的条目数（0 = 没遇见畸形）
     OCFPackage package;
@@ -104,6 +106,7 @@ struct CBZBook::Impl {
         title.clear();
         if (zip_open) { mz_zip_reader_end(&zip); zip_open = false; }
         if (zip_file) { std::fclose(zip_file); zip_file = nullptr; }   // init_cfile 通道：FILE* 归本类管理
+        zip_mem.reset();   // init_mem 通道：缓冲区归本类持有
         zip = mz_zip_archive{};
         page_names.clear();
         package = OCFPackage();
@@ -123,55 +126,78 @@ CBZBook::~CBZBook() { clear(); }
 // ==================== 加载 ====================
 
 bool CBZBook::load(const bookio::Source& source) {
-    if (!source.has_path()) {
+    if (!source.has_path() && !source.has_memory()) {
         impl->error_kind = LoadErrorKind::UnsupportedInMemory;
         return false;
     }
-    const std::string& path = source.path();
+    const bool from_memory = source.has_memory();
+    // 内存来源没有真实路径：用 name_hint 兜底（仅供标题/包路径展示，不参与 IO）。
+    const std::string path8 = from_memory
+        ? (source.name_hint().empty() ? std::string("memory.cbz") : source.name_hint())
+        : source.path();
     std::lock_guard<std::mutex> lk(impl->mtx);
     impl->clear();
-    if (path.empty()) {
+    if (path8.empty()) {
         impl->error = "文件路径为空";
         impl->error_kind = LoadErrorKind::NotFound;
         return false;
     }
-    const std::string path8 = path;   // 入参即 UTF-8，内部统一 UTF-8 保存
 
-    std::ifstream probe(bookutil::os_path(path8), std::ios::binary | std::ios::ate);   // Win=宽路径 / POSIX=UTF-8 字节透传
-    if (!probe) {
-        impl->error = "无法打开 CBZ 文件（不存在或没有读取权限）：" + path8;
-        impl->error_kind = LoadErrorKind::NotFound;
-        return false;
-    }
-    probe.close();   // 仅做可读性探测；容器大小不再设上限（按需加载口径）
+    if (from_memory) {
+        const auto& mem = source.memory_ref();
+        if (!mem || mem->empty()) {
+            impl->error = "内存来源为空（CBZ 需要 ZIP 容器）";
+            impl->error_kind = LoadErrorKind::Corrupt;
+            return false;
+        }
+        // 源缓冲只借不存在于本实例：拷一份持有到 mz_zip_reader_end 之后。
+        impl->zip_mem = std::make_shared<std::vector<uint8_t>>(*mem);
+        if (!mz_zip_reader_init_mem(&impl->zip, impl->zip_mem->data(),
+                                    static_cast<mz_uint64>(impl->zip_mem->size()), 0)) {
+            impl->zip_mem.reset();
+            impl->error = "ZIP 容器解析失败（数据损坏或不是 CBZ）";
+            impl->error_kind = LoadErrorKind::Corrupt;
+            return false;
+        }
+        impl->zip_open = true;
+        impl->current_dir = std::string();   // 内存来源无目录概念
+    } else {
+        std::ifstream probe(bookutil::os_path(path8), std::ios::binary | std::ios::ate);   // Win=宽路径 / POSIX=UTF-8 字节透传
+        if (!probe) {
+            impl->error = "无法打开 CBZ 文件（不存在或没有读取权限）：" + path8;
+            impl->error_kind = LoadErrorKind::NotFound;
+            return false;
+        }
+        probe.close();   // 仅做可读性探测；容器大小不再设上限（按需加载口径）
 
-    // os_path/fopen_utf8 边界（audit：窄字符文件 API 按 ANSI 解释，中文路径打不开）。
-    // vcpkg miniz 无 mz_zip_reader_init_file_w：fopen_utf8 + init_cfile 通道
-    // （Win=_wfopen_s 宽路径，POSIX=fopen 字节透传），FILE* 归本类管理，clear 时 fclose。
-    impl->zip_file = bookutil::fopen_utf8(path8, "rb");
-    if (!impl->zip_file) {
-        impl->error = "无法打开 CBZ 文件（不存在或没有读取权限）：" + path8;
-        impl->error_kind = LoadErrorKind::NotFound;
-        return false;
+        // os_path/fopen_utf8 边界（audit：窄字符文件 API 按 ANSI 解释，中文路径打不开）。
+        // vcpkg miniz 无 mz_zip_reader_init_file_w：fopen_utf8 + init_cfile 通道
+        // （Win=_wfopen_s 宽路径，POSIX=fopen 字节透传），FILE* 归本类管理，clear 时 fclose。
+        impl->zip_file = bookutil::fopen_utf8(path8, "rb");
+        if (!impl->zip_file) {
+            impl->error = "无法打开 CBZ 文件（不存在或没有读取权限）：" + path8;
+            impl->error_kind = LoadErrorKind::NotFound;
+            return false;
+        }
+        bookutil::fseek64(impl->zip_file, 0, SEEK_END);
+        const long long zsz = bookutil::ftell64(impl->zip_file);
+        bookutil::fseek64(impl->zip_file, 0, SEEK_SET);
+        if (zsz <= 0 ||
+            !mz_zip_reader_init_cfile(&impl->zip, impl->zip_file,
+                static_cast<mz_uint64>(zsz), 0)) {
+            std::fclose(impl->zip_file);
+            impl->zip_file = nullptr;
+            impl->error = "ZIP 容器解析失败（文件损坏或不是 CBZ）";
+            impl->error_kind = LoadErrorKind::Corrupt;
+            return false;
+        }
+        impl->zip_open = true;
+        const size_t slash = path8.find_last_of("/\\");
+        impl->current_dir = (slash != std::string::npos)
+            ? path8.substr(0, slash + 1) : "./";
     }
-    bookutil::fseek64(impl->zip_file, 0, SEEK_END);
-    const long long zsz = bookutil::ftell64(impl->zip_file);
-    bookutil::fseek64(impl->zip_file, 0, SEEK_SET);
-    if (zsz <= 0 ||
-        !mz_zip_reader_init_cfile(&impl->zip, impl->zip_file,
-            static_cast<mz_uint64>(zsz), 0)) {
-        std::fclose(impl->zip_file);
-        impl->zip_file = nullptr;
-        impl->error = "ZIP 容器解析失败（文件损坏或不是 CBZ）";
-        impl->error_kind = LoadErrorKind::Corrupt;
-        return false;
-    }
-    impl->zip_open = true;
     openstage::mark_unpacked();   // 解包段：ZIP 中央目录就绪，以下进入页表构建
     impl->book_path = path8;
-    const size_t slash = path8.find_last_of("/\\");
-    impl->current_dir = (slash != std::string::npos)
-        ? path8.substr(0, slash + 1) : "./";
 
     // 收集图像条目
     const unsigned n = mz_zip_reader_get_num_files(&impl->zip);

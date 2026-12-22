@@ -76,6 +76,19 @@ namespace {
         return found;
     }
 
+    // 内存来源版的 EPUB 兜底嗅探：不落地，直接在缓冲上开一次中央目录。
+    bool zip_mem_has_container_xml(const std::uint8_t* data, std::size_t size) {
+        if (!data || size == 0) return false;
+        mz_zip_archive z;
+        std::memset(&z, 0, sizeof(z));
+        bool found = false;
+        if (mz_zip_reader_init_mem(&z, data, size, 0)) {
+            found = mz_zip_reader_locate_file(&z, "META-INF/container.xml", nullptr, 0) >= 0;
+            mz_zip_reader_end(&z);
+        }
+        return found;
+    }
+
 } // anonymous namespace
 
 std::shared_ptr<Book> BookFactory::create(const std::string& path) {
@@ -115,6 +128,52 @@ std::shared_ptr<Book> BookFactory::create(const std::string& path) {
     if (ext == ".pdf") return std::make_shared<PDFBook>();
 
     // 无已知扩展名：内容以 '<'（忽略 BOM/空白）开头时按 HTML 处理
+    for (size_t i = 0; i < head.size() && i < 8; ++i) {
+        const uint8_t c = head[i];
+        if (c == 0xEF || c == 0xBB || c == 0xBF || c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+        if (c == '<') return std::make_shared<HtmlBook>();
+        break;
+    }
+    return nullptr;
+}
+
+std::shared_ptr<Book> BookFactory::create_memory(const std::string& name_hint,
+                                               const std::uint8_t* data,
+                                               std::size_t size) {
+    const std::string ext = lower_ext(name_hint);
+    std::vector<uint8_t> head;
+    if (data && size) head.assign(data, data + std::min<std::size_t>(size, 72));
+
+    // 与路径版同一条嗅探顺序：魔数优先，扩展名兜底。
+    // 只返回真正支持内存来源的实现（TXT/MD/HTML/EPUB/CBZ）；
+    // 其余格式返回 nullptr，调用方必须回退到路径来源，不得因换通道静默丢掉解析覆盖。
+    if (!head.empty()) {
+        if (starts(head, "AT&TFORM")) return nullptr;   // DjVu：仅路径来源
+        if (starts(head, "ITSF"))     return nullptr;   // CHM：仅路径来源
+        if (starts(head, "%PDF"))     return nullptr;   // PDF：仅路径来源
+        if (starts(head, "Rar!"))     return nullptr;   // CBR：仅路径来源
+        if (starts(head, "PK\x03") || starts(head, "PK\x05\x06") || starts(head, "PK\x07\x08")) {
+            if (is_epub_zip(head) || zip_mem_has_container_xml(data, size))
+                return std::make_shared<EPUBBook>();
+            return std::make_shared<CBZBook>();
+        }
+        if (head.size() >= 68 && std::memcmp(head.data() + 60, "BOOKMOBI", 8) == 0)
+            return nullptr;   // MOBI：仅路径来源
+    }
+
+    if (ext == ".epub") return std::make_shared<EPUBBook>();
+    if (ext == ".mobi" || ext == ".azw" || ext == ".azw3" || ext == ".prc")
+        return nullptr;
+    if (ext == ".djvu" || ext == ".djv") return nullptr;
+    if (ext == ".txt" || ext == ".log") return std::make_shared<TextBook>();
+    if (ext == ".md" || ext == ".markdown") return std::make_shared<MarkdownBook>();
+    if (ext == ".html" || ext == ".xhtml" || ext == ".htm" || ext == ".xht")
+        return std::make_shared<HtmlBook>();
+    if (ext == ".cbz" || ext == ".zip") return std::make_shared<CBZBook>();
+    if (ext == ".cbr") return nullptr;
+    if (ext == ".chm") return nullptr;
+    if (ext == ".pdf") return nullptr;
+
     for (size_t i = 0; i < head.size() && i < 8; ++i) {
         const uint8_t c = head[i];
         if (c == 0xEF || c == 0xBB || c == 0xBF || c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;

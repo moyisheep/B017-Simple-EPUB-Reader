@@ -12,6 +12,7 @@
 // 契约：BookFactory::create + load 干净返回 false 或安全加载；后续查询不抛异常、不崩溃；
 // 被闸门拒绝的条目取回为空。
 #include "../Book/BookFactory.h"
+#include "../Book/BookSource.h"
 #include "../Book/Book.h"
 #include "../Book/PdfBook.h"
 #include "../Book/MobiBook.h"
@@ -97,27 +98,32 @@ bool exercise_path(const std::string& path) {
 // ---- miniz 合成合法 ZIP ----
 struct ZipEntry { std::string name; std::vector<uint8_t> data; };
 
-bool write_zip(const std::string& path, const std::vector<ZipEntry>& entries) {
+// 内存 ZIP：直接在堆上合成容器字节，不落盘（模糊用例不应每条超生一个文件）。
+std::vector<uint8_t> build_zip_mem(const std::vector<ZipEntry>& entries, bool* ok) {
+    std::vector<uint8_t> out;
     mz_zip_archive z{};
-    if (!mz_zip_writer_init_file(&z, path.c_str(), 0)) return false;
-    for (const auto& e : entries)
-        mz_zip_writer_add_mem(&z, e.name.c_str(), e.data.data(), e.data.size(), 0);
-    mz_zip_writer_finalize_archive(&z);
+    if (!mz_zip_writer_init_heap(&z, 0, 0)) { if (ok) *ok = false; return out; }
+    bool good = true;
+    for (const auto& e : entries) {
+        if (!mz_zip_writer_add_mem(&z, e.name.c_str(), e.data.data(), e.data.size(),
+                                   static_cast<mz_uint>(MZ_DEFAULT_COMPRESSION)))
+            good = false;
+    }
+    void* buf = nullptr;
+    size_t sz = 0;
+    if (good && mz_zip_writer_finalize_heap_archive(&z, &buf, &sz) && buf && sz > 0) {
+        out.assign(static_cast<uint8_t*>(buf), static_cast<uint8_t*>(buf) + sz);
+        mz_free(buf);
+    } else {
+        good = false;
+    }
     mz_zip_writer_end(&z);
-    return true;
+    if (ok) *ok = good && !out.empty();
+    return out;
 }
 
-// 定位中央目录最后一个条目，伪造其压缩/解压尺寸域（LE32）。
-bool patch_last_entry_sizes(const std::string& path, uint32_t comp, uint32_t uncomp) {
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
-    if (!in) return false;
-    const std::streamoff sz = in.tellg();
-    std::vector<uint8_t> buf(static_cast<size_t>(sz));
-    in.seekg(0);
-    in.read(reinterpret_cast<char*>(buf.data()), buf.size());
-    if (!in) return false;
-
-    // 从尾部扫 EOCD（0x06054b50）
+// 中央目录尺寸域伪造；在内存字节上改最后一个条目。
+bool patch_last_entry_sizes_mem(std::vector<uint8_t>& buf, uint32_t comp, uint32_t uncomp) {
     long eocd = -1;
     for (long i = static_cast<long>(buf.size()) - 22; i >= 0; --i) {
         if (rd32(buf.data() + i) == 0x06054b50u) { eocd = i; break; }
@@ -126,8 +132,6 @@ bool patch_last_entry_sizes(const std::string& path, uint32_t comp, uint32_t unc
     const uint32_t cd_off = rd32(buf.data() + eocd + 16);
     const uint32_t cd_size = rd32(buf.data() + eocd + 12);
     if (cd_off == 0 || cd_off + cd_size > buf.size()) return false;
-
-    // 遍历到最后一个 CD 条目
     uint32_t p = cd_off, last = 0;
     while (p + 46 <= cd_off + cd_size) {
         if (rd32(buf.data() + p) != 0x02014b50u) break;
@@ -140,8 +144,35 @@ bool patch_last_entry_sizes(const std::string& path, uint32_t comp, uint32_t unc
     if (last == 0) return false;
     wr32(buf.data() + last + 20, comp);
     wr32(buf.data() + last + 24, uncomp);
+    return true;
+}
 
-    return write_bytes(path, buf);
+// 内存来源走完整开书入口；name_hint 仅供格式嗅探。
+bool exercise_mem(const std::string& name_hint, const std::vector<uint8_t>& bytes) {
+    try {
+        auto book = BookFactory::create_memory(name_hint, bytes.data(), bytes.size());
+        if (book) {
+            const bool ok = book->load(bookio::Source::from_memory(bytes, name_hint));
+            if (ok) {
+                (void)book->get_title();
+                (void)book->get_version();
+                (void)book->get_spine();
+                (void)book->get_ocf_package();
+                if (!book->get_spine().empty())
+                    (void)book->get_string(book->get_spine()[0].href);
+                (void)book->get_binary("", "probe.bin");
+            }
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool safe_load_mem(Book& book, const std::vector<uint8_t>& bytes,
+                   const std::string& name_hint, const char* what) {
+    try { return book.load(bookio::Source::from_memory(bytes, name_hint)); }
+    catch (...) { check(false, what); return false; }
 }
 
 const std::string kContainer =
@@ -189,7 +220,7 @@ int main(int argc, char** argv) {
     // ---- 1. ZIP 声明溢出：解压尺寸 > 单条目上限（EPUB 128MB / CBZ 256MB） ----
     // 1a. EPUB：伪造章条目声明 512MB，实际 1KB；闸门/预检必须在分配大块前拒绝。
     {
-        const fs::path p = gdir / "fuzz_zip_overflow.epub";
+        const std::string hint = "fuzz_zip_overflow.epub";
         const std::string opf1 = epub_opf("ch1");
         const std::vector<ZipEntry> entries = {
             {"mimetype", {'a','p','p','l','i','c','a','t','i','o','n','/','e','p','u','b','+','z','i','p'}},
@@ -197,27 +228,31 @@ int main(int argc, char** argv) {
             {"OEBPS/content.opf", std::vector<uint8_t>(opf1.begin(), opf1.end())},
             {"OEBPS/ch1.xhtml", xhtml_bytes},
         };
-        check(write_zip(p.string(), entries), "overflow epub written");
-        check(patch_last_entry_sizes(p.string(), 1024, 0x20000000u), "overflow sizes patched");
-        check(exercise_path(p.string()), "overflow epub no exception");
+        bool zb = false;
+        std::vector<uint8_t> zbytes = build_zip_mem(entries, &zb);
+        check(zb, "overflow epub built in memory");
+        check(patch_last_entry_sizes_mem(zbytes, 1024, 0x20000000u), "overflow sizes patched");
+        check(exercise_mem(hint, zbytes), "overflow epub no exception");
         std::printf("[sec1a] overflow epub probed\n");
         EPUBBook book;
-        if (safe_load(book, p.string(), "overflow epub load threw")) {
+        if (safe_load_mem(book, zbytes, hint, "overflow epub load threw")) {
             const std::string s = book.get_string("OEBPS/ch1.xhtml");
             check(s.empty(), "overflow epub entry rejected by gate");
         }
     }
     // 1b. CBZ：伪造页条目声明 512MB，实际 1KB。
     {
-        const fs::path p = gdir / "fuzz_zip_overflow.cbz";
+        const std::string hint = "fuzz_zip_overflow.cbz";
         const std::vector<uint8_t> png(1024, 0x55);
         const std::vector<ZipEntry> entries = {{"page_0001.png", png}};
-        check(write_zip(p.string(), entries), "overflow cbz written");
-        check(patch_last_entry_sizes(p.string(), 1024, 0x20000000u), "overflow cbz sizes patched");
-        check(exercise_path(p.string()), "overflow cbz no exception");
+        bool zb = false;
+        std::vector<uint8_t> zbytes = build_zip_mem(entries, &zb);
+        check(zb, "overflow cbz built in memory");
+        check(patch_last_entry_sizes_mem(zbytes, 1024, 0x20000000u), "overflow cbz sizes patched");
+        check(exercise_mem(hint, zbytes), "overflow cbz no exception");
         std::printf("[sec1b] overflow cbz probed\n");
         CBZBook book;
-        if (safe_load(book, p.string(), "overflow cbz load threw")) {
+        if (safe_load_mem(book, zbytes, hint, "overflow cbz load threw")) {
             const auto b = book.get_binary("", "#img=1");
             check(b.empty(), "overflow cbz page rejected by gate");
         }
@@ -225,7 +260,7 @@ int main(int argc, char** argv) {
 
     // ---- 2. 压缩比炸弹：解压 64MB / 压缩 1KB（65536:1 > 200:1 累计闸门） ----
     {
-        const fs::path p = gdir / "fuzz_ratio_bomb.epub";
+        const std::string hint = "fuzz_ratio_bomb.epub";
         const std::string opf2 = epub_opf("ch1");
         const std::vector<ZipEntry> entries = {
             {"mimetype", {'a','p','p','l','i','c','a','t','i','o','n','/','e','p','u','b','+','z','i','p'}},
@@ -233,12 +268,14 @@ int main(int argc, char** argv) {
             {"OEBPS/content.opf", std::vector<uint8_t>(opf2.begin(), opf2.end())},
             {"OEBPS/ch1.xhtml", xhtml_bytes},
         };
-        check(write_zip(p.string(), entries), "bomb epub written");
-        check(patch_last_entry_sizes(p.string(), 1024, 64ull * 1024 * 1024), "bomb sizes patched");
-        check(exercise_path(p.string()), "ratio bomb epub no exception");
+        bool zb = false;
+        std::vector<uint8_t> zbytes = build_zip_mem(entries, &zb);
+        check(zb, "bomb epub built in memory");
+        check(patch_last_entry_sizes_mem(zbytes, 1024, 64u * 1024u * 1024u), "bomb sizes patched");
+        check(exercise_mem(hint, zbytes), "ratio bomb epub no exception");
         std::printf("[sec2] ratio bomb probed\n");
         EPUBBook book;
-        if (safe_load(book, p.string(), "bomb epub load threw")) {
+        if (safe_load_mem(book, zbytes, hint, "bomb epub load threw")) {
             const std::string s = book.get_string("OEBPS/ch1.xhtml");
             check(s.empty(), "ratio bomb epub entry rejected by gate");
         }
@@ -246,7 +283,7 @@ int main(int argc, char** argv) {
 
     // ---- 3. 长度域与实际不符：声明 8MB，实际 1KB（未超单条目上限） ----
     {
-        const fs::path p = gdir / "fuzz_len_mismatch.epub";
+        const std::string hint = "fuzz_len_mismatch.epub";
         const std::string opf3 = epub_opf("ch1");
         const std::vector<ZipEntry> entries = {
             {"mimetype", {'a','p','p','l','i','c','a','t','i','o','n','/','e','p','u','b','+','z','i','p'}},
@@ -254,15 +291,17 @@ int main(int argc, char** argv) {
             {"OEBPS/content.opf", std::vector<uint8_t>(opf3.begin(), opf3.end())},
             {"OEBPS/ch1.xhtml", xhtml_bytes},
         };
-        check(write_zip(p.string(), entries), "mismatch epub written");
-        check(patch_last_entry_sizes(p.string(), 1024, 8ull * 1024 * 1024), "mismatch sizes patched");
-        check(exercise_path(p.string()), "length mismatch epub no exception");
+        bool zb = false;
+        std::vector<uint8_t> zbytes = build_zip_mem(entries, &zb);
+        check(zb, "mismatch epub built in memory");
+        check(patch_last_entry_sizes_mem(zbytes, 1024, 8u * 1024u * 1024u), "mismatch sizes patched");
+        check(exercise_mem(hint, zbytes), "length mismatch epub no exception");
         std::printf("[sec3] length mismatch probed\n");
     }
 
     // ---- 4. OPF 悬空引用：spine idref 不在 manifest ----
     {
-        const fs::path p = gdir / "fuzz_dangling.epub";
+        const std::string hint = "fuzz_dangling.epub";
         const std::string opf4 = epub_opf("ghost");
         const std::vector<ZipEntry> entries = {
             {"mimetype", {'a','p','p','l','i','c','a','t','i','o','n','/','e','p','u','b','+','z','i','p'}},
@@ -270,8 +309,10 @@ int main(int argc, char** argv) {
             {"OEBPS/content.opf", std::vector<uint8_t>(opf4.begin(), opf4.end())},
             {"OEBPS/ch1.xhtml", xhtml_bytes},
         };
-        check(write_zip(p.string(), entries), "dangling epub written");
-        check(exercise_path(p.string()), "dangling opf no exception");
+        bool zb = false;
+        std::vector<uint8_t> zbytes = build_zip_mem(entries, &zb);
+        check(zb, "dangling epub built in memory");
+        check(exercise_mem(hint, zbytes), "dangling opf no exception");
         std::printf("[sec4] dangling opf probed\n");
     }
 

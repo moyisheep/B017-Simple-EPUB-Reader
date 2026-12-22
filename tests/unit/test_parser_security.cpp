@@ -8,6 +8,7 @@
 #include "../Book/TextUtil.h"
 #include "../Book/TxtBook.h"
 #include "../Book/HtmlBook.h"
+#include "../Book/BookSource.h"   // bookio::Source::from_memory
 
 #include <filesystem>
 #include <fstream>
@@ -28,20 +29,6 @@ void check(bool ok, const char* what) {
     else ++g_pass;
 }
 
-std::string unique_temp(const std::string& tag) {
-    static unsigned long long seq = 0;
-    namespace fs = std::filesystem;
-    auto p = sr_test::temp_root("parser_security") /
-             ("sr_parser_sec_" + tag + "_" + std::to_string(
-                 std::chrono::steady_clock::now().time_since_epoch().count()) +
-              "_" + std::to_string(++seq) + ".tmp");
-    return p.string();
-}
-
-void write_file(const std::string& path, const std::string& content) {
-    std::ofstream f(path, std::ios::binary | std::ios::trunc);
-    f.write(content.data(), static_cast<std::streamsize>(content.size()));
-}
 } // namespace
 
 int main() {
@@ -72,16 +59,15 @@ int main() {
 
     // ---------- TXT 按需加载：流式索引 + 惰性取块 ----------
     {
-        const std::string path = unique_temp("txt");
         std::string content;
         content += "第一章 开端\n";
         for (int i = 0; i < 4000; ++i) {
             content += "这是第 " + std::to_string(i) + " 行正文，包含一些中文与 ASCII 混合内容 abc123。\n";
         }
-        write_file(path, content);
-
+        // 内存来源：同一份字节直接从缓冲解析，不再落盘（断言一字不变）。
         TextBook tb;
-        check(tb.load(path), "TXT large-ish file loads without size cap");
+        check(tb.load(bookio::Source::from_memory(content, "large.txt")),
+              "TXT large-ish file loads without size cap");
         check(tb.get_spine().size() >= 2, "TXT split into multiple lazy chunks");
         check(!tb.get_ocf_package().toc.empty(), "TXT toc built from streaming index");
 
@@ -99,12 +85,12 @@ int main() {
 
     // ---------- HtmlBook 线程安全（P1-5 互斥锁） ----------
     {
-        const std::string path = unique_temp("html");
-        write_file(path,
-            "<!DOCTYPE html><html><head><title>并发测试</title></head>"
-            "<body><h1>Hello</h1><p>content</p></body></html>");
         HtmlBook hb;
-        check(hb.load(path), "HtmlBook loads");
+        check(hb.load(bookio::Source::from_memory(
+                  std::string("<!DOCTYPE html><html><head><title>并发测试</title></head>"
+                      "<body><h1>Hello</h1><p>content</p></body></html>"),
+                  "concurrency.html")),
+              "HtmlBook loads");
         check(!hb.get_string("#doc").empty(), "HtmlBook #doc non-empty");
 
         std::vector<std::thread> threads;

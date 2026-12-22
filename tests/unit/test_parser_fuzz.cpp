@@ -10,6 +10,7 @@
 // 说明：本 harness 不替代 libFuzzer 的覆盖率引导；它是 CI/CTest 可重复的
 // 畸形输入回归基线。内存破坏类问题需 ASan/libFuzzer 另行覆盖（见 docs 挂起说明）。
 #include "../Book/BookFactory.h"
+#include "../Book/BookSource.h"
 #include "../Book/Book.h"
 #include "../Book/RarUnpack.h"
 #include "../Book/TextUtil.h"
@@ -58,23 +59,48 @@ bool write_bytes(const std::string& path, const std::vector<uint8_t>& bytes) {
     return true;
 }
 
+// 量化证据：下面两个计数器证明"不产生文件"是真的发生了，
+// 而不是测试没跑到那一段。
+int g_mem_cases = 0;
+int g_file_cases = 0;
+std::vector<std::string> g_mem_exts;
+
+void record_mem_ext(const std::string& ext) {
+    for (const auto& e : g_mem_exts)
+        if (e == ext) return;
+    g_mem_exts.push_back(ext);
+}
+
+[[maybe_unused]] void query_basics(Book& book) {
+    (void)book.get_title();
+    (void)book.get_version();
+    (void)book.get_spine();
+    (void)book.get_ocf_package();
+    if (!book.get_spine().empty())
+        (void)book.get_string(book.get_spine()[0].href);
+}
+
 // 走完整开书入口；任何异常都视为 harness 失败（解析器应返回 false 而非抛出）。
+// 内存来源优先：TXT/MD/HTML/EPUB/CBZ 全程不落盘；MOBI/CHM/PDF/CBR/DjVu 的解析器
+// 只接受路径，这类样本仍写临时文件——为了少生成文件而静默丢掉
+// 它们的真实解析覆盖，比多写一个临时文件更糟。
 bool exercise_book(const std::string& ext, const std::vector<uint8_t>& bytes) {
-    const std::string path = temp_path(ext);
-    if (!write_bytes(path, bytes)) return false;
     try {
+        const std::string hint = std::string("sample") + ext;
+        if (auto book = BookFactory::create_memory(hint, bytes.data(), bytes.size())) {
+            ++g_mem_cases;
+            record_mem_ext(ext);
+            if (book->load(bookio::Source::from_memory(bytes, hint)))
+                query_basics(*book);
+            return true;
+        }
+        const std::string path = temp_path(ext);
+        if (!write_bytes(path, bytes)) return false;
+        ++g_file_cases;
         auto book = BookFactory::create(path);
         if (book) {
-            bool ok = book->load(path);
-            if (ok) {
-                // 加载成功也应能安全查询基础接口（畸形内容不得在查询期崩溃）。
-                (void)book->get_title();
-                (void)book->get_version();
-                (void)book->get_spine();
-                (void)book->get_ocf_package();
-                if (!book->get_spine().empty())
-                    (void)book->get_string(book->get_spine()[0].href);
-            }
+            if (book->load(path))
+                query_basics(*book);
         }
         return true;
     } catch (...) {
@@ -195,7 +221,18 @@ int main(int argc, char** argv) {
                 mutated, td.c_str());
     check(mutated > 0 || true, "mutation stage ran (skipped if no seeds)");
 
-    // ---------- 5. 临时产物自清 + 断言 ----------
+    // ---------- 5. 通道证据：内存来源真的被各格式走到了 ----------
+    std::printf("test_parser_fuzz: memory_cases=%d file_cases=%d\n",
+                g_mem_cases, g_file_cases);
+    check(g_mem_cases > 0, "memory source exercised (no file written)");
+    for (const char* ext : {".txt", ".md", ".html", ".epub", ".cbz"}) {
+        bool hit = false;
+        for (const auto& e : g_mem_exts)
+            if (e == ext) hit = true;
+        check(hit, (std::string("memory source used for ") + ext).c_str());
+    }
+
+    // ---------- 6. 临时产物自清 + 断言 ----------
     check(sr_test::cleanup_temp("parser_fuzz", "test_parser_fuzz"),
           "temp artifacts cleaned (dir gone, nothing left behind)");
 
