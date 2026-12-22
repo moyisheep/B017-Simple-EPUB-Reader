@@ -686,6 +686,9 @@ void poll_hooks_part4(const std::string& dir)
             else if (key == "vscroll") win = g_host.vscroll;
             else if (key == "goto") win = goto_window();
             else if (key == "menubar") win = g_host.uiBar;
+            // 整帧（含主窗内的浮层子窗，如滚动条悬停带）：离屏合成走的是同一棵绘制树，
+            // 所以这张图能把「浮层是否压到正文」按像素证据交出来。
+            else if (key == "frame") win = g_host.vscroll ? wxGetTopLevelParent(g_host.vscroll) : nullptr;
             else if (key == "statusbar") win = g_host.statusRow;
             std::string report = "ok=0 key=" + key;
             if (!win) {
