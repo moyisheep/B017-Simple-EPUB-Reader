@@ -441,11 +441,41 @@ void scroll_anim_stop(bool commit) {
     sync_nav();
 }
 
+// 测试钩子专用（SIMP-34 F3）：把平滑滚动置成「active 但没有节拍」。
+// 复现「平台定时器被别的消费者锁死」这种故障形态，断言滚轮会退化成普通滚动。
+void smooth_scroll_stall_for_test()
+{
+    auto& ss = g_host.smoothScroll;
+    ss.active = true;
+    ss.global = smooth_global_active();
+    ss.zoom = g_host.active ? g_host.active->zoom : 1.0f;
+    ss.spine = g_host.active ? g_host.active->cur_spine : -1;
+    ss.doc = g_host.active ? g_host.active->doc.get() : nullptr;
+    ss.expected = g_host.active ? g_host.active->scroll_y : 0.0f;
+    ss.target = ss.expected;
+    ss.expectedG = smooth_global_pos();
+    ss.targetG = ss.expectedG;
+    ss.accum = 0.0f;
+    ss.lastMs = smooth_now_ms() - 1000.0;   // 1000 ms 没有任何节拍
+    scroll_timer_stop();
+}
+
 void smooth_scroll_wheel(int dy_px) {
     if (dy_px == 0) return;
     auto& ss = g_host.smoothScroll;
     if (!smooth_scroll_allowed()) {
         scroll_anim_stop(true);
+        scroll_by(dy_px);
+        return;
+    }
+    // SIMP-34 F3 节拍看门狗：动画 active 但上一次节拍已经过去 >250 ms，说明节拍丢了
+    // （平台定时器被别的消费者锁死/系统挂起）。此时绝不吞输入：清掉动画状态，把这一次
+    // 滚轮当普通滚动执行 —— 手感退化成「无动画」，而不是「滚轮失灵」。
+    if (ss.active && smooth_now_ms() - ss.lastMs > 250.0) {
+        smooth_dbg_log("stall", smooth_now_ms() - ss.lastMs, dy_px,
+                       g_host.active ? g_host.active->scroll_y : -1.0f);
+        scroll_anim_stop(false);
+        ss.active = false;
         scroll_by(dy_px);
         return;
     }
@@ -560,9 +590,23 @@ void on_scroll_anim_tick() {
         return;
     }
     const double now = smooth_now_ms();
-    double dt = now - ss.lastMs;
+    const double rawDt = now - ss.lastMs;
     ss.lastMs = now;
-    dt = std::clamp(dt, 1.0, 64.0);
+    if (rawDt > 250.0) {
+        // 节拍中断（定时器被抢 / 系统挂起）后第一次回来：把余量一次性补上再收尾，
+        // 不按「一帧最多 32 行」逐帧追（那会让用户看到一段很长的追赶动画）。
+        const double zoomNow = std::max(0.25f, ss.zoom);
+        double remDev = 0.0;
+        if (global) remDev = (ss.targetG - smooth_global_pos()) * zoomNow;
+        else remDev = (static_cast<double>(ss.target) - g_host.active->scroll_y) * zoomNow;
+        const int step = static_cast<int>(std::lround(remDev));
+        smooth_dbg_log("resume", rawDt, step, g_host.active ? g_host.active->scroll_y : -1.0f);
+        scroll_anim_stop(false);
+        if (step != 0) scroll_by_impl(step, true);
+        if (g_host.canvas && g_host.canvas->IsShownOnScreen()) g_host.canvas->Update();
+        return;
+    }
+    double dt = std::clamp(rawDt, 1.0, 64.0);
     float remain = 0.0f;
     if (global) {
         // 全局坐标下的余量：锚点章怎么换都不影响它，跨章因此自然连续。

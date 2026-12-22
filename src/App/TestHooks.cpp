@@ -2072,6 +2072,14 @@ static void poll_test_hooks_body()
             { std::ofstream af(dir + "sr_test_wheel_armed.txt", std::ios::trunc); }
             wheel_step(dy);   // 与真机滚轮同一出口：分页/FXL 翻页语义可被钩子覆盖
         }
+        // SIMP-34 F3：构造「动画 active 但节拍已消失」，断言滚轮仍能推进（退化路径）。
+        if (std::filesystem::exists(dir + "sr_test_stall_tick.txt")) {
+            std::filesystem::remove(dir + "sr_test_stall_tick.txt", hookEc);
+            extern void smooth_scroll_stall_for_test();
+            smooth_scroll_stall_for_test();
+            std::ofstream rf(dir + "sr_test_stall_tick_done.txt", std::ios::trunc);
+            if (rf) rf << "stalled=1\n";
+        }
         if (!g_host.smoothScroll.active &&
             std::filesystem::exists(dir + "sr_test_wheel_armed.txt")) {
             std::filesystem::remove(dir + "sr_test_wheel_armed.txt", hookEc);
