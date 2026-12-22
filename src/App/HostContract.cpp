@@ -516,8 +516,11 @@ static bool toggle_fullscreen_bridge()
 // 弹层各自的 Esc 仍由各自窗口吃；这里是画布拿到 Esc 时的兜底（例如浮层已失焦）。
 static bool esc_chain()
 {
-    if (g_host.findText && g_host.findText->IsShown()) { close_find_bar_impl(); return true; }
-    if (g_host.paletteText && g_host.paletteText->IsShown()) { close_palette_impl(); return true; }
+    // 浮层「是否开着」只看它**自己的面板窗口**：findText / paletteText 是常驻的
+    // 1px 输入承接器，IsShown() 恒真（2026-12-22 探针抓到的真错：用它当判据会让
+    // Esc 永远走这一支，选区那级永远轮不到），所以这里用 findBar / palettePanel。
+    if (g_host.findBar && g_host.findBar->IsShown()) { close_find_bar_impl(); return true; }
+    if (g_host.palettePanel && g_host.palettePanel->IsShown()) { close_palette_impl(); return true; }
     if (g_host.active &&
         (!g_host.active->selection.empty() || !g_host.active->textSel.empty())) {
         esc_clear_selection();
