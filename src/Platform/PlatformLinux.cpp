@@ -82,7 +82,9 @@ void timer_loop(timer_detail::TimerCore* core)
             if (core->stopping.load(std::memory_order_acquire)) break;
             lk.unlock();
             if (timer_detail::enter_callback(core)) {
+                timer_detail::mark_callback_thread(core);
                 if (core->cb) core->cb(core->user_ctx);
+                timer_detail::clear_callback_thread(core);
                 if (!core->periodic) {
                     // oneshot 自回收：摘除注册表项；self 保活至线程函数退出。
                     auto taken = timer_detail::registry_take(reinterpret_cast<std::uintptr_t>(core));
@@ -131,6 +133,9 @@ void stop_precise_timer(uintptr_t id)
         std::lock_guard<std::mutex> lk(core->mtx);
         core->cv.notify_all();  // 唤醒睡眠中的工作线程
     }
+    // 在回调线程里停自己不能 join 自己的工作线程（死等）。工作线程持有共享引用，
+    // 循环看到 stopping 后会自行退出并把 worker_exited 置真，本次调用立即返回。
+    if (timer_detail::on_callback_thread(core.get())) return;
     timer_detail::wait_worker_exited(core.get());  // 等线程完全退出（含在途回调）
     timer_detail::wait_callbacks_done(core.get());
 }

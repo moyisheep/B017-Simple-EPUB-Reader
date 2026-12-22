@@ -373,3 +373,13 @@ target_include_directories(test_settings_recovery PRIVATE
 target_link_libraries(test_settings_recovery PRIVATE core platform ${SR_SQLITE_TARGET})
 target_compile_features(test_settings_recovery PRIVATE cxx_std_17)
 add_test(NAME settings_recovery COMMAND test_settings_recovery)
+
+# SIMP-34 F2 反向自证：定时器回调线程里 stop 自己必须立刻返回，且之后的定时器仍触发。
+# 只链 platform（winmm 由 platform 的 PUBLIC 依赖带进来），不碰 wx/渲染栈。
+add_executable(test_timer_selfstop tests/unit/test_timer_selfstop.cpp)
+target_include_directories(test_timer_selfstop PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform)
+target_link_libraries(test_timer_selfstop PRIVATE platform)
+target_compile_features(test_timer_selfstop PRIVATE cxx_std_17)
+add_test(NAME timer_selfstop COMMAND test_timer_selfstop)
+set_tests_properties(timer_selfstop PROPERTIES TIMEOUT 20)

@@ -34,6 +34,9 @@ struct TimerCore {
 
     std::atomic<bool> stopping{false};
     std::atomic<int> in_flight{0};  // 正在执行的回调数（含已进入但未退出）
+    // 正在执行回调的线程（回调入口写、回调出口清）。stop 用它判断「是不是自己在停自己」
+    // —— 那种情况下 join 语义的等待就是死等（见 on_callback_thread）。
+    std::thread::id callback_thread{};
 
     std::mutex mtx;
     std::condition_variable cv;
@@ -76,6 +79,21 @@ inline std::shared_ptr<TimerCore> registry_get(std::uintptr_t id) {
     std::lock_guard<std::mutex> lk(registry_mutex());
     auto it = registry().find(id);
     return it == registry().end() ? nullptr : it->second;
+}
+
+// 回调线程标记：回调入口置、出口清。stop 侧据此识别「在回调线程里停自己」。
+inline void mark_callback_thread(TimerCore* core)
+{
+    if (core) core->callback_thread = std::this_thread::get_id();
+}
+inline void clear_callback_thread(TimerCore* core)
+{
+    if (core) core->callback_thread = std::thread::id();
+}
+inline bool on_callback_thread(const TimerCore* core)
+{
+    return core && core->callback_thread != std::thread::id() &&
+           core->callback_thread == std::this_thread::get_id();
 }
 
 // 回调入口：与 stop 串行化“检查 stopping + 在途计数 +1”。

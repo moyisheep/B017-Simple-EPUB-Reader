@@ -107,7 +107,9 @@ void CALLBACK timer_proc(UINT /*uTimerID*/, UINT /*uMsg*/, DWORD_PTR dwUser,
     // 回调期间持有共享引用保活（stop 已摘除注册表时可能为空，此时 stop 正等待在途归零）。
     std::shared_ptr<timer_detail::TimerCore> keep =
         timer_detail::registry_get(reinterpret_cast<std::uintptr_t>(core));
+    timer_detail::mark_callback_thread(core);
     if (core->cb) core->cb(core->user_ctx);
+    timer_detail::clear_callback_thread(core);
     if (!core->periodic) {
         // oneshot 自回收：从注册表摘除并释放注册表引用；keep 保活至本函数退出。
         auto taken = timer_detail::registry_take(reinterpret_cast<std::uintptr_t>(core));
@@ -144,7 +146,18 @@ void stop_precise_timer(uintptr_t id)
     auto core = timer_detail::registry_take(id);
     if (!core) return;
     core->stopping.store(true, std::memory_order_release);
-    if (core->native_id != 0) timeKillEvent(static_cast<UINT>(core->native_id));
+    // 在回调线程里停自己：join 语义的等待就是死等。多媒体定时器的回调线程是进程级
+    // 共享的，它一旦卡住，本进程之后所有 timeSetEvent 都不再触发（滚轮节拍会静默失灵）。
+    // 这里的约定是「回调里 stop 立刻返回」：timeKillEvent 交给一条短命线程做（回调里
+    // 同步 kill 自己同样会等回调返回），本次调用不等待任何在途回调。
+    const bool self = timer_detail::on_callback_thread(core.get());
+    if (core->native_id != 0) {
+        const UINT native = static_cast<UINT>(core->native_id);
+        core->native_id = 0;
+        if (self) std::thread([native] { timeKillEvent(native); }).detach();
+        else timeKillEvent(native);
+    }
+    if (self) return;   // core 由回调线程的 keep 持有，回调返回后自然释放
     // timeKillEvent 不保证在途回调已结束；等待 in_flight 归零（join 语义）后才释放
     // core，杜绝 winmm 回调线程与调用线程竞态导致的 use-after-free。
     timer_detail::wait_callbacks_done(core.get());
