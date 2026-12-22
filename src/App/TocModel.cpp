@@ -308,8 +308,10 @@ RowInk row_ink(int depth)
     ink.number_drawn = depth < kNumberHiddenLevel;
     ink.number_inline = ink.number_drawn && depth >= kNumberInlineLevel;
     ink.number_x = ink.indent + kNumberColumnDip;
-    // 不显示行号时标题直接顶到缩进位：编号列的宽全部还给它。
-    ink.title_x = ink.number_drawn ? ink.number_x + kNumberGapDip : ink.indent;
+    // 不显示行号时**仍预留编号列**。旧口径把这一列还给标题，结果 L5/L6
+    // 的标题回弹到缩进位（18 DIP），看起来比 L1 还靠左——层级在屏幕上崩掉。
+    // 现在不管画不画行号，标题起点都落在同一条右缘之后。
+    ink.title_x = ink.number_x + kNumberGapDip;
     return ink;
 }
 

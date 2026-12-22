@@ -420,7 +420,8 @@ int main()
             CHECK(ink.title_x == 36 + 22 + 8);
         }
 
-        // L5/L6：不画行号、不占编号列 —— 标题起始 x == 缩进位。
+        // L5/L6：不画行号，但**仍占编号列** —— 标题起始 x 落在同一条右缘之后，
+        // 否则深层行会比父级更靠左（用户 2026-12-22 复审报的「层级回弹」）。
         int deep = 0;
         for (size_t i = 0; i < six.nodes.size(); ++i) {
             const Node& n = six.nodes[i];
@@ -429,7 +430,7 @@ int main()
             const toc_model::RowInk ink = toc_model::row_ink(n.depth);
             CHECK(!ink.number_drawn);
             CHECK(!ink.number_inline);
-            CHECK(ink.title_x == ink.indent);
+            CHECK(ink.title_x == ink.indent + 22 + 8);
             // 非空断言：模型确实给这一行算出了编号，否则「不画」是空转。
             CHECK(!toc_model::inline_prefix(n).empty());
             // 行文本串：不并入编号时就是标签本身，行首不得出现编号前缀。
@@ -441,6 +442,11 @@ int main()
             CHECK(toc_model::inline_prefix(n).find('.') != std::string::npos);
         }
         CHECK(deep == 4);   // L4 兄弟 ×1 + L5 ×2 + L6 ×1：样本数必须 > 0，且与夹具层级数一致
+
+        // 左边界单调：每一层的标题起点不得比上一层更靠左（允许相等）。
+        for (int d = 1; d <= 6; ++d) {
+            CHECK(toc_model::row_ink(d).title_x >= toc_model::row_ink(d - 1).title_x);
+        }
     }
 
     // ---- 折叠态不变式（2026-12-22）----------------------------------------
