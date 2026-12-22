@@ -66,7 +66,10 @@ void apply_status_visibility()
 {
     if (!g_host.statusRow) return;
     // 全屏期间状态栏一律不显示（同 apply_menu_visibility）。g_cfg 不动，退出即复原。
-    const bool show = !g_fullscreen_mode && g_cfg.displayStatusBar && statusbar_any_field_visible();
+    // 两行口径（2026-12-22）：行一是瞬时信息（打开失败/复制成功…），**即使所有可选字段
+    // 都关掉，它也要有地方显示**，所以不再用「有没有可见字段」决定整条显隐；
+    // 字段全关时行二整行收起、高度回落到单行（见 StatusBarView::ApplyHeight）。
+    const bool show = !g_fullscreen_mode && g_cfg.displayStatusBar;
     g_host.statusRow->Show(show);
     if (auto* par = g_host.statusRow->GetParent()) par->Layout();
 }

@@ -126,8 +126,12 @@ bool load_one_file(const std::string& path,
         std::string line = data.substr(pos, end - pos);
         pos = (eol == std::string::npos) ? data.size() + 1 : eol + 1;
 
-        // 去掉行尾 \r，兼容 Windows / Unix 两种换行
-        if (!line.empty() && line.back() == '\r') line.pop_back();
+        // 去掉**全部行尾 CR**（不只是第一个），兼容 Windows / Unix 两种换行，并吃掉
+        // 「外部工具把行尾写成 CR CR LF」这类写入事故：2026-12-22 状态栏出现
+        // 「全书：□0.0%」，根因就是 lang 里一行写成 CR CR LF，旧逻辑只剥一个 CR，
+        // 值尾残留的 U+000D 没有任何字体有字形，渲染成 tofu 方框。
+        // 只针对 CR：value 的前导/尾部空格是约定允许的，不许顺手剥。
+        while (!line.empty() && line.back() == '\r') line.pop_back();
 
         // 空行 / 注释行（允许行首空白后跟 '#'）
         const size_t first = line.find_first_not_of(" \t");
