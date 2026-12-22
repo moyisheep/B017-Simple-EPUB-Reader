@@ -1543,6 +1543,91 @@ static void poll_test_hooks_body()
         // 小字渲染取证（缺陷③）：目录行 / 状态栏 / 正文 三处的字体面、字号（DIP 与设备像素）、
         // 基线落在设备像素的分数。同字号同面的三处只要 px 与分数一致，就说明没有「另一套
         // 字形路径」，观感差异来自小字号 + 非整数缩放；另外量出卷行现用的 0.85em+bold。
+        // 菜单栏字号诊断：分开量 CJK 与拉丁的墨迹盒（不是行高），并给菜单栏自身高度。
+        // 判据用「墨迹高」而不是 GetCharHeight：CJK 走回退字体时 ascent/em 比例与拉丁不同，
+        // 行高会掩盖差异，墨迹才不会。
+        if (std::filesystem::exists(dir + "sr_test_ui_metrics.txt")) {
+            std::filesystem::remove(dir + "sr_test_ui_metrics.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_ui_metrics_result.txt", std::ios::trunc);
+            UiMenuBar* bar = nullptr;
+            std::function<void(wxWindow*)> findBar = [&](wxWindow* w) {
+                if (bar || !w) return;
+                for (wxWindow* ch : w->GetChildren()) {
+                    if (auto* bb = dynamic_cast<UiMenuBar*>(ch)) { bar = bb; return; }
+                    findBar(ch);
+                }
+            };
+            if (g_host.statusRow) findBar(wxGetTopLevelParent(g_host.statusRow));
+            const double scale = plat::ui_scale_factor() > 0 ? plat::ui_scale_factor() : 1.0;
+            rf << "scale=" << scale << "\n";
+            auto inkBox = [](wxDC& dc, const wxString& t, int* w, int* h, int* top) {
+                const wxSize ext = dc.GetTextExtent(t);
+                const int bw = std::max(8, ext.x + 16);
+                const int bh = std::max(8, dc.GetCharHeight() + 16);
+                wxBitmap bmp(bw, bh, 24);
+                {
+                    wxMemoryDC mem(bmp);
+                    mem.SetBackground(wxBrush(wxColour(255, 255, 255)));
+                    mem.Clear();
+                    mem.SetFont(dc.GetFont());
+                    mem.SetTextForeground(wxColour(0, 0, 0));
+                    mem.DrawText(t, 8, 8);
+                }
+                const wxImage img = bmp.ConvertToImage();
+                const unsigned char* px = img.GetData();
+                int x0 = -1, y0 = -1, x1 = -1, y1 = -1;
+                if (img.IsOk() && px) {
+                    for (int y = 0; y < img.GetHeight(); ++y)
+                        for (int x = 0; x < img.GetWidth(); ++x) {
+                            const unsigned char* q = px + (static_cast<size_t>(y) *
+                                static_cast<size_t>(img.GetWidth()) + static_cast<size_t>(x)) * 3;
+                            if (q[0] < 160 || q[1] < 160 || q[2] < 160) {
+                                if (x0 < 0) x0 = x;
+                                if (y0 < 0) y0 = y;
+                                x1 = x; y1 = y;
+                            }
+                        }
+                }
+                *w = (x0 < 0) ? 0 : (x1 - x0 + 1);
+                *h = (y0 < 0) ? 0 : (y1 - y0 + 1);
+                *top = (y0 < 0) ? -1 : (y0 - 8);   // 相对绘制基线的墨迹顶（负 = 在基线之上）
+            };
+            auto dumpFont = [&](const char* who, const wxFont& f, const char* text) {
+                if (!f.IsOk()) { rf << who << " err=no_font\n"; return; }
+                wxMemoryDC dc;
+                dc.SetFont(f);
+                const wxString t = wxString::FromUTF8(text);
+                int iw = 0, ih = 0, itop = -1;
+                inkBox(dc, t, &iw, &ih, &itop);
+                rf << who << " face=[" << std::string(f.GetFaceName().utf8_str()) << "]"
+                   << " px_dip=" << f.GetPixelSize().y
+                   << " px_dev=" << static_cast<double>(f.GetPixelSize().y) * scale
+                   << " pt=" << f.GetFractionalPointSize()
+                   << " char_h=" << dc.GetCharHeight()
+                   << " descent=n/a"
+                   << " ext=" << dc.GetTextExtent(t).x << "x" << dc.GetTextExtent(t).y
+                   << " ink=" << iw << "x" << ih << " ink_top=" << itop << "\n";
+            };
+            if (bar) {
+                const wxFont mf = bar->GetFont();
+                rf << "menubar_h=" << bar->GetSize().y << "\n";
+                dumpFont("menu_all", mf, "è§å¾(V)");
+                dumpFont("menu_cjk_view", mf, "è§å¾");
+                dumpFont("menu_latin_v", mf, "(V)");
+                dumpFont("menu_cjk_tool", mf, "å·¥å·");
+                dumpFont("menu_latin_g", mf, "(G)");
+                dumpFont("menu_cjk_file", mf, "æä»¶");
+                dumpFont("menu_latin_f", mf, "(F)");
+            } else {
+                rf << "menubar=0\n";
+            }
+            if (g_host.statusRow) {
+                dumpFont("status_text", g_host.statusRow->GetFont(), "é¡µ: 1/1 Â· 0%");
+                rf << "status_h=" << g_host.statusRow->GetSize().y << "\n";
+            }
+            if (g_host.toc) dumpFont("toc_row", g_host.toc->GetFont(), "ç¬¬ä¸ç« ");
+            rf << "done=1\n";
+        }
         if (std::filesystem::exists(dir + "sr_test_font_metrics.txt")) {
             std::filesystem::remove(dir + "sr_test_font_metrics.txt", hookEc);
             std::ofstream rf(dir + "sr_test_font_metrics_dump.txt", std::ios::trunc);
