@@ -556,6 +556,30 @@ void poll_hooks_part4(const std::string& dir)
         // 目录栏键盘导航取证：逐行送 ↑/↓/←/→/Home/End/Return 给目录视图，
         // 每步记录「选中节点 / 可见行数 / 当前 spine」，用来验证键盘上下移动、
         // 左右折叠展开与回车跳转（不依赖鼠标注入）。
+        // 目录长标题揭示取证：浮层屏幕矩形 vs 面板矩形 vs 每个可见行矩形。
+        // 三个数对应判据：相交面积和（必须 0）/ 浮层宽 / 面板宽。
+        if (std::filesystem::exists(dir + "sr_test_toc_tipdump.txt")) {
+            std::filesystem::remove(dir + "sr_test_toc_tipdump.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_toc_tipdump_result.txt", std::ios::trunc);
+            if (rf && g_host.toc) {
+                const wxRect tip = g_host.toc->TipScreenRectForProbe();
+                const wxRect panel(g_host.toc->ClientToScreen(wxPoint(0, 0)), g_host.toc->GetClientSize());
+                long overlap = 0;
+                for (int r = 0; r < g_host.toc->RowCount(); ++r) {
+                    const wxRect row(g_host.toc->ClientToScreen(wxPoint(0, g_host.toc->RowTopForProbe(r))),
+                                     wxSize(g_host.toc->GetClientSize().x, g_host.toc->RowHeightForProbe(r)));
+                    const wxRect in = tip.Intersect(row);
+                    if (!in.IsEmpty()) overlap += static_cast<long>(in.width) * in.height;
+                }
+                rf << "tip_visible=" << (g_host.toc->TipVisible() ? 1 : 0)
+                   << " tip=" << tip.x << "," << tip.y << "," << tip.width << "x" << tip.height
+                   << " panel=" << panel.x << "," << panel.y << "," << panel.width << "x" << panel.height
+                   << " overlap_px2=" << overlap
+                   << " gap_to_panel=" << (tip.x - (panel.x + panel.width)) << "\n";
+                rf << "sel=" << g_host.toc->SelectedNode() << "\n";
+                rf.flush();
+            }
+        }
         if (std::filesystem::exists(dir + "sr_test_toc_key.txt")) {
             std::vector<std::string> keys;
             {
