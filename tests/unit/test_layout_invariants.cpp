@@ -154,29 +154,28 @@ public:
     }
     const char* get_default_font_name() const override { return metrics_->get_default_font_name(); }
 
-    void draw_text(litehtml::uint_ptr, const char*, litehtml::uint_ptr, litehtml::web_color,
-                   const litehtml::position&, const litehtml::clipping*) override
+    void draw_text(litehtml::uint_ptr, const char*, const litehtml::draw_text_opt&) override
     {
         ++draw_calls;
     }
-    void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker*,
+    void draw_list_marker(litehtml::uint_ptr, const litehtml::list_marker&,
                           const litehtml::clipping*) override
     {
         ++draw_calls;
     }
-    void load_image(const char* src, const char*, bool) override { (void)src; }
-    void get_image_size(const char* src, const char*, litehtml::size& sz) override
+    litehtml::uint_ptr load_image(const std::string& src, const std::string&, bool) override
     {
         (void)src;
-        sz = { 0, 0 };
+        return 0;   // 本测试不断言图片：返回 0 让 litehtml 当作「无图」
     }
+    void get_image_size(litehtml::uint_ptr, litehtml::size& sz) override { sz = { 0, 0 }; }
     litehtml::element::ptr create_element(const char*, const litehtml::string_map&,
                                           const std::shared_ptr<litehtml::document>&) override
     {
         return nullptr;   // 用内置元素工厂
     }
-    void draw_image(litehtml::uint_ptr, const litehtml::background_layer&, const std::string&,
-                    const std::string&, const litehtml::clipping*) override
+    void draw_image(litehtml::uint_ptr, const litehtml::background_layer&, litehtml::uint_ptr,
+                    const litehtml::clipping*) override
     {
         ++draw_calls;
     }
@@ -229,6 +228,8 @@ public:
         client = { 0, 0, static_cast<litehtml::pixel_t>(viewport_w_),
                    static_cast<litehtml::pixel_t>(viewport_h_) };
     }
+    int viewport_width() const { return viewport_w_; }
+
     void get_media_features(litehtml::media_features& mf) const override
     {
         mf.type = litehtml::media_type_screen;
@@ -295,7 +296,7 @@ public:
         doc_ = litehtml::document::createFromString(
             { html.c_str(), litehtml::encoding::utf_8 }, container_.get(), litehtml::master_css);
         if (!doc_) return false;
-        doc_->render(static_cast<litehtml::pixel_t>(container_->get_viewport_w()));
+        doc_->render(static_cast<litehtml::pixel_t>(container_->viewport_width()));
         height_ = static_cast<float>(doc_->height());
         return true;
     }
@@ -314,7 +315,9 @@ public:
                     auto t = std::dynamic_pointer_cast<litehtml::el_text>(el);
                     auto par = el->parent();
                     if (t && par) {
-                        const std::string drawn = t->drawn_text();
+                        // 上游把 display_text() 移进了 protected：改用公开的 rendered_text()。
+                        const std::string* drawnp = t->rendered_text();
+                        const std::string drawn = drawnp ? *drawnp : std::string();
                         if (!drawn.empty()) {
                             const litehtml::position p = absolute_ri_box(ri);
                             Item item;
