@@ -151,6 +151,8 @@ private:
     size_t m_manifest_unsafe = 0;           // S3：清单里指向包外（../、绝对、盘符、UNC）被拒的条目数
     mz_zip_archive zip = {};
     std::FILE* m_zip_file = nullptr;   // init_cfile 通道的宽路径 FILE*；miniz 不代管，clear/析构时 fclose
+    // 内存来源背衬：init_mem 通道下 miniz 不复制缓冲，这份 shared_ptr 必须活到 reader_end。
+    std::shared_ptr<const std::vector<std::uint8_t>> m_zip_mem;
     // zip 句柄互斥：miniz 内部定位/解压状态可变，UI 线程（章节名查询）与 worker
     // 线程（正文解压）并发访问同一实例时会数据竞争；read_zip/load/clear 全程持锁。
     std::mutex m_zipMtx;

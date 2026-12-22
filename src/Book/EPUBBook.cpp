@@ -414,6 +414,7 @@ void EPUBBook::clear()
         std::lock_guard<std::mutex> lk(m_zipMtx);
         mz_zip_reader_end(&zip);
         if (m_zip_file) { std::fclose(m_zip_file); m_zip_file = nullptr; }   // init_cfile 通道：FILE* 归本类管理
+        m_zip_mem.reset();                                                 // init_mem 通道：缓冲归本类管理
         m_cache.clear();
         m_gate.reset();
         m_total_words = 0;
@@ -946,12 +947,14 @@ std::string EPUBBook::get_string_locked(const std::string& path)
 }
 
 bool EPUBBook::load(const bookio::Source& source) {
-    if (!source.has_path()) {
-        m_error = "EPUB 只支持路径来源";
+    const bool from_mem = source.has_memory();
+    if (!from_mem && !source.has_path()) {
+        m_error = "EPUB 只支持路径或内存来源";
         m_errorKind = LoadErrorKind::UnsupportedInMemory;
         return false;
     }
-    const std::string& epub_path = source.path();
+    // 内存来源没有真实路径：name_hint 只用于调试/书名兜底，绝不参与文件访问。
+    const std::string epub_path = from_mem ? source.name_hint() : source.path();
     // SR_DEBUG=1 时留痕（常驻排障通道，见 DebugLog.h）
     plat::debug_log("[EPUB load] enter: " + epub_path);
 
@@ -962,7 +965,28 @@ bool EPUBBook::load(const bookio::Source& source) {
     std::lock_guard<std::mutex> zipLk(m_zipMtx);
     mz_zip_reader_end(&zip);           // 先关闭旧 zip
     if (m_zip_file) { std::fclose(m_zip_file); m_zip_file = nullptr; }
+    m_zip_mem.reset();
     memset(&zip, 0, sizeof(zip));
+
+    if (from_mem) {
+        // 内存来源：miniz 不复制缓冲，m_zip_mem 必须活到 mz_zip_reader_end。
+        m_zip_mem = source.memory_ref();
+        if (!m_zip_mem || m_zip_mem->empty() ||
+            !mz_zip_reader_init_mem(&zip, m_zip_mem->data(),
+                                    static_cast<size_t>(m_zip_mem->size()), 0)) {
+            const int zerr = mz_zip_get_last_error(&zip);
+            m_error = "zip init failed (mem=" +
+                      std::to_string(m_zip_mem ? m_zip_mem->size() : 0) +
+                      ", miniz_err=" + std::to_string(zerr) + ")";
+            m_errorKind = LoadErrorKind::Corrupt;
+            record_failure(bookfail::LoadErrorStage::Container, "ZIP-01",
+                           "mem=" + std::to_string(m_zip_mem ? m_zip_mem->size() : 0) +
+                               ", miniz_err=" + std::to_string(zerr),
+                           epub_path);
+            m_zip_mem.reset();
+            return false;
+        }
+    } else {
 
     // os_path/fopen_utf8 边界（audit：窄字符文件 API 按 ANSI 解释，中文路径打不开）。
     // vcpkg miniz 无 mz_zip_reader_init_file_w：fopen_utf8 + init_cfile 通道
@@ -1040,8 +1064,10 @@ bool EPUBBook::load(const bookio::Source& source) {
 
         return false;
     }
+    }   // from_mem 分支结束（两条通道共用下面的 OPF/spine/TOC 解析）
 
-    // 内部统一 UTF-8 保存（get_book_path 消费方按 CP_UTF8 解码）
+    // 内部统一 UTF-8 保存（get_book_path 消费方按 CP_UTF8 解码）。
+    // 内存来源没有真实路径，这里存 name_hint（可能为空）。
     m_current_book_path = epub_path;
     openstage::mark_unpacked();   // 解包段：ZIP 中央目录就绪，以下进入 OPF/spine/TOC 解析
     parse_ocf();
