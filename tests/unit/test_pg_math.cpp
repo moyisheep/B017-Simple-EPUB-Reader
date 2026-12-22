@@ -35,10 +35,10 @@ int main()
 
     // 当前页：0 顶部；跨过一页进入第 2 页；越界钳到末页。
     const float vh = view_h_doc(vhPx, 1.0f);
-    CHECK(page_for(0.0f, vh, cntZ1) == 0);
-    CHECK(page_for(vh + 1.0f, vh, cntZ1) == 1);
-    CHECK(page_for(docH, vh, cntZ1) == cntZ1 - 1);
-    CHECK(page_for(-5.0f, vh, cntZ1) == 0);
+    CHECK(page_for(0.0f, vh, docH, cntZ1) == 0);
+    CHECK(page_for(vh + 1.0f, vh, docH, cntZ1) == 1);
+    CHECK(page_for(docH, vh, docH, cntZ1) == cntZ1 - 1);
+    CHECK(page_for(-5.0f, vh, docH, cntZ1) == 0);
 
     // 页顶：第 1 页顶 = vh；末页顶 = docH - vh_doc；n 越界钳制。
     CHECK(feq(page_top(1, vh, docH), vh));
@@ -48,8 +48,42 @@ int main()
     // 短文档不足一页：恒 1 页，页顶 0。
     const int one = page_count(100.0f, vh);
     CHECK(one == 1);
-    CHECK(page_for(50.0f, vh, one) == 0);
+    CHECK(page_for(50.0f, vh, 100.0f, one) == 0);
     CHECK(feq(page_top(0, vh, 100.0f), 0.0f));
+
+    // last page reachable (2026-12-22 fix): page_for must invert page_top.
+    {
+        struct Case { float docH2, vh2; int count2; };
+        const Case cases[] = {
+            { 1267.47f, 720.0f, 2 },
+            { 2123.33f, 751.0f, 3 },
+            { 2160.0f, 720.0f, 3 },
+            { 5000.0f, 613.0f, 9 },
+            { 100.0f, 720.0f, 1 },
+        };
+        int swept = 0;
+        for (const Case& c : cases) {
+            const int n = page_count(c.docH2, c.vh2);
+            CHECK(n == c.count2);
+            for (int i = 0; i < n; ++i) {
+                const float top = page_top(i, c.vh2, c.docH2);
+                ++swept;
+                const int got = page_for(top, c.vh2, c.docH2, n);
+                if (got != i) {
+                    std::printf("FAIL inverse i=%d got=%d doc=%.2f vh=%.2f\n",
+                                i, got, c.docH2, c.vh2);
+                    ++g_fail;
+                }
+            }
+            for (int i = 0; i + 1 < n; ++i) {
+                const float lo = page_top(i, c.vh2, c.docH2);
+                const float hi = page_top(i + 1, c.vh2, c.docH2);
+                if (hi <= lo) continue;
+                CHECK(page_for(lo + (hi - lo) * 0.5f, c.vh2, c.docH2, n) == i);
+            }
+        }
+        CHECK(swept >= 15);
+    }
 
     if (g_fail) { std::printf("pg_math: %d FAIL\n", g_fail); return 1; }
     std::printf("pg_math: OK\n");

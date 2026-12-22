@@ -520,9 +520,9 @@ int main_impl(const std::vector<std::string>& args) {
             req(pgmath::page_count(100.0f, 100.0f) == 1, "pgmath page_count exact");
             req(pgmath::page_count(150.0f, 100.0f) == 2, "pgmath page_count ceil");
             req(pgmath::page_count(0.0f, 100.0f) == 1,   "pgmath page_count min=1");
-            req(pgmath::page_for(0.0f, 100.0f, 2) == 0,  "pgmath page_for first");
-            req(pgmath::page_for(199.0f, 100.0f, 2) == 1,"pgmath page_for clamp last");
-            req(pgmath::page_for(999.0f, 100.0f, 2) == 1,"pgmath page_for overflow clamp");
+            req(pgmath::page_for(0.0f, 100.0f, 150.0f, 2) == 0,  "pgmath page_for first");
+            req(pgmath::page_for(199.0f, 100.0f, 150.0f, 2) == 1,"pgmath page_for clamp last");
+            req(pgmath::page_for(999.0f, 100.0f, 150.0f, 2) == 1,"pgmath page_for overflow clamp");
             req(pgmath::page_step(0, 1, 3) == 1 && pgmath::page_step(0, -1, 3) == 0,
                 "pgmath page_step clamps");
         } else {

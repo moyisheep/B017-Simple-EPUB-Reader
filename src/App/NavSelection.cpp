@@ -1267,7 +1267,8 @@ int pg_page_count() {
 
 // ---- moved from wx_portable_host.cpp line 2731 ----
 int pg_current_page() {
-    return pgmath::page_for(g_host.active->scroll_y, pg_viewport_h_doc(), pg_page_count());
+    return pgmath::page_for(g_host.active->scroll_y, pg_viewport_h_doc(),
+                            g_host.active->doc_h, pg_page_count());
 }
 
 // ---- moved from wx_portable_host.cpp line 2735 ----
