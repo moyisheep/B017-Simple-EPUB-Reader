@@ -740,7 +740,8 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
         if (d.progressPct >= 0) {
             metaLine += "  ·  " + std::to_string(d.progressPct) + "%";
         }
-        if (d.spineTotal > 0 && d.spineNo > 0) {
+        // 只有一章的书（小说集篇类）不报位置：「第 1/1 章」不告诉读者任何东西。
+        if (d.spineTotal > 1 && d.spineNo > 0) {
             metaLine += "  ·  第 " + std::to_string(d.spineNo) + "/" +
                         std::to_string(d.spineTotal) + " 章";
         }
