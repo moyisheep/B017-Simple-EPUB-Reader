@@ -156,6 +156,64 @@ void poll_hooks_part4(const std::string& dir)
         }
     }
     {
+        // 画布底部提示带取证（2026-12-22 拍板 C）：
+        //   sr_test_toast.txt 第 1 行 = 消息文本（空 = 默认探针消息）；第 2 行 = wheel(0/1)
+        // wheel=1 时在提示带中心派发一次滚轮事件，用来证明「提示带不吃事件」。
+        if (std::filesystem::exists(dir + "sr_test_toast.txt")) {
+            std::string text = "probe toast message";
+            int wheel = 0;
+            {
+                std::ifstream f(dir + "sr_test_toast.txt");
+                if (f) {
+                    std::getline(f, text);
+                    f >> wheel;
+                }
+            }
+            std::filesystem::remove(dir + "sr_test_toast.txt", hookEc);
+            while (!text.empty() && (text.back() == 13 || text.back() == 10)) text.pop_back();
+            if (text.empty()) text = "probe toast message";
+            std::ofstream rf(dir + "sr_test_toast_result.txt", std::ios::trunc);
+            set_status_text(text);   // 走公共入口：反臂开关 SR_TOAST_TO_STATUS=1 时才写状态栏
+            if (wxTheApp) wxTheApp->Yield(true);
+            if (g_host.canvas) {
+                g_host.canvas->Refresh(false);
+                wxTheApp->Yield(true);
+            }
+            const float scrollBefore = g_host.active ? g_host.active->scroll_y : -1.0f;
+            const int spineBefore = g_host.active ? g_host.active->cur_spine : -1;
+            int wheelSent = 0;
+            if (wheel && g_host.canvas) {
+                const int cx = toast_band_x() + toast_band_w() / 2;
+                const int cy = toast_band_y() + toast_band_h() / 2;
+                g_host.canvas->SetFocus();   // 滚轮走焦点链，先确保画布有焦点
+                wxMouseEvent ev(wxEVT_MOUSEWHEEL);
+                ev.SetEventObject(g_host.canvas);
+                ev.SetPosition(wxPoint(cx, cy));
+                ev.m_wheelRotation = -120;      // 向下滚（老 wx 无 setter）
+                ev.m_wheelDelta = 120;
+                g_host.canvas->GetEventHandler()->ProcessEvent(ev);
+                ++wheelSent;
+                for (int i = 0; i < 5; ++i) { wxTheApp->Yield(true); wxMilliSleep(30); }
+            }
+            const float scrollAfter = g_host.active ? g_host.active->scroll_y : -1.0f;
+            const int spineAfter = g_host.active ? g_host.active->cur_spine : -1;
+            const char* e_legacy = std::getenv("SR_TOAST_TO_STATUS");
+            rf << "legacyEnv=[" << (e_legacy ? e_legacy : "(unset)") << "] "
+               << "toast=[" << toast_text() << "] active=" << (toast_active() ? 1 : 0)
+               << " rect=" << toast_band_x() << "," << toast_band_y() << ","
+               << toast_band_w() << "," << toast_band_h()
+               << " px=" << (toast_band_w() * toast_band_h())
+               << " wheelSent=" << wheelSent
+               << " scrollBefore=" << scrollBefore << " scrollAfter=" << scrollAfter
+               << " spineBefore=" << spineBefore << " spineAfter=" << spineAfter
+               << " spineDelta=" << (spineAfter - spineBefore)
+               << " scrollDelta=" << (scrollAfter - scrollBefore) << "\n";
+            if (g_host.statusRow)
+                rf << "layout=[" << g_host.statusRow->LastDiag() << "]" << "\n";
+            rf << "done=1\n";
+        }
+    }
+    {
         // 状态栏整条位图取证（2026-12-22 重叠/并集重画实验）：本机没有桌面抓图，
         // 状态栏又是 wx 子窗口、不进画布合成，所以用同一套绘制代码离屏渲染到位图。
         // 输入：第 1 行 = 文件名；第 2 行 = clean(1 抑制瞬时消息)；第 3 行 = hoverY
