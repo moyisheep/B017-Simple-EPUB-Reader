@@ -1410,13 +1410,19 @@ static void poll_test_hooks_body()
                     if (!line.empty()) lines.push_back(line);
             }
             std::filesystem::remove(dir + "sr_test_navback.txt", hookEc);
-            std::ofstream out(dir + "sr_test_navback_out.txt", std::ios::trunc);
+            // 追加而不是截断：驱动脚本会在一次会话里分几次写钩子文件，截断会把
+            // 前面几轮的 mark 全冲掉（实测只剩最后一批）。
+            std::ofstream out(dir + "sr_test_navback_out.txt", std::ios::app);
             const auto settle = [] {
                 for (int i = 0; i < 200; ++i) {
                     if (wxTheApp) wxTheApp->Yield(true);
                     const bool anchored = g_host.active->pendingAnchor;
                     const bool fragment = !g_host.active->pendingFragment.empty();
-                    if (!anchored && !fragment && g_host.active->doc) return i;
+                    // doc_h>1：文档已排版（只有 doc 指针不代表布局完成，
+                    // 实测过早返回会读到 doc_h=1，位置比较全变 0==0 的空断言）。
+                    if (!anchored && !fragment && g_host.active->doc &&
+                        g_host.active->doc_h > 1.0f)
+                        return i;
                 }
                 return 200;
             };
@@ -1431,7 +1437,7 @@ static void poll_test_hooks_body()
                     << "\n";
                 out.flush();   // 每行 flush：脚本常以强杀收尾，攒批会整批丢失
             };
-            out << "steps=" << lines.size() << "\n";
+            out << "run steps=" << lines.size() << "\n";
             for (const std::string& line : lines) {
                 const std::size_t sp = line.find(' ');
                 const std::string verb = line.substr(0, sp);

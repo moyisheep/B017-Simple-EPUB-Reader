@@ -311,8 +311,15 @@ void navigate_link(const std::string& href)
 
     // SIMP-9：正文链接跳转前把当前阅读点压栈。脚注弹窗的**预览**不经过这里
     //（见 HostContract 的 footnote 分支），只有真跳转（含弹窗里点"跳到正文"）
-    // 才压一次；目标解析失败时不动栈，避免"点了没跳"也留一条。
-    if (target_spine >= 0 || !t.fragment.empty()) nav_history_push_current();
+    // 才压一次。**目标必须真的能落地才压栈**：跨章看 spine 是否解析到，同章片段
+    // 要 fragment_y 真的找到锚点——否则点了不动的死链也会塞进返回栈，
+    // 用户按"返回"会原地不动一次，等于骗人。
+    bool will_jump = target_spine >= 0;
+    if (!will_jump && !t.fragment.empty()) {
+        float anchor_y = 0.0f;
+        will_jump = fragment_y(t.fragment, anchor_y);
+    }
+    if (will_jump) nav_history_push_current();
 
     clear_selection();
     g_host.active->pendingFragment = t.fragment;
