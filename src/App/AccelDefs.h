@@ -6,6 +6,8 @@
 // 壳层（wx_main_portable.cpp）按本表构建加速器表；偏好对话框（宿主 TU）
 // 仅读写 g_cfg.keys 手势串，冲突检测复用 cmds::parse_gestures。
 // 范围限既有命令集，不登记未落地功能。
+// SIMP-34：F11 从「菜单栏显隐」改绑「全屏」，菜单栏挪到 Ctrl+M；全屏的平台实现
+// 归 SIMP-17（ShowFullScreen 目前是空桩），键位先落在 src/App/KeyMap.h 的阅读作用域。
 // ============================================================================
 
 #include <cstddef>
@@ -32,7 +34,7 @@ inline const Def* table()
         { "tab_next",     "Ctrl+Tab",        "dlg.prefs.keys.tab_next",     19012, cmds::Cmd::NightMode },
         { "tab_prev",     "Ctrl+Shift+Tab",  "dlg.prefs.keys.tab_prev",     19013, cmds::Cmd::NightMode },
         { "tab_close",    "Ctrl+W",          "dlg.prefs.keys.tab_close",    19014, cmds::Cmd::NightMode },
-        { "menubar",      "F11",             "dlg.prefs.keys.menubar",       -1,   cmds::Cmd::ToggleMenuBar },
+        { "menubar",      "Ctrl+M",          "dlg.prefs.keys.menubar",       -1,   cmds::Cmd::ToggleMenuBar },
         { "reload",       "F5",              "dlg.prefs.keys.reload",        -1,   cmds::Cmd::Reload },
         { "font_bigger",  "Ctrl+=",          "dlg.prefs.keys.font_bigger",   -1,   cmds::Cmd::FontBigger },
         { "font_smaller", "Ctrl+-",          "dlg.prefs.keys.font_smaller",  -1,   cmds::Cmd::FontSmaller },

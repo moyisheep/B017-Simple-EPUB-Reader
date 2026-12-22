@@ -139,7 +139,7 @@ const std::vector<Entry>& table()
         cmd("cmd.toggle_statusbar","palette.cmd.toggle_statusbar","palette.cat.panel",
             cmds::Cmd::ToggleStatusBar, "",      "toggle status bar"),
         cmd("cmd.toggle_menubar", "palette.cmd.toggle_menubar","palette.cat.panel",
-            cmds::Cmd::ToggleMenuBar,   "F11",   "toggle menu bar"),
+            cmds::Cmd::ToggleMenuBar,   "Ctrl+M", "toggle menu bar"),
         cmd("cmd.toggle_scrollbar","palette.cmd.toggle_scrollbar","palette.cat.panel",
             cmds::Cmd::ToggleScrollbar, "",      "toggle scroll bar"),
         // 分页设计 A4：页布局四模式（与菜单单选组 5131-5134 同源接线）。

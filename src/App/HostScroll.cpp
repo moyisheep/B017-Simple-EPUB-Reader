@@ -441,6 +441,9 @@ void scroll_anim_stop(bool commit) {
 // 测试钩子读数：当前平滑滚动「目标」的全局位置。滚轮加速度这类判据要比的是
 // 「这一次事件让应用决定滚多少」，用 target 而不是最终落点：target 在同一调用栈里
 // 就能读到，不受重绘耗时、章高回投（prefix 漂移）影响。
+// 测试钩子读数：动画是否在推进（「平滑滚动不平滑」专项要比「开/不开」两条腿）。
+bool smooth_anim_active_for_test() { return g_host.smoothScroll.active; }
+
 double smooth_target_g_for_test()
 {
     const auto& ss = g_host.smoothScroll;

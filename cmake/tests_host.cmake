@@ -376,6 +376,15 @@ add_test(NAME settings_recovery COMMAND test_settings_recovery)
 
 # SIMP-34 F2 反向自证：定时器回调线程里 stop 自己必须立刻返回，且之后的定时器仍触发。
 # 只链 platform（winmm 由 platform 的 PUBLIC 依赖带进来），不碰 wx/渲染栈。
+# SIMP-34：键位表自检（纯数据，不需要开应用，也不链 app_wx）。
+add_executable(test_keymap tests/unit/test_keymap.cpp src/App/KeyMap.cpp)
+target_include_directories(test_keymap PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Core)
+target_compile_features(test_keymap PRIVATE cxx_std_17)
+add_test(NAME keymap COMMAND test_keymap)
+set_tests_properties(keymap PROPERTIES TIMEOUT 20)
+
 add_executable(test_timer_selfstop tests/unit/test_timer_selfstop.cpp)
 target_include_directories(test_timer_selfstop PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform)

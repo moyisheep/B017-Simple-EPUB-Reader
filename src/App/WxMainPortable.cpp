@@ -595,6 +595,7 @@ public:
         m_uiBar = new UiMenuBar(frame);
         if (wxSizer* fs = frame->GetSizer()) fs->Insert(0, m_uiBar, 0, wxEXPAND);
         m_uiBar->SetModel(m_bar);
+        ui_portable::g_host.uiBar = m_uiBar;   // 取证用（见 HostState.h）
         m_uiBar->SetGlobalKeySink([frame](wxKeyEvent& ke) {
             return dispatch_gesture_key(ke, frame->GetEventHandler());
         });

@@ -79,6 +79,9 @@ struct HostState {
     wxWindow* canvas = nullptr;
     wxPanel* canvasWrap = nullptr;   // 画布 + 原生纵向滚动条横向容器
     UiScrollBar* vscroll = nullptr;  // 文档区自绘纵向滚动条（主题 token 绘制，不抢焦点）
+    // SIMP-34 取证用：壳层自绘菜单顶栏的指针（壳启动时注册）。只为「滚动期间 chrome
+    // 颜色是否逐字节不变」这类判据能抓到真实界面，不参与任何产品逻辑。
+    wxWindow* uiBar = nullptr;
     // v2 状态栏：宿主根面板底部一行自建（章节主字段 + 右侧排版元信息），不用原生 wxStatusBar。
     StatusBarView* statusRow = nullptr;   // 状态栏 v3 自绘行（进度线 + 分段指标）
     wxMenuBar* menubar = nullptr;

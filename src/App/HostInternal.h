@@ -246,6 +246,8 @@ void vertical_selection_drag(float cx, float cy, bool begin_new);
 sel::Point doc_point_to_client(float dx, float dy);
 void clear_selection();
 void esc_clear_selection();
+// SIMP-34：wx 键码 → 中性码（键位表的边界翻译；测试钩子与键位处理器同源）。
+int keymap_neutral_key(int wxKey);
 std::string basename_of(const std::string& p);
 bool scroll_to_fragment(const std::string& fragment);
 bool fragment_y(const std::string& fragment, float& y_out);              // S5：片段锚点 → 章内 y

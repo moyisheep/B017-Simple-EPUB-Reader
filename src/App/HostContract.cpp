@@ -15,6 +15,7 @@
 #include "UiMenuBar.h"          // 自绘菜单顶栏 + 主题化右键菜单弹层
 #include "ImageViewer.h"        // 插图查看器（点图打开覆盖层查看）
 #include "AccelDefs.h"          // 右键菜单回显快捷键：与加速器表同源
+#include "KeyMap.h"              // SIMP-34：阅读作用域单一来源键位表
 #include "GotoCommands.h"       // Ctrl+G 跳转（右键「跳转…」）
 #include "../Core/Lang.h"    // 语言切换（set_preferred / reload）
 #include "../Core/CustomTheme.h"       // 设置页：自定义三色派生
@@ -387,51 +388,68 @@ constexpr int kRepeatTimerId = wxID_HIGHEST + 91;
 constexpr int kRepeatDelayMs = 300;
 constexpr int kRepeatIntervalMs = 33;
 
-int g_repeatKey = 0;          // 0 = 没有进行中的长按
+keymap::Action g_repeatAction = keymap::Action::None;   // None = 没有进行中的长按
 long long g_repeatDispatches = 0;   // 重复节拍实际执行次数（测试钩子读数）
 bool g_repeatFired = false;   // 首触发是否已经发生（决定下一次用延迟还是固定间隔）
 wxTimer* g_repeatTimer = nullptr;
 bool g_repeatTickBound = false;
 
-bool repeat_owns_key(int key)
+// 哪些动作值得连发：翻页与滚行。定位（Home/End）、搜索、复制、全屏、目录都不连发。
+bool repeat_owns_action(keymap::Action a)
 {
-    switch (key) {
-    case WXK_PAGEUP: case WXK_PAGEDOWN: case WXK_UP: case WXK_DOWN:
-    case WXK_LEFT: case WXK_RIGHT: case WXK_SPACE:
+    switch (a) {
+    case keymap::Action::PageNext: case keymap::Action::PagePrev:
+    case keymap::Action::LineUp: case keymap::Action::LineDown:
+    case keymap::Action::LineLeft: case keymap::Action::LineRight:
         return true;
     default: return false;
     }
 }
 } // namespace
 
-// F18 竖排：方向键/翻页键映射到列轴。vertical-rl 里「向前」是往左（下一列在左边），
-// 所以 LEFT = 前进、RIGHT = 后退；一页的步长 = 版心宽（与 page_delta 同口径）。
-// 返回 true = 该键被阅读导航消费。
-static bool nav_key_action(int key)
+// ============================================================
+// SIMP-34 键位派发：手势在 keymap::table() 里解析，这里只按动作执行。
+// 竖排（F18）：方向键/翻页键映射到列轴。vertical-rl 里「向前」是往左（下一列在
+// 左边），所以 LEFT = 前进、RIGHT = 后退；一页步长 = 版心宽（与 page_delta 同口径）。
+// 返回 true = 该动作被阅读导航消费。
+// ============================================================
+// Esc 链在本块之后定义（它要看画布之外的窗口/浮层状态）。
+static bool esc_chain();
+static bool toggle_fullscreen_bridge();
+
+
+static bool dispatch_reading_action(keymap::Action a)
 {
     if (!g_host.active) return false;
-    if (reading_vertical_active()) {
-        const float pageW = vertical_page_width();
-        switch (key) {
-        case WXK_LEFT:  vertical_scroll_by(60.0f);  return true;
-        case WXK_RIGHT: vertical_scroll_by(-60.0f); return true;
-        case WXK_UP:    vertical_scroll_by(-60.0f); return true;
-        case WXK_DOWN:  vertical_scroll_by(60.0f);  return true;
-        case WXK_PAGEUP:   vertical_scroll_by(-pageW); return true;
-        case WXK_PAGEDOWN: vertical_scroll_by(pageW);  return true;
-        case WXK_SPACE:    vertical_scroll_by(pageW);  return true;
-        default: break;
-        }
-    }
-    switch (key) {
-    case WXK_PAGEUP:   page_delta(-1); return true;
-    case WXK_PAGEDOWN: page_delta(+1); return true;
-    case WXK_HOME:
+    const bool vertical = reading_vertical_active();
+    const float pageW = vertical ? vertical_page_width() : 0.0f;
+    switch (a) {
+    case keymap::Action::PageNext:
+        if (vertical) vertical_scroll_by(pageW); else page_delta(+1);
+        return true;
+    case keymap::Action::PagePrev:
+        if (vertical) vertical_scroll_by(-pageW); else page_delta(-1);
+        return true;
+    case keymap::Action::LineUp:
+        if (vertical) vertical_scroll_by(-60.0f); else scroll_by(-40);
+        return true;
+    case keymap::Action::LineDown:
+        if (vertical) vertical_scroll_by(60.0f); else scroll_by(+40);
+        return true;
+    case keymap::Action::LineLeft:
+        if (vertical) { vertical_scroll_by(60.0f); return true; }
+        if (pg_is_paged() || fxl_page_active()) { page_delta(-1); return true; }
+        return false;
+    case keymap::Action::LineRight:
+        if (vertical) { vertical_scroll_by(-60.0f); return true; }
+        if (pg_is_paged() || fxl_page_active()) { page_delta(+1); return true; }
+        return false;
+    case keymap::Action::DocTop:
         g_host.active->scroll_y = 0.0f;
         if (g_host.canvas) g_host.canvas->Refresh(false);
         sync_nav();
         return true;
-    case WXK_END: {
+    case keymap::Action::DocBottom: {
         const float vh = viewport_h_doc();
         g_host.active->scroll_y = std::clamp(g_host.active->doc_h, 0.0f,
                                              std::max(0.0f, g_host.active->doc_h - vh));
@@ -439,14 +457,122 @@ static bool nav_key_action(int key)
         sync_nav();
         return true;
     }
-    case WXK_UP:        scroll_by(-40); return true;
-    case WXK_DOWN:     scroll_by(+40); return true;
-    case WXK_LEFT:     if (pg_is_paged() || fxl_page_active()) { page_delta(-1); return true; } return false;
-    case WXK_RIGHT:    if (pg_is_paged() || fxl_page_active()) { page_delta(+1); return true; } return false;
-    case WXK_SPACE:    page_delta(+1); return true;
-    default: return false;
+    case keymap::Action::FindNext:      find_next_impl(true);   return true;
+    case keymap::Action::FindPrev:      find_next_impl(false);  return true;
+    case keymap::Action::CopySelection: copy_selection_impl();  return true;
+    case keymap::Action::Dismiss:       return esc_chain();
+    case keymap::Action::ToggleFullscreen: return toggle_fullscreen_bridge();
+    case keymap::Action::RunCommand:
+    case keymap::Action::None:
+        return false;
+    }
+    return false;
+}
+
+// 阅读作用域的顶层窗口（画布的顶层窗口）。wxTheApp->GetTopWindow() 恒空，不能用。
+static wxFrame* reading_frame()
+{
+    if (!g_host.canvas) return nullptr;
+    return wxDynamicCast(wxGetTopLevelParent(g_host.canvas), wxFrame);
+}
+
+// 全屏切换的**临时桥**（F11 与 Esc 退出全屏都走这里）。
+// 平台实现归 SIMP-17：它的 cmds::Cmd::ToggleFullScreen（3296d278）落进集成后，
+// 这里改成调该命令并删掉本函数——不要在两边各留一份切全屏的实现。
+//
+// 能力判断**不靠返回值瞎猜**：平台层今天对 ShowFullScreen 是空桩（恒 false），
+// 所以「切不动」既可能是「不支持」也可能是「这次失败」。第一次尝试的结果记成
+// 能力状态（Unknown → Supported/Unsupported），之后按能力走，不再每次试探：
+//   Unsupported ⇒ 不做任何事，但 Esc 链仍算处理过（绝不往下掉进「退出应用」）；
+//   Supported   ⇒ 真切换，偏好只在真切成功后写（空桩期把 win_fullscreen 写成 0
+//                 会擦掉用户设置）。
+enum class FsCapability { Unknown, Unsupported, Supported };
+FsCapability g_fsCapability = FsCapability::Unknown;
+
+static bool toggle_fullscreen_bridge()
+{
+    wxFrame* frame = reading_frame();
+    if (!frame) return false;
+    const bool want = !frame->IsFullScreen();
+    if (g_fsCapability == FsCapability::Unsupported) {
+        set_status_text("fullscreen: platform unsupported (SIMP-17)");
+        return false;
+    }
+    if (frame->ShowFullScreen(want, 0)) {
+        g_fsCapability = FsCapability::Supported;
+        g_cfg.win_fullscreen = frame->IsFullScreen();
+        return true;
+    }
+    g_fsCapability = FsCapability::Unsupported;
+    obs::crumb("fs", "ShowFullScreen refused; marked unsupported");
+    obs::log(1, "[fs] platform refused ShowFullScreen (stub); fullscreen marked unsupported");
+    set_status_text("fullscreen: platform unsupported (SIMP-17)");
+    return false;
+}
+
+// ---- Esc 优先级链（唯一入口，顺序固定）----
+// 弹层/菜单 → 选区 → 全屏 → 否则不做事。
+// 第四步刻意「什么都不做」：Esc 在任何情况下都不许退出应用。
+// 弹层各自的 Esc 仍由各自窗口吃；这里是画布拿到 Esc 时的兜底（例如浮层已失焦）。
+static bool esc_chain()
+{
+    if (g_host.findText && g_host.findText->IsShown()) { close_find_bar_impl(); return true; }
+    if (g_host.paletteText && g_host.paletteText->IsShown()) { close_palette_impl(); return true; }
+    if (g_host.active &&
+        (!g_host.active->selection.empty() || !g_host.active->textSel.empty())) {
+        esc_clear_selection();
+        return true;
+    }
+    // 第三级：全屏。判定一律用 IsFullScreen()（真状态），不看返回值。
+    // 退出失败**不许静默吞掉**：留日志 + 状态栏非模态提示，然后到此为止
+    // （既不继续往下掉，也不退出应用）。
+    wxFrame* frame = reading_frame();
+    if (frame && frame->IsFullScreen()) {
+        toggle_fullscreen_bridge();
+        if (frame->IsFullScreen()) {
+            obs::crumb("fs", "exit failed");
+            obs::log(1, "[fs] exit failed (still fullscreen after Esc)");
+            set_status_text("fullscreen: exit failed");
+        }
+        return true;
+    }
+    // 第四级：什么都不做。
+    return false;
+}
+
+// 中性键码 ← wx 键码（wx 边界翻译留在本 TU；accel_wx_keycode 的反向）。
+int keymap_neutral_key(int wxKey)
+{
+    using namespace cmds;
+    switch (wxKey) {
+    case WXK_F1: return Key_F1;     case WXK_F2: return Key_F2;
+    case WXK_F3: return Key_F3;     case WXK_F4: return Key_F4;
+    case WXK_F5: return Key_F5;     case WXK_F6: return Key_F6;
+    case WXK_F7: return Key_F7;     case WXK_F8: return Key_F8;
+    case WXK_F9: return Key_F9;     case WXK_F10: return Key_F10;
+    case WXK_F11: return Key_F11;   case WXK_F12: return Key_F12;
+    case WXK_LEFT: return Key_Left; case WXK_RIGHT: return Key_Right;
+    case WXK_UP: return Key_Up;     case WXK_DOWN: return Key_Down;
+    case WXK_HOME: return Key_Home; case WXK_END: return Key_End;
+    case WXK_PAGEUP: return Key_PageUp; case WXK_PAGEDOWN: return Key_PageDown;
+    case WXK_INSERT: return Key_Insert; case WXK_DELETE: return Key_Delete;
+    case WXK_RETURN: return Key_Return; case WXK_TAB: return Key_Tab;
+    case WXK_ESCAPE: return Key_Escape;
+    default: return wxKey;   // 单字符键直接用 ASCII，与 cmds::Key 约定一致
     }
 }
+
+// 由 wx 按键事件造中性手势（含修饰键）。
+static cmds::KeyGesture reading_gesture(const wxKeyEvent& e)
+{
+    cmds::KeyGesture g;
+    g.key = keymap_neutral_key(e.GetKeyCode());
+    g.ctrl = e.ControlDown();
+    g.shift = e.ShiftDown();
+    g.alt = e.AltDown();
+    return g;
+}
+
 
 namespace {
 
@@ -464,18 +590,18 @@ void repeat_timer_create()
 
 void repeat_stop()
 {
-    g_repeatKey = 0;
+    g_repeatAction = keymap::Action::None;
     g_repeatFired = false;
     if (g_repeatTimer) g_repeatTimer->Stop();
 }
 
 void repeat_tick(wxTimerEvent&)
 {
-    if (g_repeatKey == 0 || !g_host.active) {
+    if (g_repeatAction == keymap::Action::None || !g_host.active) {
         repeat_stop();
         return;
     }
-    if (!nav_key_action(g_repeatKey)) {
+    if (!dispatch_reading_action(g_repeatAction)) {
         repeat_stop();
         return;
     }
@@ -486,20 +612,20 @@ void repeat_tick(wxTimerEvent&)
     }
 }
 
-void repeat_begin(int key)
+void repeat_begin(keymap::Action a)
 {
-    if (!repeat_owns_key(key)) return;
+    if (!repeat_owns_action(a)) return;
     repeat_timer_create();
     if (!g_repeatTimer) return;
-    if (g_repeatKey == key && g_repeatTimer->IsRunning()) return;   // 同键长按只算一次
-    g_repeatKey = key;
+    if (g_repeatAction == a && g_repeatTimer->IsRunning()) return;   // 同动作长按只算一次
+    g_repeatAction = a;
     g_repeatFired = false;
     g_repeatTimer->Start(kRepeatDelayMs);          // 首触发延迟
 }
 
-bool repeat_stop_if(int key)
+bool repeat_stop_if(keymap::Action a)
 {
-    if (g_repeatKey != 0 && key == g_repeatKey) {
+    if (g_repeatAction != keymap::Action::None && a == g_repeatAction) {
         repeat_stop();
         return true;
     }
@@ -3888,7 +4014,8 @@ wxWindow* create_host(wxWindow* parent) {
         if (g_host.canvas) g_host.canvas->Refresh(false);
         e.Skip();
     });
-    // B5：画布键盘导航（PgUp/PgDn/Home/End/方向键/空格）；快捷键由帧加速器表映射。
+    // B5：画布键盘导航。SIMP-34 起键位只在 keymap::table() 里登记一次，
+    // 这里不再写 if (key == ...)：手势 → 动作 → 派发，三件事各在一处。
     g_host.canvas->Bind(wxEVT_KEY_DOWN, [](wxKeyEvent& e) {
         // L1-b：Ctrl+C / Ctrl+Insert 复制当前选区。
         if (e.ControlDown() && (e.GetKeyCode() == 'C' || e.GetKeyCode() == WXK_INSERT)) {
@@ -3919,7 +4046,8 @@ wxWindow* create_host(wxWindow* parent) {
             }
         }
         // 自绘主页：上下选行、回车进入；其余按键（PgDn/Home/End 等）落到既有滚动链。
-        if (g_host.active->homeActive) {
+        // 自绘主页是另一套 IA（上下选行、回车进入），先于阅读作用域处理；
+        // 其余按键（PgDn/Home/End 等）落到下面的 keymap 阅读作用域。
             const int key = e.GetKeyCode();
             if (key == WXK_UP || key == WXK_DOWN) {
                 const int next = home::panel().StepSelection(key == WXK_DOWN ? 1 : -1);
@@ -3934,21 +4062,30 @@ wxWindow* create_host(wxWindow* parent) {
                 if (id != home::kActNone) { home::activate(id); return; }
             }
         }
+        if (!g_host.active) { e.Skip(); return; }
         autoscroll_note_interaction();   // F8：键盘交互临时暂停
-        // 长按连翻（阅读体验清单第 10 条）：翻页/滚行键由本进程自己起重复节拍
+
+        // 长按连翻（阅读体验清单第 10 条）：翻页/滚行动作由本进程自己起重复节拍
         // （首触发 300 ms，之后固定速率），系统产生的「按住重复」一律忽略，
         // 否则两套节奏叠加，按住一秒会翻出两倍以上的页。
-        const int keyCode = e.GetKeyCode();
-        if (e.IsAutoRepeat() && repeat_owns_key(keyCode)) return;
-        if (nav_key_action(keyCode)) {
-            repeat_begin(keyCode);
+        const cmds::KeyGesture gesture = reading_gesture(e);
+        const keymap::Binding* binding = keymap::resolve(keymap::Scope::Reading, gesture);
+        if (!binding) { e.Skip(); return; }
+        if (e.IsAutoRepeat() && binding->action != keymap::Action::None &&
+            repeat_owns_action(binding->action)) {
             return;
         }
-        e.Skip();
+        const bool consumed = (binding->action == keymap::Action::RunCommand)
+                                  ? (binding->has_cmd && cmds::execute(binding->cmd))
+                                  : dispatch_reading_action(binding->action);
+        if (!consumed) { e.Skip(); return; }
+        repeat_begin(binding->action);
     });
     // 松开立刻停：不留「松手后又多翻一页」的尾巴。
     g_host.canvas->Bind(wxEVT_KEY_UP, [](wxKeyEvent& e) {
-        if (repeat_stop_if(e.GetKeyCode())) return;
+        const keymap::Binding* binding =
+            keymap::resolve(keymap::Scope::Reading, reading_gesture(e));
+        if (binding && repeat_stop_if(binding->action)) return;
         e.Skip();
     });
     // #5：画布右键上下文菜单。静墨 IA：选择 → 查找 → 视图开关（目录/滚屏，

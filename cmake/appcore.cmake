@@ -24,6 +24,7 @@ set(APPCORE_SOURCES
     src/App/UiPages.cpp
     src/App/ShortcutHelp.cpp
     src/App/Commands.cpp
+    src/App/KeyMap.cpp
     src/App/PaletteCatalog.cpp
     src/App/HostImageUtil.cpp
     src/App/JobQueue.cpp
