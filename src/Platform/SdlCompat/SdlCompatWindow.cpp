@@ -3478,6 +3478,28 @@ void plat::probe_click_at(void* canvas, int cx, int cy)
     dispatch_mouse(t, wxEVT_LEFT_UP, x, y, 0, 1, 0);
 }
 
+void plat::probe_dclick_at(void* canvas, int cx, int cy)
+{
+    wxWindow* w = static_cast<wxWindow*>(canvas);
+    SrTop* t = w ? top_of(w) : nullptr;
+    if (!t) {
+        imgchain_log("probe_dclick", "reason=no-top canvas=%p", canvas);
+        return;
+    }
+    int ox = 0, oy = 0;
+    window_abs_logical(w, t, ox, oy);
+    const int x = ox + cx, y = oy + cy;
+    imgchain_log("probe_dclick", "canvas=%p at=%d,%d hit=%p", canvas, x, y,
+                 (void*)hit_test(t->win, x, y));
+    // 真实次序（handle_mouse 在第二次按下时先派 DCLICK 再派 DOWN）：DOWN/UP/DCLICK/DOWN/UP。
+    dispatch_mouse(t, wxEVT_MOTION, x, y, wxMouseEvent::FL_MOTION, 1, 0);
+    dispatch_mouse(t, wxEVT_LEFT_DOWN, x, y, 0, 1, 0);
+    dispatch_mouse(t, wxEVT_LEFT_UP, x, y, 0, 1, 0);
+    dispatch_mouse(t, wxEVT_LEFT_DCLICK, x, y, 0, 2, 0);
+    dispatch_mouse(t, wxEVT_LEFT_DOWN, x, y, 0, 2, 0);
+    dispatch_mouse(t, wxEVT_LEFT_UP, x, y, 0, 2, 0);
+}
+
 static void handle_motion(SrTop* t, const SDL_Event& e)
 {
     const double sc = top_scale(t);

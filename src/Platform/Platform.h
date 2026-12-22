@@ -120,6 +120,8 @@ void apply_ui_scale(double scale);
 // 按平台真实命中测试派发一次左键按下+抬起；canvas 为客户区内 DIP 坐标的参照窗口。
 // 与真实鼠标只差 SDL 事件解析这一层，用来回答「点到底落到哪个窗口」。
 void probe_click_at(void* canvas, int cx, int cy);
+// 同上，但派发一次真实次序的双击：DOWN/UP/DCLICK/DOWN/UP（与 handle_mouse 同序）。
+void probe_dclick_at(void* canvas, int cx, int cy);
 
 // ---------- 全屏尸检探针（platform/SdlCompat/SdlCompatWindow.cpp） ----------
 // 一行窗口状态：flags=0x.. tops=N client=WxH dpi=.. fs=0/1。

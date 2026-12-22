@@ -210,11 +210,20 @@ public:
         });
         Bind(wxEVT_LEFT_UP, [this](wxMouseEvent& ev) {
             if (!g_viewer || g_viewer->panel != this) return;
-            const bool was_drag = g_viewer->dragged;
             g_viewer->dragging = false;
             g_viewer->dragged = false;
-            // 单击（未拖动）= 关闭：与 Esc 同语义，回到原位。
-            if (!was_drag) close();
+            // 单击**不关闭**（SIMP-38 裁定）：单击若关闭，双击的第一下就把窗口关掉，
+            // 「双击切适应/100%」永远到不了。关闭只留 Esc（全屏查看器没有「图外」区域）。
+        });
+        Bind(wxEVT_LEFT_DCLICK, [this](wxMouseEvent& ev) {
+            if (!g_viewer || g_viewer->panel != this) return;
+            Viewer& v = *g_viewer;
+            // 双击在「适应」与「100%」之间切换，以指针为锚；三次以上继续交替。
+            const Mode next = v.mode == Mode::Fit ? Mode::Actual : Mode::Fit;
+            set_mode_at(next, ev.GetX(), ev.GetY());
+            imgprobe::log("dclick_toggle", imgprobe::fmt("x=%d y=%d mode=%d scale=%.4f",
+                                                         ev.GetX(), ev.GetY(), (int)next,
+                                                         v.scale));
         });
         Bind(wxEVT_MOTION, [this](wxMouseEvent& ev) {
             if (!g_viewer || g_viewer->panel != this || !g_viewer->dragging || !ev.LeftIsDown())

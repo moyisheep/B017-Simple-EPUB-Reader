@@ -829,6 +829,8 @@ void imgview_script_step(const std::string& dir) {
                 up.SetPosition(wxPoint(cx, cy));
                 up.SetEventObject(g_host.canvas);
                 h->ProcessEvent(up);
+            } else if (via == "double") {
+                plat::probe_dclick_at(g_host.canvas, cx, cy);
             } else {
                 plat::probe_click_at(g_host.canvas, cx, cy);
             }
