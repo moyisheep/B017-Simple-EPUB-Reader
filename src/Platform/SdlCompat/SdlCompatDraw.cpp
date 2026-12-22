@@ -229,7 +229,7 @@ void draw_text_rot90(SrSoftCanvas* canvas, const std::wstring& text, float x, fl
     const double ds = canvas->curScale();
     const float devpx = static_cast<float>(px * ds);
     float ascMetric = 0.0f;
-    render::sdl_detail::face_line_metrics(primary, devpx, &ascMetric, nullptr);
+    ftface::face_line_metrics(primary, devpx, &ascMetric, nullptr);
     const double originX = canvas->mapX(x) + ascMetric;
     double penY = canvas->mapY(yTop);
     const SrRGBA col = to_rgba(colour);
@@ -244,8 +244,8 @@ void draw_text_rot90(SrSoftCanvas* canvas, const std::wstring& text, float x, fl
             else if ((c & 0xE0) == 0xC0 && i+1 < len) { cp=((c&0x1Fu)<<6)|(data[i+1]&0x3Fu); adv=2; }
             else if ((c & 0xF0) == 0xE0 && i+2 < len) { cp=((c&0x0Fu)<<12)|((data[i+1]&0x3Fu)<<6)|(data[i+2]&0x3Fu); adv=3; }
             else if ((c & 0xF8) == 0xF0 && i+3 < len) { cp=((c&0x07u)<<18)|((data[i+1]&0x3Fu)<<12)|((data[i+2]&0x3Fu)<<6)|(data[i+3]&0x3Fu); adv=4; }
-            FT_UInt gi = render::sdl_detail::char_index(tf, cp);
-            const render::sdl_detail::CachedGlyphPtr cg = render::sdl_detail::get_glyph(tf, gi, devpx);
+            FT_UInt gi = ftface::char_index(tf, cp);
+            const ftface::GlyphBitmapPtr cg = ftface::get_glyph(tf, gi, devpx);
             if (cg && cg->valid) {
                 // 把横排的 (笔位+字形左边距, 基线-字形顶) 撞到旋转坐标：
                 // x0 = originX + bitmap_top（每一行向左一像素），y0 = 笔位 + bitmap_left。
