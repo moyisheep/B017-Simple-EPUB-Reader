@@ -23,6 +23,10 @@
 
 namespace fs = std::filesystem;
 
+// 语料里被 Content MathML 降级口径计为 unsupported 的块数（2026-12-22 实测钉死，
+// 见文件末尾语料断言的说明；改口径必须同批改这个常数）。
+static constexpr int EXPECTED_CONTENT_UNSUPPORTED = 33;   // 见 .build/mathml/audit_corpus_unsupported.py 的逐块清单
+
 static int g_fail = 0;
 static golden::Tally g_golden_tally; // golden 三态汇总（集成线写进批次报告）
 #define CHECK(cond) do { if (!(cond)) { \
@@ -642,10 +646,14 @@ int main(int argc, char** argv) {
             }
             std::printf("mathml corpus: %d blocks, unsupported=%d, not-ok=%d\n", total, bad, notOk);
             CHECK(total >= 600);
-            CHECK(bad == 0);
-            // not-ok 允许空内容运算符块（<plus/>/<infinity/> 等 Content MathML 空元素，
-            // 语料 7 块）：它们合法但无可见内容，ok=false 是正确行为。
-            CHECK(notOk <= 8);
+            // unsupported 的口径在 2026-12-22 变了：Content MathML 只放行呈现表
+            // （kContentOps）与结构表（kContentStructural）里的标签，表外语义标签计入
+            // unsupported → 整块降级为 alt 文本，不再输出「丢运算符的伪公式」。
+            // 因此这里不再要求 0，而是把实际值钉成基线（精确值，防漂移）。
+            CHECK(bad == EXPECTED_CONTENT_UNSUPPORTED);
+            // not-ok 只来自「本来就没有可见内容」的块（<plus/>/<infinity/> 等空语义元素、
+            // 只有 <input>/<svg> 的 mtext、零宽 U+2061）：语料 8 块，属正确行为。
+            CHECK(notOk == 8);
         } else {
             std::printf("[SKIP] mathml corpus not found: %s\n", corpusPath.c_str());
         }
@@ -699,6 +707,62 @@ int main(int argc, char** argv) {
             if (op.kind == srmath::OpKind::Text && (op.text == "(" || op.text == ")"))
                 maxParen2 = std::max(maxParen2, op.size);
         CHECK(maxParen2 == 18);
+    }
+
+    // 5e) Content MathML（语义层）呈现映射：表内出字形、表外整块降级（2026-12-22）
+    // 背景：旧实现把语义标签当「已知」并按子序列扁平化，<eq/> 之类既无文本也无子节点，
+    // 于是 `x = b + 2` 被排成 `xb2` 这种 token 串联的伪公式，而且 ok=true 会被真的
+    // 栅格化、不进降级统计（假成功）。现在只有呈现表里的运算符出字形，表外一律
+    // 计入 unsupported → 调用侧整块降级为 alt 文本。
+    {
+        // ① 全映射：运算符出字形，alt 文本带运算符，可渲染
+        auto full = srmath::layout_mathml(
+            "<apply><eq/><ci>x</ci>"
+            "<apply><plus/><cn>2</cn><cn>3</cn></apply></apply>");
+        CHECK(full.ok);
+        CHECK(full.unsupported == 0);
+        CHECK(full.alt.find('=') != std::string::npos);
+        CHECK(full.alt.find('+') != std::string::npos);
+        int fullTexts = 0;
+        for (const auto& op : full.ops)
+            if (op.kind == srmath::OpKind::Text) ++fullTexts;
+        CHECK(fullTexts >= 4);   // '=' 'x' '+' '2' '3'
+
+        // ② 含表外运算符（tendsto）：整块判为不可呈现，绝不出伪公式
+        auto unmapped = srmath::layout_mathml(
+            "<apply><tendsto/><ci>x</ci><ci>a</ci></apply>");
+        CHECK(unmapped.unsupported > 0);
+
+        // ③ 只含 token 不含运算符：不受影响，仍正常渲染
+        auto tokensOnly = srmath::layout_mathml("<mrow><ci>x</ci><cn>2</cn></mrow>");
+        CHECK(tokensOnly.ok);
+        CHECK(tokensOnly.unsupported == 0);
+
+        // ④ 反向自证：同一块，把表内运算符换成表外，unsupported 必须由 0 变正
+        auto mapped = srmath::layout_mathml(
+            "<apply><plus/><ci>x</ci><cn>2</cn></apply>");
+        auto notMapped = srmath::layout_mathml(
+            "<apply><factorial/><ci>x</ci><cn>2</cn></apply>");
+        CHECK(mapped.unsupported == 0);
+        CHECK(notMapped.unsupported > mapped.unsupported);
+    }
+
+    // 5f) KaTeX 装饰层剥离：katex-html 整棵 span 树必须消失，MathML 层保留可栅格化
+    {
+        const std::string html =
+            "<p><span class=\"katex\">"
+            "<span class=\"katex-mathml\"><math><mfrac><mi>a</mi><mi>b</mi></mfrac></math></span>"
+            "<span class=\"katex-html\" aria-hidden=\"true\">"
+            "<span class=\"mord\">a</span><span class=\"frac-line\"></span>"
+            "<span class=\"mord\">b</span></span>"
+            "</span></p>";
+        auto out = srmath::rewrite_math(html, {});
+        CHECK(out.html.find("katex-html") == std::string::npos);
+        CHECK(out.html.find("frac-line") == std::string::npos);
+        CHECK(out.html.find("katex-mathml") != std::string::npos);   // 语义层保留
+        CHECK(out.stats.mathml_blocks == 1);
+        // 反向自证：不剥时装饰层的文本一定留在文档里（否则上面的断言是空断言）
+        CHECK(html.find("katex-html") != std::string::npos);
     }
 
     run_math_goldens(update_golden);

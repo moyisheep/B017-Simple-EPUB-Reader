@@ -740,3 +740,4 @@ ui.toc.filter_none|No matching entries
 ui.find.wrapped|Wrapped to match %d of %d
 ui.find.no_session|No search results to jump through
 ui.find.jump_info|Match %d of %d
+math.tex_source|TeX source

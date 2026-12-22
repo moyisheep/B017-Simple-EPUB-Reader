@@ -3,6 +3,8 @@
 //     关停走 job_queue_stop() 的取消+join，不再自持线程。
 #include "HostInternal.h"
 #include "JobQueue.h"
+#include "../Engine/MathLayout.h"   // srmath::rewrite_mathjax_scripts
+#include "../Core/Lang.h"          // 公式源码标识文案
 
 #include <atomic>
 #include <cstdio>
@@ -323,7 +325,7 @@ std::string prepare_chapter_html_cfg(Book* book, std::string html,
 
     // MathJax 式脚本（<script type="math/tex">）：JS 引擎退役后没有渲染路径，
     // 原样保留等于公式位置白屏。这里先改写成可见的 TeX 源码。
-    html = srmath::rewrite_mathjax_scripts(html);
+    html = srmath::rewrite_mathjax_scripts(html, lang::tr_or("math.tex_source", "TeX"));
 
     // 内联 SVG：先按本章目录内联 <image> 相对资源，再交给原生钩子/可选光栅。
     if (book) {

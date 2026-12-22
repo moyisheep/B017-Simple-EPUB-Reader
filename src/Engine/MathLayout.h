@@ -92,7 +92,7 @@ void clear_layout_cache();
 // 在 JS 退役后没有渲染路径，直接留在文档里等于白屏。这里把它们改写成可见的
 // TeX 源码 <span class="math-tex-source">…</span>（保留换行、转义 HTML 特殊字符），
 // 保证「不空白、不崩」。非 math/tex 的 script 原样保留（JS 路径另有处理）。
-std::string rewrite_mathjax_scripts(const std::string& html);
+std::string rewrite_mathjax_scripts(const std::string& html, const char* source_label = nullptr);
 
 struct MathRewriteStats {
     int mathml_blocks = 0;

@@ -3,6 +3,7 @@
 
 #include "../Book/ImageBudget.h"   // S5：解码前尺寸预检（80MP 上限）
 #include "../Engine/MathLayout.h"    // srmath::rewrite_mathjax_scripts
+#include "../Core/Lang.h"             // 公式源码标识文案
 #include "../Render/SdlFont.h"          // G10①：sdl_detail::lookup_font / fallback_face_cp（FreeType）
 
 #include <cmath>   // 列轴滚动量对齐：std::fmod / std::floor / std::round
@@ -304,7 +305,7 @@ static litehtml::document::ptr sync_layout_unit(int spine, float& out_height) {
     if (html.empty()) return nullptr;
     // 页族/FXL 走原始 HTML（不经过文本预处理）：MathJax 脚本同样要降级为可见文本。
     if (a->book->is_paged() || a->book->is_fxl())
-        html = srmath::rewrite_mathjax_scripts(html);
+        html = srmath::rewrite_mathjax_scripts(html, lang::tr_or("math.tex_source", "TeX"));
     const int layoutW = a->container->layout_width();
     const std::string prevBase = a->container->resource_base();
     const std::string pageBase = a->book->content_base(sv[static_cast<size_t>(spine)].href);

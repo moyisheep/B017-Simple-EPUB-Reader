@@ -299,9 +299,16 @@ MNode parse_children(const std::string& s, size_t& i, const std::string& close_t
     return root;
 }
 
+// 定义在下方（Content MathML 呈现表）：顶层函数声明放这里，供 collect_text/layout 使用。
+const char* content_op_glyph(const std::string& tag);
+bool content_structural(const std::string& tag);
+
 std::string collect_text(const MNode& n) {
     if (n.tag == "#text") return n.text;
     std::string out;
+    // 语义运算符没有文本，只有元素名：映射表里有字形的补上，否则 alt 文本会是
+    // 「x2」这种丢运算符的串，读者更看不出缺了什么。
+    if (const char* glyph = content_op_glyph(n.tag)) out += glyph;
     for (const auto& c : n.ch) out += collect_text(c);
     return out;
 }
@@ -1556,6 +1563,14 @@ Box layout_table(const MNode& n, int fs) {
 Box layout(const MNode& n, int fs) {
     const std::string& t = n.tag;
     if (t == "#text") return layout_text(n, fs, false);
+    // Content MathML 运算符：语义标签按表中字形呈现（表外标签由 count_unsupported
+    // 判定为不可呈现，整块走降级，绝不会落到默认的 layout_seq 伪公式路径）。
+    if (const char* glyph = content_op_glyph(t)) {
+        MNode op;
+        op.tag = "#text";
+        op.text = glyph;
+        return layout_text(op, fs, false);
+    }
     if (t == "mi") return layout_text(n, fs, utf8_cp_count(n.text) <= 1);
     if (t == "mglyph") {
         MNode tx;
@@ -1619,8 +1634,82 @@ bool find_math_block(const std::string& html, size_t& from, size_t& o,
     return true;
 }
 
-// 统计子树内不被识别的标签数（超子集整段降级为 alt 文本）。
+// Content MathML（语义层）→ 呈现字形：只认这里显式列出的运算符。
+// 为什么必须显式：语义标签本身不带文本（<eq/> 既无文本也无子节点），
+// 「扁平化子序列」得到的是 `xbb24ac2a` 这种 token 串联的伪公式——比空白更误导，
+// 而且它 ok=true 会被真的栅格化、不进降级统计（假成功）。表外标签一律计入
+// unsupported → 整块降级为 alt 文本，宁可显示文本也不输出骗人的公式图。
+struct ContentOpTag {
+    const char* tag;
+    const char* glyph;
+};
+const ContentOpTag kContentOps[] = {
+    // 关系
+    {"eq", "="},        {"neq", "\u2260"},   {"lt", "<"},        {"gt", ">"},
+    {"leq", "\u2264"},  {"geq", "\u2265"},  {"approx", "\u2248"},
+    // 算术
+    {"plus", "+"},      {"minus", "\u2212"}, {"times", "\u00d7"}, {"divide", "/"},
+    {"power", "^"},     {"root", "\u221a"},  {"factorial", "!"},
+    // 微积分与大型运算符
+    {"int", "\u222b"},   {"sum", "\u2211"},   {"product", "\u220f"},
+    {"partialdiff", "\u2202"}, {"diff", "d"}, {"limit", "lim"},
+    {"tendsto", "\u2192"}, {"grad", "\u2207"}, {"divergence", "\u2207\u00b7"},
+    {"curl", "\u2207\u00d7"}, {"laplacian", "\u2207\u00b2"}, {"compose", "\u2218"},
+    {"inverse", "\u207b\u00b9"},
+    // 集合与逻辑
+    {"in", "\u2208"},    {"notin", "\u2209"},   {"intersect", "\u2229"},
+    {"union", "\u222a"}, {"subset", "\u2282"},  {"prsubset", "\u2282"},
+    {"notsubset", "\u2284"}, {"setdiff", "\\"}, {"card", "|\u00b7|"},
+    {"and", "\u2227"},   {"or", "\u2228"},      {"not", "\u00ac"},
+    {"xor", "\u2295"},   {"implies", "\u21d2"}, {"equivalent", "\u21d4"},
+    {"forall", "\u2200"}, {"exists", "\u2203"},
+    // 常量与数集
+    {"infinity", "\u221e"}, {"emptyset", "\u2205"}, {"pi", "\u03c0"},
+    {"exponentiale", "e"}, {"imaginaryi", "i"}, {"eulergamma", "\u03b3"},
+    {"integers", "\u2124"}, {"reals", "\u211d"}, {"rationals", "\u211a"},
+    {"naturalnumbers", "\u2115"}, {"complexes", "\u2102"}, {"primes", "\u2119"},
+    {"lambda", "\u03bb"},
+    // 函数名（按名字呈现，与 <mi> 同样走文本）
+    {"sin", "sin"}, {"cos", "cos"}, {"tan", "tan"}, {"sinh", "sinh"},
+    {"cosh", "cosh"}, {"tanh", "tanh"}, {"arcsin", "arcsin"}, {"arccos", "arccos"},
+    {"arctan", "arctan"}, {"ln", "ln"}, {"log", "log"}, {"logbase", "log"},
+    {"exp", "exp"}, {"abs", "|"}, {"max", "max"}, {"min", "min"}, {"gcd", "gcd"},
+    {"lcm", "lcm"}, {"floor", "\u230a\u230b"}, {"ceiling", "\u2308\u2309"},
+    {"determinant", "det"}, {"transpose", "^T"},
+};
+
+// 只做分组/承载 token、本身不产出字形也不改语义的语义标签：允许按子序列呈现。
+// 判据是「丢掉它不丢字形也不改运算符流」；其余语义标签（selector/mean/variance/
+// moment/ident/domain/...）不在表内，会被计为 unsupported → 整块降级为 alt 文本。
+const char* const kContentStructural[] = {
+    "apply", "bind", "bvar", "condition", "degree", "domainofapplication",
+    "lowlimit", "uplimit", "ci", "cn", "csymbol", "semantics", "annotation",
+    "sep", "share", "cs", "cerror", "input", "interval", "list", "set", "matrix",
+    "matrixrow", "vector", "piecewise", "piece", "otherwise",
+};
+
+// 外语内容容器：annotation-xml 里可以是任意 XML（SVG、XHTML 表单…），
+// 其内部标签不参与 MathML 呈现判定，也不该把整块判成降级。
+bool content_foreign_container(const std::string& tag) {
+    return tag == "annotation-xml" || tag == "svg";
+}
+
+const char* content_op_glyph(const std::string& tag) {
+    for (const auto& e : kContentOps)
+        if (tag == e.tag) return e.glyph;
+    return nullptr;
+}
+
+bool content_structural(const std::string& tag) {
+    for (const char* e : kContentStructural)
+        if (tag == e) return true;
+    return false;
+}
+
+// 统计子树内「不可呈现」的标签数（超子集整段降级为 alt 文本）。
+// 判定口径：presentation 白名单 ∪ kContentOps ∪ kContentStructural 以外的标签都算 1。
 int count_unsupported(const MNode& n) {
+    if (content_foreign_container(n.tag)) return 0;   // 外语内容：不判呈现
     static const char* known[] = {
         "#text", "mrow", "math", "mfrac", "msqrt", "mroot", "msup", "msub", "msubsup",
         "munder", "mover", "munderover", "mtable", "mtr", "mtd", "mi", "mn", "mo",
@@ -1630,29 +1719,14 @@ int count_unsupported(const MNode& n) {
         // MathML3 §3.5/§3.6：带标签行 + 初等数学（竖式/长除/进位）
         "mlabeledtr", "mstack", "mlongdiv", "msline", "msrow", "msgroup",
         "mscarries", "mscarry",
-        // Content MathML（W3C 测试页 286 块）：按文本/子序列降级为可读内容，
-        // 不伪图；presentation 子集已全支持。svg 为 annotation-xml 内嵌图。
-        "abs", "and", "apply", "approx", "arcsin", "arcsinh", "arg", "bind", "bvar",
-        "card", "cartesianproduct", "ceiling", "cerror", "ci", "cn", "codomain",
-        "complexes", "compose", "condition", "conjugate", "cos", "cs", "csymbol",
-        "curl", "degree", "determinant", "diff", "divergence", "divide", "domain",
-        "domainofapplication", "emptyset", "eq", "equivalent", "eulergamma", "exists",
-        "exp", "exponentiale", "factorial", "factorof", "false", "floor", "forall",
-        "gcd", "geq", "grad", "gt", "ident", "image", "imaginary", "imaginaryi",
-        "implies", "in", "infinity", "input", "int", "integers", "intersect",
-        "interval", "inverse", "lambda", "laplacian", "lcm", "leq", "limit", "list",
-        "ln", "log", "logbase", "lowlimit", "lt", "matrix", "matrixrow", "max",
-        "mean", "median", "min", "minus", "mode", "moment", "momentabout",
-        "naturalnumbers", "neq", "not", "notanumber", "notin", "notprsubset",
-        "notsubset", "or", "otherwise", "outerproduct", "partialdiff", "path", "pi",
-        "piece", "piecewise", "plus", "power", "primes", "product", "prsubset",
-        "quotient", "rationals", "real", "reals", "rect", "rem", "root",
-        "scalarproduct", "sdev", "selector", "sep", "set", "setdiff", "share",
-        "sin", "sinh", "subset", "sum", "svg", "tendsto", "times", "transpose",
-        "true", "union", "uplimit", "variance", "vector", "vectorproduct", "xor"
+        // Content MathML：呈现表与结构表在 kContentOps / kContentStructural 里显式列，
+        // 这里不再放行（表外标签走 unsupported → 整块降级）。
+        "svg",   // annotation-xml 内嵌图
     };
     bool is_known = false;
     for (const char* k : known) if (n.tag == k) { is_known = true; break; }
+    if (!is_known && content_op_glyph(n.tag)) is_known = true;
+    if (!is_known && content_structural(n.tag)) is_known = true;
     int u = is_known ? 0 : 1;
     for (const auto& c : n.ch) u += count_unsupported(c);
     return u;
@@ -1871,7 +1945,61 @@ MathLayout layout_mathml(const std::string& mathml, const TextMetrics* metrics, 
     return out;
 }
 
-std::string rewrite_mathjax_scripts(const std::string& html) {
+// 剥掉「装饰层」子树：KaTeX 的 katex-html 是 aria-hidden 的纯排版 span 树，
+// 语义与像素都在同容器的 katex-mathml（真 MathML）里 —— 后者由 rewrite_math 的
+// 既有 MathML 管线栅格化。留着装饰层只会被当正文排出重复的乱码文字
+// （真机 2026-12-22：公式渲染正确、右侧多出一份 `a+bc` 压着分数线，墨迹 3308 vs 对照 1826）。
+std::string strip_katex_html(const std::string& html) {
+    if (html.find("katex-html") == std::string::npos) return html;
+    std::string out;
+    out.reserve(html.size());
+    size_t i = 0;
+    while (i < html.size()) {
+        const size_t open = html.find("<span", i);
+        if (open == std::string::npos) { out.append(html, i, std::string::npos); break; }
+        const size_t gt = html.find('>', open);
+        if (gt == std::string::npos) { out.append(html, i, std::string::npos); break; }
+        const std::string openTag = html.substr(open, gt - open + 1);
+        const bool is_decor = openTag.find("class=\"") != std::string::npos &&
+                              openTag.find("katex-html") != std::string::npos;
+        if (!is_decor) {
+            out.append(html, i, gt + 1 - i);
+            i = gt + 1;
+            continue;
+        }
+        out.append(html, i, open - i);   // 装饰层之前的正文
+        // 按同层 span 深度找配对的 </span>：装饰层内部嵌套很深，正则做不到。
+        int depth = 0;
+        size_t j = open;
+        size_t closeEnd = std::string::npos;
+        while (j < html.size()) {
+            const size_t nxtOpen = html.find("<span", j);
+            const size_t nxtClose = html.find("</span", j);
+            if (nxtClose == std::string::npos) break;
+            const bool openFirst = (nxtOpen != std::string::npos && nxtOpen < nxtClose);
+            if (openFirst) {
+                ++depth;
+                j = nxtOpen + 5;
+                continue;
+            }
+            if (depth == 0) {
+                const size_t cgt = html.find('>', nxtClose);
+                closeEnd = (cgt == std::string::npos) ? html.size() : cgt + 1;
+                break;
+            }
+            --depth;
+            j = nxtClose + 6;
+        }
+        if (closeEnd == std::string::npos) {   // 结构异常：整段保留，宁可多一层也不吞正文
+            out.append(html, open, std::string::npos);
+            break;
+        }
+        i = closeEnd;
+    }
+    return out;
+}
+
+std::string rewrite_mathjax_scripts(const std::string& html, const char* source_label) {
     // JS 引擎退役后，MathJax 的 <script type="math/tex">（含 ; mode=display 变体）
     // 没有任何渲染路径：留在文档里等于白屏。改写成可见的 TeX 源码 span，保证
     // 「不空白、不崩」，读者至少能看到原始公式源码。
@@ -1905,7 +2033,17 @@ std::string rewrite_mathjax_scripts(const std::string& html) {
         body = (first == std::string::npos) ? std::string()
                                             : body.substr(first, last - first + 1);
         if (body.empty()) body = "[math]";
-        out += "<span class=\"math-tex-source\">";
+        // 给读者一个「这是公式源码、不是排版坏了」的视觉标识：等宽 + 浅底 + 左侧色条。
+        // 样式写成行内，避免依赖书自带的 CSS（老书往往没有这些 class）。
+        out += "<span class=\"math-tex-source\" style=\"font-family:monospace;";
+        out += "font-size:0.92em;background:#f4f4f4;border-left:3px solid #bbb;";
+        out += "padding:0 2px;margin:0 1px;\">";
+        if (source_label && *source_label) {
+            out += "<span class=\"math-tex-label\" style=\"font-style:italic;";
+            out += "font-size:0.85em;color:#777;margin-right:0.4em;\">";
+            out += source_label;
+            out += "</span>";
+        }
         for (char c : body) {
             switch (c) {
             case '&': out += "&amp;"; break;
@@ -1923,7 +2061,7 @@ std::string rewrite_mathjax_scripts(const std::string& html) {
 
 MathRewriteResult rewrite_math(const std::string& html, const RasterFn& raster) {
     MathRewriteResult r;
-    r.html = html;
+    r.html = strip_katex_html(html);
 
     std::string out;
     size_t from = 0;
