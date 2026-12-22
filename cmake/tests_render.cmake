@@ -700,9 +700,12 @@ if(WIN32)
     endif()
     add_test(NAME open_budget_ratio
              COMMAND test_open_budget_ratio --csv ${CMAKE_BINARY_DIR}/test-open-budget.csv)
+    # QUARANTINE：本机常年 cpu_busy 100%，这条比值测试只会吐 CONTENDED-NOT-MEASURED，
+    # 一条会撒谎的测试比没有更糟。默认集用 `ctest -LE QUARANTINE` 跳过它；
+    # 需要时 `ctest -R open_budget_ratio` 显式点名。
     set_tests_properties(open_budget_ratio PROPERTIES
         TIMEOUT 1800
-        LABELS perf
+        LABELS "perf;QUARANTINE"
         SKIP_RETURN_CODE 2
         # 该用例会起真 app_wx 并往共享 TEMP 里写探针文件；即使以后有人用 ctest -j，
         # 也不许它和别的 GUI 用例并行（历史上正是并发探针撞车造成过间歇红）。
