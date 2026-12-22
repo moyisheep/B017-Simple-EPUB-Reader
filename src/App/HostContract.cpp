@@ -3518,8 +3518,10 @@ wxWindow* create_host(wxWindow* parent) {
     // 故不入菜单，避免无效开关）。勾选态 = status_item_visible，翻转后写回
     // [statusbar] 并 save_global 原子落盘，再重排状态行。
     static const char* const kStatusMenuKeys[] = {
-        "page", "progress", "section", "frame_rate", "render_speed", "current", "format", "zoom",
-        "font_size", "line_height", "doc_width", "time" };
+        // 常驻左区取消后 "current"（章名）不再有对应字段，从菜单里移除，
+        // 避免出现"勾了没反应"的死开关；"encoding" 补进来（现在是默认关、可勾选）。
+        "section", "page", "progress", "format", "font_size", "line_height", "encoding",
+        "time", "zoom", "doc_width", "frame_rate", "render_speed" };
     auto status_context_menu = []() {
         static constexpr int kMenuIdBase = wxID_HIGHEST + 100;
         static constexpr int kHideId = wxID_HIGHEST + 120;
@@ -4785,19 +4787,21 @@ void update_status_context()
                 name = g_host.active->book->get_chapter_name_by_id(g_host.active->cur_spine);
             // 章名不再拼 "i/n"：页码段（第 i/n 页）与「共 n 章」已经是同一事实，
             // 两处并排会被读成「文字重叠/重复」（用户截图即此）。章名缺失时才回退成序号。
-            // 2026-12-22：章名移到窗口标题栏（那里只有书名时不显示章名，用户不知道
-            // 自己在哪一章；补上章名后状态栏左侧就不再重复）。状态栏左侧改放纯位置
-            // 信息「节 N/M」，与右侧的页码/进度互不重复。
-            if (!name.empty()) chapter = wxString::FromUTF8(name);
-            else chapter = wxString::Format(wxT("%d/%d"), g_host.active->cur_spine + 1, n);
+            // 2026-12-22：状态栏不再有常驻左区。章名只进窗口标题栏（见 sync_window_title），
+            // 「节 N/M」降级为普通可勾选字段（默认开），所有字段同一条流水线。
             sync_window_title(wxString::FromUTF8(name.c_str()));
-            wxString seat;
-            if (n > 0) {
-                seat = wxString::FromUTF8(std::string(lang::tr("status.section")).c_str()) +
-                       wxString::Format(wxT("%d/%d"),
-                                        std::clamp(g_host.active->cur_spine + 1, 1, n), n);
+            chapter.clear();
+        }
+        // 「节 N/M」现在是普通字段（默认开），排在流水线最前——它是唯一提供
+        // 「章内位置」的字段；M 是 spine 单元数，真章要等 BookChapter 表，故写「节」。
+        if (g_cfg.status_item_visible("section")) {
+            const int nsec = static_cast<int>(g_host.active->book->get_spine().size());
+            if (nsec > 0) {
+                const int cur = std::clamp(g_host.active->cur_spine + 1, 1, nsec);
+                segs.push_back({"section",
+                    (wxString::FromUTF8(std::string(lang::tr("status.section")).c_str()) +
+                     wxString::Format(wxT("%d/%d"), cur, nsec)).utf8_string()});
             }
-            chapter = seat;
         }
         // meta 字段顺序按重要性排列：页码 → 总进度 → 缩放 → 字号 → 行距 →
         // 文档宽 → 阅读时长。页码纳入 visible 体系（[statusbar] page 键）。

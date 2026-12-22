@@ -167,8 +167,12 @@ struct AppSettings {
     static bool status_item_default_off(const char* key)
     {
         if (!key) return false;
+        // 默认集（1024 窗实测 590 px 内）：节位置 / 页码 / 进度 / 格式 / 字号 / 行距。
+        // 关：编码与阅读时长（2026-12-22 定），以及缩放/版宽（改完画面立刻有反馈）、
+        // 帧率/渲染（诊断项）。
         return std::strcmp(key, "zoom") == 0 || std::strcmp(key, "doc_width") == 0 ||
-               std::strcmp(key, "frame_rate") == 0 || std::strcmp(key, "render_speed") == 0;
+               std::strcmp(key, "frame_rate") == 0 || std::strcmp(key, "render_speed") == 0 ||
+               std::strcmp(key, "encoding") == 0 || std::strcmp(key, "time") == 0;
     }
     bool status_item_visible(const char* key) const
     {
