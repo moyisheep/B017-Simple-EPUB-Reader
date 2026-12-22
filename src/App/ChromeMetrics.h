@@ -16,4 +16,8 @@ inline constexpr int text_dip = 12;
 // 不再按 14 字号撑到 24 以上。
 inline constexpr int menu_row_dip = 22;
 
+// 弹层圆角半径（DIP）。菜单栏下拉、右键菜单、悬停浮层三处必须同值同边框：
+// 值只在这里定义一次，改一处等于三处一起改（否则三处会各写一个 6 然后慢慢漂）。
+inline constexpr int popup_corner_dip = 6;
+
 } // namespace chrome_metrics

@@ -1,8 +1,10 @@
 // FootnotePopup.cpp — 见 FootnotePopup.h。
 #include "FootnotePopup.h"
 
+#include "ChromeMetrics.h"
 #include "HtmlPanelWx.h"
 #include "../Core/Lang.h"
+#include "../Core/Theme.h"
 #include "../Platform/DebugLog.h"
 
 #include <wx/app.h>
@@ -29,10 +31,23 @@ class NotePopup final : public wxPopupTransientWindow, public wxEventFilter {
 public:
     NotePopup(wxWindow* parent, const std::string& html, int width,
               std::function<void()> jump_on)
-        : wxPopupTransientWindow(parent, wxBORDER_SIMPLE), jump_on_(std::move(jump_on)) {
+        : wxPopupTransientWindow(parent, wxBORDER_NONE), jump_on_(std::move(jump_on)) {
+        // 与菜单/目录悬停同一套弹层外观：6 DIP 圆角 + 1 px border 色边框。
+        // 面板缩进 1 px，让弹层自己的 1 px 圆角边框露得出来（面板铺满会把边框整条盖掉）。
+        SetCornerRadiusDip(chrome_metrics::popup_corner_dip);
+        SetBackgroundStyle(wxBG_STYLE_PAINT);
+        Bind(wxEVT_PAINT, [this](wxPaintEvent&) {
+            // 同菜单弹层：用 wxPaintDC 直画，auto-buffered 会不透明直拷、把四角涂死。
+            wxPaintDC dc(this);
+            const theme::ThemeTokens& tk = theme::current();
+            const wxSize sz = GetClientSize();
+            dc.SetPen(wxPen(wxColour(tk.border.r, tk.border.g, tk.border.b), 1));
+            dc.SetBrush(wxBrush(wxColour(tk.window_bg.r, tk.window_bg.g, tk.window_bg.b)));
+            dc.DrawRoundedRectangle(0, 0, sz.x, sz.y, FromDIP(chrome_metrics::popup_corner_dip));
+        });
         panel_ = new HtmlPanel(this, wxID_ANY, wxPoint(0, 0), wxSize(width, 200));
         auto* sizer = new wxBoxSizer(wxVERTICAL);
-        sizer->Add(panel_, 1, wxEXPAND);
+        sizer->Add(panel_, 1, wxEXPAND | wxALL, 1);
         SetSizer(sizer);
         panel_->set_theme_variables(theme_vars_from_current());
         panel_->set_text_selectable(true);
@@ -198,6 +213,8 @@ void close() {
 }
 
 bool visible() { return g_popup != nullptr; }
+
+void* popup_window() { return g_popup; }
 
 bool popup_png(const std::string& utf8_path) {
     if (!g_popup || !g_popup->panel()) return false;

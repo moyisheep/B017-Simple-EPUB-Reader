@@ -39,6 +39,8 @@ void close_all();
 // 弹层是独立顶层窗口，只能从自己的 client DC 合成。返回是否写盘成功。
 // 产品构建里这个函数整体不存在（SR_ENABLE_TEST_HOOKS 由 CMake 只在 hooks=ON 时定义）。
 bool save_probe(const char* utf8Path);
+// 根弹层窗口本身（圆角/透明取证用：需要拿顶层窗口表面，不是 client DC 合成）。
+wxWindow* root_popup_window();
 std::string live_state();      // 存活弹层一屏状态（含孤儿）
 bool hover_root_row(int row);  // 对根弹层第 row 行按「悬停」处理
 wxRect last_switch_old();      // 上一次切换前的弹层矩形（屏幕坐标）

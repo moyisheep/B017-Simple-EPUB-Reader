@@ -206,6 +206,9 @@ public:
     wxColour GetBackgroundColour() const;
     void SetBackgroundStyle(int style);
     int GetBackgroundStyle() const;
+    // 弹层圆角：仅对独立顶层弹层窗（wxPopupWindow 等）生效，且必须在窗口首次创建前调用，
+    // 因为「四角真透明」要靠创建时的 SDL_WINDOW_TRANSPARENT。半径以 DIP 计，按窗口缩放取整像素。
+    void SetCornerRadiusDip(int dip);
     void SetTitle(const wxString& t);
     wxString GetTitle() const;
     void SetHint(const wxString& h) { hint_ = h; }
@@ -465,6 +468,8 @@ namespace plat {
     extern double last_tree_fill_us;
     // 把顶层窗口当前表面（= 用户所见合成结果）存成 PNG：像素等价回归用。
     bool dump_window_png(wxWindow* w, const std::string& utf8_path);
+    // 同上，但保留 alpha（弹层圆角「角部真透明」的唯一可观测证据）。
+    bool dump_window_png_alpha(wxWindow* w, const std::string& utf8_path);
     // 诊断分组：标记下一帧为「跳转帧」（远跳/采纳），便于从稳态帧里剔除。
     void mark_jump_frame();
 } // namespace plat

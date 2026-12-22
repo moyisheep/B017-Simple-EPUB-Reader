@@ -144,6 +144,7 @@ struct wxWindow::SrWin {
     wxCursor cursor{wxCURSOR_ARROW};
     wxDropTarget* drop = nullptr;
     bool overlay = false;   // 主窗内浮层（菜单等）：绘制在普通子窗口之上，且不可被直写覆盖
+    int cornerRadiusDip = 0; // >0 = 顶层弹层窗四角圆角（DIP），角外像素 alpha 置 0
     int paintDepth = 0;
     SrTop* top = nullptr; // 仅顶层窗口非空
 };
@@ -1056,6 +1057,94 @@ void plat::mark_jump_frame()
     g_frameJump.store(1, std::memory_order_relaxed);
 }
 
+// 弹层圆角（角部回填）：弹层在本兼容层里是**主窗内的浮层**（is_toplevel_type 排除
+// wxPopupWindow），没有自己的窗口 alpha。「角外透出底下内容」只能这么做：画子树之前
+// 把弹层四个圆角方块的原像素存下来，画完之后按圆弧覆盖率回填。
+//   覆盖率 0  → 逐位还原原像素（角外；判据要求与 base 帧逐像素相等）
+//   覆盖率 1  → 保留弹层画的内容（角内）
+//   0<cov<1   → 线性混合（软边，不出锯齿）
+struct CornerSnap {
+    int r = 0;
+    int x[4] = {0, 0, 0, 0};
+    int y[4] = {0, 0, 0, 0};
+    std::vector<unsigned char> orig[4];
+};
+
+static void corner_snap_collect(wxWindow* w, double scale, std::vector<CornerSnap>& out)
+{
+    if (!w || !w->impl_) return;
+    for (wxWindow* c : w->children_) {
+        if (!c || !c->impl_) continue;
+        if (!c->impl_->hidden && c->impl_->cornerRadiusDip > 0) {
+            const wxRect& rr = c->impl_->rect;
+            const int rd = static_cast<int>(std::lround(c->impl_->cornerRadiusDip * scale));
+            const int x0 = static_cast<int>(std::lround(rr.x * scale));
+            const int y0 = static_cast<int>(std::lround(rr.y * scale));
+            const int x1 = static_cast<int>(std::lround((rr.x + rr.width) * scale)) - rd;
+            const int y1 = static_cast<int>(std::lround((rr.y + rr.height) * scale)) - rd;
+            if (rd > 0) {
+                CornerSnap cs;
+                cs.r = rd;
+                cs.x[0] = x0; cs.y[0] = y0;   // 左上
+                cs.x[1] = x1; cs.y[1] = y0;   // 右上
+                cs.x[2] = x0; cs.y[2] = y1;   // 左下
+                cs.x[3] = x1; cs.y[3] = y1;   // 右下
+                out.push_back(std::move(cs));
+            }
+        }
+        corner_snap_collect(c, scale, out);
+    }
+}
+
+static void corner_snap_copy(SrSoftCanvas* canvas, CornerSnap& cs, bool save)
+{
+    const int pw = canvas->width(), ph = canvas->height();
+    unsigned char* px = canvas->pixels();
+    const int r = cs.r;
+    for (int k = 0; k < 4; ++k) {
+        if (save) cs.orig[k].resize(static_cast<size_t>(r) * static_cast<size_t>(r) * 4);
+        for (int j = 0; j < r; ++j) {
+            for (int i = 0; i < r; ++i) {
+                const int xi = std::clamp(cs.x[k] + i, 0, pw - 1);
+                const int yi = std::clamp(cs.y[k] + j, 0, ph - 1);
+                unsigned char* dst = px + (static_cast<size_t>(yi) * pw + xi) * 4;
+                const size_t at = (static_cast<size_t>(j) * r + i) * 4;
+                if (save) {
+                    std::memcpy(cs.orig[k].data() + at, dst, 4);
+                } else {
+                    // 圆弧覆盖率：方块是按角锚定的（右/下角从左/上边缘量起），所以四个角
+                    // 用同一个公式——圆心在方块内侧那个角，取到方块锚定角的距离。
+                    const double dx = r - (i + 0.5);
+                    const double dy = r - (j + 0.5);
+                    const double dist = std::sqrt(dx * dx + dy * dy);
+                    // 覆盖率用 4×4 子采样解析求：点采样会把「与圆弧擦边」的像素误判成
+                    // 绝对角外（实测差 0.1 px 就翻面），子采样才是像素真实的覆盖比例。
+                    const double dx0 = r - (i + 1.0);
+                    const double dy0 = r - (j + 1.0);
+                    int hits = 0;
+                    for (int sy4 = 0; sy4 < 4; ++sy4) {
+                        for (int sx4 = 0; sx4 < 4; ++sx4) {
+                            const double sxx = dx0 + (sx4 + 0.5) * 0.25;
+                            const double syy = dy0 + (sy4 + 0.5) * 0.25;
+                            if (sxx * sxx + syy * syy <= r * r) ++hits;
+                        }
+                    }
+                    double cov = hits / 16.0;
+                    if (cov >= 1.0) continue;
+                    const unsigned char* o = cs.orig[k].data() + at;
+                    if (cov <= 0.0) {
+                        std::memcpy(dst, o, 4);
+                    } else {
+                        for (int ch = 0; ch < 4; ++ch)
+                            dst[ch] = static_cast<unsigned char>(std::lround(
+                                dst[ch] * cov + o[ch] * (1.0 - cov)));
+                    }
+                }
+            }
+        }
+    }
+}
+
 static void paint_toplevel(SrTop* t)
 {
     if (!t->sdl) return;
@@ -1183,12 +1272,16 @@ static void paint_toplevel(SrTop* t)
     }
     const double evBefore = g_paint_event_ms;
     g_paint_nodes = 0;
+    std::vector<CornerSnap> corner_snaps;
+    corner_snap_collect(t->win, t->scale, corner_snaps);
+    for (CornerSnap& cs : corner_snaps) corner_snap_copy(canvas, cs, true);
     paint_one(t->win, canvas, t->scale, 0, 0, 0, 0);
     plat::last_tree_nodes = g_paint_nodes;
     const double evFrame = g_paint_event_ms - evBefore;   // 本帧子窗 paint 事件累计（ms）
     g_paint_dirty = prevDirty;
     g_paint_root = nullptr;
     canvas->restore();
+    for (CornerSnap& cs : corner_snaps) corner_snap_copy(canvas, cs, false);
     const auto srPaintT1 = std::chrono::steady_clock::now();
     srUsBg = g_paint_root_fill_us;
     plat::last_tree_fill_us = g_paint_fill_us;
@@ -1311,6 +1404,38 @@ static void paint_toplevel(SrTop* t)
 
 // 像素等价回归：把顶层窗口当前表面（= 屏幕上用户所见的合成结果）写成 PNG。
 // 只用于测试钩子；走 SDL 窗口表面，所以含直写落屏的正文与所有子窗底色。
+// 同 dump_window_png，但保留 alpha 通道。弹层圆角判据 B（角部真透明）只能从带 alpha
+// 的窗口表面读出来：24 位 PNG 会把「透明角」和「菜单底色的角」存成同一张图。
+bool plat::dump_window_png_alpha(wxWindow* w, const std::string& utf8_path)
+{
+    SrTop* t = top_of(w);
+    if (!t || !t->sdl || utf8_path.empty()) return false;
+    SDL_Surface* ws = SDL_GetWindowSurface(t->sdl);
+    if (!ws || ws->w <= 0 || ws->h <= 0) return false;
+    const int n = ws->w * ws->h;
+    std::vector<unsigned char> rgba(static_cast<size_t>(n) * 4);
+    bool ok = false;
+    if (SDL_LockSurface(ws)) {
+        ok = SDL_ConvertPixels(ws->w, ws->h, ws->format, ws->pixels, ws->pitch,
+                               SDL_PIXELFORMAT_RGBA32, rgba.data(), ws->w * 4);
+        SDL_UnlockSurface(ws);
+    }
+    if (!ok) return false;
+    wxImage img(ws->w, ws->h, false);
+    if (!img.Ok() || !img.GetData()) return false;
+    img.InitAlpha();
+    unsigned char* rgb = img.GetData();
+    unsigned char* alp = img.GetAlpha();
+    if (!alp) return false;
+    for (int i = 0; i < n; ++i) {
+        rgb[i * 3 + 0] = rgba[static_cast<size_t>(i) * 4 + 0];
+        rgb[i * 3 + 1] = rgba[static_cast<size_t>(i) * 4 + 1];
+        rgb[i * 3 + 2] = rgba[static_cast<size_t>(i) * 4 + 2];
+        alp[i] = rgba[static_cast<size_t>(i) * 4 + 3];
+    }
+    return img.SaveFile(wxString::FromUTF8(utf8_path), wxBITMAP_TYPE_PNG);
+}
+
 bool plat::dump_window_png(wxWindow* w, const std::string& utf8_path)
 {
     SrTop* t = top_of(w);
@@ -1415,6 +1540,9 @@ static void create_sdl_window(wxWindow* w, SrTop* t)
         // 最上层。改为创建后把 Win32 owner 设为主窗口 HWND（见 own_popup），由系统
         // 保证「随主窗最小化/隐藏、始终压在主窗之上、不越到其他应用前面」。
         flags |= SDL_WINDOW_BORDERLESS | SDL_WINDOW_UTILITY | SDL_WINDOW_NOT_FOCUSABLE;
+        // 圆角弹层必须带透明缓冲：角外像素 alpha=0 才会透出桌面/底下的内容，
+        // 不然「缺角 + 菜单底色」就是假圆角。
+        if (w->impl_ && w->impl_->cornerRadiusDip > 0) flags |= SDL_WINDOW_TRANSPARENT;
         t->sdl = SDL_CreateWindow(title8.c_str(), pw, ph, flags);
     } else {
         t->sdl = SDL_CreateWindow(title8.c_str(), pw, ph, flags);
@@ -2203,6 +2331,14 @@ void wxWindow::SetBackgroundColour(const wxColour& c) { if (impl_) { impl_->bg =
 wxColour wxWindow::GetBackgroundColour() const { return impl_ && impl_->bgSet ? impl_->bg : wxColour(240, 240, 240); }
 void wxWindow::SetBackgroundStyle(int style) { if (impl_) impl_->bgStyle = style; }
 int wxWindow::GetBackgroundStyle() const { return impl_ ? impl_->bgStyle : 0; }
+
+void wxWindow::SetCornerRadiusDip(int dip)
+{
+    if (!impl_) return;
+    // 已经建过 SDL 窗口就改不上了：透明缓冲只在创建的 flag 里给。
+    if (impl_->top && impl_->top->sdl) return;
+    impl_->cornerRadiusDip = dip > 0 ? dip : 0;
+}
 
 void wxWindow::SetTitle(const wxString& t)
 {

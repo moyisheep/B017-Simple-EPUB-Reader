@@ -30,6 +30,8 @@ bool visible();
 
 // 浮层内容离屏帧落 PNG（与屏幕同一帧，含选区高亮）。
 bool popup_png(const std::string& utf8_path);
+// 浮层窗口本身（同上：圆角/透明取证要顶层窗口表面）。
+void* popup_window();
 // 浮层内容文本（正文 + 标题行）。
 bool popup_text(std::string& out);
 // 全选浮层正文并返回选中文本。

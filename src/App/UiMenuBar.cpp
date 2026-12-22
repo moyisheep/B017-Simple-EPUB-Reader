@@ -85,6 +85,11 @@ namespace {
 // 菜单带 31 px vs SM_CYMENU 20 px）。目录 v8/v9 的字号不受此改动影响。
 constexpr int kMenuTextDip = chrome_metrics::text_dip;
 constexpr int kMenuRowDip  = chrome_metrics::menu_row_dip;
+// 弹层圆角（DIP）：菜单栏下拉、右键菜单、悬停浮层三处同一个值、同一根 1 px 边框。
+constexpr int kPopupCornerDip = chrome_metrics::popup_corner_dip;
+// 图标定档（UI-REVIEW §六）：文字 12–14 → 图标 16；文字 16 → 图标 20。
+// 菜单文字是 12 DIP，所以勾/单选圈/子菜单三角一律按 16 DIP 的盒子画。
+constexpr int kIconDip = 16;
 
 wxFont menu_text_font(wxWindow* w)
 {
@@ -105,9 +110,11 @@ public:
           m_onClosed(std::move(onClosed)), m_hoverTimer(this)
     {
         SetBackgroundStyle(wxBG_STYLE_PAINT);
+        SetCornerRadiusDip(kPopupCornerDip);
         SetFont(menu_text_font(this));
-        // 未首次绘制前窗口的擦除底色：与弹层背景一致，避免 Show 瞬间露出白底。
-        SetBackgroundColour(rgba(theme::current().window_bg));
+        // 注意：这里**故意不 SetBackgroundColour**。设了它，paint_one 的「背景填充」判据
+        // 会把弹层整块矩形填成底色（SdlCompatWindow.cpp 的 fillWanted），四角又被涂死，
+        // 圆角就成假的了；底色与边框统一由 Render() 的圆角路径画。
         Bind(wxEVT_PAINT, &UiMenuPopup::OnPaint, this);
         Bind(wxEVT_MOTION, &UiMenuPopup::OnMotion, this);
         Bind(wxEVT_LEFT_DOWN, &UiMenuPopup::OnDown, this);
@@ -555,19 +562,22 @@ private:
 
     void OnPaint(wxPaintEvent&)
     {
-        wxAutoBufferedPaintDC dc(this);
+        // 直接画进顶层合成画布（wxPaintDC），不用 wxAutoBufferedPaintDC：后者的析构会
+        // 把整块弹层表面**不透明直拷**回去（SdlCompatDraw.cpp:768-773），四角会被
+        // 重新涂成弹层底色——圆角就变成假的。直接画才能让角外保留底下内容。
+        wxPaintDC dc(this);
         Render(dc);
     }
 
     void Render(wxDC& dc)
     {
         const theme::ThemeTokens& tk = theme::current();
-        dc.SetBackground(wxBrush(rgba(tk.window_bg)));
-        dc.Clear();
         const wxSize sz(m_clientW, m_clientH);
+        // 底色与 1 px 边框都走圆角路径：角外像素由平台层（SetCornerRadiusDip）把 alpha
+        // 置 0，于是圆角外面透出的是底下真正的内容，而不是菜单底色涂出来的假角。
         dc.SetPen(wxPen(rgba(tk.border)));
-        dc.SetBrush(*wxTRANSPARENT_BRUSH);
-        dc.DrawRectangle(0, 0, sz.x, sz.y);
+        dc.SetBrush(wxBrush(rgba(tk.window_bg)));
+        dc.DrawRoundedRectangle(0, 0, sz.x, sz.y, dip(kPopupCornerDip));
 
         dc.SetFont(GetFont());
         const int padX = dip(10);
@@ -599,11 +609,13 @@ private:
             const int midY = top + r.rect.height / 2;
             dc.SetPen(wxPen(enabled ? cText : cDim, dip(2)));
             if (r.check && r.item->IsChecked()) {
-                const int s = dip(4);
-                dc.DrawLine(iconCx - s, midY, iconCx - s / 2, midY + s);
-                dc.DrawLine(iconCx - s / 2, midY + s, iconCx + s + dip(2), midY - s);
+                // ink 约 11x9 DIP，居中落在 kIconDip 盒内（盒宽 16、行高 22，不撑行）
+                const int hw = dip(5);          // 半宽
+                const int hh = dip(4);          // 半高
+                dc.DrawLine(iconCx - hw, midY, iconCx, midY + hh);
+                dc.DrawLine(iconCx, midY + hh, iconCx + hw + dip(1), midY - hh);
             } else if (r.radio && r.item->IsChecked()) {
-                const int rad = dip(5);
+                const int rad = dip(6);         // 外径 12，落在 16 盒内
                 dc.SetBrush(*wxTRANSPARENT_BRUSH);
                 dc.DrawCircle(iconCx, midY, rad);
                 dc.SetBrush(wxBrush(enabled ? cText : cDim));
@@ -627,8 +639,9 @@ private:
                 const int ax = sz.x - padX - dip(6);
                 dc.SetPen(*wxTRANSPARENT_PEN);
                 dc.SetBrush(wxBrush(enabled ? cText : cDim));
-                wxPoint tri[3] = { wxPoint(ax, midY - dip(3)), wxPoint(ax, midY + dip(3)),
-                                   wxPoint(ax + dip(4), midY) };
+                // 6x10 ink，落在 16 盒内（原来 4x6，比同屏文字明显偏小）
+                wxPoint tri[3] = { wxPoint(ax, midY - dip(5)), wxPoint(ax, midY + dip(5)),
+                                   wxPoint(ax + dip(6), midY) };
                 dc.DrawPolygon(3, tri);
             }
         }
@@ -834,6 +847,14 @@ void popup(wxWindow* anchor, wxMenu* menu, const wxPoint& screenPos, bool takeOw
 #if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
 // 测试探针：弹层是独立顶层窗口，本机桌面级抓图不可用（PrintWindow / wxScreenDC
 // 都拿不到内容），只能像 TocListView::SaveHoverProbe 那样从自己的 client DC 合成。
+wxWindow* root_popup_window()
+{
+    UiMenuPopup* p = UiMenuPopup::root_popup();
+    if (!p) return nullptr;
+    while (UiMenuPopup* child = p->child_popup()) p = child;
+    return p;
+}
+
 bool save_probe(const char* utf8Path)
 {
     UiMenuPopup* p = UiMenuPopup::root_popup();
