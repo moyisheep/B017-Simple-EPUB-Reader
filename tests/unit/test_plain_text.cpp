@@ -79,6 +79,32 @@ int main()
               "blank source lines do not multiply paragraph breaks");
     }
 
+    // 5b. <head> 整块不进正文（含 <title>）：竖排按纯文本排版时标题只该出现一次
+    {
+        const std::string p = booktext::from_html(
+            "<html><head><title>第一篇 計篇</title>"
+            "<meta charset=\"utf-8\"/><link rel=\"stylesheet\" href=\"s.css\"/>"
+            "<style>p{color:red}</style></head>"
+            "<body><h1>第一篇 計篇</h1><p>孫子曰：兵者，國之大事。</p></body></html>");
+        check(p == "第一篇 計篇\n孫子曰：兵者，國之大事。", "head block (title/meta/link/style) never reaches plain text");
+        check(p.find("第一篇 計篇") == p.rfind("第一篇 計篇"),
+              "chapter title appears exactly once after dropping head");
+        // 反向：没有 head 的片段不受影响，正文里的正文照旧
+        check(booktext::from_html("<title>t</title><p>正文</p>") == "正文",
+              "bare title element outside head is dropped too");
+        // 畸形①：把正文塞进 head —— 按既有 skip 语义整块丢弃，直到 </head>
+        check(booktext::from_html(
+                  "<head><title>t</title><div>藏在 head 里的正文</div></head><p>真正的正文</p>") ==
+                  "真正的正文",
+              "content misplaced inside head is dropped until </head> (documented behaviour)");
+        // 畸形②：head 未闭合 —— 其后内容一并丢弃（与 script/style 同口径，不猜边界）
+        check(booktext::from_html("<head><title>t</title><p>后面的正文</p>").empty(),
+              "unclosed head drops the rest (same rule as unclosed script/style)");
+        // 反向保护：注音口径不受这笔改动影响
+        check(booktext::from_html("<p>漢<rt>かん</rt>字</p>") == "漢字",
+              "ruby stripping unchanged by the head rule");
+    }
+
     // 6. 边界与反向：空串 / 只有标签 / 未闭合标签
     {
         check(booktext::from_html("").empty(), "empty input yields empty text");
