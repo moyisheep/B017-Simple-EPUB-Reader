@@ -43,11 +43,12 @@
 // SIMP-34 重构：TestHooks.cpp 按区段拆分后，被多个 TU 共用的东西集中声明在这里。
 // **只声明，不定义**：6 个采帧/统计助手仍定义在 TestHooks.cpp，定义体一字未改
 // （原先在文件内匿名 namespace 里，拆开后需要外部链接供各区段 TU 使用）。
-namespace ui_portable {
-
 // UiMenuBar.cpp 提供：当前弹层链根/最深层窗口（MSW wxPopupWindow 不进
-// wxTopLevelWindows，测试钩子无法枚举，只能直取）。
+// wxTopLevelWindows，测试钩子无法枚举，只能直取）。定义在全局作用域，
+// 与 TestHooks.cpp 里原有的声明同域——放进 ui_portable 会变成另一个符号。
 wxWindow* uimenu_test_popup(bool deepest);
+
+namespace ui_portable {
 
 bool normalize_shot_name(std::string& name);
 bool ensure_shot_dir(const std::string& out, std::string& why);
