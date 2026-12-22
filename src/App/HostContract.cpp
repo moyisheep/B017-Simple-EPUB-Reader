@@ -5347,6 +5347,11 @@ void toggle_fullscreen(wxFrame* frame)
     }
     set_fullscreen_mode(want);
     frame->Layout();
+    // 进出全屏都会改变视口尺寸，而「要不要显示纵向滚动条」的判定是拿视口算的：
+    // 全屏期间视口更高（864 vs 722），判定会把滚动条记成「不需要」；回到窗口态若不重算，
+    // 画布就会比进入前宽 16 DIP、正文整幅重排。这正是「退出整帧逐位相同」判据抓到的差异
+    // （实测 viewport_w_doc 1008 → 1024）。所以退出后必须重算视口几何。
+    update_viewport_geometry();
 }
 
 // ---- moved from wx_portable_host.cpp line 4784 ----
