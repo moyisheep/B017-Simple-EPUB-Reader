@@ -379,7 +379,7 @@ def build_ceiling(now: datetime | None = None) -> tuple[int, str]:
     now = now or datetime.now()
     path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), METRICS_CSV)
     if not os.path.exists(path):
-        return 3, "no metrics yet"
+        return 5, "no metrics yet"
     rows = []
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
@@ -394,11 +394,11 @@ def build_ceiling(now: datetime | None = None) -> tuple[int, str]:
     recent = [r for r in rows if (now - r[0]).total_seconds() <= 86400]
     killed = [r for r in recent if r[1][5] == "1"]
     if killed:
-        return 2, f"24h 内有 {len(killed)} 次内存击杀，上限降到 2"
+        return 4, f"24h 内有 {len(killed)} 次内存击杀，上限降到 4（线程 3 + 集成预留 1）"
     last5 = recent[-5:]
     if len(last5) == 5 and all(r[1][4].isdigit() and int(r[1][4]) >= 150 for r in last5):
-        return 3, "连续 5 轮 freeMB>=150 且无击杀，保持 3"
-    return 3, "默认 3（数据不足）"
+        return 5, "连续 5 轮 freeMB>=150 且无击杀，保持 5（线程 4 + 集成预留 1）"
+    return 5, "默认 5（线程 4 + 集成预留 1，2026-12-22 今晚有效）"
 
 
 def record_build(duration_s: float, free_mb: int, msbuild: int, killed: int, note: str = "") -> None:
@@ -464,9 +464,12 @@ def _verdict(verdict: str, owner: str, until: str, why: str) -> int:
     return 0 if verdict == "GO" else 1
 
 
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
 def _live_state() -> dict | None:
     """Read MSBuild/cl/freeMB from the machine. Every build starts with this."""
-    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    here = ROOT
     probe = os.path.join(here, ".build", "_state.ps1")
     if not os.path.exists(probe):
         return None
@@ -558,6 +561,7 @@ def main() -> int:
     ap.add_argument("--lease-acquire", nargs=3, metavar=("CODE", "MINUTES", "PID"),
                     help="append a LEASE line to the lock file")
     ap.add_argument("--lease-status", action="store_true")
+    ap.add_argument("--root", default=None, help="工作区根（决定 .build/ 位置）")
     ap.add_argument("--lock", default=".build/slot.lock")
     ap.add_argument("--gate-code", default="", help="this thread's code, to match a lease")
     ap.add_argument("--msbuild", type=int, default=0)
@@ -565,6 +569,9 @@ def main() -> int:
     ap.add_argument("--prebuild-running", type=int, default=0)
     ap.add_argument("--measure-running", action="store_true")
     args = ap.parse_args()
+    if getattr(args, "root", None):
+        global ROOT
+        ROOT = os.path.abspath(args.root)
 
     if args.lease_acquire:
         code, minutes, pid = args.lease_acquire
