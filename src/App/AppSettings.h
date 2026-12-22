@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <cstring>
 #include <map>
 #include <vector>
 #include <cstdint>
@@ -159,11 +160,22 @@ struct AppSettings {
     // F2.4 状态栏信息位逐项显隐：INI [statusbar] 段（键=项名，见 Constants.h
     // kStatusItems 的 ini_key；值 0/1）。无记录的键 = 显示（默认全 1 = 现集合）。
     std::map<std::string, int> statusbar_items;
+    // 默认关闭的字段（2026-12-22 定）：诊断项（帧率/渲染）与「改完立刻有画面反馈」的两项
+    // （文档缩放/文档宽度）。字号与行距保留常驻——它们没有即时视觉反馈，撤掉等于用户调完
+    // 没有任何确认（「改字号时短暂浮层」尚未实现）。1024 窗实测：全开需 1362 px，只用
+    // 默认集后 590 px，章名才能拿到 ~29 字的宽度。
+    static bool status_item_default_off(const char* key)
+    {
+        if (!key) return false;
+        return std::strcmp(key, "zoom") == 0 || std::strcmp(key, "doc_width") == 0 ||
+               std::strcmp(key, "frame_rate") == 0 || std::strcmp(key, "render_speed") == 0;
+    }
     bool status_item_visible(const char* key) const
     {
         if (!key) return true;                    // 清单外窗格（如历史遗留 HOVER_FONT）恒显示
         const auto it = statusbar_items.find(key);
-        return it == statusbar_items.end() || it->second != 0;
+        if (it == statusbar_items.end()) return !status_item_default_off(key);
+        return it->second != 0;
     }
 
     // C2：主题（0=light/1=sepia/2=dark/3=green/4=contrast；night_mode 为 dark 旧别名）

@@ -3114,7 +3114,7 @@ wxWindow* create_host(wxWindow* parent) {
     // 故不入菜单，避免无效开关）。勾选态 = status_item_visible，翻转后写回
     // [statusbar] 并 save_global 原子落盘，再重排状态行。
     static const char* const kStatusMenuKeys[] = {
-        "page", "progress", "frame_rate", "render_speed", "current", "format", "zoom",
+        "page", "progress", "section", "frame_rate", "render_speed", "current", "format", "zoom",
         "font_size", "line_height", "doc_width", "time" };
     auto status_context_menu = []() {
         static constexpr int kMenuIdBase = wxID_HIGHEST + 100;

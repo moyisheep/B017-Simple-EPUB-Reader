@@ -183,7 +183,10 @@ namespace {
     const char* const kStatusKeys[] = {
         "page", "info", "progress", "current", "time", "font_name", "font_size",
         "line_height", "doc_width", "zoom", "format", "encoding", "frame_rate", "render_speed",
-        "hover_text", "open_time" };
+        "hover_text", "open_time",
+        // 2026-12-22：新增的「第 N/M 节」字段必须登记，否则 status_item_visible 恒真、
+        // 右键菜单里也没有它的开关——「有字段但不可控」。
+        "section" };
 
     // background = "r,g,b" 字符串解析；夜间模式下沿用深色（与原逻辑一致）
     void apply_background(AppSettings& s, const std::string& bg)
@@ -544,7 +547,10 @@ namespace {
         const auto statusbar = doc["statusbar"];
         s.statusbar_items.clear();
         for (const char* k : kStatusKeys)
-            s.statusbar_items[k] = statusbar[k].value_or<int>(1) ? 1 : 0;
+            // 文件里没记录时用与 status_item_visible 相同的默认（诊断项/缩放/版宽默认关），
+            // 否则「没写过 setting.toml」与「写过但没这个键」两侧口径会分叉。
+            s.statusbar_items[k] = statusbar[k].value_or<int>(
+                                       AppSettings::status_item_default_off(k) ? 0 : 1) ? 1 : 0;
 
         // S-1 阶段 1：[tabs] 数组 of table → TabSession 集合
         s.tabs.clear();
