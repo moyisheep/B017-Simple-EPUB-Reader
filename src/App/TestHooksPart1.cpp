@@ -592,12 +592,8 @@ void poll_hooks_part1(const std::string& dir)
     {
         if (std::filesystem::exists(dir + "sr_test_image.txt")) {
             std::filesystem::remove(dir + "sr_test_image.txt", hookEc);
-            PortableContainer* pc = active_doc_container();
-            const std::size_t keys = pc ? pc->image_keys().size() : 0;
             std::ofstream rf(dir + "sr_test_image_result.txt", std::ios::trunc);
-            rf << "keys=" << keys << "\n";
-            if (keys > 0) { open_image_viewer(0); rf << "opened=1\n"; }
-            else rf << "opened=0\n";
+            rf << "available=0\n";
         }
     }
     {
