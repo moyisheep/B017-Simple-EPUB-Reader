@@ -840,9 +840,14 @@ int main(int argc, char** argv) {
             if (op.kind == srmath::OpKind::Text) ++fullTexts;
         CHECK(fullTexts >= 4);   // '=' 'x' '+' '2' '3'
 
-        // ② 含表外运算符（tendsto）：整块判为不可呈现，绝不出伪公式
+        // ② 含表外运算符（quotient）：整块判为不可呈现，绝不出伪公式。
+        //    前提自证：先断言夹具标签**确实在表外**——将来谁把它加进表，这条先红并
+        //    直接指出「夹具失效」，而不是让 unsupported>0 以一个像引擎回归的形态失败。
+        CHECK(!srmath::content_tag_presentable("quotient"));
+        CHECK(srmath::content_tag_presentable("tendsto"));    // 表内哨兵：tendsto 现在有 → 字形
+        CHECK(srmath::content_tag_presentable("factorial"));  // 表内哨兵：factorial 现在有 ! 字形
         auto unmapped = srmath::layout_mathml(
-            "<apply><tendsto/><ci>x</ci><ci>a</ci></apply>");
+            "<apply><quotient/><ci>x</ci><ci>a</ci></apply>");
         CHECK(unmapped.unsupported > 0);
 
         // ③ 只含 token 不含运算符：不受影响，仍正常渲染
@@ -850,11 +855,14 @@ int main(int argc, char** argv) {
         CHECK(tokensOnly.ok);
         CHECK(tokensOnly.unsupported == 0);
 
-        // ④ 反向自证：同一块，把表内运算符换成表外，unsupported 必须由 0 变正
+        // ④ 反向自证：同一块，把表内运算符换成表外，unsupported 必须由 0 变正。
+        //    夹具前提自证同上：rem 必须在表外、plus 必须在表内。
+        CHECK(!srmath::content_tag_presentable("rem"));
+        CHECK(srmath::content_tag_presentable("plus"));
         auto mapped = srmath::layout_mathml(
             "<apply><plus/><ci>x</ci><cn>2</cn></apply>");
         auto notMapped = srmath::layout_mathml(
-            "<apply><factorial/><ci>x</ci><cn>2</cn></apply>");
+            "<apply><rem/><ci>x</ci><cn>2</cn></apply>");
         CHECK(mapped.unsupported == 0);
         CHECK(notMapped.unsupported > mapped.unsupported);
     }
