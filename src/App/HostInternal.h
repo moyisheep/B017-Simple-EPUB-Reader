@@ -297,7 +297,15 @@ void blend_find_hit_highlight(wxImage& frame, float dsf);
 // ② 若书的 CSS 里出现 ::selection，上游会把高亮画进正文栅格，与本应用的叠加式高亮叠成两层。
 inline void disable_litehtml_selection(const litehtml::document::ptr& doc)
 {
-    if (doc) doc->allow_selection(false);
+    // SR_SEL_NATIVE_ON=1 是取证开关（反向臂）：保留上游 word 选区，用来复现
+    // 「::selection{#b4d5ff} 按词画进正文栅格 / 与本应用叠加高亮抢同一份状态」。
+    // 生产路径一律不置位；判定见 SIMP-37 报告。
+    static const bool keepNative = [] {
+        const char* v = std::getenv("SR_SEL_NATIVE_ON");
+        return v && *v && std::string(v) != "0";
+    }();
+    if (!doc || keepNative) return;
+    doc->allow_selection(false);
 }
 
 // ---- 字符级文本选择（扁平章节索引，见 ChapterTextIndex）----

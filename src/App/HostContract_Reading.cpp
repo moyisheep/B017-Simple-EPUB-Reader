@@ -971,6 +971,7 @@ bool paint_fxl_spread(int w, int h) {
         g_host.active->fxlDocOther = litehtml::document::createFromString(
             { html.c_str(), litehtml::encoding::utf_8 },
             g_host.active->container.get(), litehtml::master_css, build_user_css(single_page_geometry_active()));
+        disable_litehtml_selection(g_host.active->fxlDocOther);
         if (g_host.active->fxlDocOther) {
             g_host.active->container->sync_private_fonts();
             g_host.active->fxlDocOther->render(static_cast<litehtml::pixel_t>(layoutW));

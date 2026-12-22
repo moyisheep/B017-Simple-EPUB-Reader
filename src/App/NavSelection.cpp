@@ -1114,6 +1114,26 @@ void build_range_rects(std::uint32_t b, std::uint32_t e, std::vector<sel::Rect>&
     const std::size_t i0 = item_of_offset(ix, b);
     const std::size_t i1 = item_of_offset(ix, e > 0 ? e - 1 : 0);
     render::IMetrics* m = g_host.active->metrics.get();
+    // 选中区间在扁平文本里是连着的，所以「项与项之间的字节只有空白」= 同一段连续文字。
+    // 两端对齐会把行内余量摊到项与项之间（实测 568 px 行宽下每处 1.29 px），项盒本身
+    // 不含这段余量 ⇒ 逐项画出来就是「一格一格的小竖条」。这类空隙必须合进同一块，
+    // 否则 96/255 的半透明叠底之间露出页面底色，看起来像条纹。
+    // SR_SEL_NOMERGE=1 是取证开关（反向臂）：恢复「同行等高等盒 + 1 px 容差」的旧判据，
+    // 用来复现竖条缝（判据 A 变红）。生产路径一律不置位。
+    static const bool legacyMerge = [] {
+        const char* v = std::getenv("SR_SEL_NOMERGE");
+        return v && *v && std::string(v) != "0";
+    }();
+    std::uint32_t prev_end = 0;
+    bool have_prev = false;
+    const auto only_space_between = [&](std::uint32_t from, std::uint32_t to) {
+        if (from > to) return false;
+        for (std::uint32_t k = from; k < to; ++k) {
+            const unsigned char c = static_cast<unsigned char>(ix.text[k]);
+            if (c != ' ' && c != '\t') return false;
+        }
+        return true;
+    };
     for (std::size_t i = i0; i <= i1 && i < ix.item_count(); ++i) {
         if (ix.item_kind[i] == ChapterTextIndex::kHidden) continue;
         const std::uint32_t ib = ix.item_begin[i];
@@ -1132,20 +1152,39 @@ void build_range_rects(std::uint32_t b, std::uint32_t e, std::vector<sel::Rect>&
                 x1 = ix.bx[i] + static_cast<float>(
                     m->text_advance_prefix(item.c_str(), ix.item_font[i], e - ib));
         }
-        if (x1 <= x0) continue;
+        if (x1 <= x0) {
+            prev_end = ie;
+            have_prev = true;
+            continue;
+        }
         const sel::Rect r{ x0, ix.by[i], x1 - x0, ix.bh[i] };
         // 同行相邻矩形合并：避免半透明叠色加深，同时减少绘制调用。
+        // 同一行的判据用「纵向重叠过半」而不是逐项等高：行内上下标、混排字体的项高不同，
+        // 等高判据会把一行切成几块，块与块之间同样露底色。
         if (!out.empty()) {
             sel::Rect& p = out.back();
-            if (std::fabs(p.y - r.y) < 1.0f && std::fabs(p.h - r.h) < 1.0f &&
-                r.x >= p.x && r.x <= p.x + p.w + 1.0f) {
+            const float ov = std::min(p.y + p.h, r.y + r.h) - std::max(p.y, r.y);
+            const bool same_row = legacyMerge
+                ? (std::fabs(p.y - r.y) < 1.0f && std::fabs(p.h - r.h) < 1.0f)
+                : (ov > 0.5f * std::min(p.h, r.h));
+            const bool text_run = !legacyMerge && have_prev && only_space_between(prev_end, ib);
+            if (same_row && (text_run || r.x <= p.x + p.w + 1.0f)) {
                 const float nx = std::min(p.x, r.x);
-                p.w = std::max(p.x + p.w, r.x + r.w) - nx;
+                const float nright = std::max(p.x + p.w, r.x + r.w);
+                const float ny = std::min(p.y, r.y);
+                const float nbot = std::max(p.y + p.h, r.y + r.h);
                 p.x = nx;
+                p.y = ny;
+                p.w = nright - nx;
+                p.h = nbot - ny;
+                prev_end = ie;
+                have_prev = true;
                 continue;
             }
         }
         out.push_back(r);
+        prev_end = ie;
+        have_prev = true;
     }
 }
 

@@ -3848,7 +3848,18 @@ wxWindow* create_host(wxWindow* parent) {
     // 链接点击不受影响；同步 litehtml 激活态（供锚点点击 / 伪类通道）。
     // 自绘主页的按下命中（跨 lambda 共享）：抬起时与命中一致才激活。
     static int homePress = home::kActNone;
+    // 双击选词：wx 的真实事件顺序是 DOWN → UP → DCLICK → UP，选中是 DCLICK 那一刻建立的，
+    // 紧随其后的这次抬起必须放过它，否则刚选中的词在同一毫秒内被 clear_selection 抹掉
+    // （用户看到的就是「闪一下就没」）。标志只在「双击 → 其抬起」之间有效。
+    static bool selKeepAfterUp = false;
+    // SR_SEL_DCLICK_LEGACY=1 是取证开关（反向臂）：照旧让双击后的那次抬起清选区，
+    // 用来复现「灰块闪一下就没」（判据 C 变红）。生产路径一律不置位。
+    static const bool legacyDclickUp = [] {
+        const char* v = std::getenv("SR_SEL_DCLICK_LEGACY");
+        return v && *v && std::string(v) != "0";
+    }();
     g_host.canvas->Bind(wxEVT_LEFT_DOWN, [](wxMouseEvent& e) {
+        selKeepAfterUp = false;
         hide_tooltip();
         if (g_host.active->homeActive) {
             if (g_host.canvas) g_host.canvas->SetFocus();
@@ -4063,6 +4074,8 @@ wxWindow* create_host(wxWindow* parent) {
         }
         update_sel_scroll_timer(0.0f);
         if (!g_host.active->selDragging) clear_selection();
+        if (!g_host.active->selDragging && !(selKeepAfterUp && !legacyDclickUp)) clear_selection();
+        selKeepAfterUp = false;
         g_host.active->selArmed = false;
         g_host.active->selDragging = false;
         g_host.active->selection.end();
@@ -4256,6 +4269,9 @@ wxWindow* create_host(wxWindow* parent) {
             if (text_item_range_at(p.x, p.y, b, en)) {
                 clear_selection();
                 g_host.active->textSel.set(b, en);
+                g_host.active->selDragging = false;
+                g_host.active->selArmed = false;
+                selKeepAfterUp = true;
                 if (g_host.canvas) g_host.canvas->Refresh(false);
             }
         }

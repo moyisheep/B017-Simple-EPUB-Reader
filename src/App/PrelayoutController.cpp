@@ -263,6 +263,7 @@ private:
                 mark(preprocessMs);
                 // 样式表只解析一次（每线程一份），见 create_document_worker 的注释。
                 auto doc = create_document_worker(html.c_str(), res->container.get(), job.user_css);
+                disable_litehtml_selection(doc);
                 mark(createMs);
                 if (doc) {
                     res->container->sync_private_fonts();
