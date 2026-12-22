@@ -257,7 +257,9 @@ wxRect TocListView::MagnifierRect() const
 {
     const wxSize sz = GetClientSize();
     const int box = std::max(10, static_cast<int>(12 * DpiS()));
-    const int x = std::max(0, sz.x - std::max(6, static_cast<int>(8 * DpiS())) - box);
+    // 右缘到面板右边 = 6 DIP（旧值 8 DIP）；滚动条出现时再让一个条宽。
+    const int rightGap = std::max(6, static_cast<int>(6 * DpiS())) + (BarShown() ? BarW() + 2 : 0);
+    const int x = std::max(0, sz.x - rightGap - box);
     const int y = std::max(0, (ListTop() - box) / 2);
     return wxRect(x, y, box, box);
 }
@@ -788,7 +790,7 @@ wxColour TocListView::TriInk(const theme::ThemeTokens& tk) const
 {
     // 指示器固定 55%：不跟层级色一起淡下去（L4 的 40% 已经偏虚）。
     const auto blend = [](unsigned char fg, unsigned char bg) {
-        return static_cast<unsigned char>(std::lround(bg + (fg - bg) * 0.55));
+        return static_cast<unsigned char>(std::lround(bg + (fg - bg) * 0.40));
     };
     return wxColour(blend(tk.text_primary.r, tk.window_bg.r),
                     blend(tk.text_primary.g, tk.window_bg.g),
@@ -1365,12 +1367,14 @@ void TocListView::OnPaint(wxPaintEvent&)
             dc.DrawLine(padX, y, titleRight, y);
         }
 
-        // 当前章：左侧 2px 竖条（x=4，上下内缩 7）。
+        // 当前项：左侧 2 DIP 竖条，长度 = 行高 60%、垂直居中（旧值只有 42% 且偏上，
+        // 看起来像一根文本光标）；颜色 = 主题 accent，不是纯黑。
         if (selected) {
+            const int markH = std::max(6, static_cast<int>(std::lround(rowH * 0.6)));
             dc.SetPen(*wxTRANSPARENT_PEN);
             dc.SetBrush(wxBrush(col(tk.accent)));
-            dc.DrawRectangle(static_cast<int>(4 * DpiS()), y + 7, std::max(2, static_cast<int>(2 * DpiS())),
-                             std::max(2, rowH - 14));
+            dc.DrawRectangle(static_cast<int>(4 * DpiS()), y + (rowH - markH) / 2,
+                             std::max(2, static_cast<int>(2 * DpiS())), markH);
         }
 
         dc.SetFont(v9 ? chapterFont : (group ? groupFont : (selected ? chapterSelFont : chapterFont)));
