@@ -112,4 +112,9 @@ double ui_scale_factor();
 // 设置倍率并让所有顶层窗口按新 DIP 尺寸重新布局 + 全量重绘（立即生效，无需重启）。
 void apply_ui_scale(double scale);
 
+// ---------- 全屏尸检探针（platform/SdlCompat/SdlCompatWindow.cpp） ----------
+// 一行窗口状态：flags=0x.. tops=N client=WxH dpi=.. fs=0/1。
+// 全屏切换的验收必须能区分「真的切了」和「调用被吞了」，否则 20 轮跑的是空转。
+std::string window_probe_state();
+
 } // namespace plat

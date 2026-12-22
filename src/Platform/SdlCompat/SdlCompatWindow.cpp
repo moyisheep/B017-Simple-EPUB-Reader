@@ -3665,6 +3665,30 @@ bool wxFrame::IsFullScreen() const
     return sdl && (SDL_GetWindowFlags(sdl) & SDL_WINDOW_FULLSCREEN) != 0;
 }
 
+// 尸检探针：把「平台层眼里的窗口状态」写成一行，供 20 轮全屏切换验收逐轮比对。
+// 存在的理由：`ShowFullScreen` 曾长期恒 false，调用方那条恢复路径从没执行过，
+// 于是「看起来切了」和「真的切了」在日志里无法区分。
+std::string plat::window_probe_state()
+{
+    wxWindow* top = g_tops.empty() ? nullptr : g_tops.front()->win;
+    SDL_Window* sdl = top ? plat::sdl_window_of(top) : nullptr;
+    std::string out = "flags=";
+    if (!sdl) {
+        out += "none";
+    } else {
+        char buf[24];
+        std::snprintf(buf, sizeof(buf), "0x%08x", static_cast<unsigned>(SDL_GetWindowFlags(sdl)));
+        out += buf;
+    }
+    int cw = 0, chh = 0;
+    if (top) { const wxSize sz = top->GetClientSize(); cw = sz.x; chh = sz.y; }
+    char tail[128];
+    std::snprintf(tail, sizeof(tail), " tops=%d client=%dx%d dpi=%.3f fs=%d",
+                  static_cast<int>(g_tops.size()), cw, chh,
+                  plat::ui_scale_factor(), (sdl && (SDL_GetWindowFlags(sdl) & SDL_WINDOW_FULLSCREEN)) ? 1 : 0);
+    return out + tail;
+}
+
 void plat::window_init() {}
 
 void plat::window_shutdown()

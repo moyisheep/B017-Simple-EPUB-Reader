@@ -1635,6 +1635,65 @@ static void poll_test_hooks_body()
             }
         }
     {
+        // 全屏尸检装置（第一笔，不含开关）：N 轮交替请求真/假全屏，逐轮记录平台层
+        // 眼里的窗口状态，并把「调用被吞掉」与「真的切了」分开计数。
+        // 存在理由：`ShowFullScreen` 长期恒 false，`WxMainPortable` 那条全屏记忆恢复
+        // 路径从没执行过；缺这一层，20 轮验收跑的是空转且看不出来。
+        if (std::filesystem::exists(dir + "sr_test_fs_rounds.txt")) {
+            int rounds = 20;
+            {
+                std::ifstream in(dir + "sr_test_fs_rounds.txt");
+                std::string line;
+                while (std::getline(in, line)) {
+                    const auto q = line.find("rounds=");
+                    if (q != std::string::npos) rounds = std::atoi(line.c_str() + q + 7);
+                }
+            }
+            std::filesystem::remove(dir + "sr_test_fs_rounds.txt", hookEc);
+            if (rounds < 1) rounds = 1;
+            if (rounds > 200) rounds = 200;
+            std::ofstream rf(dir + "sr_test_fs_rounds_result.txt", std::ios::trunc);
+            wxWindow* topWin = g_host.statusRow ? wxGetTopLevelParent(g_host.statusRow) : nullptr;
+            wxFrame* frame = dynamic_cast<wxFrame*>(topWin);
+            auto field = [](const std::string& s2, const char* key, long long* out) {
+                const std::string k = std::string(" ") + key + "=";
+                const auto q = s2.find(k);
+                if (q == std::string::npos) return false;
+                *out = std::atoll(s2.c_str() + q + k.size());
+                return true;
+            };
+            rf << "rounds_planned=" << rounds << " frame=" << (frame ? 1 : 0) << "\n";
+            if (frame) rf << "before_all=[" << plat::window_probe_state() << "]" << "\n";
+            int ok = 0, effective = 0, zombie = 0;
+            for (int i = 0; i < rounds && frame; ++i) {
+                const bool want = (i % 2) == 0;
+                const bool applied = frame->ShowFullScreen(want, 0);
+                for (int k = 0; k < 3; ++k) { wxTheApp->Yield(true); wxMilliSleep(10); }
+                const std::string after = plat::window_probe_state();
+                long long tops = 0, fs = -1, cw = 0, chh = 0;
+                field(after, "tops", &tops);
+                field(after, "fs", &fs);
+                const auto cp = after.find("client=");
+                if (cp != std::string::npos) std::sscanf(after.c_str() + cp + 7, "%lldx%lld", &cw, &chh);
+                const bool live = tops > 0 && cw > 0 && chh > 0;
+                const bool eff = applied && fs == (want ? 1 : 0);
+                if (live) ++ok; else ++zombie;
+                if (eff) ++effective;
+                rf << "r=" << i << " want=" << (want ? 1 : 0) << " applied=" << (applied ? 1 : 0)
+                   << " fs=" << fs << " tops=" << tops << " client=" << cw << "x" << chh
+                   << " live=" << (live ? 1 : 0) << " effective=" << (eff ? 1 : 0)
+                   << " state=[" << after << "]\n";
+                rf.flush();
+            }
+            rf << "rounds=" << rounds << " ok=" << ok << " effective=" << effective
+               << " zombie=" << zombie << " hooks_consumed=1\n";
+            rf << "verdict=" << ((zombie == 0 && ok == rounds && frame) ? "ALIVE" : "DEAD")
+               << " switch=" << (frame ? (effective == rounds ? "EFFECTIVE"
+                                        : (effective == 0 ? "REFUSED_ALL" : "PARTIAL"))
+                                       : "NO_FRAME") << "\n";
+        }
+    }
+    {
         // 小字渲染取证（缺陷③）：目录行 / 状态栏 / 正文 三处的字体面、字号（DIP 与设备像素）、
         // 基线落在设备像素的分数。同字号同面的三处只要 px 与分数一致，就说明没有「另一套
         // 字形路径」，观感差异来自小字号 + 非整数缩放；另外量出卷行现用的 0.85em+bold。
