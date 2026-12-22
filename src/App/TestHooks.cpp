@@ -1694,6 +1694,127 @@ static void poll_test_hooks_body()
         }
     }
     {
+        // 全屏 chrome 验收（规范 9.1.1）：进全屏 chrome 不显示、退出整帧逐位相同。
+        // 技术上无法单独截出「chrome 像素」——菜单栏/状态栏是同一 client 表面上的自绘带，
+        // 不是独立顶层窗。所以用三条可证伪的间接指标，限制写进结果文件：
+        //   1 menuShown/rowShown：显式显隐状态，全屏期间必须都是 0
+        //   2 canvasY/canvasH vs clientH：chrome 在时 canvasY>0 且 canvasH<clientH；
+        //     全屏时 canvasY==0 且 canvasH==clientH（几何上没给 chrome 留位置）
+        //   3 整幅 client 的 FNV-1a RGB 哈希：退出后必须与进入前逐位相同
+        // 限制：哈希是间接指标而非文件逐字节比对，取帧时机差异（光标闪烁等）会假红，
+        // 因此同时落 before/after 两张 PNG 供人眼复核。
+        if (std::filesystem::exists(dir + "sr_test_fs_chrome.txt")) {
+            std::string payload;
+            {
+                std::ifstream f(dir + "sr_test_fs_chrome.txt");
+                std::getline(f, payload);
+            }
+            std::filesystem::remove(dir + "sr_test_fs_chrome.txt", hookEc);
+            const bool hideFirst = payload.find("hide_menu=1") != std::string::npos;
+            std::ofstream rf(dir + "sr_test_fs_chrome_result.txt", std::ios::trunc);
+            UiMenuBar* bar = nullptr;
+            std::function<void(wxWindow*)> findBar = [&](wxWindow* w) {
+                if (bar || !w) return;
+                for (wxWindow* ch : w->GetChildren()) {
+                    if (auto* bb = dynamic_cast<UiMenuBar*>(ch)) { bar = bb; return; }
+                    findBar(ch);
+                }
+            };
+            wxWindow* topWin = g_host.statusRow ? wxGetTopLevelParent(g_host.statusRow) : nullptr;
+            wxFrame* frame = dynamic_cast<wxFrame*>(topWin);
+            if (topWin) findBar(topWin);
+            auto menuShown = [&] { return bar ? (bar->IsShown() ? 1 : 0) : -1; };
+            auto rowShown = [&] { return g_host.statusRow ? (g_host.statusRow->IsShown() ? 1 : 0) : -1; };
+            auto pump = [](int n) {
+                for (int i = 0; i < n; ++i) {
+                    if (wxTheApp) wxTheApp->Yield(true);
+                    wxMilliSleep(30);
+                }
+            };
+            auto capHash = [&](const char* name, unsigned long long* hsh, int* pw, int* ph) -> bool {
+                if (!topWin) return false;
+                const wxSize sz = topWin->GetClientSize();
+                if (sz.x <= 0 || sz.y <= 0) return false;
+                wxBitmap bmp(sz.x, sz.y, 24);
+                {
+                    wxMemoryDC mem;
+                    mem.SelectObject(bmp);
+                    {
+                        wxClientDC dc(topWin);
+                        mem.Blit(wxPoint(0, 0), sz, &dc, wxPoint(0, 0));
+                    }
+                    mem.SelectObject(wxNullBitmap);
+                }
+                bmp.SaveFile(wxString::FromUTF8((dir + name).c_str()), wxBITMAP_TYPE_PNG);
+                const wxImage img = bmp.ConvertToImage();
+                if (!img.IsOk() || !img.GetData()) return false;
+                const unsigned char* d = img.GetData();
+                const size_t n = static_cast<size_t>(sz.x) * sz.y * 3;
+                unsigned long long h = 1469598103934665603ULL;
+                for (size_t i = 0; i < n; ++i) { h ^= d[i]; h *= 1099511628211ULL; }
+                *hsh = h; *pw = sz.x; *ph = sz.y;
+                return true;
+            };
+            auto geom = [&](int* cy, int* chh, int* clh) {
+                *cy = g_host.canvas ? g_host.canvas->GetPosition().y : -1;
+                *chh = g_host.canvas ? g_host.canvas->GetClientSize().y : -1;
+                *clh = topWin ? topWin->GetClientSize().y : -1;
+            };
+
+            if (hideFirst) { cmds::execute(cmds::Cmd::ToggleMenuBar); pump(3); }
+            const int barBefore = menuShown(), rowBefore = rowShown();
+            unsigned long long hashBefore = 0, hashOut = 0;
+            int bw = 0, bh = 0;
+            const bool capBefore = capHash("fs_before.png", &hashBefore, &bw, &bh);
+
+            if (!frame) {
+                rf << "frame=0 verdict=NO_FRAME" << "\n";
+            } else {
+                cmds::execute(cmds::Cmd::ToggleFullScreen);
+                pump(6);
+                const int fsIn = frame->IsFullScreen() ? 1 : 0;
+                const int barIn = menuShown(), rowIn = rowShown();
+                int cyIn = -1, chIn = -1, clIn = -1;
+                geom(&cyIn, &chIn, &clIn);
+                unsigned long long hashIn = 0;
+                int iw = 0, ih = 0;
+                capHash("fs_in.png", &hashIn, &iw, &ih);
+
+                cmds::execute(cmds::Cmd::ToggleFullScreen);
+                pump(6);
+                const int fsOut = frame->IsFullScreen() ? 1 : 0;
+                const int barOut = menuShown(), rowOut = rowShown();
+                int cyOut = -1, chOut = -1, clOut = -1;
+                geom(&cyOut, &chOut, &clOut);
+                int ow = 0, oh = 0;
+                capHash("fs_after.png", &hashOut, &ow, &oh);
+
+                const bool chromeHidden = barIn == 0 && rowIn == 0;
+                const bool canvasFull = cyIn == 0 && chIn == clIn && clIn > 0;
+                const bool chromeBack = hideFirst ? (barOut == 0) : (barOut == barBefore);
+                const bool frameSame = capBefore && hashBefore == hashOut;
+
+                rf << "hide_first=" << (hideFirst ? 1 : 0)
+                   << " bar_before=" << barBefore << " row_before=" << rowBefore
+                   << " cap=" << (capBefore ? 1 : 0) << " size=" << bw << "x" << bh << "\n";
+                rf << "enter=" << fsIn << " chrome_hidden=" << (chromeHidden ? 1 : 0)
+                   << " bar_in=" << barIn << " row_in=" << rowIn
+                   << " canvasY_in=" << cyIn << " canvasH_in=" << chIn
+                   << " clientH_in=" << clIn << " canvas_full=" << (canvasFull ? 1 : 0) << "\n";
+                rf << "exit=" << fsOut << " chrome_back=" << (chromeBack ? 1 : 0)
+                   << " bar_out=" << barOut << " row_out=" << rowOut
+                   << " canvasY_out=" << cyOut << " canvasH_out=" << chOut
+                   << " clientH_out=" << clOut << "\n";
+                rf << "frame_identical=" << (frameSame ? 1 : 0)
+                   << " hash_before=" << hashBefore << " hash_after=" << hashOut << "\n";
+                rf << "note=hash_is_FNV1a_over_client_RGB_not_file_bytes; see fs_before.png/fs_after.png" << "\n";
+                const bool pass = capBefore && fsIn == 1 && chromeHidden && canvasFull &&
+                                  fsOut == 0 && chromeBack && frameSame;
+                rf << "verdict=" << (pass ? "PASS" : "FAIL") << "\n";
+            }
+        }
+    }
+    {
         // 小字渲染取证（缺陷③）：目录行 / 状态栏 / 正文 三处的字体面、字号（DIP 与设备像素）、
         // 基线落在设备像素的分数。同字号同面的三处只要 px 与分数一致，就说明没有「另一套
         // 字形路径」，观感差异来自小字号 + 非整数缩放；另外量出卷行现用的 0.85em+bold。
