@@ -249,18 +249,51 @@ void TocListView::UpdateSinkCaret()
     m_sink.ShowAt(wxRect(x - 1, r.y + 2, 1, std::max(8, r.height - 4)));
 }
 
+// 放大镜热区：标题行右端 12 DIP 方块（比图标大一圈，点得着）。
+wxRect TocListView::MagnifierRect() const
+{
+    const wxSize sz = GetClientSize();
+    const int box = std::max(10, static_cast<int>(12 * DpiS()));
+    const int x = std::max(0, sz.x - std::max(6, static_cast<int>(8 * DpiS())) - box);
+    const int y = std::max(0, (ListTop() - box) / 2);
+    return wxRect(x, y, box, box);
+}
+
+// 标题行（静态）：左「目录」+右放大镜，无框无底色；
+// 它和输入态占的是同一行（ListTop 不变），所以点不点放大镜列表不会上移。
+void TocListView::DrawHeaderIdle(wxDC& dc)
+{
+    const theme::ThemeTokens& tk = theme::current();
+    const wxFont f = uikit::Font(11.0);
+    dc.SetFont(f);
+    const wxString title = wxString::FromUTF8(std::string(lang::tr("ui.toc.header")).c_str());
+    const int th = dc.GetCharHeight();
+    dc.SetTextForeground(uikit::Col(tk.text_secondary));
+    dc.DrawText(title, PadX(), std::max(0, (ListTop() - th) / 2));
+
+    // 放大镜：一个细圈 + 一根手柄，用弱色档，和目录副信息同一个系统。
+    const wxRect mr = MagnifierRect();
+    const int cx = mr.x + mr.width / 2 - 1;
+    const int cy = mr.y + mr.height / 2 - 1;
+    const int rad = std::max(2, std::min(mr.width, mr.height) / 2 - 2);
+    dc.SetPen(wxPen(uikit::Col(tk.text_muted), 1));
+    dc.SetBrush(*wxTRANSPARENT_BRUSH);
+    dc.DrawCircle(cx - 1, cy - 1, rad);
+    dc.SetPen(wxPen(uikit::Col(tk.text_muted), 1));
+    dc.DrawLine(cx + rad - 2, cy + rad - 2, cx + rad + 1, cy + rad + 1);
+}
+
 void TocListView::DrawFilterBar(wxDC& dc)
 {
     const theme::ThemeTokens& tk = theme::current();
+    if (HeaderIdle()) {
+        DrawHeaderIdle(dc);
+        return;
+    }
     const wxRect r = FilterRect();
     const bool focus = FilterFocused();
-    // 常规定稿（Captain 2026-12-20）：底色同面板、**平时无边框、只有聚焦时才出
-    // 1px 边框**——目录是辅助，不抢正文焦点。
-    if (focus) {
-        const double radius = std::max(4, static_cast<int>(6 * DpiS()));
-        uikit::Canvas cv(dc);
-        cv.RoundStroke(r, radius, uikit::Col(tk.rule_strong), 1.0);
-    }
+    // 输入态：**四边框与底色全邻取消**，只在行下沿留一条发丝线，
+    // 它与目录列表同为「去线去框」语言，不再像一个表单控件。
 
     const wxFont f = uikit::Font(10.5);
     dc.SetFont(f);
@@ -324,11 +357,12 @@ void TocListView::DrawFilterBar(wxDC& dc)
         dc.DrawText(count, r.GetRight() - countW + pad / 2, textY);
     }
 
-    // 过滤生效时画一条 accent 发丝线，提示「这份列表是过滤后的」（不画边框，
-    // 平时完全无框——见上面定稿口径）。
-    if (!m_filter.empty()) {
-        dc.SetPen(wxPen(uikit::Col(tk.accent), 1));
-        dc.DrawLine(0, ListTop() - 1, GetClientSize().x, ListTop() - 1);
+    // 行下沿发丝线：输入态用弱色（告诉你「这一行可以打字」），
+    // 过滤生效后换成 accent（提示「这份列表是过滤后的」）。始终只有下沿，没有四边框。
+    {
+        const int lineY = r.y + r.height + std::max(1, static_cast<int>(2 * DpiS()));
+        dc.SetPen(wxPen(uikit::Col(m_filter.empty() ? tk.border : tk.accent), 1));
+        dc.DrawLine(0, lineY, GetClientSize().x, lineY);
     }
 }
 
@@ -1528,7 +1562,8 @@ void TocListView::OnDown(wxMouseEvent& e)
     SetExpandedRow(-1);   // 点击即收起，避免浮层挡着后续点选
     const wxPoint p = e.GetPosition();
     // v7：点过滤框＝进入输入态（光标落在最近位置由点击换算）。
-    if (FilterRect().Contains(p)) {
+    if (HeaderIdle() ? (MagnifierRect().Contains(p) || FilterRect().Contains(p))
+                     : FilterRect().Contains(p)) {
         FocusFilter();
         wxClientDC dc(this);
         dc.SetFont(uikit::Font(10.5));
@@ -1683,7 +1718,25 @@ void TocListView::OnKey(wxKeyEvent& e)
     case WXK_RIGHT:
         if (m_sel >= 0 && toc_model::has_children(m_model, m_sel)) ToggleNode(m_sel);
         break;
-    default: e.Skip(); return;
+    case WXK_F:
+        if (e.ControlDown()) {          // Ctrl+F 直接进入输入态
+            FocusFilter();
+            break;
+        }
+        e.Skip();
+        return;
+    default: {
+        // 在列表上直接打字：先进输入态再把这个字符带进去（中文走 IME，先焦点再输入）。
+        const int k = e.GetKeyCode();
+        if (k >= 32 && k < 127 && !e.ControlDown() && !e.AltDown()) {
+            const wxUniChar ch(static_cast<wxChar>(k));
+            m_sink.SetValue(m_sink.Value() + wxString(ch));
+            FocusFilter();
+            break;
+        }
+        e.Skip();
+        return;
+    }
     }
 }
 
