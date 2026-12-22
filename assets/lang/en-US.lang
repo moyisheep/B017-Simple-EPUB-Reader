@@ -713,8 +713,8 @@ stats.chapter.empty_book|No chapter reading records yet
 stats.chapter.col.pct|Of book
 stats.overview.total|Total reading time
 stats.overview.today|Today
-stats.overview.week|Last 7 daysThis week
-stats.overview.month|Last 30 daysThis month
+stats.overview.week|Last 7 days
+stats.overview.month|Last 30 days
 stats.overview.streak|Current streak
 stats.overview.day_avg|Daily average
 stats.overview.books|Total books
