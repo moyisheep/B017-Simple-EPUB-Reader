@@ -86,6 +86,29 @@ constexpr int     PDF_RENDER_MAX_DIM   = 1600;                      // 输出 PN
 constexpr double  PDF_RENDER_MAX_PIXELS = 40.0e6;                   // 单页像素上限
 constexpr size_t  PDF_IMG_CACHE_COUNT  = 12;                        // 页面 PNG 缓存条目上限
 
+// 页面点尺寸 → 输出像素尺寸。**唯一口径**：page_rgba（解码）与 image_size_hint
+// （布局取固有尺寸）都调这里。口径与旧 PNG 路径逐项一致（target=0 时 min(2x 原生, 1600)
+// + 40MP 闸门），所以「去掉 PNG 往返」不改变显示分辨率。
+void compute_page_dims(double page_w, double page_h, int target, int& width, int& height)
+{
+    width = 0;
+    height = 0;
+    const double native_long = std::max(page_w, page_h);
+    if (native_long <= 0.0) return;
+    const double wanted = target > 0
+        ? std::min(static_cast<double>(target), static_cast<double>(PDF_RENDER_MAX_DIM))
+        : std::min(static_cast<double>(PDF_RENDER_MAX_DIM), native_long * PDF_RENDER_SCALE);
+    double sw = page_w * (wanted / native_long);
+    double sh = page_h * (wanted / native_long);
+    if (sw * sh > PDF_RENDER_MAX_PIXELS) {
+        const double s = std::sqrt(PDF_RENDER_MAX_PIXELS / (sw * sh));
+        sw *= s;
+        sh *= s;
+    }
+    width = std::max(1, static_cast<int>(std::lround(sw)));
+    height = std::max(1, static_cast<int>(std::lround(sh)));
+}
+
 // FPDF_RenderPageBitmap 渲染标志：渲染注释/链接边框（fpdfview.h FPDF_ANNOT）
 constexpr int PDF_RENDER_FLAGS = 0x01;
 // Q1：在 PDF_RENDER_FLAGS 基础上加 FPDF_REVERSE_BYTE_ORDER(0x10)，让 pdfium 直写
@@ -710,10 +733,11 @@ struct PDFBook::Impl {
         FPDF_PAGE page = api.LoadPage(doc, page0);
         if (!page) return false;
 
-        // 从全透明开始：pdfium 只在画到内容处写像素，未覆盖区域保持 alpha=0；
-        // 收尾时统一合成到白底（PDF 页本身没有背景色）。两条渲染路径都按同一口径
-        // 处理，逐像素比对才有意义（Direct 不清屏、WithMatrix 会清 clip 区域）。
-        out.assign(static_cast<size_t>(width) * static_cast<size_t>(band_height) * 4, 0u);
+        // 从白底开始：FPDF_BITMAP 的格式 3（BGRx）第 4 字节是**填充位、不是 alpha**，
+        // 按 alpha 做「透明起渲 → 白底合成」会把文字的抗锯齿像素洗成纯白（SIMP-14 Q1
+        // 实测：只有 X 恰为 255 的实心块存活）。改为白底预填，pdfium 直接把 AA 像素
+        // 混到既有底色上，与旧 PNG 路径（Bitmap_Create + 白底填充）同一条混色路径。
+        out.assign(static_cast<size_t>(width) * static_cast<size_t>(band_height) * 4, 255u);
 
         // BGRx + FPDF_REVERSE_BYTE_ORDER：pdfium 直写我们的 RGBA 缓冲，零拷贝。
         FPDF_BITMAP bm = api.Bitmap_CreateEx(width, band_height, 3 /*FPDFBitmap_BGRx*/,
@@ -763,18 +787,9 @@ struct PDFBook::Impl {
         api.Bitmap_Destroy(bm);
         api.ClosePage(page);
 
-        // 合成到白底：r = r*a + 255*(1-a)，输出不透明 RGBA8。
+        // 输出不透明 RGBA8：底色已是白，X 字节只是填充位，统一钉成 255 即可。
         const std::size_t pixels = static_cast<std::size_t>(width) * static_cast<std::size_t>(band_height);
-        for (std::size_t i = 0; i < pixels; ++i) {
-            std::uint8_t* px = out.data() + i * 4;
-            const unsigned alpha = px[3];
-            if (alpha == 255) continue;
-            const unsigned inverse = 255u - alpha;
-            px[0] = static_cast<std::uint8_t>((px[0] * alpha + 255u * inverse) / 255u);
-            px[1] = static_cast<std::uint8_t>((px[1] * alpha + 255u * inverse) / 255u);
-            px[2] = static_cast<std::uint8_t>((px[2] * alpha + 255u * inverse) / 255u);
-            px[3] = 255u;
-        }
+        for (std::size_t i = 0; i < pixels; ++i) out[i * 4 + 3] = 255u;
         return true;
     }
 
@@ -1166,6 +1181,66 @@ bool PDFBook::get_page_bgra(int page_1based, int* width, int* height,
     return true;
 }
 
+
+// 像素面直出（SIMP-14 的解码侧，口径按本仓已落地的 Book::page_rgba 签名）：
+// 绘制不再「渲染成 PNG → stb 解回来」，直接给出 RGBA。target_long_side<=0 时沿用旧
+// PNG 路径的尺寸口径，保证切换这条路径不改变显示分辨率。
+bool PDFBook::page_rgba(const std::string& url, int target_long_side,
+                        std::vector<uint8_t>& rgba, int& w, int& h)
+{
+    rgba.clear();
+    w = 0;
+    h = 0;
+    int page_1based = 0;
+    if (url.compare(0, 5, "#img=") == 0) page_1based = std::atoi(url.c_str() + 5);
+    else if (url.compare(0, 2, "#p") == 0) page_1based = std::atoi(url.c_str() + 2);
+    if (page_1based < 1) return false;
+
+    const PdfiumApi& api = pdfium_api();
+    if (!api.ok) return false;
+
+    int width = 0, height = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+        if (!impl->doc || page_1based > impl->page_count) return false;
+        FPDF_PAGE page = api.LoadPage(impl->doc, page_1based - 1);
+        if (!page) return false;
+        const double page_w = api.GetPageWidth(page);
+        const double page_h = api.GetPageHeight(page);
+        api.ClosePage(page);
+        compute_page_dims(page_w, page_h, target_long_side, width, height);
+    }
+    if (width <= 0 || height <= 0) return false;
+    if (!render_page_to(page_1based, width, height, 0, height, RenderPath::Direct, rgba))
+        return false;
+    w = width;
+    h = height;
+    return !rgba.empty();
+}
+
+// 布局取固有尺寸：与 page_rgba(target=0) 完全同口径，但**不栅格化**。
+// 旧行为是布局阶段回落 get_binary("#img=N") ⇒ 渲染整页 + PNG 编码，只为读宽高。
+bool PDFBook::image_size_hint(const std::string& url, int& w, int& h) const
+{
+    w = 0;
+    h = 0;
+    int page_1based = 0;
+    if (url.compare(0, 5, "#img=") == 0) page_1based = std::atoi(url.c_str() + 5);
+    else if (url.compare(0, 2, "#p") == 0) page_1based = std::atoi(url.c_str() + 2);
+    if (page_1based < 1) return false;
+
+    const PdfiumApi& api = pdfium_api();
+    if (!api.ok) return false;
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    if (!impl->doc || page_1based > impl->page_count) return false;
+    FPDF_PAGE page = api.LoadPage(impl->doc, page_1based - 1);
+    if (!page) return false;
+    const double page_w = api.GetPageWidth(page);
+    const double page_h = api.GetPageHeight(page);
+    api.ClosePage(page);
+    compute_page_dims(page_w, page_h, 0, w, h);
+    return w > 0 && h > 0;
+}
 
 bool PDFBook::render_page_to(int page_1based, int width, int height, int band_top,
                               int band_height, RenderPath path,

@@ -58,6 +58,11 @@ public:
     enum class RenderPath { Direct, Matrix };
     bool render_page_to(int page_1based, int width, int height, int band_top, int band_height,
                         RenderPath path, std::vector<uint8_t>& out_rgba);
+    // 像素面直出（SIMP-14）：按目标长边直接栅格化，省掉「编码成 PNG 再 stb 解回」。
+    bool page_rgba(const std::string& url, int target_long_side,
+                   std::vector<uint8_t>& rgba, int& w, int& h) override;
+    // 布局取固有尺寸：只问页面的点尺寸并套同一口径，不做任何栅格化。
+    bool image_size_hint(const std::string& url, int& w, int& h) const override;
     bool has_matrix_render() const;                      // WithMatrix + Bitmap_CreateEx 可用
     const std::string& last_error() const;               // load 失败原因（UTF-8）
 
