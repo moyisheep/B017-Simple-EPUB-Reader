@@ -256,6 +256,9 @@ public:
     // 出图钩子：注入「当前打开的书」（真实运行时来自宿主 active book）。
     void SetCurrentBookForTest(const std::string& path) { testBookPath_ = path; }
 
+    // 出图钩子：把行光标放到第 r 行（章节页），用于给「选中底」出图。
+    void SetCursorRowForTest(int r) { cursorChRow_ = r; cursorBookRow_ = r; }
+
     void OpenBookForTest(int orderIndex)
     {
         if (orderIndex < 0 || orderIndex >= static_cast<int>(order_.size())) return;
@@ -2428,7 +2431,7 @@ std::string switch_selftest(const std::vector<int>& pages, int settle_ms)
 
 bool render_page_png(const std::string& path_utf8, int scroll_y, int page,
                      int book_index, int sort_col, int sort_desc,
-                     const std::string& current_book, int win_w, int win_h)
+                     const std::string& current_book, int win_w, int win_h, int cursor_row)
 {
     // 窗口尺寸由调用方给（交付图是 1280x800）；缺省沿用旧口径 1000x740。
     const wxSize sz(win_w > 0 ? win_w : 1000, win_h > 0 ? win_h : 740);
@@ -2440,6 +2443,8 @@ bool render_page_png(const std::string& path_utf8, int scroll_y, int page,
     if (!current_book.empty()) panel.SetCurrentBookForTest(current_book);
     if (sort_col >= 0) panel.SetSortForTest(sort_col, sort_desc != 0);
     if (book_index >= 0) panel.OpenBookForTest(book_index);
+    // 行光标放在最后：OpenBookForTest 会切页，切页会重置光标。
+    if (cursor_row >= 0) panel.SetCursorRowForTest(cursor_row);
 
     // 位图按设备像素分配 + DC 同倍率绘制（同 SettingsWindow::render_page_png 的口径）。
     // 24 位：GDI 文本绘制不写 alpha，32 位位图存 PNG 后文字会被透明通道吞掉。

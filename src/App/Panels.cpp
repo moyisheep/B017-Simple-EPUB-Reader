@@ -1323,10 +1323,10 @@ void show_stats_dialog(int initialPage)
 
 bool dump_stats_page_png(const std::string& path_utf8, int scroll_y, int page,
                          int book_index, int sort_col, int sort_desc,
-                         const std::string& current_book, int win_w, int win_h)
+                         const std::string& current_book, int win_w, int win_h, int cursor_row)
 {
     return stats_win::render_page_png(path_utf8, scroll_y, page, book_index, sort_col, sort_desc,
-                                      current_book, win_w, win_h);
+                                      current_book, win_w, win_h, cursor_row);
 }
 
 bool dump_settings_page_png(const std::string& path_utf8, int scroll_y, int page,

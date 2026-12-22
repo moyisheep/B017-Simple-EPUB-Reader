@@ -19,7 +19,8 @@ bool is_open();
 // win_w/win_h <= 0 时沿用旧口径 1000x740。
 bool render_page_png(const std::string& path_utf8, int scroll_y, int page,
                      int book_index = -1, int sort_col = -1, int sort_desc = -1,
-                     const std::string& current_book = {}, int win_w = 0, int win_h = 0);
+                     const std::string& current_book = {}, int win_w = 0, int win_h = 0,
+                     int cursor_row = -1);
 
 // 钩子自测：同一实例里按 pages 顺序快速切范围，settle_ms 后回读最终档位与显示值。
 // 返回一行可断言文本：pages / final_page / days / shown_us / expected_us / loading。

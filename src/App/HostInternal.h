@@ -200,7 +200,8 @@ bool dump_custom_theme_png(const std::string& path_utf8);   // 冒烟取证：�
 // win_w/win_h <= 0 时沿用 1000x740。
 bool dump_stats_page_png(const std::string& path_utf8, int scroll_y, int page = 0,
                          int book_index = -1, int sort_col = -1, int sort_desc = -1,
-                         const std::string& current_book = {}, int win_w = 0, int win_h = 0);
+                         const std::string& current_book = {}, int win_w = 0, int win_h = 0,
+                         int cursor_row = -1);
 bool dump_settings_page_png(const std::string& path_utf8, int scroll_y, int page = 0,
                             const std::string& drop_id = {});  // 冒烟取证：导出设置页 PNG（可展开下拉）
 std::string palette_shortcut_for(const palette::Entry& e);

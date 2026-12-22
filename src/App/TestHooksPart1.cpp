@@ -282,13 +282,14 @@ void poll_hooks_part1(const std::string& dir)
         // 统计页 PNG：第 1 行输出路径，第 2 行滚动偏移，第 3 行页码（0 概览/1 书目/2 节律/3 章节），
         // 第 4..6 行可选：书目序号（>=0 打开章节页）/ 排序列（1 标题 2 占比 3 时长 4 开书 5 均单次 6 最后）/ 1 降序 0 升序。
         if (std::filesystem::exists(dir + "sr_test_statspage.txt")) {
-            std::string out, scroll, page, bookIdx, sortCol, sortDesc, curBook, winW, winH;
+            std::string out, scroll, page, bookIdx, sortCol, sortDesc, curBook, winW, winH, curRow;
             { std::ifstream f(dir + "sr_test_statspage.txt");
               std::getline(f, out); std::getline(f, scroll); std::getline(f, page);
               std::getline(f, bookIdx); std::getline(f, sortCol); std::getline(f, sortDesc);
-              std::getline(f, curBook); std::getline(f, winW); std::getline(f, winH); }
+              std::getline(f, curBook); std::getline(f, winW); std::getline(f, winH);
+              std::getline(f, curRow); }
             for (std::string* s : { &out, &scroll, &page, &bookIdx, &sortCol, &sortDesc,
-                                    &curBook, &winW, &winH })
+                                    &curBook, &winW, &winH, &curRow })
                 while (!s->empty() && (s->back() == '\r' || s->back() == '\n')) s->pop_back();
             std::filesystem::remove(dir + "sr_test_statspage.txt", hookEc);
             if (!out.empty())
@@ -299,7 +300,8 @@ void poll_hooks_part1(const std::string& dir)
                                     sortDesc.empty() ? -1 : std::atoi(sortDesc.c_str()),
                                     curBook,
                                     winW.empty() ? 0 : std::atoi(winW.c_str()),
-                                    winH.empty() ? 0 : std::atoi(winH.c_str()));
+                                    winH.empty() ? 0 : std::atoi(winH.c_str()),
+                                    curRow.empty() ? -1 : std::atoi(curRow.c_str()));
         }
     }
     {
