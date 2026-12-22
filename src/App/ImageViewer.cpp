@@ -5,6 +5,7 @@
 #include "HostInternal.h"
 #include "../Core/Theme.h"
 #include "../Render/ImageScaler.h"
+#include "../Render/SdlFont.h"   // 夜间图片调暗增益（与阅读页同一条）
 
 #include <wx/app.h>
 #include <wx/dcbuffer.h>
@@ -99,6 +100,9 @@ void compose(Viewer& v) {
         std::fabs(v.scale - 1.0) < 1.0e-6
             ? render::Sampler::Nearest
             : render::pick_sampler(ratio, render::ScaleContext::InlinePhoto);
+    // 夜间图片调暗：与阅读页走同一个增益、同样在这一次采样遍历里压暗，
+    // 否则全屏看插图会突然跳回亮色（同一张图两种亮度）。
+    render::DimScope dim_scope(render::sdl_detail::image_dim_gain());
     render::blit_scaled(dst, dst_rect, src, src_rect, sampler, 255);
 }
 
