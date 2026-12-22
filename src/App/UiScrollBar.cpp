@@ -43,50 +43,101 @@ public:
         Bind(wxEVT_PAINT, &ScrollBarHint::on_paint, this);
     }
 
-    // maxW>0 时按「墨迹宽 + 16 ≤ maxW」截断并加省略号（用户定过的口径：超宽尾部按
-    // 字符边界截断）。带子绝不越过 maxW，所以它永远不会压在正文上。
+    // 标题完整显示：宽度以 maxW 为上限**折行**（最多两行），不再按剩余宽度把标题砍成
+    // 「第 11 章 …」。两行仍放不下（极长标题）才尾部省略，且尽量保留 60% 字符。
     void set_text(const wxString& text, int maxW)
     {
         if (text == m_text && maxW == m_maxW) return;
+        m_text = text;
         m_maxW = maxW;
-        m_text = fit(text, maxW);
+        rewrap();
         SetSize(DoGetBestSize());
         Refresh(false);
     }
 
-    wxString fit(const wxString& text, int maxW) const
-    {
-        if (maxW <= 0) return text;
-        wxClientDC dc(const_cast<ScrollBarHint*>(this));
-        const auto fits = [&](const wxString& s) {
-            wxCoord tw = 0, th = 0;
-            dc.GetTextExtent(s, &tw, &th);
-            return static_cast<int>(tw) + 16 <= maxW;
-        };
-        if (fits(text)) return text;
-        const wxString ell = wxString::FromUTF8("\xE2\x80\xA6");
-        wxString t = text;
-        while (!t.IsEmpty() && !fits(t + ell)) t = t.Left(t.length() - 1);
-        return t + ell;
-    }
-
     const wxString& text() const { return m_text; }
+    // 折行后的实际显示文本（空格拼接，供探针与"完整标题相等"判据比对）。
+    wxString shown_text() const
+    {
+        wxString s;
+        for (const wxString& l : m_lines) s += l;   // 原样拼接：空格本身就在行内，不额外插入
+        return s;
+    }
+    std::size_t kept_chars() const { return m_keptChars; }
+    std::size_t line_count() const { return m_lines.size(); }
 
     wxSize DoGetBestSize() const override
     {
-        int w = 64;
-        int h = 22;
-        {
-            wxClientDC dc(const_cast<ScrollBarHint*>(this));
-            wxCoord tw = 0, th = 0;
-            dc.GetTextExtent(m_text, &tw, &th);
-            w = static_cast<int>(tw) + 16;
-            h = static_cast<int>(th) + 10;
+        wxClientDC dc(const_cast<ScrollBarHint*>(this));
+        const int lineH = line_height(dc);
+        int tw = 0;
+        for (const wxString& l : m_lines) {
+            wxCoord x = 0, y = 0;
+            dc.GetTextExtent(l, &x, &y);
+            if (static_cast<int>(x) > tw) tw = static_cast<int>(x);
         }
-        return wxSize(std::max(48, w), std::max(18, h));
+        const int h = static_cast<int>(m_lines.size()) * lineH + 10;
+        return wxSize(std::max(48, tw + 16), std::max(18, h));
     }
 
 private:
+    static int line_height(const wxDC& dc)
+    {
+        wxCoord w = 0, h = 0;
+        dc.GetTextExtent(wxString::FromUTF8("Agy\u4E2D"), &w, &h);
+        return static_cast<int>(h) + 4;   // 行高 = 文字高 + 4 DIP（Captain 口径）
+    }
+
+    // 贪心按字符折行；返回消耗掉的字符数与行表。
+    std::size_t greedy_wrap(const wxString& s, std::size_t from, int maxLineW, int maxLines,
+                            std::vector<wxString>& out) const
+    {
+        wxClientDC dc(const_cast<ScrollBarHint*>(this));
+        const auto width = [&](const wxString& x) {
+            wxCoord w = 0, h = 0;
+            dc.GetTextExtent(x, &w, &h);
+            return static_cast<int>(w);
+        };
+        std::size_t i = from;
+        int lines = 0;
+        while (i < s.length() && lines < maxLines) {
+            wxString line;
+            while (i < s.length()) {
+                const wxString next = line + s[i];
+                if (maxLineW > 0 && !line.IsEmpty() && static_cast<int>(width(next)) > maxLineW) break;
+                line = next;
+                ++i;
+            }
+            out.push_back(line);
+            ++lines;
+        }
+        return i - from;
+    }
+
+    void rewrap()
+    {
+        m_lines.clear();
+        if (m_text.IsEmpty()) return;
+        const int maxLineW = m_maxW > 0 ? m_maxW - 16 : 0;
+        std::size_t used = greedy_wrap(m_text, 0, maxLineW, 2, m_lines);
+        if (used >= m_text.length()) return;   // 两行内放得下，标题完整
+        // 两行放不下：尾部省略，保留 ≥60% 字符（放不下时保留物理上最多的那一段）。
+        const wxString ell = wxString::FromUTF8("\xE2\x80\xA6");
+        const std::size_t total = m_text.length();
+        const std::size_t want = static_cast<std::size_t>(std::ceil(total * 0.6));
+        std::size_t keep = std::min(total, std::max<std::size_t>(used, want));
+        for (;;) {
+            std::vector<wxString> probe;
+            const std::size_t got = greedy_wrap(m_text.Left(keep) + ell, 0, maxLineW, 2, probe);
+            if (got >= keep + ell.length() || keep <= 1) {
+                m_lines = probe;
+                m_keptChars = keep;
+                return;
+            }
+            --keep;
+        }
+    }
+
     void on_paint(wxPaintEvent&)
     {
         wxAutoBufferedPaintDC dc(this);
@@ -96,14 +147,21 @@ private:
         dc.Clear();
         const wxSize sz = GetClientSize();
         dc.SetTextForeground(rgba(fg));
-        wxCoord tw = 0, th = 0;
-        dc.GetTextExtent(m_text, &tw, &th);
-        dc.DrawText(m_text, static_cast<int>((sz.GetWidth() - tw) / 2),
-                    static_cast<int>((sz.GetHeight() - th) / 2));
+        const int lineH = line_height(dc);
+        int y = 5;
+        for (const wxString& l : m_lines) {
+            wxCoord tw = 0, th = 0;
+            dc.GetTextExtent(l, &tw, &th);
+            dc.DrawText(l, static_cast<int>((sz.GetWidth() - tw) / 2),
+                        static_cast<int>(y + (lineH - 4 - th) / 2));
+            y += lineH;
+        }
     }
 
     wxString m_text;
-    int m_maxW = 0;   // 浮层允许的最大宽度（0 = 不截断）
+    std::vector<wxString> m_lines;
+    std::size_t m_keptChars = 0;   // 省略时保留了原串的前多少个字符（探针用）
+    int m_maxW = 0;                // 浮层允许的最大宽度（0 = 不折行不截断）
 };
 
 } // namespace
@@ -340,9 +398,9 @@ void UiScrollBar::SetChapterNameSource(std::function<std::string(int)> fn)
     m_chapterName = std::move(fn);
 }
 
-void UiScrollBar::SetHintGutter(std::function<int()> fn)
+void UiScrollBar::SetHintMaxWidth(std::function<int()> fn)
 {
-    m_hintGutter = std::move(fn);
+    m_hintMaxW = std::move(fn);
 }
 
 // 光标所在的章：mark_at 给的是「之上最近的刻度」，也就是当前阅读位置所在的章。
@@ -377,11 +435,9 @@ void UiScrollBar::update_hint(int y)
     // 可放宽度 = 滚动条左边 4 DIP 到「正文列右缘」之间那段净空（判据 C：带子不压正文）。
     // 放不下 48 DIP 就不显示——宁可这次悬停没有带子，也不许把正文盖住。
     int maxW = 0;
-    if (host && m_hintGutter) {
-        const int ink = m_hintGutter();
-        const int sbX = host->ScreenToClient(origin).x;
-        if (ink > 0) maxW = (sbX - 4 - 4) - ink;
-        if (ink > 0 && maxW < 48) {
+    if (m_hintMaxW) {
+        maxW = m_hintMaxW();   // host 给的是「净空」与「画布宽 − 32」取小，已是可用净宽
+        if (maxW > 0 && maxW < 48) {
             hide_hint();
             return;
         }
@@ -518,9 +574,16 @@ std::string UiScrollBar::probe_hint_diag(int y) const
     const wxSize sbs = self->GetSize();
     const int tickRel = self->hint_tick_y(y);
     int hc = -1;
-    if (top && m_hint && m_hint->IsShown()) {
-        const wxPoint hp = top->ScreenToClient(m_hint->ClientToScreen(wxPoint(0, 0)));
-        hc = hp.y + m_hint->GetSize().GetHeight() / 2;
+    std::string shownTxt, kept, nl;
+    if (m_hint) {
+        auto* h = static_cast<ScrollBarHint*>(m_hint);
+        shownTxt = std::string(h->shown_text().utf8_str());
+        kept = std::to_string(h->kept_chars());
+        nl = std::to_string(h->line_count());
+        if (top && h->IsShown()) {
+            const wxPoint hp = top->ScreenToClient(h->ClientToScreen(wxPoint(0, 0)));
+            hc = hp.y + h->GetSize().GetHeight() / 2;
+        }
     }
     return "live=" + std::to_string(live) + " shown=" + std::to_string(shown) +
            " empty=" + std::to_string(emptyShown) + " sb=" + std::to_string(sbp.x) + "," +
@@ -532,6 +595,6 @@ std::string UiScrollBar::probe_hint_diag(int y) const
            std::to_string(self->GetMinSize().GetWidth()) + " marks=" +
            std::to_string(m_marks.size()) + " track=" + std::to_string(track_height()) +
            " thumb_h=" + std::to_string(thumb_height()) + " range=" + std::to_string(m_range) +
-           " rects=[" + list + " ]";
+           " lines=" + nl + " kept=" + kept + " shown=[" + shownTxt + "] rects=[" + list + " ]";
 }
 #endif

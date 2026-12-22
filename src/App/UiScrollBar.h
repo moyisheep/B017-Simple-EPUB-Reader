@@ -48,9 +48,10 @@ public:
     void SetChapterMarks(std::vector<scrollmarks::Mark> marks);
     // hover 提示的章名来源（spine → 标题）；未设置时只显示「第 N 章 · x%」。
     void SetChapterNameSource(std::function<std::string(int)> fn);
-    // 正文列右缘（顶层客户坐标 x）：悬停带只许落在这条线右侧——判据是「与正文墨迹
-    // 相交面积为 0」，所以宁可截断文字、也不许压住正文。未设置时不夹取。
-    void SetHintGutter(std::function<int()> fn);
+    // 悬停带可用的最大宽度（DIP）：host 侧取「正文列右缘之外的净空」与「画布宽 − 32」的
+    // 较小者。带子只许用这块宽度——判据是「与正文墨迹相交面积为 0」，宁可折行也不压正文。
+    // 返回 <=0 表示不限制。
+    void SetHintMaxWidth(std::function<int()> fn);
 
 #ifdef SR_ENABLE_TEST_HOOKS
     // 探针：按客户端 y 合成一次 hover（含浮层），返回浮层文本；pngPath 非空时另存一张
@@ -102,6 +103,6 @@ private:
 
     std::vector<scrollmarks::Mark> m_marks;
     std::function<std::string(int)> m_chapterName;
-    std::function<int()> m_hintGutter;
+    std::function<int()> m_hintMaxW;
     wxWindow* m_hint = nullptr;   // 惰性创建的浮动提示（ScrollBarHint）
 };

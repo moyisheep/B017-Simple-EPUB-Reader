@@ -3728,9 +3728,10 @@ wxWindow* create_host(wxWindow* parent) {
         if (!g_host.active || !g_host.active->book) return std::string();
         return g_host.active->book->get_chapter_name_by_id(spine);
     });
-    // hover 带只许落在正文列右缘之外（判据：与正文墨迹相交面积为 0）。版心宽与居中偏移
-    // 由阅读管线单一出口给出，这里只做坐标换算，不另建一套列几何。
-    g_host.vscroll->SetHintGutter([]() -> int {
+    // hover 带只许落在正文列右缘之外（判据：与正文墨迹相交面积为 0），宽度上限取
+    // 「净空」与「画布宽 − 32」的较小者；不够就折行（最多两行），不按剩余宽度砍标题。
+    // 版心宽与居中偏移由阅读管线单一出口给出，这里只做坐标换算，不另建一套列几何。
+    g_host.vscroll->SetHintMaxWidth([]() -> int {
         if (!g_host.canvas || !g_host.vscroll || !g_host.active) return 0;
         wxWindow* top = wxGetTopLevelParent(g_host.vscroll);
         if (!top) return 0;
@@ -3740,7 +3741,11 @@ wxWindow* create_host(wxWindow* parent) {
         const float off = reading_offset_x_doc(colw, static_cast<float>(cvw));
         const float zoom = g_host.active->zoom > 0.0f ? g_host.active->zoom : 1.0f;
         const int cvx = top->ScreenToClient(g_host.canvas->ClientToScreen(wxPoint(0, 0))).x;
-        return cvx + static_cast<int>(std::lround((off + static_cast<float>(colw)) * zoom));
+        const int inkRight = cvx + static_cast<int>(std::lround((off + static_cast<float>(colw)) * zoom));
+        const int sbX = top->ScreenToClient(g_host.vscroll->ClientToScreen(wxPoint(0, 0))).x;
+        const int gutter = (sbX - 4 - 4) - inkRight;      // 净空（右侧留 4、左侧留 4）
+        const int caption = std::max(0, cvw - 32);        // 上限：画布宽 − 32 DIP
+        return std::min(gutter, caption);
     });
     auto* wrapSizer = new wxBoxSizer(wxHORIZONTAL);
     wrapSizer->Add(g_host.canvas, 1, wxEXPAND);
