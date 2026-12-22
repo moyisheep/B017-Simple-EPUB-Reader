@@ -46,7 +46,12 @@ constexpr int kGridKeyBox  = 24;
 constexpr int kFootBox     = 24;
 constexpr int kEyebrowBox  = 17;
 constexpr int kBigBox      = 29;
-constexpr int kMaxRows     = 5;
+constexpr int kMaxRows     = 4;    // 右列书架最多 4 本（与空态插画同一构件）
+constexpr int kShelfGap    = 10;   // 书与书之间的缝
+constexpr int kShelfMaxH   = 122;  // 最高一本（空态插画里最高那本的高度）
+constexpr int kShelfHeights[4] = { 86, 122, 96, 108 };    // 四本的高度序列（沿用插画）
+constexpr int kShelfWidths[4]  = { 17, 24, 26, 14 };      // 四本的宽度序列（沿用插画）
+constexpr int kShelfArtW = 17 + 24 + 26 + 14 + 3 * 6;     // 插画原宽（99）
 
 // 设计字号是 CSS 像素（96dpi 基准），字体接口收点值：1px = 0.75pt。
 // 直接按点数传设计数值会让整页放大 4/3（实测字形比定稿图大一圈）。
@@ -65,6 +70,7 @@ struct Fonts {
     wxFont word, tag, pill, nav, eye, title, meta, go, pct;
     wxFont big, unit, num, key, footLab, footVal;
     wxFont sec, idx, rowTitle, rowMeta, pageFoot;
+    wxFont summary, bookTitle;
     wxFont emptyTitle, emptyText, emptyCta, emptyLink;
 };
 
@@ -90,12 +96,44 @@ Fonts make_fonts()
     f.idx      = mono_font(11.5);
     f.rowTitle = uikit::Font(px(14.5));
     f.rowMeta  = uikit::Font(px(12.5));
+    f.summary  = uikit::Font(px(11.5));
+    f.bookTitle = uikit::Font(px(11.0), true);
     f.pageFoot = uikit::Font(px(11));
     f.emptyTitle = uikit::Font(px(32), true);
     f.emptyText  = uikit::Font(px(13));
     f.emptyCta   = uikit::Font(px(12.5), true);
     f.emptyLink  = uikit::Font(px(12.5));
     return f;
+}
+
+// 书架配色：按书名哈希取预设色（同一本书恒定、刷新不变色）；暗色下向深底压亮度。
+struct ShelfTone {
+    unsigned char r = 200, g = 200, b = 200;
+};
+
+unsigned hash_title(const std::string& s)
+{
+    unsigned h = 2166136261u;
+    for (unsigned char c : s) {
+        h ^= c;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+ShelfTone shelf_tone(const std::string& key, bool dark)
+{
+    static const ShelfTone kTones[5] = {
+        { 214, 205, 189 }, { 197, 179, 152 }, { 176, 196, 190 },
+        { 203, 188, 202 }, { 212, 196, 178 },
+    };
+    const ShelfTone base = kTones[hash_title(key) % 5u];
+    if (!dark) return base;
+    auto dim = [](unsigned char c) {
+        const int v = static_cast<int>(std::lround(static_cast<double>(c) * 0.30 + 44.0 * 0.70));
+        return static_cast<unsigned char>(std::clamp(v, 32, 96));
+    };
+    return ShelfTone{ dim(base.r), dim(base.g), dim(base.b) };
 }
 
 struct Skin {
@@ -161,32 +199,6 @@ int line_h(uikit::Canvas& cv, const wxFont& f, double scale)
 
 
 // 总时长复合串拆分：数字段（24 等宽）与单位段（12 常规）分别取字体与颜色。
-struct TimeToken {
-    wxString text;
-    bool is_number = false;
-};
-
-std::vector<TimeToken> split_time(const std::string& s)
-{
-    std::vector<TimeToken> out;
-    std::string cur;
-    auto flush = [&]() {
-        if (cur.empty()) return;
-        bool numeric = true;
-        for (char ch : cur)
-            if (!std::isdigit(static_cast<unsigned char>(ch)) && ch != '.' && ch != ',')
-                numeric = false;
-        out.push_back(TimeToken{ uikit::U8(cur), numeric });
-        cur.clear();
-    };
-    for (char ch : s) {
-        if (ch == ' ' || ch == '\t') { flush(); continue; }
-        cur += ch;
-    }
-    flush();
-    return out;
-}
-
 bool inside(const wxRect& r, double x, double y)
 {
     return r.width > 0 && r.height > 0 &&
@@ -231,8 +243,7 @@ Data load_data()
         if (sec < 1) return std::string(lang::tr_or("stats.short.zero_min", "0 分"));
         return stats_fmt_short(static_cast<double>(sec));
     };
-    const std::string bookUnit = std::string(lang::tr_or("home.unit.books", en ? "books" : "本"));
-    d.bookCount = std::to_string(sd.bookCount) + " " + bookUnit;
+    d.bookUnit = std::string(lang::tr_or("home.unit.books", en ? "books" : "本"));
     d.week      = fmt_min(sd.weekTotalSec);
     d.month     = fmt_min(sd.monthSec);
     d.today     = fmt_min(sd.todaySec);
@@ -253,6 +264,7 @@ Data load_data()
         d.bookTitle   = b.title;
         d.bookMeta    = home_meta_line(b, sd, true);
         d.bookPath    = b.path;
+        d.lastSeen    = stats_fmt_relative(b.lastOpenUs, sd.todayNum);
         // 进度 = 章节序号/总章数；分母缺失或为 0 按无数据处理（不画占位 0%）。
         if (b.spineCount > 0) {
             const int pct = static_cast<int>(std::lround(
@@ -291,6 +303,9 @@ void activate(int id)
         return;
     case kActFont:
         navigate_link("sr://font");
+        return;
+    case kActOpenLink:
+        open_file_dialog();
         return;
     case kActContinue:
         if (d.bookPath.empty()) open_file_dialog();
@@ -396,15 +411,15 @@ void Panel::Layout(uikit::Canvas& cv, int width, int height, double scale)
 
     const int panelTop = m_mastRuleY + kPanelGap;
 
-    for (int i = 0; i < 5; ++i) m_rows[i] = wxRect();
-    for (int i = 0; i < 3; ++i) m_emptyLinks[i] = wxRect();
-    m_go = m_pct = m_grid = m_sideFootRule = m_sideFoot = wxRect();
+    for (int i = 0; i < 8; ++i) m_rows[i] = wxRect();
+    m_go = m_pct = m_sideFootRule = m_sideFoot = wxRect();
+    m_summary = m_openLink = m_progress = wxRect();
     m_empty = wxRect();
 
     if (!m_data.hasContinue) {
         // ---- 空状态：引导 + 主按钮 + 次级入口 + 右侧书脊（结构同基线版，只换 token）----
         const int padX = 40, padTop = 42, padBot = 38;
-        const int artW = 190;
+        const int artW = 248;   // 放大后的四本书总宽（与右侧书架同尺寸）
         const int textW = std::max(220, m_contentW - 2 * padX - artW - 24);
         const int textH = line_h(cv, f.emptyText, sc);
         const int ctaW = phys_w(uikit::U8(m_data.emptyCta), f.emptyCta) + 2 * 18;
@@ -415,16 +430,10 @@ void Panel::Layout(uikit::Canvas& cv, int width, int height, double scale)
         m_meta = wxRect(m_x0 + padX, ey, textW, textH);
         ey += textH + 26;
         m_emptyCta = wxRect(m_x0 + padX, ey, ctaW, kPillH);
-        ey += kPillH + 18;
-        int lx = m_x0 + padX;
-        const wxString linkText[3] = { uikit::U8(m_data.actStats), uikit::U8(m_data.actPrefs),
-                                       uikit::U8(m_data.actFont) };
-        for (int i = 0; i < 3; ++i) {
-            const int w = phys_w(linkText[i], f.emptyLink);
-            m_emptyLinks[i] = wxRect(lx, ey, w, linkH);
-            lx += w + 18;
-        }
-        const int leftH = (ey + linkH) - (panelTop + padTop);
+        ey += kPillH;
+        // 空态不再放「阅读统计 · 设置 · 字体」三个重复入口（右上角已有一份，重复即噪音）。
+        (void)linkH;
+        const int leftH = ey - (panelTop + padTop);
         const int artH = 122 + 8;
         const int blockH = std::max(leftH, artH) + padTop + padBot;
         m_empty = wxRect(m_x0, panelTop, m_contentW, blockH);
@@ -442,69 +451,77 @@ void Panel::Layout(uikit::Canvas& cv, int width, int height, double scale)
     const int sideX = m_x0 + m_contentW - kSideW + kColPadX;
     const int sideInnerW = kSideW - 2 * kColPadX;
 
-    // ---- 左列：继续阅读 ----
+    // ---- 左列：最近在读那本书（书名一行 + 省略号 / 作者·时长 / 进度 / 按钮 / 摘要）----
     int ly = panelTop + kPanelPadTop;
     m_eyeLeft = wxRect(leftX, ly, leftInnerW, eyeH);
     ly += eyeH + 12;
-    // 书名折行：长书名不再被省略号截断，卡片随行数增高（右侧统计卡同高对齐）。
-    const int titleLH = line_h(cv, f.title, sc);
-    m_titleLines = uikit::WrapText(cv, uikit::U8(m_data.bookTitle), f.title, leftInnerW,
-                                   kTitleMaxLines);
-    const int titleLines = static_cast<int>(std::max<size_t>(1, m_titleLines.size()));
-    m_title = wxRect(leftX, ly, leftInnerW, titleLines * titleLH);
+    // 书名**单行 + 省略号**（用户定：折行不好看）。Ellipsize 先量 `…` 再逐字回退，
+    // 所以不会出现「最后半个字被切」；宽度按本列可用宽。
+    m_titleLines.clear();
+    m_title = wxRect(leftX, ly, leftInnerW, line_h(cv, f.title, sc));
     ly += m_title.height + 6;
     m_meta = wxRect(leftX, ly, leftInnerW, line_h(cv, f.meta, sc));
-    ly += m_meta.height;
+    ly += m_meta.height + 4;
+    m_progress = wxRect(leftX, ly, leftInnerW, line_h(cv, f.meta, sc));
+    ly += m_progress.height;
+
     const int leftBlock = (ly - panelTop) + 18 + kPillH;
 
-    // ---- 右列：阅读统计 ----
+    // ---- 右列：书架（与空态同一构件——几本书立在一条架线上，有记录时书名画在书面上）----
     int sy = panelTop + kPanelPadTop;
     m_eyeSide = wxRect(sideX, sy, sideInnerW, eyeH);
-    sy += eyeH + 12;
-    m_big = wxRect(sideX, sy, sideInnerW, kBigBox);
-    sy += m_big.height + 14;
-    const int cellH = 10 + kGridNumBox + 3 + kGridKeyBox;
-    const int gridH = 1 + 2 * cellH;
-    m_grid = wxRect(sideX, sy, sideInnerW, gridH);
-    const int halfW = sideInnerW / 2;
-    m_gridCell[0] = wxRect(sideX, sy + 1, halfW, cellH);
-    m_gridCell[1] = wxRect(sideX + halfW, sy + 1, sideInnerW - halfW, cellH);
-    m_gridCell[2] = wxRect(sideX, sy + 1 + cellH, halfW, cellH);
-    m_gridCell[3] = wxRect(sideX + halfW, sy + 1 + cellH, sideInnerW - halfW, cellH);
-    sy += gridH;
-    const int footH = 10 + kFootBox;
-    const int sideBlock = (sy - panelTop) + footH;
+    sy += eyeH + 10;
+    // 与空态插画**同一构件、同一比例、同一右缘**：四本的位置序列恒定（记录不足四本
+    // 时其余位置仍立着空书），所以两态是"同一页的同一处"，不是两套图形。
+    const double shelfScale =
+        std::min(2.2, static_cast<double>(sideInnerW) / static_cast<double>(kShelfArtW));
+    int artW = -kShelfGap;
+    for (int i = 0; i < kMaxRows; ++i) {
+        artW += static_cast<int>(std::lround(kShelfWidths[i] * shelfScale)) + kShelfGap;
+    }
+    int bx = sideX + sideInnerW - artW;
+    for (int i = 0; i < kMaxRows; ++i) {
+        const int bw = static_cast<int>(std::lround(kShelfWidths[i] * shelfScale));
+        const int bh = kShelfHeights[i];
+        m_rows[i] = wxRect(bx, sy + (kShelfMaxH - bh), bw, bh);   // 底边齐架线
+        bx += bw + kShelfGap;
+    }
+    const int shelfBaseY = sy + kShelfMaxH;
+    const int sideFootH = line_h(cv, f.footLab, sc);
+    m_sideFootRule = wxRect(sideX, shelfBaseY + 10, sideInnerW, 1);
+    m_sideFoot = wxRect(sideX, shelfBaseY + 10 + 9, sideInnerW, sideFootH);
+    const int sideBlock = (m_sideFoot.y + m_sideFoot.height) - panelTop;
 
     const int contentH = std::max(leftBlock, sideBlock);
     m_panel = wxRect(m_x0, panelTop, m_contentW, kPanelPadTop + contentH + kPanelPadBot);
     const int panelBottom = m_panel.y + m_panel.height;
 
-    // 胶囊贴面板底；百分比与之同排右对齐。
-    const int arrowW = phys_w(wxString::FromUTF8("\xE2\x86\x92"), f.go);
+    // 主按钮「继续阅读」贴面板底；旁边是次要入口「打开文件」；百分比右对齐同排。
+    const int arrowW = phys_w(wxString::FromUTF8("â"), f.go);
     const int goW = phys_w(uikit::U8(m_data.resume), f.go) + 7 + arrowW + 2 * kPillPadX;
     m_go = wxRect(leftX, panelBottom - kPanelPadBot - kPillH, goW, kPillH);
+    const int openW = phys_w(uikit::U8(m_data.actOpen), f.go);
+    const int openH = line_h(cv, f.go, sc);
+    m_openLink = wxRect(m_go.x + m_go.width + kNavGap,
+                        m_go.y + (kPillH - openH) / 2, openW, openH);
     const int pctW = m_data.progressPct >= 0
         ? phys_w(wxString::Format(wxT("%d%%"), m_data.progressPct), f.pct)
         : 0;
     m_pct = wxRect(leftX + leftInnerW - pctW, m_go.y, pctW, kPillH);
+    // 摘要行在按钮**下方**：今日时长 · 上次阅读时间（都来自既有 stats，无则不画）。
+    const int sumH = line_h(cv, f.summary, sc);
+    m_summary = wxRect(leftX, m_go.y + kPillH + 10, leftInnerW, sumH);
+    m_panel.height = (m_summary.y + sumH + 10) - m_panel.y;
     m_continueHit = wxRect(m_panel.x, m_panel.y, m_contentW - kSideW, m_panel.height);
-    m_sideFootRule = wxRect(sideX, panelBottom - kPanelPadBot - footH, sideInnerW, 1);
-    m_sideFoot = wxRect(sideX, panelBottom - kPanelPadBot - footH + 10, sideInnerW, footH - 10);
-
-    // ---- 最近阅读 ----
-    int ry = panelBottom + kSecGap;
-    m_sec = wxRect(m_x0, ry, m_contentW, line_h(cv, f.sec, sc) + kSecPadB + 1);
-    ry += m_sec.height;
-    const int n = std::min<int>(static_cast<int>(m_data.rows.size()), kMaxRows);
-    for (int i = 0; i < n; ++i) m_rows[i] = wxRect(m_x0, ry + i * kRowH, m_contentW, kRowH);
-    ry += n * kRowH;
 
     // ---- 页脚 ----
+    int ry = m_panel.y + m_panel.height;
     const int footTextH = line_h(cv, f.pageFoot, sc);
     m_pageFootRule = wxRect(m_x0, ry + 20, m_contentW, 1);
     m_pageFoot = wxRect(m_x0, ry + 20 + 11, m_contentW, footTextH);
     m_contentH = m_pageFoot.y + footTextH + kPadY;
 }
+
 
 void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
 {
@@ -575,96 +592,104 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
                 s.line, W(1));
 
         eyebrow(m_eyeLeft, d.secContinue);
-        {
-            // 逐行绘制 Layout 里算好的折行结果（同一份测量，避免 Layout/Draw 不一致）。
-            const int titleLH = line_h(cv, f.title, sc);
-            for (size_t i = 0; i < m_titleLines.size(); ++i) {
-                cv.Text(m_titleLines[i], X(m_title.x),
-                        Y(m_title.y + static_cast<int>(i) * titleLH), f.title, s.ink1);
-            }
-        }
+        // 书名：单行 + 省略号（用户定：折行不好看）。Ellipsize 内部先量 `…` 再逐字回退，
+        // 末尾始终给省略号留出宽度，不会把最后一个字切半。
+        put_ell(d.bookTitle, f.title, s.ink1, m_title, 0);
         put_ell(d.bookMeta, f.meta, s.ink3, m_meta, 0);
+        if (d.progressPct >= 0) {
+            const std::string prog = std::string(lang::tr_or("home.progress.read", "已读 "))
+                                     + std::to_string(d.progressPct) + "%";
+            put_ell(prog, f.meta, s.ink2, m_progress, 0);
+            // 进度条：与"已读 N%"同义的一条 4 DIP 细轨，填满主卡中段的空档。
+            const wxRect track(m_progress.x, m_progress.y + m_progress.height + 8, m_progress.width, 4);
+            cv.Round(R(track), W(2), s.line);
+            const int fw = std::max(4, static_cast<int>(std::lround(track.width * d.progressPct / 100.0)));
+            cv.Round(R(wxRect(track.x, track.y, fw, track.height)), W(2), s.accent);
+        }
 
         {
+            // 主按钮「继续阅读」：accent 实心（唯一的强调动作）。
             const wxRect r = R(m_go);
-            cv.Round(r, r.height / 2.0, m_hover == kActContinue ? s.panel : s.page);
-            cv.RoundStroke(r, r.height / 2.0, s.strong, W(1));
+            cv.Round(r, r.height / 2.0, s.accent);
             const wxString label = uikit::U8(d.resume);
             const int ty = m_go.y + (kPillH - line_h(cv, f.go, sc)) / 2;
-            cv.Text(label, X(m_go.x + kPillPadX), Y(ty), f.go, s.ink1);
+            cv.Text(label, X(m_go.x + kPillPadX), Y(ty), f.go, s.onAccent);
             cv.Text(wxString::FromUTF8("\xE2\x86\x92"),
                     X(m_go.x + kPillPadX) + cv.Measure(label, f.go).x + W(7), Y(ty), f.go,
-                    s.ink3);
+                    s.onAccent);
         }
-        if (d.progressPct >= 0)
-            put(wxString::Format(wxT("%d%%"), d.progressPct), f.pct, s.ink3, m_pct, 2);
-
-        eyebrow(m_eyeSide, d.secTime);
         {
-            // 总时长：数字段 24 等宽 ink1、单位段 12 常规 ink3，数字与单位间留 6。
-            int tx = m_big.x;
-            const int bigH = line_h(cv, f.big, sc);
-            const int unitH = line_h(cv, f.unit, sc);
-            const int ty = m_big.y + (m_big.height - bigH) / 2;
-            for (const TimeToken& tok : split_time(d.totalTime)) {
-                const wxFont& fo = tok.is_number ? f.big : f.unit;
-                const wxColour& co = tok.is_number ? s.ink1 : s.ink3;
-                const int oy = tok.is_number ? ty : ty + (bigH - unitH);
-                cv.Text(tok.text, X(tx), Y(oy), fo, co);
-                tx += tw(tok.text, fo) + 6;
+            // 次要入口「打开文件」：文字按钮（降级，主按钮是继续阅读）。
+            if (m_hover == kActOpenLink) {
+                wxRect r = R(m_openLink);
+                r.Inflate(W(6), W(4));
+                cv.Round(r, W(6), s.hover);
+            }
+            put_ell(d.actOpen, f.go, s.ink2, m_openLink, 0);
+        }
+
+        // 摘要行（按钮下方）：今日时长 · 上次阅读时间（缺项不画，不编数）。
+        {
+            std::string sum;
+            auto add = [&](const std::string& s2) {
+                if (s2.empty()) return;
+                if (!sum.empty()) sum += "  \xC2\xB7  ";
+                sum += s2;
+            };
+            if (!d.today.empty()) add(d.labToday + " " + d.today);
+            if (!d.lastSeen.empty())
+                add(std::string(lang::tr_or("home.summary.last", "上次 ")) + d.lastSeen);
+            if (!sum.empty()) put_ell(sum, f.summary, s.ink3, m_summary, 0);
+        }
+
+        // ---- 右列：书架（同一构件——空态是空书，有记录时书面上写书名，整本可点）----
+        eyebrow(m_eyeSide, d.secRecent);
+        const int shelfN = std::min<int>(static_cast<int>(d.rows.size()), kMaxRows);
+        const int bookTitleH = line_h(cv, f.bookTitle, sc);
+        const bool dark = theme::is_dark();
+        const wxColour coverInk = dark ? s.ink1 : wxColour(60, 52, 44);
+        // 一格书：空书与真书共用同一套几何/底色/书脊，差别只有书名与命中区。
+        auto draw_bar = [&](int i, const ShelfTone& tone, const Row* row) {
+            const wxRect r = R(m_rows[i]);
+            cv.Round(r, W(3), wxColour(tone.r, tone.g, tone.b));
+            // 书脊：左侧一条同色深阴影带，让"这是一本书"立起来。
+            cv.Rect(wxRect(r.x, r.y, W(5), r.height),
+                    wxColour(std::max(0, static_cast<int>(tone.r) - 26),
+                             std::max(0, static_cast<int>(tone.g) - 26),
+                             std::max(0, static_cast<int>(tone.b) - 26)));
+            if (row == nullptr) return;
+            if (m_hover == kActRow + i || m_sel == kActRow + i) {
+                // 悬停/选中：只加一层淡描边，不改变几何 → 命中区稳定、不会闪。
+                cv.RoundStroke(r, W(3), s.accent, W(1.5));
+            }
+            // 书名横排、单行、省略号（先量 `…` 再截，末尾不切字）。
+            const wxRect inner(m_rows[i].x + 8, m_rows[i].y + 10, std::max(10, m_rows[i].width - 12),
+                               bookTitleH);
+            cv.Text(uikit::Ellipsize(cv, uikit::U8(row->title), f.bookTitle, W(inner.width)),
+                    X(inner.x), Y(inner.y), f.bookTitle, coverInk);
+        };
+        for (int i = 0; i < kMaxRows; ++i) {
+            if (i < shelfN) {
+                const Row& row = d.rows[static_cast<size_t>(i)];
+                draw_bar(i, shelf_tone(row.path.empty() ? row.title : row.path, dark), &row);
+            } else {
+                // 空位：与空态插画同色同形（没有书名 → 没有哈希）。
+                draw_bar(i, shelf_tone(std::string("empty") + std::to_string(i), dark), nullptr);
             }
         }
-
-        cv.Line(X(m_grid.x), Y(m_grid.y), X(m_grid.x + m_grid.width), Y(m_grid.y), s.line, W(1));
-        const int gx = m_grid.x + m_grid.width / 2;
-        cv.Line(X(gx), Y(m_grid.y), X(gx), Y(m_grid.y + m_grid.height), s.line, W(1));
-        const std::string cellNum[4] = { d.today, d.week, d.month, d.streak };
-        const std::string cellKey[4] = { d.labToday, d.labWeek, d.labMonth, d.labStreak };
-        for (int i = 0; i < 4; ++i) {
-            wxRect c = m_gridCell[i];
-            const int padL = (i % 2 == 1) ? 16 : 0;
-            c.x += padL;
-            c.width -= padL;
-            put(uikit::Ellipsize(cv, uikit::U8(cellNum[i]), f.num, W(c.width)),
-                f.num, s.ink1, wxRect(c.x, c.y + 10, c.width, kGridNumBox), 0);
-            put(uikit::Ellipsize(cv, uikit::U8(cellKey[i]), f.key, W(c.width)),
-                f.key, s.ink3, wxRect(c.x, c.y + 10 + kGridNumBox + 3, c.width, kGridKeyBox), 0);
-        }
-
-        cv.Line(X(m_sideFootRule.x), Y(m_sideFootRule.y),
-                X(m_sideFootRule.x + m_sideFootRule.width), Y(m_sideFootRule.y), s.line, W(1));
-        put(uikit::U8(d.labBooks), f.footLab, s.ink3, m_sideFoot, 0);
-        put(uikit::U8(d.bookCount), f.footVal, s.ink1, m_sideFoot, 2);
-
-        // ---- 最近阅读 ----
-        {
-            const int secH = line_h(cv, f.sec, sc);
-            cv.Circle(X(m_sec.x + 2), Y(m_sec.y + secH / 2), std::max(1, W(2)), s.ink3);
-            cv.Text(uikit::U8(d.secRecent), X(m_sec.x + 8), Y(m_sec.y), f.sec, s.ink3);
-            const int lineY = m_sec.y + m_sec.height - 1;
-            cv.Line(X(m_sec.x), Y(lineY), X(m_sec.x + m_sec.width), Y(lineY), s.line, W(1));
-        }
-        const int n = std::min<int>(static_cast<int>(d.rows.size()), kMaxRows);
-        const int idxH = line_h(cv, f.idx, sc);
-        const int titleH = line_h(cv, f.rowTitle, sc);
-        const int metaH = line_h(cv, f.rowMeta, sc);
-        for (int i = 0; i < n; ++i) {
-            const wxRect rr = m_rows[i];
-            const int id = kActRow + i;
-            if (m_hover == id || m_sel == id)
-                cv.Rect(wxRect(X(rr.x), Y(rr.y), W(rr.width), W(rr.height - 1)), s.hover);
-            const Row& row = d.rows[static_cast<size_t>(i)];
-            cv.Text(wxString::Format(wxT("%02d"), i + 1), X(rr.x), Y(rr.y + (kRowH - idxH) / 2),
-                    f.idx, s.ink3);
-            const int metaW = tw(uikit::U8(row.meta), f.rowMeta);
-            const int titleW = std::max(60, rr.width - kIdxW - kRowMetaPad - metaW);
-            cv.Text(uikit::Ellipsize(cv, uikit::U8(row.title), f.rowTitle, W(titleW)),
-                    X(rr.x + kIdxW), Y(rr.y + (kRowH - titleH) / 2), f.rowTitle, s.ink1);
-            put(uikit::U8(row.meta), f.rowMeta, s.ink3,
-                wxRect(rr.x, rr.y, rr.width, kRowH), 2);
-            if (i + 1 < n)
-                cv.Line(X(rr.x), Y(rr.y + kRowH - 1), X(rr.x + rr.width), Y(rr.y + kRowH - 1),
-                        s.line, W(1));
+        if (shelfN == 0) {
+            // 只有一本书时书架上是空的（当前书在左侧主卡）：明说，而不是留一块空白。
+            put_ell(std::string(lang::tr_or("home.recent.only", "暂无其它阅读记录")), f.footLab,
+                    s.ink3, m_sideFoot, 0);
+        } else {
+            // 架线：四本共用的那条底线。
+            cv.Line(X(m_sideFootRule.x), Y(m_sideFootRule.y - 10),
+                    X(m_sideFootRule.x + m_sideFootRule.width), Y(m_sideFootRule.y - 10),
+                    s.line, W(1));
+            put(uikit::U8(d.labBooks), f.footLab, s.ink3, m_sideFoot, 0);
+            // 数字取画出来的本数（rows 在 load_data 末尾才填，拼串必须留到绘制时）。
+            put(uikit::U8(std::to_string(shelfN) + " " + d.bookUnit), f.footVal, s.ink1,
+                m_sideFoot, 2);
         }
     } else {
         // ---- 空状态 ----
@@ -678,37 +703,30 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
             cv.Round(r, r.height / 2.0, s.accent);
             put(uikit::U8(d.emptyCta), f.emptyCta, s.onAccent, m_emptyCta, 1);
         }
-        const std::string linkLabel[3] = { d.actStats, d.actPrefs, d.actFont };
-        for (int i = 0; i < 3; ++i) {
-            const int id = kActStats + i;
-            if (m_hover == id) {
-                wxRect r = R(m_emptyLinks[i]);
-                r.Inflate(W(6), W(4));
-                cv.Round(r, W(6), s.hover);
-            }
-            put(uikit::U8(linkLabel[i]), f.emptyLink, s.ink2, m_emptyLinks[i], 0);
-            if (i < 2)
-                cv.Circle(X(m_emptyLinks[i].x + m_emptyLinks[i].width + 9),
-                          Y(m_emptyLinks[i].y + m_emptyLinks[i].height / 2), std::max(1, W(1)),
-                          s.ink3);
-        }
-        // 书架图形：四根书脊 + 底座发丝线，纯 token 配色（无图片资源）。
+        // 书架图形：**与"有记录"时的右列书架同一构件、同一尺寸**（只是没有书名）。
         const int baseY = m_empty.y + m_empty.height - 38;
-        const int artRight = m_x0 + m_contentW - 40;
-        const int artW = 17 + 24 + 26 + 14 + 3 * 6;
-        const int artLeft = artRight - artW;
-        const int spec[4][3] = { { 17, 86, 0 }, { 24, 122, 1 }, { 26, 96, 2 }, { 14, 108, 3 } };
-        int bx = artLeft;
+        // 右缘与"有记录"时右列书架的右缘**同一处**（= 面板内边距），两态书架才落在同一 x 序列上。
+        const int artRight = m_x0 + m_contentW - kColPadX;
+        const double shelfScale = 2.2;
+        int totalW = 0;
+        for (int i = 0; i < 4; ++i)
+            totalW += static_cast<int>(std::lround(kShelfWidths[i] * shelfScale)) + kShelfGap;
+        totalW -= kShelfGap;
+        int bx = artRight - totalW;
+        const int artLeft = bx;
         for (int i = 0; i < 4; ++i) {
-            const int bw = spec[i][0], bh = spec[i][1];
+            const int bw = static_cast<int>(std::lround(kShelfWidths[i] * shelfScale));
+            const int bh = kShelfHeights[i];
             const wxRect bk(X(bx), Y(baseY - bh), W(bw), W(bh));
-            if (spec[i][2] == 1) cv.Round(bk, W(4), s.accent);
-            else if (spec[i][2] == 2) {
-                cv.Round(bk, W(4), s.panel);
-                cv.RoundStroke(bk, W(4), s.line, W(1));
-            } else if (spec[i][2] == 3) cv.Round(bk, W(4), s.hover);
-            else cv.Round(bk, W(4), s.line);
-            bx += bw + 6;
+            // 空书：与真书同一套底色逻辑，但统一取淡色（没有书名 → 没有哈希）。
+            const ShelfTone tone = shelf_tone(std::string("empty") + std::to_string(i),
+                                              theme::is_dark());
+            cv.Round(bk, W(3), wxColour(tone.r, tone.g, tone.b));
+            cv.Rect(wxRect(bk.x, bk.y, W(5), bk.height),
+                    wxColour(std::max(0, static_cast<int>(tone.r) - 26),
+                             std::max(0, static_cast<int>(tone.g) - 26),
+                             std::max(0, static_cast<int>(tone.b) - 26)));
+            bx += bw + kShelfGap;
         }
         cv.Line(X(artLeft), Y(baseY + 8), X(artRight), Y(baseY + 8), s.line, W(1));
     }
@@ -736,22 +754,25 @@ int Panel::Hit(int x, int y) const
         if (inside(m_nav[i], px, py)) return kActStats + i;
 
     if (m_data.hasContinue) {
+        // 右列书名行先判：整卡命中区只盖左列，两者不重叠，但先判行更直观。
+        const int rn = std::min<int>(static_cast<int>(m_data.rows.size()), kMaxRows);
+        for (int i = 0; i < rn; ++i)
+            if (inside(m_rows[i], px, py)) return kActRow + i;
+        if (inside(m_openLink, px, py)) return kActOpenLink;
         if (inside(m_continueHit, px, py)) return kActContinue;
     } else {
         if (inside(m_emptyCta, px, py)) return kActOpen;
-        for (int i = 0; i < 3; ++i)
-            if (inside(m_emptyLinks[i], px, py)) return kActStats + i;
     }
-    const int n = std::min<int>(static_cast<int>(m_data.rows.size()), kMaxRows);
-    for (int i = 0; i < n; ++i)
-        if (inside(m_rows[i], px, py)) return kActRow + i;
     return kActNone;
 }
 
 int Panel::StepSelection(int step) const
 {
     std::vector<int> ids;
-    if (m_data.hasContinue) ids.push_back(kActContinue);
+    if (m_data.hasContinue) {
+        ids.push_back(kActContinue);
+        ids.push_back(kActOpenLink);
+    }
     const int n = std::min<int>(static_cast<int>(m_data.rows.size()), kMaxRows);
     for (int i = 0; i < n; ++i) ids.push_back(kActRow + i);
     if (ids.empty()) return kActNone;

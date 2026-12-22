@@ -455,6 +455,9 @@ ui.link.copied|已复制 %d 字
 ui.toc.djvu.page_index|本书无内置目录，以下为页面索引
 ui.toc.chm.index|索引（%d 项，来自 CHM 关键字表）
 ui.toc.truncated|本书标题过多，仅显示前 %1 条
+home.progress.read|已读 
+home.summary.last|上次 
+home.recent.only|暂无其它阅读记录
 
 
 # ---------- v2：图片预览窗 ----------

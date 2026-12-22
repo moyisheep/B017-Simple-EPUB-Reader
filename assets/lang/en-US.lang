@@ -453,6 +453,9 @@ ui.link.copied|Copied %d characters
 ui.toc.djvu.page_index|No embedded outline; items below are a page index
 ui.toc.chm.index|Index (%d entries from the CHM keyword table)
 ui.toc.truncated|Too many headings; showing the first %1 only
+home.progress.read|Read 
+home.summary.last|Last 
+home.recent.only|No other books yet
 
 
 # ---------- v2: image preview dialog ----------

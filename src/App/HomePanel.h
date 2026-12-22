@@ -28,6 +28,7 @@ enum ActId {
     kActPrefs    = 3,
     kActFont     = 4,
     kActContinue = 10,
+    kActOpenLink = 5,   // 续读卡里的次要动作「打开文件」（主按钮是继续阅读）
     kActRow      = 20,
 };
 
@@ -54,7 +55,8 @@ struct Data {
     std::string secRecent;    // 分区标题「最近阅读」
     std::string resume;       // 胶囊「继续阅读」
     std::string bookTitle;    // 续读书名（不预截断，绘制时按列宽省略）
-    std::string bookMeta;     // 续读元信息
+    std::string bookMeta;     // 续读元信息（作者 · 相对时间 · 本书时长）
+    std::string lastSeen;     // 上次阅读的相对时间（同上 stats 派生；空 = 无数据不画）
     std::string bookPath;     // 续读书文件路径（空 = 退化为「打开文件」）
     std::string totalTime;    // 总时长复合串（数字与单位混排，如 "16 小时 10 分"）
     std::string today;
@@ -67,6 +69,7 @@ struct Data {
     std::string labStreak;
     std::string labBooks;
     std::string bookCount;
+    std::string bookUnit;     // 「本 / books」单位；本数与画出来的本数在绘制时拼，避免取到空 rows
     std::string emptyTitle;
     std::string emptyText;
     std::string emptyCta;
@@ -90,6 +93,13 @@ public:
     // scroll 为纵向滚动量（设计像素）。
     void Paint(wxDC& dc, const wxRect& area, float scroll, double scale);
     int ContentHeight() const { return m_contentH; }
+
+    // 钩子取证：版式盒（设计像素，未含滚动）。
+    const wxRect& geom_title() const { return m_title; }
+    const wxRect& geom_go() const { return m_go; }
+    const wxRect& geom_open_link() const { return m_openLink; }
+    const wxRect& geom_summary() const { return m_summary; }
+    wxRect geom_row(int i) const { return (i >= 0 && i < 8) ? m_rows[i] : wxRect(); }
 
     // 命中测试：客户端物理像素坐标；无命中返回 kActNone。
     int Hit(int x, int y) const;
@@ -124,12 +134,12 @@ private:
     wxRect m_eyeLeft, m_continueHit, m_title, m_meta, m_go, m_pct;
     // 续读卡书名折行结果（Layout 里按当前宽度算好，Draw 直接画，避免两处测量不一致）。
     std::vector<wxString> m_titleLines;
-    wxRect m_eyeSide, m_big, m_grid, m_gridCell[4], m_sideFootRule, m_sideFoot;
-    wxRect m_sec;
-    wxRect m_rows[5];
+    wxRect m_summary, m_openLink;          // 按钮下方摘要行 / 次要入口「打开文件」
+    wxRect m_progress;                     // 已读进度行
+    wxRect m_eyeSide, m_sideFootRule, m_sideFoot;   // 右列眉题与页脚
+    wxRect m_rows[8];                      // 右列「最近阅读」书名行（点击直接打开）
     wxRect m_pageFootRule, m_pageFoot;
     wxRect m_empty, m_emptyCta;
-    wxRect m_emptyLinks[3];
 };
 
 // 进程内唯一主页面板（UI 线程独占）。
