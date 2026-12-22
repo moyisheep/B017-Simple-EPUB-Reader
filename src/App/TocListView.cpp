@@ -1369,15 +1369,18 @@ void TocListView::OnPaint(wxPaintEvent&)
             dc.SetTextForeground(v9 ? DepthInk(tk, r.depth) : col(tk.text_primary));
             // 偏移按「整字符」实现：直接把整串画到负 x 时，GDI 在起点远在可视区外会整串不画
             // （实测 offset=span 那一帧整行空白）。改成跳过前若干字符 + 残余像素偏移。
-            size_t skip = 0;
-            int consumed = 0;
-            while (skip < label.length()) {
-                const int adv = dc.GetTextExtent(label[skip]).x;
-                if (consumed + adv > m_marqueeOffset) break;
-                consumed += adv;
-                ++skip;
+            // 跳过的字符数按「前缀实测宽」二分求：逐字累加会和整串测量对不上
+            // （实测 offset=2100/2146 时逐字累加直接跑到串尾，整行空白），
+            // 用同一个 GetTextExtent 量前缀才与 m_marqueeSpan 同尺。
+            size_t lo = 0;
+            size_t hi = label.length();
+            while (lo < hi) {
+                const size_t mid = (lo + hi + 1) / 2;
+                if (dc.GetTextExtent(label.Left(mid)).x <= m_marqueeOffset) lo = mid;
+                else hi = mid - 1;
             }
-            dc.DrawText(label.Mid(skip), x - (m_marqueeOffset - consumed), textY);
+            const int consumed = lo > 0 ? dc.GetTextExtent(label.Left(lo)).x : 0;
+            dc.DrawText(label.Mid(lo), x - (m_marqueeOffset - consumed), textY);
             dc.DestroyClippingRegion();
             dc.SetClippingRegion(0, listTop, sz.x, std::max(0, sz.y - listTop));
             m_truncated[static_cast<size_t>(row)] = true;
