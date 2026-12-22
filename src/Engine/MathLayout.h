@@ -83,6 +83,9 @@ struct LayoutCacheStats {
     long misses = 0;
     int entries = 0;
 };
+// 「这个标签能否呈现」的唯一判定（presentation 白名单 ∪ 语义运算符表 ∪ 语义结构表）。
+// 测试用它做反向自证：语料的 unsupported 必须只由表外标签产生。
+bool content_tag_presentable(const std::string& tag);
 LayoutCacheStats layout_cache_stats();
 void reset_layout_cache_stats();
 // 清空缓存（书的 @font-face / 字面集合变化时调用：宽度口径变了）。

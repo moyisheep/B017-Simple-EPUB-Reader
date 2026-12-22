@@ -622,6 +622,8 @@ int main(int argc, char** argv) {
             std::string json((std::istreambuf_iterator<char>(cf)), std::istreambuf_iterator<char>());
             // 极简 JSON 字符串数组提取：找 "math":"..." 值（转义 \" 与 \\）。
             int total = 0, bad = 0, notOk = 0;
+            int premiseMismatch = 0;      // unsupported 与「是否有表外标签」不等价的块数
+            int mappedVariantBad = 0;     // 把表外标签换成表内运算符后仍 unsupported 的块数
             size_t pos = 0;
             const std::string key = "\"math\": \"";
             while ((pos = json.find(key, pos)) != std::string::npos) {
@@ -643,14 +645,81 @@ int main(int argc, char** argv) {
                 auto l = srmath::layout_mathml(val);
                 if (l.unsupported != 0) ++bad;
                 if (!l.ok) ++notOk;
+
+                // 反向自证一：unsupported>0 必须**只**由表外标签产生。
+                // 逐标签用同一个谓词判（与 count_unsupported 同源），两者必须等价。
+                auto tag_names = [](const std::string& s) {
+                    std::vector<std::string> out;
+                    for (size_t i = 0; i + 1 < s.size(); ++i) {
+                        if (s[i] != '<') continue;
+                        size_t j = i + 1;
+                        if (j < s.size() && (s[j] == '/' || s[j] == '?' || s[j] == '!')) ++j;
+                        const size_t b = j;
+                        while (j < s.size() && (std::isalnum(static_cast<unsigned char>(s[j])) ||
+                                                s[j] == ':' || s[j] == '-' || s[j] == '_')) ++j;
+                        if (j == b) continue;
+                        std::string tag = s.substr(b, j - b);
+                        for (char& c : tag) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                        const size_t colon = tag.rfind(':');
+                        if (colon != std::string::npos) tag = tag.substr(colon + 1);
+                        out.push_back(tag);
+                        i = j - 1;
+                    }
+                    return out;
+                };
+                // 外语内容（annotation-xml / svg 子树里的标签）不参与呈现判定，
+                // 与 count_unsupported 的 content_foreign_container 同口径。
+                static const char* kForeign[] = {"svg", "path", "rect", "circle", "ellipse",
+                                                 "line", "polyline", "polygon", "g", "text",
+                                                 "image", "defs", "stop", "use"};
+                bool hasUnpresentable = false;
+                for (const auto& tag : tag_names(val)) {
+                    bool foreign = false;
+                    for (const char* f : kForeign) if (tag == f) { foreign = true; break; }
+                    if (!foreign && !srmath::content_tag_presentable(tag)) { hasUnpresentable = true; break; }
+                }
+                if ((l.unsupported != 0) != hasUnpresentable) ++premiseMismatch;
+
+                // 反向自证二：把这 33 个块里的表外标签全部替换成表内运算符 plus，
+                // unsupported 必须归零 —— 证明 33 不是别的原因凑出来的。
+                if (l.unsupported != 0) {
+                    std::string mapped = val;
+                    for (const auto& tag : tag_names(val)) {
+                        if (tag.empty() || tag == "math") continue;
+                        if (srmath::content_tag_presentable(tag)) continue;
+                        bool foreign = false;
+                        for (const char* f : kForeign) if (tag == f) { foreign = true; break; }
+                        if (foreign) continue;
+                        auto replace_all = [](std::string& dst, const std::string& from,
+                                              const std::string& to) {
+                            size_t at = 0;
+                            while ((at = dst.find(from, at)) != std::string::npos) {
+                                dst.replace(at, from.size(), to);
+                                at += to.size();
+                            }
+                        };
+                        replace_all(mapped, "<" + tag, "<plus");
+                        replace_all(mapped, "</" + tag, "</plus");
+                    }
+                    auto l2 = srmath::layout_mathml(mapped);
+                    if (l2.unsupported != 0) ++mappedVariantBad;
+                }
             }
-            std::printf("mathml corpus: %d blocks, unsupported=%d, not-ok=%d\n", total, bad, notOk);
+            std::printf("mathml corpus: %d blocks, unsupported=%d, not-ok=%d, "
+                        "premise-mismatch=%d, mapped-variant-bad=%d\n",
+                        total, bad, notOk, premiseMismatch, mappedVariantBad);
             CHECK(total >= 600);
             // unsupported 的口径在 2026-12-22 变了：Content MathML 只放行呈现表
             // （kContentOps）与结构表（kContentStructural）里的标签，表外语义标签计入
             // unsupported → 整块降级为 alt 文本，不再输出「丢运算符的伪公式」。
             // 因此这里不再要求 0，而是把实际值钉成基线（精确值，防漂移）。
             CHECK(bad == EXPECTED_CONTENT_UNSUPPORTED);
+            // 反向自证一：unsupported 与「块里确有表外标签」必须逐块等价（否则这 33 个
+            // 数字可能来自别的原因，比如解析失败被误计）。
+            CHECK(premiseMismatch == 0);
+            // 反向自证二：把那 33 个块的表外标签全换成表内运算符后，unsupported 必须归零。
+            CHECK(mappedVariantBad == 0);
+            CHECK(bad > 0);   // 防空断言：语料里确实存在表外标签块，否则上面两条是空转
             // not-ok 只来自「本来就没有可见内容」的块（<plus/>/<infinity/> 等空语义元素、
             // 只有 <input>/<svg> 的 mtext、零宽 U+2061）：语料 8 块，属正确行为。
             CHECK(notOk == 8);

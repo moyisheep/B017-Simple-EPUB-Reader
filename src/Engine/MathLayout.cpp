@@ -1708,9 +1708,9 @@ bool content_structural(const std::string& tag) {
 
 // 统计子树内「不可呈现」的标签数（超子集整段降级为 alt 文本）。
 // 判定口径：presentation 白名单 ∪ kContentOps ∪ kContentStructural 以外的标签都算 1。
-int count_unsupported(const MNode& n) {
-    if (content_foreign_container(n.tag)) return 0;   // 外语内容：不判呈现
-    static const char* known[] = {
+// presentation 子集白名单：MathML3 表现层里本引擎实现的标签。与 kContentOps /
+// kContentStructural 一起构成「可呈现」判定，单一来源（presentable() 之外不许再判）。
+const char* const kPresentationTags[] = {
         "#text", "mrow", "math", "mfrac", "msqrt", "mroot", "msup", "msub", "msubsup",
         "munder", "mover", "munderover", "mtable", "mtr", "mtd", "mi", "mn", "mo",
         "mtext", "mfenced", "mspace", "mstyle", "mphantom", "mpadded", "menclose",
@@ -1722,17 +1722,32 @@ int count_unsupported(const MNode& n) {
         // Content MathML：呈现表与结构表在 kContentOps / kContentStructural 里显式列，
         // 这里不再放行（表外标签走 unsupported → 整块降级）。
         "svg",   // annotation-xml 内嵌图
-    };
-    bool is_known = false;
-    for (const char* k : known) if (n.tag == k) { is_known = true; break; }
-    if (!is_known && content_op_glyph(n.tag)) is_known = true;
-    if (!is_known && content_structural(n.tag)) is_known = true;
-    int u = is_known ? 0 : 1;
-    for (const auto& c : n.ch) u += count_unsupported(c);
-    return u;
+};
+
+// 「这个标签能不能呈现」的唯一判定：presentation 白名单 ∪ 语义运算符表 ∪ 语义结构表。
+// 表外标签 = 不可呈现 → 计入 unsupported → 调用侧整块降级为 alt 文本。
+bool content_tag_presentable_impl(const std::string& tag) {
+    for (const char* k : kPresentationTags)
+        if (tag == k) return true;
+    if (content_op_glyph(tag)) return true;
+    return content_structural(tag);
 }
 
-} // namespace
+int count_unsupported(const MNode& n) {
+    if (content_foreign_container(n.tag)) return 0;   // 外语内容：不判呈现
+    const int u = content_tag_presentable_impl(n.tag) ? 0 : 1;
+    int sum = u;
+    for (const auto& c : n.ch) sum += count_unsupported(c);
+    return sum;
+}
+
+}
+
+// 对外暴露「这个标签能否呈现」的唯一判定（测试用它做反向自证：
+// 语料里 unsupported 必须只由表外标签产生，把表外标签替换成表内后必须归零）。
+bool content_tag_presentable(const std::string& tag) {
+    return content_tag_presentable_impl(tag);
+}
 
 namespace {
 
