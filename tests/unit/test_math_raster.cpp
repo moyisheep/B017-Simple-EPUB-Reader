@@ -883,6 +883,27 @@ int main(int argc, char** argv) {
         CHECK(notMapped.unsupported > mapped.unsupported);
     }
 
+    // 5g) MathML Core 运算符字典（附录 B）：表内字符用自己的 lspace/rspace，且 form 影响间距。
+    //     期望值直接来自附录 B：'-' infix lspace=rspace=0.2222em、'=' infix 0.2778em、
+    //     '-' prefix 两侧均为 0。fs=100 时分别是 22/22px 与 28/28px。
+    {
+        auto w = [](const char* m) { return srmath::layout_mathml(m, nullptr, 100).width; };
+        const int a = w("<mrow><mi>a</mi></mrow>");
+        const int x = w("<mrow><mi>x</mi></mrow>");
+        const int minus = w("<mrow><mo>-</mo></mrow>");
+        const int prefix = w("<mrow><mo>-</mo><mi>x</mi></mrow>");
+        const int infix = w("<mrow><mi>a</mi><mo>-</mo><mi>x</mi></mrow>");
+        const int rel = w("<mrow><mi>a</mi><mo>=</mo><mi>x</mi></mrow>");
+        // 前缀形态：'-' prefix 的 lspace/rspace 都是 0 ⇒ 与「-x」直接相接宽度相等。
+        CHECK(prefix == minus + x);
+        // 中缀形态：两侧各 0.2222em ⇒ 比前缀多 44px（22+22）。
+        CHECK(infix - (a + minus + x) == 44);
+        // 关系符 '=' 两侧各 0.2778em ⇒ 比 '-' 的中缀间距宽（56 vs 44）。
+        CHECK(rel - (a + minus + x) == 56);
+        // 方向性断言：中缀严格宽于前缀（用同一个 'x' 右侧操作数）。
+        CHECK(infix > prefix);
+    }
+
     // 5f) KaTeX 装饰层剥离：katex-html 整棵 span 树必须消失，MathML 层保留可栅格化
     {
         const std::string html =

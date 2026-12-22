@@ -629,6 +629,127 @@ int pair_gap_px(MClass l, MClass r, int fs) {
     return std::max(1, (fs * mu + 9) / 18);
 }
 
+// ---------- 运算符字典（MathML Core 附录 B.2，脚本生成） ----------
+// 分工：**表内字符用它自己的 lspace/rspace**（与浏览器一致），表外字符仍走上面的
+// TeXbook 近似表。数据文件 MathOpDict.inc 由 .build/mathml/gen_opdict.py 生成，文件头
+// 带标准来源、生成脚本与时间、条目数，以及「STIX 缺字形」清单（缺字形的条目保留并打
+// kOpNoGlyph 位，不静默丢弃）。
+struct OpDictEntry {
+    std::uint32_t cp;
+    std::uint8_t form;      // 0=prefix 1=infix 2=postfix
+    std::int16_t lspace;    // 千分之一 em
+    std::int16_t rspace;
+    std::uint8_t flags;     // 1=stretchy 2=fence 4=symmetric 8=separator 16=largeop
+                            // 32=movablelimits 64=no-glyph（STIX 无字形）
+};
+struct OpDictSeqEntry {
+    const char* text;
+    std::uint8_t form;
+    std::int16_t lspace;
+    std::int16_t rspace;
+    std::uint8_t flags;
+};
+
+#include "MathOpDict.inc"
+
+// 只有单字符 mo 做码位查表；多字符运算符（!= == := …）按整串精确匹配。
+bool utf8_single_cp(const std::string& s, std::uint32_t& cp) {
+    const auto* p = reinterpret_cast<const unsigned char*>(s.data());
+    const size_t n = s.size();
+    if (n == 1) { cp = p[0]; return true; }
+    if (n == 2 && (p[0] & 0xE0) == 0xC0) {
+        cp = ((p[0] & 0x1Fu) << 6) | (p[1] & 0x3Fu);
+        return true;
+    }
+    if (n == 3 && (p[0] & 0xF0) == 0xE0) {
+        cp = ((p[0] & 0x0Fu) << 12) | ((p[1] & 0x3Fu) << 6) | (p[2] & 0x3Fu);
+        return true;
+    }
+    if (n == 4 && (p[0] & 0xF8) == 0xF0) {
+        cp = ((p[0] & 0x07u) << 18) | ((p[1] & 0x3Fu) << 12) |
+             ((p[2] & 0x3Fu) << 6) | (p[3] & 0x3Fu);
+        return true;
+    }
+    return false;
+}
+
+// MathML Core §3.2.4.2 的 form 判定：form 属性优先；否则作为分组元素的首/末 in-flow
+// 子节点时取 prefix/postfix（space-like 子节点不参与计数），其余情况 infix。
+int mo_form_of(const std::vector<MNode>& ch, size_t idx) {
+    if (const std::string* f = find_attr(ch[idx], "form")) {
+        const std::string v = lower_tag(*f);
+        if (v == "prefix") return 0;
+        if (v == "postfix") return 2;
+        if (v == "infix") return 1;
+    }
+    size_t first = ch.size(), last = ch.size();
+    for (size_t i = 0; i < ch.size(); ++i) {
+        if (ch[i].tag == "mspace" || ch[i].tag == "none") continue;
+        if (first == ch.size()) first = i;
+        last = i;
+    }
+    if (first != last) {
+        if (idx == first) return 0;
+        if (idx == last) return 2;
+    }
+    return 1;
+}
+
+const OpDictEntry* op_dict_lookup(std::uint32_t cp, int form) {
+    size_t lo = 0, hi = kOpDictCount;
+    while (lo < hi) {
+        const size_t mid = (lo + hi) / 2;
+        if (kOpDict[mid].cp < cp || (kOpDict[mid].cp == cp && kOpDict[mid].form < form))
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo < kOpDictCount && kOpDict[lo].cp == cp && kOpDict[lo].form == form)
+        return &kOpDict[lo];
+    // 该 form 没有条目时回退到 infix（MathML3 §3.2.5.7 的字典回退，浏览器同样这么做）。
+    return form == 1 ? nullptr : op_dict_lookup(cp, 1);
+}
+
+// 取子节点自己的字典间距（‰em）；false = 表外，交回 TeXbook 近似表。
+bool mo_spacing_mil(const std::vector<MNode>& ch, size_t idx, int& lspace, int& rspace) {
+    if (idx >= ch.size() || ch[idx].tag != "mo") return false;
+    const std::string& text = ch[idx].text;
+    const int form = mo_form_of(ch, idx);
+    std::uint32_t cp = 0;
+    if (utf8_single_cp(text, cp)) {
+        const OpDictEntry* e = op_dict_lookup(cp, form);
+        if (!e) return false;
+        lspace = e->lspace;
+        rspace = e->rspace;
+        return true;
+    }
+    for (unsigned i = 0; i < kOpDictSeqCount; ++i) {
+        if (text == kOpDictSeq[i].text && static_cast<int>(kOpDictSeq[i].form) == form) {
+            lspace = kOpDictSeq[i].lspace;
+            rspace = kOpDictSeq[i].rspace;
+            return true;
+        }
+    }
+    return false;
+}
+
+int mil_to_px(int mil, int fs) {
+    return static_cast<int>(std::lround(static_cast<double>(mil) * fs / 1000.0));
+}
+
+// 相邻两盒的间距：任一侧是表内 mo 时用字典的 rspace(左盒) + lspace(右盒)；
+// 两侧都不在表内时保持 TeXbook 近似（表外字符的既有行为不变）。
+int seq_gap_px(const std::vector<MNode>& ch, size_t k, MClass l, MClass r, int fs) {
+    int l_ls = 0, l_rs = 0, r_ls = 0, r_rs = 0;
+    const bool haveL = mo_spacing_mil(ch, k, l_ls, l_rs);
+    const bool haveR = mo_spacing_mil(ch, k + 1, r_ls, r_rs);
+    if (!haveL && !haveR) return pair_gap_px(l, r, fs);
+    int gap = 0;
+    if (haveL) gap += mil_to_px(l_rs, fs);
+    if (haveR) gap += mil_to_px(r_ls, fs);
+    return std::max(0, gap);
+}
+
 Box layout_seq(const std::vector<MNode>& ch, int fs) {
     Box b;
     if (ch.empty()) { b.w = 1; b.h = FS_MAIN + 6; b.base = FS_MAIN + 2; return b; }
@@ -719,7 +840,7 @@ Box layout_seq(const std::vector<MNode>& ch, int fs) {
         for (auto& op : cb.ops) b.ops.push_back(std::move(op));
         x += cb.w;
         if (k + 1 < boxes.size())
-            x += pair_gap_px(cls[k], cls[k + 1], fs);
+            x += seq_gap_px(ch, k, cls[k], cls[k + 1], fs);
     }
     b.w = std::max(0, x);
     return b;
