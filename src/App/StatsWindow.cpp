@@ -80,6 +80,14 @@ std::string Tr(const char* key, const char* fallback)
     return std::string(lang::tr_or(key, fallback));
 }
 
+// 图表灰阶：非交互图形只用「背景 ↔ 正文色」的灰阶混合表达量级（越满越深），
+// 不带色相。强调色留给可点元素与当前选中态——否则读者分不清「什么能点」。
+wxColour ChartInk(const theme::ThemeTokens& t, double strength)
+{
+    const int pct = std::clamp(static_cast<int>(std::lround(strength * 100.0)), 18, 100);
+    return uikit::Mix(t.window_bg, t.text_primary, pct);
+}
+
 wxColour OnAccent(const theme::ThemeTokens& t)
 {
     const double lum = (0.2126 * t.accent.r + 0.7152 * t.accent.g + 0.0722 * t.accent.b) / 255.0;
@@ -721,7 +729,7 @@ private:
     void DrawSectionTitle(uikit::Canvas& cv, int x, int y, const std::string& label,
                           const theme::ThemeTokens& t)
     {
-        cv.Circle(x + S(3), y + S(14), S(2.5), Col(t.accent));
+        cv.Circle(x + S(3), y + S(14), S(2.5), Col(t.text_secondary));
         cv.Text(U8(label), x + S(14), y + S(4), uikit::Font(10, true), Col(t.text_secondary));
     }
 
@@ -743,7 +751,7 @@ private:
         cv.Line(w - 1, 0, w - 1, sz.y, Col(t.border), 1.0);
 
         // 字标：accent 书脊条 + 文字（不使用应用图标，图标只出现在标题栏）。
-        cv.Round(wxRect(S(22), S(26), S(4), S(34)), S(2), Col(t.accent));
+        cv.Round(wxRect(S(22), S(26), S(4), S(34)), S(2), Col(t.text_primary));
         cv.Text(wxT("SimpleReader"), S(36), S(22), uikit::Font(13.5, true), Col(t.text_primary));
         cv.Text(U8(Tr("stats.title", "阅读统计")), S(36), S(48), uikit::Font(9.5),
                 Col(t.text_secondary));
@@ -1130,7 +1138,7 @@ private:
         // 1) 主卡：总时长 + 右侧 2x2（今日 / 近 7 天 / 近 30 天 / 日均）。
         const wxRect hero(x, y, w, HeroH());
         DrawCard(cv, hero, t);
-        cv.Round(wxRect(hero.x, hero.y + S(14), S(3), hero.height - S(28)), S(1.5), Col(t.accent));
+        cv.Round(wxRect(hero.x, hero.y + S(14), S(3), hero.height - S(28)), S(1.5), ChartInk(t, 0.45));
 
         const int leftX = hero.x + S(24);
         const int leftW = std::max(S(140), static_cast<int>(w * 0.44) - S(28));
@@ -1286,7 +1294,7 @@ private:
                 if (days[static_cast<std::size_t>(i)].us > 0) {
                     int pct = static_cast<int>(days[static_cast<std::size_t>(i)].us * 100 / maxUs);
                     pct = std::clamp(pct, 18, 100);
-                    fill = uikit::Mix(t.window_bg, t.accent, pct);
+                    fill = ChartInk(t, pct / 100.0);
                 }
                 cv.Round(cr, S(2), fill);
                 if (static_cast<int>(calCells_.size()) == hoverCal_) {
@@ -1318,8 +1326,12 @@ private:
             for (int i = 0; i < 24; ++i) {
                 const int bh = static_cast<int>(stats_.hours.us[i] * h / maxUs);
                 const int bx = x + i * (bw + S(4));
-                cv.Round(wxRect(bx, y + h - bh, bw, std::max(S(2), bh)), S(2),
-                         Col(stats_.hours.us[i] > 0 ? t.accent : t.track_bg));
+                const wxColour hcol =
+                    stats_.hours.us[i] > 0
+                        ? ChartInk(t, 0.35 + 0.5 * static_cast<double>(stats_.hours.us[i]) /
+                                          static_cast<double>(std::max<int64_t>(1, maxUs)))
+                        : Col(t.track_bg);
+                cv.Round(wxRect(bx, y + h - bh, bw, std::max(S(2), bh)), S(2), hcol);
                 if (i % 6 == 0) {
                     cv.Text(U8(std::to_string(i)), bx, y + h + S(4), uikit::Font(8.5),
                             Col(t.text_secondary));
@@ -1374,7 +1386,7 @@ private:
                            Col(t.text_secondary));
                 (void)durField;
                 const int barW = std::max(S(2), static_cast<int>((w - S(200)) * b.us / total));
-                cv.Round(wxRect(rr.x + S(2), rr.y + S(26), barW, S(3)), S(1.5), Col(t.accent));
+                cv.Round(wxRect(rr.x + S(2), rr.y + S(26), barW, S(3)), S(1.5), ChartInk(t, 0.55));
             }
         }
         y += BooksH() + S(24);
@@ -1404,7 +1416,7 @@ private:
                 cv.Round(wxRect(r.x + S(14), r.y + S(70), barW, S(3)), S(1.5), Col(t.track_bg));
                 const int fillW = std::max(S(0), barW * counts[i] / sum);
                 if (fillW > 0) {
-                    cv.Round(wxRect(r.x + S(14), r.y + S(70), fillW, S(3)), S(1.5), Col(t.accent));
+                    cv.Round(wxRect(r.x + S(14), r.y + S(70), fillW, S(3)), S(1.5), ChartInk(t, 0.55));
                 }
             }
         }
@@ -1438,8 +1450,11 @@ private:
                 const int64_t us = buckets[static_cast<std::size_t>(first + i)].us;
                 const int bh = static_cast<int>(us * h / maxUs);
                 const int bx = x + i * (bw + S(3));
-                cv.Round(wxRect(bx, y + h - bh, bw, std::max(S(2), bh)), S(2),
-                         Col(us > 0 ? t.accent : t.track_bg));
+                const wxColour tcol =
+                    us > 0 ? ChartInk(t, 0.35 + 0.5 * static_cast<double>(us) /
+                                             static_cast<double>(std::max<int64_t>(1, maxUs)))
+                           : Col(t.track_bg);
+                cv.Round(wxRect(bx, y + h - bh, bw, std::max(S(2), bh)), S(2), tcol);
             }
         }
         y += S(132) + S(24);
