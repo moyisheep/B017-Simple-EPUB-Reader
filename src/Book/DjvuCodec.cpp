@@ -2,6 +2,7 @@
 // 行序约定见 DjVuCodec.h（内部自底向上，与 DjVu 参考实现一致）。
 #include "DjvuCodec.h"
 #include <chrono>
+#include <atomic>
 #include "DjvuZp.h"
 #include <cstring>
 #include <cstdlib>
@@ -810,8 +811,25 @@ void jb2_decode_dict(const uint8_t* data, size_t len, JB2Content& dict) {
     dec.decode_dict(dict);
 }
 
+namespace {
+std::atomic<unsigned long long> g_jb2_decode_count{ 0 };
+std::atomic<unsigned long long> g_mmr_decode_count{ 0 };
+}  // namespace
+
+DecodeCounts decode_counts() {
+    DecodeCounts c;
+    c.jb2 = g_jb2_decode_count.load(std::memory_order_relaxed);
+    c.mmr = g_mmr_decode_count.load(std::memory_order_relaxed);
+    return c;
+}
+void decode_counts_reset() {
+    g_jb2_decode_count.store(0, std::memory_order_relaxed);
+    g_mmr_decode_count.store(0, std::memory_order_relaxed);
+}
+
 void jb2_decode_image(const uint8_t* data, size_t len, JB2Content& img,
                       const JB2Content* shared_dict, bool old_bug) {
+    g_jb2_decode_count.fetch_add(1, std::memory_order_relaxed);
     JB2Decoder dec(data, len);
     dec.decode_image(img, shared_dict, old_bug);
 }
@@ -1186,6 +1204,7 @@ private:
 
 void mmr_decode(const uint8_t* data, size_t len,
                 int& w, int& h, std::vector<uint8_t>& mask) {
+    g_mmr_decode_count.fetch_add(1, std::memory_order_relaxed);
     if (len < 8) throw DjVuCodecError{ "MMR: chunk too small" };
     uint32_t magic = rd_be32(data);
     if ((magic & 0xfffffffcu) != 0x4d4d5200u)

@@ -61,6 +61,38 @@ namespace {
         uint32_t len = 0;
     };
 
+    // S2 第一步：分层缓存条目。
+    // 掩码层与输出尺寸无关（JB2 是形状库 + 全局 blit 表，MMR 是全分辨率掩码；
+    // FGbz 调色板按 blit 序号索引），所以一页只解一次；缩放/采样由合成阶段做。
+    struct DjVuMaskLayers {
+        std::shared_ptr<djc::JB2Content> jb2;
+        std::vector<uint8_t> mmr;        // 原生分辨率，0/1
+        int mmr_w = 0, mmr_h = 0;
+        std::vector<uint8_t> palette;    // FGbz 调色板（3 字节 × N）
+        std::vector<int> colordata;      // 与 jb2->blits 对齐的调色板索引
+    };
+    // 背景/前景 RGB 与 IW44 重建尺寸相关：按 (页, 宽, 高, 预览位) 缓存。
+    struct DjVuColorLayers {
+        std::vector<uint8_t> bg;
+        int bg_w = 0, bg_h = 0;
+        std::vector<uint8_t> fg;
+        int fg_w = 0, fg_h = 0;
+        int w = 0, h = 0;
+    };
+    // Byte accounting for the layer caches (LRU eviction is byte based).
+    inline std::size_t mask_layer_bytes(const DjVuMaskLayers& m) {
+        std::size_t n = m.mmr.size() + m.palette.size() + m.colordata.size() * sizeof(int);
+        if (m.jb2) {
+            for (const auto& sp : m.jb2->shapes)
+                if (sp) n += sp->px.size() + sizeof(*sp);
+            n += m.jb2->blits.capacity() * sizeof(djc::JB2Blit);
+        }
+        return n;
+    }
+    inline std::size_t color_layer_bytes(const DjVuColorLayers& c) {
+        return c.bg.size() + c.fg.size() + sizeof(DjVuColorLayers);
+    }
+
     // TXT 区域树的文字单元（左上原点页面坐标，用于分层渲染与后续划选）
     struct DjVuTextWord {
         int x = 0, y = 0, w = 0, h = 0;
@@ -312,6 +344,12 @@ struct DjVuBook::Internal {
     // 页面图像缓存：字节预算 + LRU（上限随全局内存预算缩放）
     mem::BoundedLruCache<int, std::shared_ptr<PageImageEntry>> img_cache{
         "djvu-image", mem::policy::kDjvuImage, IMG_CACHE_MAX_COUNT};
+    // S2 第一步：分层缓存（自身上界，不参与总额度；条目淘汰只让下次重解一页）。
+    // 掩码按页（与尺寸无关），颜色按 (页, 宽, 高, 预览位)。
+    mutable mem::BoundedLruCache<int, std::shared_ptr<DjVuMaskLayers>> mask_layers{
+        "djvu-mask", mem::policy::kDjvuLayers, 8};
+    mutable mem::BoundedLruCache<long long, std::shared_ptr<DjVuColorLayers>> color_layers{
+        "djvu-color", mem::policy::kDjvuLayers, 16};
     // 字数惰性统计（首次 get_total_words 计算后缓存）
     size_t total_words = 0;
     bool words_computed = false;
@@ -1444,13 +1482,19 @@ std::vector<uint8_t> DjVuBook::render_page_rgba(size_t page_index, int target_lo
         h = (std::max)(1, int(double(h) * s));
     }
 
-    // 本页 FORM 整段读一次：JB2 字典解析与后续各层解码在**同一次解码内**反复取块，
-    // 所以局部缓冲必须活到整个解码结束（不是单次读取），且不能与「按需读」逐块 seek 混用。
-    if (!(page.form_size > 0 && page.form_size <= DJVU_MAX_INFLATE))
-        throw djc::DjVuCodecError{ "page form size out of range" };
-    std::vector<uint8_t> page_buf = read_range(page.form_off, page.form_size);
-    if (page_buf.size() != page.form_size)
-        throw djc::DjVuCodecError{ "page read failed" };
+    // ---- S2 第一步：分层缓存 ----
+    // 掩码层（JB2 形状/blit、MMR 全分辨率掩码、FGbz 调色板）与输出尺寸无关 → 按页缓存；
+    // 背景/前景 RGB 与重建尺寸相关 → 按 (页, 宽, 高, 是否预览) 缓存。
+    // 命中时连本页 FORM 都不再读取（省掉一次读盘 + inflate）。
+    std::vector<uint8_t> page_buf;   // 惰性：只有真要解码时才读
+    auto ensure_form = [&]() {
+        if (!page_buf.empty()) return;
+        if (!(page.form_size > 0 && page.form_size <= DJVU_MAX_INFLATE))
+            throw djc::DjVuCodecError{ "page form size out of range" };
+        page_buf = read_range(page.form_off, page.form_size);
+        if (page_buf.size() != page.form_size)
+            throw djc::DjVuCodecError{ "page read failed" };
+    };
     auto chunk = [&](const ChunkRef& c) -> std::pair<const uint8_t*, size_t> {
         if (c.off < page.form_off || c.len > page.form_size ||
             c.off - page.form_off > page.form_size - c.len)
@@ -1458,32 +1502,71 @@ std::vector<uint8_t> DjVuBook::render_page_rgba(size_t page_index, int target_lo
         return { page_buf.data() + (c.off - page.form_off), c.len };
     };
 
-    djc::PageLayers layers;
-    layers.width = w;
-    layers.height = h;
-
-    // ---- 共享字典 + JB2 二值层 ----
-    std::shared_ptr<djc::JB2Content> shared = resolve_shared_dict(page_index);
-    std::unique_ptr<djc::JB2Content> jb2;
-    if (!page.sjbz.empty()) {
-        auto [p, n] = chunk(page.sjbz[0]);
-        jb2 = std::make_unique<djc::JB2Content>();
-        djc::jb2_decode_image(p, n, *jb2, shared.get(), page.version_byte <= 18);
-        layers.jb2 = jb2.get();
+    std::shared_ptr<DjVuMaskLayers> mask;
+    bool mask_hit = impl->mask_layers.get(static_cast<int>(page_index), mask) && mask;
+    if (!mask_hit) {
+        ensure_form();
+        mask = std::make_shared<DjVuMaskLayers>();
+        // ---- 共享字典 + JB2 二值层 ----
+        if (!page.sjbz.empty()) {
+            auto [p, n] = chunk(page.sjbz[0]);
+            std::shared_ptr<djc::JB2Content> shared = resolve_shared_dict(page_index);
+            mask->jb2 = std::make_shared<djc::JB2Content>();
+            djc::jb2_decode_image(p, n, *mask->jb2, shared.get(), page.version_byte <= 18);
+        }
+        // ---- Smmr（G4）掩码：按原生尺寸缓存，降采样留到合成前 ----
+        if (!page.smmr.empty()) {
+            auto [p, n] = chunk(page.smmr[0]);
+            djc::mmr_decode(p, n, mask->mmr_w, mask->mmr_h, mask->mmr);
+        }
+        // ---- FGbz（调色板前景）：按 blit 序号索引，与输出尺寸无关 ----
+        if (!page.fgbz.empty() && mask->jb2) {
+            auto [p, n] = chunk(page.fgbz[0]);
+            if (n >= 3 && (p[0] & 0x7f) == 0) {
+                unsigned pal_n = (unsigned(p[1]) << 8) | p[2];
+                size_t pal_off = 3;
+                if (pal_n > 0 && size_t(3) * pal_n + pal_off <= n) {
+                    mask->palette.assign(p + pal_off, p + pal_off + size_t(3) * pal_n);
+                    if (p[0] & 0x80) {
+                        size_t ds_off = pal_off + size_t(3) * pal_n;
+                        if (ds_off + 3 <= n) {
+                            uint64_t datasize = (uint64_t(p[ds_off]) << 16) |
+                                (uint64_t(p[ds_off+1]) << 8) | p[ds_off+2];
+                            if (datasize > 0 && datasize <= mask->jb2->blits.size() &&
+                                datasize * 2 <= djc::DJVU_CODEC_MAX_OUTPUT) {
+                                std::vector<uint8_t> zz = djc::bzz_decode(
+                                    p + ds_off + 3, n - ds_off - 3);
+                                if (zz.size() >= datasize * 2) {
+                                    mask->colordata.resize(datasize);
+                                    for (uint64_t i = 0; i < datasize; ++i) {
+                                        mask->colordata[i] =
+                                            int((zz[i*2] << 8) | zz[i*2+1]);
+                                        if (mask->colordata[i] >= int(pal_n))
+                                            mask->colordata[i] = -1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        impl->mask_layers.put(static_cast<int>(page_index), mask, mask_layer_bytes(*mask));
     }
 
     const auto t_jb2 = std::chrono::steady_clock::now();
-    // ---- Smmr（G4）掩码 ----
-    std::vector<uint8_t> mmr;
-    if (!page.smmr.empty()) {
-        int mw = 0, mh = 0;
-        auto [p, n] = chunk(page.smmr[0]);
-        djc::mmr_decode(p, n, mw, mh, mmr);
-        if (mw == w && mh == h) {
-            layers.mmr_mask = &mmr;
-        } else if (mw > 0 && mh > 0) {
-            // 高分辨率页：盒式最大值降采样到目标尺寸（保留细笔画）
-            std::vector<uint8_t> scaled(size_t(w) * h, 0);
+    djc::PageLayers layers;
+    layers.width = w;
+    layers.height = h;
+    layers.jb2 = mask->jb2.get();
+    // MMR 掩码与目标尺寸不同时盒式最大值降采样（保留细笔画）
+    std::vector<uint8_t> mmr_scaled;
+    if (!mask->mmr.empty() && mask->mmr_w > 0 && mask->mmr_h > 0) {
+        if (mask->mmr_w == w && mask->mmr_h == h) {
+            layers.mmr_mask = &mask->mmr;
+        } else {
+            const int mw = mask->mmr_w, mh = mask->mmr_h;
+            mmr_scaled.assign(size_t(w) * h, 0);
             for (int y = 0; y < h; ++y) {
                 int sy0 = (int)((int64_t)y * mh / h);
                 int sy1 = (int)((int64_t)(y + 1) * mh / h);
@@ -1497,97 +1580,83 @@ std::vector<uint8_t> DjVuBook::render_page_rgba(size_t page_index, int target_lo
                     uint8_t v = 0;
                     for (int sy = sy0; sy < sy1 && !v; ++sy)
                         for (int sx = sx0; sx < sx1 && !v; ++sx)
-                            if (mmr[size_t(sy) * mw + sx]) v = 1;
-                    scaled[size_t(y) * w + x] = v;
+                            if (mask->mmr[size_t(sy) * mw + sx]) v = 1;
+                    mmr_scaled[size_t(y) * w + x] = v;
                 }
             }
-            mmr = std::move(scaled);
-            layers.mmr_mask = &mmr;
+            layers.mmr_mask = &mmr_scaled;
         }
     }
-
+    layers.palette = mask->palette;
+    layers.colordata = mask->colordata;
     const auto t_mask = std::chrono::steady_clock::now();
-    // ---- 背景 ----
-    // 高 DPI 扫描页：小波只需重建到 ≥ 输出尺寸的最低分辨率（DjVuLibre 多分辨率口径），
-    // 例如 2400×3500 源图 → 800×1200 显示可 1/2 重建，IDWT/合成成本降数倍。
-    auto pick_sub = [&](int sw, int sh) {
-        int best = 1;
-        for (int s = 2; s <= 8; s <<= 1)
-            if (sw / s >= w && sh / s >= h) best = s;
-        return best;
-    };
-    if (!page.bg44.empty()) {
-        djc::IW44Decoder dec(true);
-        for (const ChunkRef& c : page.bg44) {
-            auto [p, n] = chunk(c);
-            dec.decode_chunk(p, n, iw44_slices);
-        }
-        int sw = 0, sh = 0;
-        dec.source_size(sw, sh);
-        dec.render(layers.bg, layers.bg_w, layers.bg_h, pick_sub(sw, sh));
-        // 背景分辨率可低于页面（IW44 降采样存储），compose_page 会按比例采样
-        if (layers.bg_w <= 0 || layers.bg_h <= 0) layers.bg.clear();
-    } else if (!page.bgjp.empty()) {
-        auto [p, n] = chunk(page.bgjp[0]);
-        layers.bg = djc::jpeg_decode_rgb(p, n, layers.bg_w, layers.bg_h);
-        if (layers.bg_w <= 0 || layers.bg_h <= 0) layers.bg.clear();
-    }
 
-    const auto t_bg = std::chrono::steady_clock::now();
-    // ---- 前景：FGbz（调色板）优先，其次 FG44 / FGjp ----
-    if (!page.fgbz.empty() && layers.jb2) {
-        auto [p, n] = chunk(page.fgbz[0]);
-        if (n >= 3 && (p[0] & 0x7f) == 0) {
-            unsigned pal_n = (unsigned(p[1]) << 8) | p[2];
-            size_t pal_off = 3;
-            if (pal_n > 0 && size_t(3) * pal_n + pal_off <= n) {
-                layers.palette.assign(p + pal_off, p + pal_off + size_t(3) * pal_n);
-                if (p[0] & 0x80) {
-                    size_t ds_off = pal_off + size_t(3) * pal_n;
-                    if (ds_off + 3 <= n) {
-                        uint64_t datasize = (uint64_t(p[ds_off]) << 16) |
-                            (uint64_t(p[ds_off+1]) << 8) | p[ds_off+2];
-                        if (datasize > 0 && datasize <= layers.jb2->blits.size() &&
-                            datasize * 2 <= djc::DJVU_CODEC_MAX_OUTPUT) {
-                            std::vector<uint8_t> zz = djc::bzz_decode(
-                                p + ds_off + 3, n - ds_off - 3);
-                            if (zz.size() >= datasize * 2) {
-                                layers.colordata.resize(datasize);
-                                for (uint64_t i = 0; i < datasize; ++i) {
-                                    layers.colordata[i] =
-                                        int((zz[i*2] << 8) | zz[i*2+1]);
-                                    if (layers.colordata[i] >= int(pal_n))
-                                        layers.colordata[i] = -1;
-                                }
-                            }
-                        }
-                    }
-                }
+    // ---- 背景 / 前景（RGB）：与重建尺寸相关，按 (页, 宽, 高, 预览位) 缓存 ----
+    const long long color_key = (static_cast<long long>(page_index) << 41) |
+                                (static_cast<long long>(iw44_slices >= 0 ? 1 : 0) << 40) |
+                                (static_cast<long long>(w) << 20) | static_cast<long long>(h);
+    std::shared_ptr<DjVuColorLayers> color;
+    bool color_hit = impl->color_layers.get(color_key, color) && color;
+    if (!color_hit || color->w != w || color->h != h) {
+        ensure_form();
+        color = std::make_shared<DjVuColorLayers>();
+        color->w = w;
+        color->h = h;
+        // 高 DPI 扫描页：小波只需重建到 ≥ 输出尺寸的最低分辨率（DjVuLibre 多分辨率口径），
+        // 例如 2400×3500 源图 → 800×1200 显示可 1/2 重建，IDWT/合成成本降数倍。
+        auto pick_sub = [&](int sw, int sh) {
+            int best = 1;
+            for (int s = 2; s <= 8; s <<= 1)
+                if (sw / s >= w && sh / s >= h) best = s;
+            return best;
+        };
+        if (!page.bg44.empty()) {
+            djc::IW44Decoder dec(true);
+            for (const ChunkRef& c : page.bg44) {
+                auto [p, n] = chunk(c);
+                dec.decode_chunk(p, n, iw44_slices);
+            }
+            int sw = 0, sh = 0;
+            dec.source_size(sw, sh);
+            dec.render(color->bg, color->bg_w, color->bg_h, pick_sub(sw, sh));
+            // 背景分辨率可低于页面（IW44 降采样存储），compose_page 会按比例采样
+            if (color->bg_w <= 0 || color->bg_h <= 0) color->bg.clear();
+        } else if (!page.bgjp.empty()) {
+            auto [p, n] = chunk(page.bgjp[0]);
+            color->bg = djc::jpeg_decode_rgb(p, n, color->bg_w, color->bg_h);
+            if (color->bg_w <= 0 || color->bg_h <= 0) color->bg.clear();
+        }
+        if (!page.fg44.empty()) {
+            djc::IW44Decoder dec(true);
+            for (const ChunkRef& c : page.fg44) {
+                auto [p, n] = chunk(c);
+                dec.decode_chunk(p, n, iw44_slices);
+            }
+            int sw = 0, sh = 0;
+            dec.source_size(sw, sh);
+            dec.render(color->fg, color->fg_w, color->fg_h, pick_sub(sw, sh));
+            // 前景分辨率可与页面不同，compose_page 会按比例采样
+            if (color->fg_w <= 0 || color->fg_h <= 0) {
+                color->fg.clear();
+            }
+        } else if (!page.fgjp.empty()) {
+            auto [p, n] = chunk(page.fgjp[0]);
+            color->fg = djc::jpeg_decode_rgb(p, n, color->fg_w, color->fg_h);
+            if (color->fg_w <= 0 || color->fg_h <= 0) {
+                color->fg.clear();
             }
         }
-    } else if (!page.fg44.empty()) {
-        djc::IW44Decoder dec(true);
-        for (const ChunkRef& c : page.fg44) {
-            auto [p, n] = chunk(c);
-            dec.decode_chunk(p, n, iw44_slices);
-        }
-        int sw = 0, sh = 0;
-        dec.source_size(sw, sh);
-        dec.render(layers.fg, layers.fg_w, layers.fg_h, pick_sub(sw, sh));
-        // 前景分辨率可与页面不同，compose_page 会按比例采样
-        if (layers.fg_w <= 0 || layers.fg_h <= 0) {
-            layers.fg.clear();
-        }
-    } else if (!page.fgjp.empty()) {
-        auto [p, n] = chunk(page.fgjp[0]);
-        layers.fg = djc::jpeg_decode_rgb(p, n, layers.fg_w, layers.fg_h);
-        if (layers.fg_w <= 0 || layers.fg_h <= 0) {
-            layers.fg.clear();
-        }
+        impl->color_layers.put(color_key, color, color_layer_bytes(*color));
+        color_hit = true;
     }
-
+    const auto t_bg = std::chrono::steady_clock::now();
+    layers.bg = color->bg;
+    layers.bg_w = color->bg_w;
+    layers.bg_h = color->bg_h;
+    layers.fg = color->fg;
+    layers.fg_w = color->fg_w;
+    layers.fg_h = color->fg_h;
     const auto t_fg = std::chrono::steady_clock::now();
-    // ---- 合成（像素面直出，不再编码 PNG）----
     std::vector<uint8_t> rgba = djc::compose_page(layers);
     const auto t_compose = std::chrono::steady_clock::now();
     out_w = w;
@@ -1599,12 +1668,13 @@ std::vector<uint8_t> DjVuBook::render_page_rgba(size_t page_index, int target_lo
         };
         std::fprintf(stderr,
             "[DJVU] page %zu render %dx%d tgt=%d jb2=%d mmr=%d bg=%dx%d fg=%dx%d rgba=%zu "
-            "ms jb2=%.1f mask=%.1f bg=%.1f fg=%.1f compose=%.1f total=%.1f\n",
+            "ms jb2=%.1f mask=%.1f bg=%.1f fg=%.1f compose=%.1f total=%.1f mhit=%d chit=%d\n",
             page_index + 1, w, h, target_long_side, layers.jb2 ? 1 : 0,
             layers.mmr_mask ? 1 : 0,
             layers.bg_w, layers.bg_h, layers.fg_w, layers.fg_h, rgba.size(),
             dur(t_start, t_jb2), dur(t_jb2, t_mask), dur(t_mask, t_bg), dur(t_bg, t_fg),
-            dur(t_fg, t_compose), dur(t_start, t_compose));
+            dur(t_fg, t_compose), dur(t_start, t_compose),
+            mask_hit ? 1 : 0, color_hit ? 1 : 0);
     }
     return rgba;
 

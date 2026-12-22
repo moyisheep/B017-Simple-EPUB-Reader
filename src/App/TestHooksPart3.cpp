@@ -1,6 +1,7 @@
 // SIMP-34 重构：TestHooks.cpp 的 poll_test_hooks_body() 按区段拆分（纯机械搬移）。
 // 本文件承载原 body 的第 3/4 段，块顺序与原文一致；没有任何逻辑改动。
 #include "TestHooksSupport.h"
+#include "../Book/DjvuCodec.h"   // S2：JB2/MMR 掩码解码次数（缓存命中判据）
 
 #if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
 
@@ -698,7 +699,10 @@ void poll_hooks_part3(const std::string& dir)
                   << " cbg=[" << g_cfg.custom_bg << "] cfg=[" << g_cfg.custom_fg
                   << "] cac=[" << g_cfg.custom_accent << "]"
                   << " dataDir=[" << resolve_data_dir()
-                  << "] dataDirCfg=[" << g_cfg.data_dir << "]";
+                  << "] dataDirCfg=[" << g_cfg.data_dir << "]"
+                  // S2 分层缓存判据：JB2/MMR 掩码解码次数（进程级单调计数）。
+                  << " djc_jb2=" << djc::decode_counts().jb2
+                  << " djc_mmr=" << djc::decode_counts().mmr;
             }
             // D2：最近面包屑尾部，核查缩放 burst 期间是否出现文档重建（render crumb）。
             {

@@ -74,6 +74,11 @@ constexpr CacheBudget kPortableImage{ 192ull << 20, 0.20, 0.08 };  // 宿主自�
 // 上界就是给这种情况兜底用的——超出后按 LRU 淘汰，重取只重栅格化一个字形。
 // 客户端名沿用 sdl-glyph（SR_MEM_TRACE 统计行里的名字）。
 constexpr CacheBudget kGlyph{ 12ull << 20, 0.0, 0.0, false, false };
+// DjVu 分层缓存（S2 第一步）：掩码（JB2 形状/blit、MMR 掩码、FGbz 调色板）按页缓存，
+// 背景/前景 RGB 按 (页, 输出尺寸) 缓存。同样挂自身上界、不参与总额度分配：
+// 容量只跟"同时能留在缓存里的页数 × 页大小"有关，按额度分份额会随别人调额度漂移，
+// 而淘汰的代价只是重解一页（调用方另有一层 RGBA 页缓存顶着）。
+constexpr CacheBudget kDjvuLayers{ 128ull << 20, 0.0, 0.0, false, false };
 
 // 合计（供 trace 与测试断言：超订是显式记录下来的，不是漏算）
 constexpr double kCapShareSum = kEpubEntry.cap_share + kSharedChapter.cap_share +

@@ -30,6 +30,16 @@ struct DjVuCodecError : std::runtime_error {
 // DJVU_DEBUG 环境变量调试开关（定义于 DjVuCodec.cpp）
 bool djv_debug_enabled();
 
+// 解码次数计数（缓存命中判据用）：进程级单调递增，jb2/mask 各一个。
+// 只被 jb2_decode_image（Sjbz 页面掩码）与 mmr_decode（Smmr 掩码）递增，
+// 共享字典 jb2_decode_dict 不计入——它不是"这一页的掩码解码"。
+struct DecodeCounts {
+    unsigned long long jb2 = 0;
+    unsigned long long mmr = 0;
+};
+DecodeCounts decode_counts();
+void decode_counts_reset();
+
 // 资源上限
 constexpr size_t DJVU_CODEC_MAX_BLOCK = 4096ull * 1024;       // BZZ 单块上限（与参考 MAXBLOCK 一致）
 constexpr size_t DJVU_CODEC_MAX_OUTPUT = 64ull * 1024 * 1024; // 解码输出总上限
