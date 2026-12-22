@@ -43,6 +43,216 @@ void poll_hooks_part4(const std::string& dir)
         }
     }
     {
+        // 浮层「反复触发」判据（2026-12-22，REPEATED-MISTAKES M6）：画布侧仍在调度浮层
+        // （hover_anchor_el / hover_image_el），而浮层被 WM 夹到光标附近后，光标相对浮层
+        // 反复 leave/enter —— 事件在喂自己。本钩子合成 canvas MOTION 在两点的来回抖动，
+        // 统计 calls/shows/hides 的增量，并检查浮层矩形是否压住光标。
+        // 输入：x0 y0 x1 y1 n gapMs（client DIP）；输出同名结果文件。
+        if (std::filesystem::exists(dir + "sr_test_tooltip_churn.txt")) {
+            // 两种模式（首行第一词决定）：
+            //   direct x0 y0 n gapMs   —— 直接连打 schedule_tooltip（测总闸①的吸收行为）
+            //   canvas x0 y0 x1 y1 n gapMs —— 合成画布 MOTION 抖动（测真实调度链）
+            std::string mode = "canvas";
+            int x0 = 0, y0 = 0, x1 = 0, y1 = 0, n = 20, gapMs = 120;
+            {
+                std::ifstream f(dir + "sr_test_tooltip_churn.txt");
+                if (f) {
+                    std::string first;
+                    f >> first;
+                    if (first == "bar") {
+                        // bar n gapMs：在状态栏中心**停住**甩 n 次 MOTION（每次间隔 > dwell），
+                        // 这是「鼠标停在状态栏上」的真实形态——连续横扫会一直重排定时器，
+                        // 永远走不到 Show，那样的 0 是恒真（M5）。
+                        mode = "bar";
+                        f >> n >> gapMs;
+                    } else if (first == "at") {
+                        // at x y n gapMs：在指定屏幕坐标（@屏幕坐标）连打 schedule_tooltip，
+                        // 用来压屏幕下沿验「窗口被系统夹回后是否还会盖住光标」。
+                        mode = "at";
+                        f >> x0 >> y0 >> n >> gapMs;
+                    } else if (first == "direct") {
+                        mode = "direct";
+                        f >> x0 >> y0 >> n >> gapMs;
+                    } else {
+                        x0 = 0;
+                        try { x0 = std::stoi(first); } catch (...) { x0 = 0; }
+                        f >> y0 >> x1 >> y1 >> n >> gapMs;
+                    }
+                }
+            }
+            std::filesystem::remove(dir + "sr_test_tooltip_churn.txt", hookEc);
+            if (n <= 0) n = 20;
+            if (gapMs < 0) gapMs = 0;
+            std::ofstream rf(dir + "sr_test_tooltip_churn_result.txt", std::ios::trunc);
+            hide_tooltip();
+            tooltip_show_count_reset();
+            const int c0 = tooltip_call_count(), s0 = tooltip_show_count(),
+                      h0 = tooltip_hide_count();
+            int moves = 0;
+            if (mode == "bar") {
+                for (int i = 0; i < n; ++i) {
+                    if (g_host.statusRow) {
+                        const int yDip = std::max(1, g_host.statusRow->GetClientSize().GetHeight() / 2);
+                        wxMouseEvent ev(wxEVT_MOTION);
+                        ev.SetEventObject(g_host.statusRow);
+                        ev.SetPosition(wxPoint(g_host.statusRow->FromDIP(60 + (i % 2) * 8), yDip));
+                        g_host.statusRow->GetEventHandler()->ProcessEvent(ev);
+                    }
+                    ++moves;
+                    if (wxTheApp) wxTheApp->Yield(true);
+                    if (gapMs > 0) wxMilliSleep(static_cast<unsigned long>(gapMs));
+                    if (wxTheApp) wxTheApp->Yield(true);
+                }
+            } else if (mode == "direct" || mode == "at") {
+                // 每 3 次里换一次文本（模拟「锚点被换掉」），锚点位置固定：
+                // 闸开时第一次之后全部被吸收，闸关时每次都会重排定时器再弹一次。
+                const wxPoint anchor = (mode == "at") ? wxPoint(x0, y0) : wxGetMousePosition();
+                for (int i = 0; i < n; ++i) {
+                    const std::string txt = ((i % 3) == 0) ? "probe-tip-a" : "probe-tip-b";
+                    schedule_tooltip(txt, anchor, 0);
+                    ++moves;
+                    if (wxTheApp) wxTheApp->Yield(true);
+                    if (gapMs > 0) wxMilliSleep(static_cast<unsigned long>(gapMs));
+                    if (wxTheApp) wxTheApp->Yield(true);
+                }
+            } else if (g_host.canvas) {
+                for (int i = 0; i < n; ++i) {
+                    const bool second = (i % 2) != 0;
+                    wxMouseEvent ev(wxEVT_MOTION);
+                    ev.SetEventObject(g_host.canvas);
+                    ev.SetPosition(wxPoint(g_host.canvas->FromDIP(second ? x1 : x0),
+                                           g_host.canvas->FromDIP(second ? y1 : y0)));
+                    g_host.canvas->GetEventHandler()->ProcessEvent(ev);
+                    ++moves;
+                    if (wxTheApp) wxTheApp->Yield(true);
+                    if (gapMs > 0) wxMilliSleep(static_cast<unsigned long>(gapMs));
+                    if (wxTheApp) wxTheApp->Yield(true);
+                }
+            }
+            const int c1 = tooltip_call_count(), s1 = tooltip_show_count(),
+                      h1 = tooltip_hide_count();
+            // 浮层矩形 vs 光标：判「浮层压住光标」（压住 ⇒ 系统会持续喂 leave/enter）。
+            int overlap = -1;
+            std::string rect;
+            if (g_host.tooltip && g_host.tooltip->IsShown()) {
+                const wxRect tr = g_host.tooltip->GetScreenRect();
+                const wxPoint cur = wxGetMousePosition();
+                overlap = rect_near_point(tr, cur, 16) ? 1 : 0;
+                rect = wxString::Format("%d,%d %dx%d cur=%d,%d", tr.x, tr.y, tr.width,
+                                        tr.height, cur.x, cur.y)
+                           .utf8_string();
+            }
+            rf << "mode=" << mode << " moves=" << moves << " points=" << x0 << "," << y0
+               << "|" << x1 << "," << y1
+               << " gapMs=" << gapMs << "\n";
+            rf << "calls " << c0 << "->" << c1 << " shows " << s0 << "->" << s1
+               << " hides " << h0 << "->" << h1 << "\n";
+            rf << "shown_rect=" << rect << " cursor_overlap=" << overlap << "\n";
+            rf << "verdict=" << ((c1 - c0) <= 1 && (s1 - s0) <= 1 ? "NO-CHURN" : "CHURN")
+               << " gate=" << (std::getenv("SR_TOOLTIP_GATE") ? std::getenv("SR_TOOLTIP_GATE")
+                                                             : "default")
+               << "\n";
+            rf << "done=1\n";
+        }
+    }
+    {
+        // 状态栏整条位图取证（2026-12-22 重叠/并集重画实验）：本机没有桌面抓图，
+        // 状态栏又是 wx 子窗口、不进画布合成，所以用同一套绘制代码离屏渲染到位图。
+        // 输入：第 1 行 = 文件名；第 2 行 = clean(1 抑制瞬时消息)；第 3 行 = hoverY
+        //      （>=0 时先把目录打开并在该 y 上派发一次 MOTION，制造瞬时消息）。
+        if (std::filesystem::exists(dir + "sr_test_status_png.txt")) {
+            std::string name = "bar.png";
+            int clean = 0, hoverY = -1;
+            {
+                std::ifstream f(dir + "sr_test_status_png.txt");
+                if (f) {
+                    std::getline(f, name);
+                    f >> clean >> hoverY;
+                }
+            }
+            std::filesystem::remove(dir + "sr_test_status_png.txt", hookEc);
+            while (!name.empty() && (name.back() == 13 || name.back() == 10)) name.pop_back();
+            std::ofstream rf(dir + "sr_test_status_png_result.txt", std::ios::trunc);
+            if (hoverY >= 0) {
+                toggle_toc(true);
+                if (wxTheApp) wxTheApp->Yield(true);
+                if (g_host.toc && g_host.toc->IsShown()) {
+                    wxMouseEvent ev(wxEVT_MOTION);
+                    ev.SetEventObject(g_host.toc);
+                    ev.SetPosition(wxPoint(g_host.toc->FromDIP(60), g_host.toc->FromDIP(hoverY)));
+                    g_host.toc->GetEventHandler()->ProcessEvent(ev);
+                    if (wxTheApp) wxTheApp->Yield(true);
+                }
+            }
+            bool ok = false;
+            std::string path;
+            if (g_host.statusRow) {
+                wxBitmap bmp;
+                if (g_host.statusRow->RenderToBitmap(bmp, g_host.statusRow->GetClientSize(),
+                                                    clean != 0)) {
+                    wxImage img = bmp.ConvertToImage();
+                    path = dir + name;
+                    ok = img.IsOk() && img.SaveFile(wxString::FromUTF8(path.c_str()),
+                                                    wxBITMAP_TYPE_PNG);
+                }
+            }
+            rf << "ok=" << (ok ? 1 : 0) << " clean=" << clean << " hoverY=" << hoverY
+               << " path=" << path << "\n";
+            if (g_host.statusRow)
+                rf << "chapter=[" << g_host.statusRow->ChapterText() << "] layout=["
+                   << g_host.statusRow->LastDiag() << "]\n";
+            rf << "done=1\n";
+        }
+    }
+    {
+        // 目录悬停不得改写状态栏（2026-12-22 用户实测「悬停目录行，状态栏左区先闪出
+        // 该行标题再恢复」）。判据（可证伪）：打开目录 → 在某一行上停留 n 次 MOTION，
+        // 期间每 gapMs 采样一次状态栏左区文本（瞬时区 = ChapterText），**所有采样值必须
+        // 恒定且等于悬停前的值**。SR_TOC_HOVER_STATUS=1 把旧写入装回时，必须出现 >1 种取值。
+        // 输入：yDip n gapMs（默认 40 20 50）；输出 sr_test_toc_hover_result.txt。
+        if (std::filesystem::exists(dir + "sr_test_toc_hover.txt")) {
+            int yDip = 40, n = 20, gapMs = 50;
+            {
+                std::ifstream f(dir + "sr_test_toc_hover.txt");
+                if (f) f >> yDip >> n >> gapMs;
+            }
+            std::filesystem::remove(dir + "sr_test_toc_hover.txt", hookEc);
+            if (n <= 0) n = 20;
+            if (gapMs < 0) gapMs = 0;
+            std::ofstream rf(dir + "sr_test_toc_hover_result.txt", std::ios::trunc);
+            toggle_toc(true);
+            if (wxTheApp) wxTheApp->Yield(true);
+            const std::string pre = g_host.statusRow ? g_host.statusRow->ChapterText() : "";
+            std::vector<std::string> seen;
+            int moves = 0;
+            for (int i = 0; i < n; ++i) {
+                if (g_host.toc && g_host.toc->IsShown()) {
+                    wxMouseEvent ev(wxEVT_MOTION);
+                    ev.SetEventObject(g_host.toc);
+                    // 两行之间来回 8 DIP，模拟在同一个目录行上停留（不动则没有 MOTION）
+                    ev.SetPosition(wxPoint(g_host.toc->FromDIP(60),
+                                           g_host.toc->FromDIP(yDip + (i % 2) * 4)));
+                    g_host.toc->GetEventHandler()->ProcessEvent(ev);
+                    ++moves;
+                }
+                if (wxTheApp) wxTheApp->Yield(true);
+                if (gapMs > 0) wxMilliSleep(static_cast<unsigned long>(gapMs));
+                if (wxTheApp) wxTheApp->Yield(true);
+                const std::string cur = g_host.statusRow ? g_host.statusRow->ChapterText() : "";
+                if (std::find(seen.begin(), seen.end(), cur) == seen.end()) seen.push_back(cur);
+            }
+            const std::string post = g_host.statusRow ? g_host.statusRow->ChapterText() : "";
+            rf << "moves=" << moves << " samples=" << n << " gapMs=" << gapMs
+               << " yDip=" << yDip << " tocShown="
+               << (g_host.toc && g_host.toc->IsShown() ? 1 : 0) << "\n";
+            rf << "pre=[" << pre << "] post=[" << post << "] distinct=" << seen.size() << "\n";
+            for (const auto& v : seen) rf << "value=[" << v << "]" << "\n";
+            const bool stable = seen.size() == 1 && seen[0] == pre;
+            rf << "verdict=" << (stable ? "STATUS-STABLE" : "STATUS-WRITTEN") << "\n";
+            rf << "done=1\n";
+        }
+    }
+    {
         // 状态栏悬停判据（2026-12-22）：鼠标在状态栏上横向扫过时**不得**触发浮层
         // Show/Hide 循环。输入首行 = 横扫像素数（默认 200）；按 8 DIP 步长向状态栏
         // 派发 wxEVT_MOTION，逐次 Yield。输出浮层显示次数增量——判据是 delta=0。

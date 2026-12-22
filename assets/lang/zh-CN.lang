@@ -1,22 +1,3 @@
-# ============================================================================
-# SimpleReader 语言包 —— zh-CN（简体中文）
-# ============================================================================
-# 文件格式（行式 key|value）：
-#   - 编码 UTF-8（无 BOM），换行兼容 CRLF / LF
-#   - 每行一条：key|value，行内第一个 '|' 是分隔符，value 中可继续出现 '|'
-#   - key：英文蛇形命名（如 menu.file.open），分隔符两侧不写空格
-#   - value：原样保留（含前导/尾部空格），仅去掉行尾的 \r；value 可以为空
-#   - '#' 开头的行是注释；不含 '|' 的行被忽略
-#   - 菜单快捷键：value 中的真制表符（TAB）用于菜单文字与快捷键的右对齐，
-#     如 "打开(&O)...<TAB>Ctrl+O"
-#   - dlg.about.body 中的字面 "\r\n" 由调用点替换为真正的换行
-#
-# 加载方式：放在 exe 同目录的 lang\ 子目录，由 lang::init() 自动加载；
-#           环境变量 SIMPLEADER_LANG（以 zh 开头 -> zh-CN）可强制指定语言。
-# 注意：key 集合必须与 en-US.lang 完全一致。
-# ============================================================================
-
-# ---------- 菜单栏·主菜单（resource.rc IDR_MENU_MAIN） ----------
 menu.file|文件
 menu.file.open|打开(&O)...	Ctrl+O
 menu.file.exit|退出(&X)
@@ -188,6 +169,7 @@ status.font_size|字体大小：
 status.line_height|行间距：
 status.doc_width|文档宽度：
 status.doc_zoom|文档缩放倍数：
+status.progress_whole|全书：
 status.page|页：
 status.hover_char|当前指向的文字：
 status.hover_font|, 对应字体：

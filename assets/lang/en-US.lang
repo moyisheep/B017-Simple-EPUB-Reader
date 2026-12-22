@@ -1,24 +1,3 @@
-# ============================================================================
-# SimpleReader language pack — en-US (English)
-# ============================================================================
-# File format (line-based key|value):
-#   - Encoding: UTF-8 without BOM; both CRLF and LF line endings are accepted
-#   - One entry per line: key|value; the FIRST '|' on the line is the
-#     separator, the value may contain further '|'
-#   - key: English snake_case (e.g. menu.file.open), no spaces around '|'
-#   - value: kept verbatim (leading/trailing spaces preserved); may be empty
-#   - Lines starting with '#' are comments; lines without '|' are ignored
-#   - Menu accelerators: a real TAB inside the value separates the label from
-#     the shortcut, e.g. "&Open...<TAB>Ctrl+O"
-#   - dlg.about.body contains literal "\r\n" sequences; the call site replaces
-#     them with real line breaks
-#
-# Loaded by lang::init() from the lang\ directory next to the exe.
-# Environment variable SIMPLEADER_LANG forces a language (zh* -> zh-CN,
-# otherwise en-US). The key set must stay identical to zh-CN.lang.
-# ============================================================================
-
-# ---------- Main menu (resource.rc IDR_MENU_MAIN) ----------
 menu.file|&File
 menu.file.open|&Open...	Ctrl+O
 menu.file.exit|E&xit
@@ -190,6 +169,7 @@ status.font_size|Font size:
 status.line_height|Line height: 
 status.doc_width|Document width: 
 status.doc_zoom|Document zoom:
+status.progress_whole|Whole book: 
 status.page|Page: 
 status.hover_char|Character under cursor: 
 status.hover_font|, font: 
