@@ -183,6 +183,17 @@ public:
         SetSize(g.GetSize());
         if (moved && fixOn) Show();
         BlitFrame();
+#if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
+        // 记账必须与修法解耦：两种模式下都在数，否则「反跑 sw_resized=0」分不清
+        // 是"没发生 resize"还是"记账跟着修法一起被摘掉了"。
+        {
+            SwitchRec& rec = switch_rec();
+            ++rec.total;
+            if (moved) ++rec.resized;
+            rec.last_old = before;
+            rec.last_new = GetScreenRect();
+        }
+#endif
         if (moved && m_anchor && fixOn) {
             if (wxWindow* top = wxGetTopLevelParent(m_anchor)) {
                 const wxRect uni = before.Union(GetScreenRect());
@@ -192,15 +203,12 @@ public:
                 top->Update();
 #if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
                 SwitchRec& rec = switch_rec();
-                ++rec.total;
-                ++rec.resized;
-                rec.hide_reopen += IsShown() ? 1 : 0;
+                rec.hide_reopen += IsShown() ? 1 : 0;   // 「先藏再露」是否真的走了
+                // 重画区（我们请求的并集）是否包含旧矩形；注意这是"请求"而非"脏区形状"
                 if (uni.Contains(before.GetTopLeft()) && uni.Contains(before.GetBottomRight()))
                     ++rec.covered;
-                rec.last_old = before;
-                rec.last_new = GetScreenRect();
                 rec.last_union = uni;
-                rec.last_update_pending = -1;   // 本 wx 版本无 GetUpdateRegion：改由钩子数顶层窗口的 paint 次数
+                rec.last_update_pending = -1;   // 兼容层无 GetUpdateRegion：改由钩子数 paint 次数
 #endif
             }
         }
