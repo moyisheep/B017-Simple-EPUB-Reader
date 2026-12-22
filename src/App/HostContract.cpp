@@ -4729,6 +4729,32 @@ static wxString open_time_text()
                             open_time_value(g_host.openFrameMs));
 }
 
+// 窗口标题 = 书名 + 章名（2026-12-22）。章名此前只出现在状态栏左侧，与「书名」在
+// 标题栏的分工重复；补到标题栏后，状态栏左侧改放位置信息。
+// 只在文案变化时 SetTitle：本函数每次滚动/翻页都会被调用。
+static void sync_window_title(const wxString& chapter)
+{
+    static wxString last;
+    if (!g_host.canvas) return;
+    std::string book = g_host.active && !g_host.active->title.empty()
+        ? g_host.active->title
+        : std::string();
+    // 标题栏不显示扩展名（active->title 存的是文件名）。
+    const std::size_t dot = book.find_last_of('.');
+    if (dot != std::string::npos && dot > 0 && book.size() - dot <= 5) book.resize(dot);
+    wxString title = wxString::FromUTF8(g_cfg.appName);
+    if (!book.empty()) title += wxString(wxT(" - ")) + wxString::FromUTF8(book.c_str());
+    if (!chapter.empty()) title += wxString(wxT(" · ")) + chapter;
+    if (title == last) return;
+    last = title;
+    for (wxWindow* w = g_host.canvas; w; w = w->GetParent()) {
+        if (auto* frame = dynamic_cast<wxFrame*>(w)) {
+            frame->SetTitle(title);
+            break;
+        }
+    }
+}
+
 void update_status_context()
 {
     if (!g_host.statusRow) return;
@@ -4759,10 +4785,19 @@ void update_status_context()
                 name = g_host.active->book->get_chapter_name_by_id(g_host.active->cur_spine);
             // 章名不再拼 "i/n"：页码段（第 i/n 页）与「共 n 章」已经是同一事实，
             // 两处并排会被读成「文字重叠/重复」（用户截图即此）。章名缺失时才回退成序号。
-            if (!name.empty())
-                chapter = wxString::FromUTF8(name);
-            else
-                chapter = wxString::Format(wxT("%d/%d"), g_host.active->cur_spine + 1, n);
+            // 2026-12-22：章名移到窗口标题栏（那里只有书名时不显示章名，用户不知道
+            // 自己在哪一章；补上章名后状态栏左侧就不再重复）。状态栏左侧改放纯位置
+            // 信息「节 N/M」，与右侧的页码/进度互不重复。
+            if (!name.empty()) chapter = wxString::FromUTF8(name);
+            else chapter = wxString::Format(wxT("%d/%d"), g_host.active->cur_spine + 1, n);
+            sync_window_title(wxString::FromUTF8(name.c_str()));
+            wxString seat;
+            if (n > 0) {
+                seat = wxString::FromUTF8(std::string(lang::tr("status.section")).c_str()) +
+                       wxString::Format(wxT("%d/%d"),
+                                        std::clamp(g_host.active->cur_spine + 1, 1, n), n);
+            }
+            chapter = seat;
         }
         // meta 字段顺序按重要性排列：页码 → 总进度 → 缩放 → 字号 → 行距 →
         // 文档宽 → 阅读时长。页码纳入 visible 体系（[statusbar] page 键）。
@@ -4820,17 +4855,6 @@ void update_status_context()
         // 当前格式与版本（如 "MOBI v7" / "EPUB v3"）：数据源 Book::format_info()
         //（docs/format-toc-fix 与 BookFormatInfo 交付）；kStatusKeys 的 format 键
         // 此前从未渲染，属遗漏接线。
-        // 位置：第 N/M 节。M 是 spine 单元数（TXT 续块/漫画每页都算一个单元），
-        // 真正的「章」要等 BookChapter 表，所以文案用「节」不用「章」。
-        if (g_host.active->book && g_cfg.status_item_visible("section")) {
-            const int nsec = static_cast<int>(g_host.active->book->get_spine().size());
-            if (nsec > 0) {
-                const int cur = std::clamp(g_host.active->cur_spine + 1, 1, nsec);
-                segs.push_back({"section",
-                    (wxString::FromUTF8(std::string(lang::tr("status.section")).c_str()) +
-                     wxString::Format(wxT("%d/%d"), cur, nsec)).utf8_string()});
-            }
-        }
         if (g_cfg.status_item_visible("format") && g_host.active->book) {
             const BookFormatInfo fi = g_host.active->book->format_info();
             std::string flabel = fi.format_name;
