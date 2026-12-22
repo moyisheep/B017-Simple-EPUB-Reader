@@ -3678,6 +3678,20 @@ wxWindow* create_host(wxWindow* parent) {
         if (!g_host.active || !g_host.active->book) return std::string();
         return g_host.active->book->get_chapter_name_by_id(spine);
     });
+    // hover 带只许落在正文列右缘之外（判据：与正文墨迹相交面积为 0）。版心宽与居中偏移
+    // 由阅读管线单一出口给出，这里只做坐标换算，不另建一套列几何。
+    g_host.vscroll->SetHintGutter([]() -> int {
+        if (!g_host.canvas || !g_host.vscroll || !g_host.active) return 0;
+        wxWindow* top = wxGetTopLevelParent(g_host.vscroll);
+        if (!top) return 0;
+        const int cvw = g_host.canvas->GetSize().GetWidth();
+        if (cvw <= 0) return 0;
+        const int colw = reading_text_layout_w(cvw);
+        const float off = reading_offset_x_doc(colw, static_cast<float>(cvw));
+        const float zoom = g_host.active->zoom > 0.0f ? g_host.active->zoom : 1.0f;
+        const int cvx = top->ScreenToClient(g_host.canvas->ClientToScreen(wxPoint(0, 0))).x;
+        return cvx + static_cast<int>(std::lround((off + static_cast<float>(colw)) * zoom));
+    });
     auto* wrapSizer = new wxBoxSizer(wxHORIZONTAL);
     wrapSizer->Add(g_host.canvas, 1, wxEXPAND);
     wrapSizer->Add(g_host.vscroll, 0, wxEXPAND);
@@ -3743,6 +3757,11 @@ wxWindow* create_host(wxWindow* parent) {
     g_host.vscroll->Bind(wxEVT_SCROLL_THUMBTRACK, on_vscroll);
     g_host.vscroll->Bind(wxEVT_SCROLL_THUMBRELEASE, on_vscroll);
     g_host.vscroll->Show(g_cfg.displayScrollBar);
+    // 建界面这一刻 canvasWrap 还没有最终尺寸，这一层 sizer 的第一次重排会拿到 -1 的矩形；
+    // 这里只是把「显示之后排一次」的顺序保证住（真正的首启病根在 apply_toc_visibility 里）。
+    if (g_host.vscroll->IsShown() && !std::getenv("SR_NO_SBAR_RELAYOUT")) {
+        if (auto* par = g_host.vscroll->GetParent()) par->Layout();
+    }
 
     g_host.canvas->Bind(wxEVT_PAINT, on_paint);
     // B5：尺寸变化 60ms 防抖重排（避免 GTK 拖动分栏时逐帧重建文档）。
@@ -6144,8 +6163,34 @@ static void poll_scrollbar_probe()
     std::filesystem::remove(bookutil::os_path(hookPath), ec);
     if (!g_host.vscroll || y < 0) return;
     const std::string text = g_host.vscroll->probe_hover(y, png);
-    std::ofstream out(bookutil::os_path(dir + "sr_test_sbar_hover_dump.txt"), std::ios::trunc);
-    if (out) out << "y=" << y << " text=" << text << "\n";
+    const std::string diag = g_host.vscroll->probe_hint_diag(y);
+    // 正文画布矩形（顶层客户坐标）：判据 C「浮层与正文墨迹不相交」要能拿它当分母。
+    std::string cv = "cv=none";
+    if (wxWindow* top = wxGetTopLevelParent(g_host.vscroll)) {
+        const wxSize fs = top->GetClientSize();
+        if (g_host.canvas) {
+            const wxPoint cp = top->ScreenToClient(g_host.canvas->ClientToScreen(wxPoint(0, 0)));
+            const wxSize cs = g_host.canvas->GetSize();
+            cv = "cv=" + std::to_string(cp.x) + "," + std::to_string(cp.y) + " " +
+                 std::to_string(cs.GetWidth()) + "x" + std::to_string(cs.GetHeight());
+        }
+        cv += " frame=" + std::to_string(fs.GetWidth()) + "x" + std::to_string(fs.GetHeight());
+        if (g_host.canvasWrap) {
+            const wxSize ws = g_host.canvasWrap->GetSize();
+            cv += " wrap=" + std::to_string(ws.GetWidth()) + "x" + std::to_string(ws.GetHeight());
+            if (wxSizer* s = g_host.canvasWrap->GetSizer()) {
+                const wxSize mn = s->CalcMin();
+                cv += " smin=" + std::to_string(mn.GetWidth()) + "x" + std::to_string(mn.GetHeight());
+            } else {
+                cv += " smin=none";
+            }
+        }
+    }
+    // 追加写：一次悬停会话是「多次请求」合成的扫掠，每步一行；trunc 会让判据退化成
+    // 「只看最后一帧」，正是本条目要查的「多条同时在场」查不出来的原因。
+    std::ofstream out(bookutil::os_path(dir + "sr_test_sbar_hover_dump.txt"),
+                      std::ios::out | std::ios::app);
+    if (out) out << "y=" << y << " text=" << text << " " << diag << " " << cv << "\n";
 }
 #endif
 

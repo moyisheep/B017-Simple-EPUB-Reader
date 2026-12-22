@@ -57,7 +57,16 @@ void toggle_toc(bool show) {
 void apply_toc_visibility() {
     const bool inBook = g_host.active->book != nullptr;
     toggle_toc(inBook && g_cfg.displayTOC);
-    if (g_host.vscroll) g_host.vscroll->Show(inBook && g_cfg.displayScrollBar);
+    if (g_host.vscroll) {
+        const bool was = g_host.vscroll->IsShown();
+        const bool want = inBook && g_cfg.displayScrollBar;
+        g_host.vscroll->Show(want);
+        // 首启滚动条宽 0：sizer 对**隐藏项**给 0，而 Show(true) 只改 hidden，不触发重排，
+        // 于是「开书这一刻才显示出来」的滚动条永远停在 0 宽（只有用户自己 resize 一次才好）。
+        // 显隐状态真变了就把这一层重排一次。SR_NO_SBAR_RELAYOUT 是反证臂开关。
+        if (was != want && want && !std::getenv("SR_NO_SBAR_RELAYOUT"))
+            if (auto* par = g_host.vscroll->GetParent()) par->Layout();
+    }
 }
 
 // ---- moved from wx_portable_host.cpp line 4614 ----

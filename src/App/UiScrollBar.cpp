@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 namespace {
 
@@ -42,14 +43,34 @@ public:
         Bind(wxEVT_PAINT, &ScrollBarHint::on_paint, this);
     }
 
-    void set_text(const wxString& text)
+    // maxW>0 时按「墨迹宽 + 16 ≤ maxW」截断并加省略号（用户定过的口径：超宽尾部按
+    // 字符边界截断）。带子绝不越过 maxW，所以它永远不会压在正文上。
+    void set_text(const wxString& text, int maxW)
     {
-        if (text == m_text) return;
-        m_text = text;
-        const wxSize best = DoGetBestSize();
-        SetSize(best);
+        if (text == m_text && maxW == m_maxW) return;
+        m_maxW = maxW;
+        m_text = fit(text, maxW);
+        SetSize(DoGetBestSize());
         Refresh(false);
     }
+
+    wxString fit(const wxString& text, int maxW) const
+    {
+        if (maxW <= 0) return text;
+        wxClientDC dc(const_cast<ScrollBarHint*>(this));
+        const auto fits = [&](const wxString& s) {
+            wxCoord tw = 0, th = 0;
+            dc.GetTextExtent(s, &tw, &th);
+            return static_cast<int>(tw) + 16 <= maxW;
+        };
+        if (fits(text)) return text;
+        const wxString ell = wxString::FromUTF8("\xE2\x80\xA6");
+        wxString t = text;
+        while (!t.IsEmpty() && !fits(t + ell)) t = t.Left(t.length() - 1);
+        return t + ell;
+    }
+
+    const wxString& text() const { return m_text; }
 
     wxSize DoGetBestSize() const override
     {
@@ -82,6 +103,7 @@ private:
     }
 
     wxString m_text;
+    int m_maxW = 0;   // 浮层允许的最大宽度（0 = 不截断）
 };
 
 } // namespace
@@ -115,13 +137,16 @@ int UiScrollBar::track_height() const
     return std::max(0, GetClientSize().GetHeight() - 4);
 }
 
+// 视口段长 = 轨道长 × 视口/内容：按真实比例画（判据 D：与比例差 ≤ 2 px）。
+// 旧实现有 24 px 地板，厚书上一屏的视口会画成 24 px，比例失真；地板降到 3 px
+// 只为「细到看不见」，拖拽手感改用加宽后的热区（thumb_hit）保证，不再靠画粗。
 int UiScrollBar::thumb_height() const
 {
     const int track = track_height();
     if (track <= 0 || m_range <= 0) return 0;
     const int h = static_cast<int>(
         static_cast<long long>(track) * std::max(1, m_thumb) / m_range);
-    return std::clamp(h, std::min(track, 24), track);
+    return std::clamp(h, std::min(track, 3), track);
 }
 
 int UiScrollBar::thumb_top() const
@@ -143,10 +168,14 @@ int UiScrollBar::pos_from_y(int y) const
     return static_cast<int>(static_cast<long long>(maxp) * top / (track - th));
 }
 
+// 视口段按真实比例可能只有几 px，热区仍给到 12 DIP（Fitts：鼠标 20 DIP 是整条
+// 轨道的口径，滑块本身只需要「抓得住」），否则厚书上一屏的段抓不到。
 bool UiScrollBar::thumb_hit(int y) const
 {
     const int top = thumb_top();
-    return y >= top && y < top + thumb_height();
+    const int th = thumb_height();
+    const int pad = std::max(0, (12 - th) / 2);
+    return y >= top - pad && y < top + th + pad;
 }
 
 void UiScrollBar::SetScrollbar(int position, int thumbSize, int range,
@@ -180,6 +209,10 @@ void UiScrollBar::on_paint(wxPaintEvent&)
     paint(dc);
 }
 
+// 三段式：① 一条连续细轨（判据 A 的「非底色连续段数 == 1」由它保证）；
+// ② 轨道上按章位置画刻度短横（比轨道深一档，压在同一列上，不会把轨道切断）；
+// ③ 当前视口用一段加宽加深的区段表示（判据 D 的长度 = 视口/全书比例 × 轨道长）。
+// 旧实现没有轨道：「章刻度 + 滑块」两组各自长短不一、彼此断开，读起来像碎片。
 void UiScrollBar::paint(wxDC& dc)
 {
     const ColorRGBA8& bg = theme::current().window_bg;
@@ -191,23 +224,39 @@ void UiScrollBar::paint(wxDC& dc)
 
     const wxSize sz = GetClientSize();
     const int w = sz.GetWidth();
-    const int inset = std::max(3, w / 4);
-    const int bar_w = std::max(4, w - inset * 2);
+    const int h = sz.GetHeight();
     const ColorRGBA8& text = theme::current().text_primary;
-    // 章节分隔刻度：只画轨道上的 1px 细线，位置 = norm × 轨道高（单一口径，
-    // 条高变化时自动跟随，不需要重算 marks）。画在滑块之前，滑块压住轨道。
     const int track = track_height();
-    if (!m_marks.empty() && track > 0) {
-        const ColorRGBA8& fg = theme::current().text_primary;
-        dc.SetPen(wxPen(mix(bg, fg, 0.34f), 1));
+    if (track <= 0) return;
+    // 轨道宽 3 DIP（判据 B）；canvas 已按界面倍率缩放，这里只写 DIP。
+    const int trackW = 3;
+    // 右缘距窗口右边 4 DIP（判据 C）；轨道整体贴在滚动条靠正文的一侧。
+    const int right = std::max(trackW + 4, w - 4);
+    const int left = right - trackW;
+    const int top = 2;
+    const int bot = std::max(top + 1, h - 2);
+    const double cx = (left + right) / 2.0;
+
+    dc.SetPen(*wxTRANSPARENT_PEN);
+    dc.SetBrush(wxBrush(mix(bg, text, 0.16f)));
+    dc.DrawRoundedRectangle(left, top, trackW, bot - top, trackW / 2);
+
+    // 刻度：7 DIP 短横，居中压在轨道上（不打断连续性），颜色比轨道深一档。
+    if (!m_marks.empty()) {
+        dc.SetPen(wxPen(mix(bg, text, 0.34f), 1));
+        const int half = 3;   // 7 DIP = 2×3 + 1
         for (const scrollmarks::Mark& m : m_marks) {
             const int y = 2 + std::clamp(static_cast<int>(std::lround(m.norm * track)), 0, track - 1);
-            dc.DrawLine(inset, y, inset + bar_w, y);
+            dc.DrawLine(static_cast<int>(cx) - half, y, static_cast<int>(cx) - half + 6, y);
         }
     }
+
+    // 视口段：比轨道宽 1 DIP、颜色深一档，看得出「这一段是当前可见范围」。
     dc.SetPen(*wxTRANSPARENT_PEN);
-    dc.SetBrush(wxBrush(mix(bg, text, m_hot ? 0.40f : 0.24f)));
-    dc.DrawRoundedRectangle(inset, thumb_top(), bar_w, th, bar_w / 2);
+    dc.SetBrush(wxBrush(mix(bg, text, m_hot ? 0.62f : 0.46f)));
+    const int segW = trackW + 1;
+    const int segX = static_cast<int>(std::lround(cx - segW / 2.0));
+    dc.DrawRoundedRectangle(segX, thumb_top(), segW, th, segW / 2);
 }
 
 void UiScrollBar::on_left_down(wxMouseEvent& event)
@@ -291,6 +340,11 @@ void UiScrollBar::SetChapterNameSource(std::function<std::string(int)> fn)
     m_chapterName = std::move(fn);
 }
 
+void UiScrollBar::SetHintGutter(std::function<int()> fn)
+{
+    m_hintGutter = std::move(fn);
+}
+
 // 光标所在的章：mark_at 给的是「之上最近的刻度」，也就是当前阅读位置所在的章。
 void UiScrollBar::update_hint(int y)
 {
@@ -310,24 +364,85 @@ void UiScrollBar::update_hint(int y)
     }
     if (!m_hint) m_hint = new ScrollBarHint(this);
     auto* hint = static_cast<ScrollBarHint*>(m_hint);
-    hint->set_text(wxString::FromUTF8(text));
-    const wxSize hs = hint->GetSize();
+    // 浮层的 parent 是**顶层窗**（wxPopupWindow 的壳层把 parent 提到 wxGetTopLevelParent），
+    // 所以 SetPosition 收的是父客户坐标。旧实现把 ClientToScreen 的屏幕坐标直接递进去，
+    // 整条带就按窗口原点平移一段，看上去就是「带子横到正文里、压住文字」。
+    wxWindow* host = hint->GetParent();
+    const auto frame_rect = [host](wxWindow* win) {
+        if (!host || !win) return wxRect();
+        return wxRect(host->ScreenToClient(win->ClientToScreen(wxPoint(0, 0))), win->GetSize());
+    };
+    const wxRect oldRect = frame_rect(hint);
     const wxPoint origin = ClientToScreen(wxPoint(0, 0));
-    hint->SetPosition(wxPoint(origin.x - hs.GetWidth() - 4,
-                              origin.y + std::clamp(y - hs.GetHeight() / 2, 0,
-                                                     std::max(0, track))));
+    // 可放宽度 = 滚动条左边 4 DIP 到「正文列右缘」之间那段净空（判据 C：带子不压正文）。
+    // 放不下 48 DIP 就不显示——宁可这次悬停没有带子，也不许把正文盖住。
+    int maxW = 0;
+    if (host && m_hintGutter) {
+        const int ink = m_hintGutter();
+        const int sbX = host->ScreenToClient(origin).x;
+        if (ink > 0) maxW = (sbX - 4 - 4) - ink;
+        if (ink > 0 && maxW < 48) {
+            hide_hint();
+            return;
+        }
+    }
+    hint->set_text(wxString::FromUTF8(text), maxW);
+    const wxSize hs = hint->GetSize();
+    // 竖直中心对准该章刻线（判据 D：与 tick 差 ≤ 8 DIP）；没有刻线时退回光标位置。
+    int tick = hint_tick_y(y);
+    if (tick < 0) tick = std::clamp(y - 2, 0, track);
+    wxPoint target(origin.x - hs.GetWidth() - 4, origin.y + tick - hs.GetHeight() / 2);
+    // SR_LEGACY_SBAR_HINT_POS：反证臂开关——恢复旧行为（屏幕坐标直接当父客户坐标、
+    // 不补旧矩形置脏）。判据 C/D 在旧臂上必须变红，否则说明这两条判据测不到东西。
+    const bool legacyPos = std::getenv("SR_LEGACY_SBAR_HINT_POS") != nullptr;
+    if (host && !legacyPos) {
+        target = host->ScreenToClient(target);
+        const wxSize fsz = host->GetClientSize();
+        // 右缘不许越过滚动条左边 4 DIP（判据 C：带子只能贴在滚动条一侧，不压正文），
+        // 上下夹在窗口内。
+        const int sbX = host->ScreenToClient(origin).x;
+        const int maxX = (sbX - 4) - hs.GetWidth();
+        target.x = std::max(0, std::min(target.x, maxX));
+        target.y = std::clamp(target.y, 0, std::max(0, fsz.GetHeight() - hs.GetHeight()));
+    }
+    hint->SetPosition(target);
     if (!hint->IsShown()) hint->Show();
+    // 旧矩形必须一起置脏：平台层 SetPosition 只 mark_dirty 新矩形，paint_toplevel 又只把
+    // dirtyRect 合成进持久 surface —— 不补旧矩形，上一条带会整条留在屏幕上，肉眼就是
+    // 「一次悬停冒出好几条章名带」。
+    if (host && !legacyPos) {
+        const wxRect newRect = frame_rect(hint);
+        wxRect uni = newRect;
+        if (oldRect.width > 0 && oldRect.height > 0) uni = oldRect.Union(newRect);
+        host->Refresh(false, &uni);
+    }
 }
 
 // 浮层文本的唯一来源：标记序号按 mark_at 取「之前最近的一条刻度」，文本形如
 // 「章名 (n 章) . x%」；名称源缺失时退回「第 N 章」。探针与 update_hint 共用这一处。
+int UiScrollBar::hint_mark_index(int y) const
+{
+    if (m_marks.empty()) return -1;
+    const int track = track_height();
+    if (track <= 0) return -1;
+    const int rel = std::clamp(y - 2, 0, track);
+    return scrollmarks::mark_at(m_marks, rel);
+}
+
+int UiScrollBar::hint_tick_y(int y) const
+{
+    const int index = hint_mark_index(y);
+    if (index < 0) return -1;
+    const int track = track_height();
+    if (track <= 0) return -1;
+    return 2 + std::clamp(static_cast<int>(std::lround(
+                              m_marks[static_cast<std::size_t>(index)].norm * track)),
+                          0, track - 1);
+}
+
 std::string UiScrollBar::hint_text_at(int y) const
 {
-    if (m_marks.empty()) return std::string();
-    const int track = track_height();
-    if (track <= 0) return std::string();
-    const int rel = std::clamp(y - 2, 0, track);
-    const int index = scrollmarks::mark_at(m_marks, rel);
+    const int index = hint_mark_index(y);
     if (index < 0) return std::string();
     const scrollmarks::Mark& mark = m_marks[static_cast<std::size_t>(index)];
     std::string name;
@@ -369,5 +484,54 @@ std::string UiScrollBar::probe_hover(int y, const std::string& pngPath)
         }
     }
     return text;
+}
+
+// 现场诊断：判「同一个浮层被反复 Move」还是「多实例同时在世」，只认对象地址与矩形，
+// 不靠肉眼。所有矩形统一换算到顶层客户坐标——浮层的 parent 是顶层窗（wxPopupWindow
+// 的壳层把 parent 提到 wxGetTopLevelParent），而平台层 paint/命中测试都用那一套坐标，
+// 直接拿 ClientToScreen 的屏幕坐标当父客户坐标就会整体平移一段，看着像「条带跑进正文」。
+std::string UiScrollBar::probe_hint_diag(int y) const
+{
+    auto* self = const_cast<UiScrollBar*>(this);
+    wxWindow* top = wxGetTopLevelParent(self);
+    int live = 0, shown = 0, emptyShown = 0;
+    std::string list;
+    if (top) {
+        for (wxWindow* c : top->GetChildren()) {
+            auto* h = dynamic_cast<ScrollBarHint*>(c);
+            if (!h) continue;
+            ++live;
+            const bool vis = h->IsShown();
+            const bool empty = h->text().IsEmpty();
+            if (vis) ++shown;
+            if (vis && empty) ++emptyShown;
+            const wxPoint p = top->ScreenToClient(h->ClientToScreen(wxPoint(0, 0)));
+            const wxSize s = h->GetSize();
+            list += " [" + std::to_string(reinterpret_cast<std::uintptr_t>(h)) + " " +
+                    std::to_string(p.x) + "," + std::to_string(p.y) + " " +
+                    std::to_string(s.x) + "x" + std::to_string(s.y) + " " +
+                    (vis ? "v" : "h") + (empty ? "e" : "") + "]";
+        }
+    }
+    const wxPoint sbp = top ? top->ScreenToClient(self->ClientToScreen(wxPoint(0, 0)))
+                            : wxPoint();
+    const wxSize sbs = self->GetSize();
+    const int tickRel = self->hint_tick_y(y);
+    int hc = -1;
+    if (top && m_hint && m_hint->IsShown()) {
+        const wxPoint hp = top->ScreenToClient(m_hint->ClientToScreen(wxPoint(0, 0)));
+        hc = hp.y + m_hint->GetSize().GetHeight() / 2;
+    }
+    return "live=" + std::to_string(live) + " shown=" + std::to_string(shown) +
+           " empty=" + std::to_string(emptyShown) + " sb=" + std::to_string(sbp.x) + "," +
+           std::to_string(sbp.y) + " " + std::to_string(sbs.GetWidth()) + "x" +
+           std::to_string(sbs.GetHeight()) + " tick=" +
+           std::to_string(tickRel < 0 ? -1 : sbp.y + tickRel) + " hc=" + std::to_string(hc) +
+           " vsh=" + std::to_string(self->IsShown() ? 1 : 0) + " vbest=" +
+           std::to_string(self->GetBestSize().GetWidth()) + " vmin=" +
+           std::to_string(self->GetMinSize().GetWidth()) + " marks=" +
+           std::to_string(m_marks.size()) + " track=" + std::to_string(track_height()) +
+           " thumb_h=" + std::to_string(thumb_height()) + " range=" + std::to_string(m_range) +
+           " rects=[" + list + " ]";
 }
 #endif

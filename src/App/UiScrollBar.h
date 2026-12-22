@@ -48,11 +48,18 @@ public:
     void SetChapterMarks(std::vector<scrollmarks::Mark> marks);
     // hover 提示的章名来源（spine → 标题）；未设置时只显示「第 N 章 · x%」。
     void SetChapterNameSource(std::function<std::string(int)> fn);
+    // 正文列右缘（顶层客户坐标 x）：悬停带只许落在这条线右侧——判据是「与正文墨迹
+    // 相交面积为 0」，所以宁可截断文字、也不许压住正文。未设置时不夹取。
+    void SetHintGutter(std::function<int()> fn);
 
 #ifdef SR_ENABLE_TEST_HOOKS
     // 探针：按客户端 y 合成一次 hover（含浮层），返回浮层文本；pngPath 非空时另存一张
     // 浮层自身的 PNG——浮层是独立 popup 窗口，整窗截图抓不到它。
     std::string probe_hover(int y, const std::string& pngPath);
+    // 探针：浮层现场诊断一行（live/shown/空文本数/各浮层矩形/刻度对齐）。
+    // 判据口径：live>1 即「多实例同时在世」，shown>1 即「多层同时在场」，
+    // empty>0 即「空文本浮层被显示」，|hc-tick|>8 即刻度对不齐。
+    std::string probe_hint_diag(int y) const;
 #endif
 
 protected:
@@ -88,8 +95,13 @@ private:
     void hide_hint();
     // 浮层文本的唯一来源：update_hint 与探针共用，避免两处各算一遍走偏。
     std::string hint_text_at(int y) const;
+    // y 处对应的刻线下标（-1 = 无）；hint_text_at 与探针/对齐判断共用同一处取法。
+    int  hint_mark_index(int y) const;
+    // 该刻线在滚动条客户区里的 y（-1 = 无刻度）；刻度绘制与浮层对齐共用同一公式。
+    int  hint_tick_y(int y) const;
 
     std::vector<scrollmarks::Mark> m_marks;
     std::function<std::string(int)> m_chapterName;
+    std::function<int()> m_hintGutter;
     wxWindow* m_hint = nullptr;   // 惰性创建的浮动提示（ScrollBarHint）
 };
