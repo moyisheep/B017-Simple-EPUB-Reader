@@ -673,6 +673,14 @@ dlg.lang.zh|简体中文
 dlg.lang.en|English
 msg.err_eyebrow|Could not open
 msg.err.action_open|Open another file
+msg.err.action_retry|Retry
+msg.err.cause_label|Likely cause
+msg.err.cause_not_found|The file was moved, renamed or deleted, or its location is not reachable right now.
+msg.err.cause_unsupported|The extension does not match the content, or the format is not supported yet.
+msg.err.cause_corrupt|Incomplete download, interrupted copy, or the file was rewritten by another tool.
+msg.err.cause_encrypted|The file is DRM-protected; remove protection or open it in its original reader.
+msg.err.cause_io|Another program is using the file, permissions are missing, or the disk is full/read-only.
+msg.err.cause_default|The format or file state is abnormal; details are in the error log.
 msg.err.action_home|Back to home
 msg.err.label_code|Error code
 msg.err.label_stage|Failed stage

@@ -671,6 +671,14 @@ dlg.lang.zh|简体中文
 dlg.lang.en|English
 msg.err_eyebrow|无法打开
 msg.err.action_open|打开其他文件
+msg.err.action_retry|重试
+msg.err.cause_label|可能原因
+msg.err.cause_not_found|文件被移动、重命名或删除，或所在磁盘/网络位置当前不可访问。
+msg.err.cause_unsupported|扩展名与实际格式不符，或是本版本尚未支持的格式。
+msg.err.cause_corrupt|下载不完整、拷贝中断，或文件被其他工具改写。
+msg.err.cause_encrypted|文件带 DRM 保护，需先移除保护或在原阅读器中打开。
+msg.err.cause_io|文件被其他程序占用、权限不足，或所在磁盘已满/只读。
+msg.err.cause_default|格式或文件状态异常，具体原因记在错误日志里。
 msg.err.action_home|返回首页
 msg.err.label_code|错误码
 msg.err.label_stage|失败阶段

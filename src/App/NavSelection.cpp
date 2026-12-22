@@ -280,6 +280,13 @@ void navigate_link(const std::string& href)
         if (rest == "open")        { open_file_dialog(); return; }
         if (rest == "home")        { show_homepage(); return; }
         if (rest == "error/copy")  { copy_error_report(); return; }
+        if (rest == "error/retry") {
+            // H9：失败页的第一出口。有记录到失败路径就原地重开一次；
+            // 没有路径（例如类别兜底）时什么也不做，页面上的重试按钮此时是隐藏的。
+            const std::string failed = g_host.active ? g_host.active->lastFailure.file : std::string();
+            if (!failed.empty()) open_book(failed);
+            return;
+        }
         if (rest == "prev")        { page_delta(-1); return; }
         if (rest == "next")        { page_delta(+1); return; }
         if (rest.rfind("open/", 0) == 0) {

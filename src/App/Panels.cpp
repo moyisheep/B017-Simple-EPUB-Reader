@@ -602,20 +602,34 @@ struct ErrorCopy
     const char* state;   // 状态标签后半（拼在「错误 · 」之后）
     const char* title;   // 标题（32px 唯一焦点）
     const char* desc;    // 一句说明（限 22em）
+    const char* causeKey;  // 可能原因（H9 三段式的第二段）
+    const char* causeDef;
 };
 
 ErrorCopy pick_error_copy(int errorKind)
 {
     switch (static_cast<LoadErrorKind>(errorKind))
     {
-    case LoadErrorKind::NotFound:    return {"文件不存在", "文件不存在", "可能已被移动、重命名或删除。"};
-    case LoadErrorKind::Unsupported: return {"格式不支持", "格式不支持", "无法读取该文件。"};
+    case LoadErrorKind::NotFound:
+        return {"文件不存在", "文件不存在", "可能已被移动、重命名或删除。",
+                "msg.err.cause_not_found", "文件被移动、重命名或删除，或所在磁盘/网络位置当前不可访问。"};
+    case LoadErrorKind::Unsupported:
+        return {"格式不支持", "格式不支持", "无法读取该文件。",
+                "msg.err.cause_unsupported", "扩展名与实际格式不符，或是本版本尚未支持的格式。"};
     // 说明不含「第 N 章」：页族书（PDF/DjVu/CBZ/CBR）没有章的概念，且这只是
     // 一处占位文案，不能冒充具体定位信息。
-    case LoadErrorKind::Corrupt:     return {"文件损坏", "文件已损坏", "文件中的部分内容无法读取。"};
-    case LoadErrorKind::Encrypted:   return {"内容受保护", "内容受 DRM 保护", "无法解密该文件的内容。"};
-    case LoadErrorKind::Io:          return {"读取失败", "读取失败", "文件正被其他程序占用。"};
-    default:                         return {"加载失败", "文件加载失败", "无法读取该文件。"};
+    case LoadErrorKind::Corrupt:
+        return {"文件损坏", "文件已损坏", "文件中的部分内容无法读取。",
+                "msg.err.cause_corrupt", "下载不完整、拷贝中断，或文件被其他工具改写。"};
+    case LoadErrorKind::Encrypted:
+        return {"内容受保护", "内容受 DRM 保护", "无法解密该文件的内容。",
+                "msg.err.cause_encrypted", "文件带 DRM 保护，需先移除保护或在原阅读器中打开。"};
+    case LoadErrorKind::Io:
+        return {"读取失败", "读取失败", "文件正被其他程序占用。",
+                "msg.err.cause_io", "文件被其他程序占用、权限不足，或所在磁盘已满/只读。"};
+    default:
+        return {"加载失败", "文件加载失败", "无法读取该文件。",
+                "msg.err.cause_default", "格式或文件状态异常，具体原因记在错误日志里。"};
     }
 }
 
@@ -669,6 +683,16 @@ std::string render_error_page(int errorKind, const std::string& bodyText,
         {"action_open", escape_html(std::string(lang::tr_or("msg.err.action_open", "打开其他文件")))},
         {"action_copy", escape_html(std::string(lang::tr_or("msg.err.action_copy", "复制错误信息")))},
         {"action_home", escape_html(std::string(lang::tr_or("msg.err.action_home", "返回首页")))},
+        {"action_retry", escape_html(std::string(lang::tr_or("msg.err.action_retry", "重试")))},
+        // H9：三段式第二段——发生了什么之外，还要给可能原因。
+        {"cause_row", escape_html(std::string(lang::tr_or("msg.err.cause_label", "可能原因")) + "：" +
+                                   std::string(lang::tr_or(copy.causeKey, copy.causeDef)))},
+        // 主操作唯一：有可重试的文件时「重试」是实心主操作，否则「打开其他文件」顶上来。
+        {"retry_href", shownPath.empty() ? std::string("sr://error/retry")
+                                         : std::string("sr://error/retry")},
+        {"open_class", shownPath.empty() ? std::string("sr-btn sr-btn-primary") : std::string("sr-btn")},
+        {"retry_class", shownPath.empty() ? std::string("sr-btn sr-btn-hidden")
+                                          : std::string("sr-btn sr-btn-primary")},
     });
     if (html.empty()) return ui_pages::missing_page("error");
     return html;

@@ -22,6 +22,8 @@ body{background:var(--sr-bg);margin:0;}
 .sr-err-path{margin:14px auto 0;font-size:13px;line-height:1.6;color:var(--sr-text2);}
 .sr-err-path .k{color:var(--sr-text2);}
 .sr-err-path .v{color:var(--sr-text);}
+.sr-err-cause{margin:12px auto 0;font-size:13px;line-height:1.7;color:var(--sr-text2);max-width:30em;}
 .sr-err-actions{margin-top:22px;}
+.sr-btn-hidden{display:none;}
 .sr-err-actions .sr-btn{margin:0 4px;}
-</style></head><body><div class="sr-err"><div class="sr-doc"><svg xmlns="http://www.w3.org/2000/svg" width="36" height="44" viewBox="0 0 36 44"><path d="M0.5 0.5 H23 M0.5 0.5 V43.5 M0.5 43.5 H35.5 M35.5 16 V43.5 M24 16 H35.5" fill="none" stroke="currentColor" stroke-width="1"/></svg></div><div class="sr-err-state">{{eyebrow}}</div><h1 class="sr-err-title">{{title}}</h1><p class="sr-err-desc">{{body}}</p><div class="sr-err-path">{{path_row}}</div><div class="sr-err-actions"><a class="sr-btn sr-btn-primary" href="sr://open">{{action_open}}</a><a class="sr-btn" href="sr://error/copy">{{action_copy}}</a><a class="sr-btn" href="sr://home">{{action_home}}</a></div></div></body></html>
+</style></head><body><div class="sr-err"><div class="sr-doc"><svg xmlns="http://www.w3.org/2000/svg" width="36" height="44" viewBox="0 0 36 44"><path d="M0.5 0.5 H23 M0.5 0.5 V43.5 M0.5 43.5 H35.5 M35.5 16 V43.5 M24 16 H35.5" fill="none" stroke="currentColor" stroke-width="1"/></svg></div><div class="sr-err-state">{{eyebrow}}</div><h1 class="sr-err-title">{{title}}</h1><p class="sr-err-desc">{{body}}</p><p class="sr-err-cause">{{cause_row}}</p><div class="sr-err-path">{{path_row}}</div><div class="sr-err-actions"><a class="{{retry_class}}" href="{{retry_href}}">{{action_retry}}</a><a class="{{open_class}}" href="sr://open">{{action_open}}</a><a class="sr-btn" href="sr://error/copy">{{action_copy}}</a><a class="sr-btn" href="sr://home">{{action_home}}</a></div></div></body></html>
