@@ -615,7 +615,7 @@ private:
     BookCols ComputeBookCols() const
     {
         BookCols bc;
-        const int x = ContentX();
+        int x = ContentX();
         const int W = ContentW();
         const int widths[7] = { 0, 0, S(58), S(98), S(72), S(86), S(96) };
         bool show[7] = {};
@@ -984,9 +984,13 @@ private:
     int OverviewHeight() const
     {
         const int notice = stats_.dbRecovered ? S(42) : 0;
-        return notice + S(8) + HeroH() + S(14) + (2 * S(72) + S(10)) + S(24) + (SecTitleH() + CalH()) +
-               S(24) + (SecTitleH() + S(132)) + S(24) + (SecTitleH() + S(132)) + S(24) +
-               (SecTitleH() + BooksH()) + S(24) + (SecTitleH() + S(92)) + S(28);
+        // 版式 B：左栏（12 项 ÷ 2 列 = 6 行）与右区（日历 → 单册 → 时段 → 趋势 → 完成率）
+        // 取高者；左栏卡片高度也按它铺满，避免「数字下面一大块空白」。
+        const int rail = S(74) + 6 * S(58) + S(16);
+        const int right = (SecTitleH() + CalH()) + S(24) + (SecTitleH() + BooksH()) + S(24) +
+                          (SecTitleH() + S(132)) + S(24) + (SecTitleH() + S(132)) + S(24) +
+                          (SecTitleH() + S(92));
+        return notice + S(8) + std::max(rail, right) + S(28);
     }
 
     // 数字一律走等宽字面：整数右对齐、小数点固定在同一竖线、单位小一号弱色。
@@ -1041,8 +1045,8 @@ private:
     void DrawOverview(uikit::Canvas& cv, const theme::ThemeTokens& t)
     {
         bookRows_.clear();
-        const int x = ContentX();
-        const int w = ContentW();
+        int x = ContentX();
+        int w = ContentW();
         int y = HeaderH() + S(8) - scroll_;
         const readstats::Summary& sm = stats_.summary;
 
@@ -1080,117 +1084,87 @@ private:
             y += S(30) + S(12);
         }
 
-        // 1) 主卡：总时长 + 右侧 2x2（今日 / 近 7 天 / 近 30 天 / 日均）。
-        const wxRect hero(x, y, w, HeroH());
-        DrawCard(cv, hero, t);
-        cv.Round(wxRect(hero.x, hero.y + S(14), S(3), hero.height - S(28)), S(1.5), Col(t.accent));
-
-        const int leftX = hero.x + S(24);
-        const int leftW = std::max(S(140), static_cast<int>(w * 0.44) - S(28));
-        cv.Text(U8(Tr("stats.overview.total", "总阅读时长")), leftX, hero.y + S(18),
-                uikit::Font(10), Col(t.text_secondary));
-        const statnum::Parts totalPart = statnum::format_duration_kpi(sm.total_us);
-        const wxFont bigF = MonoFont(24, true);
-        DrawNumber(cv, totalPart, leftX + IntFieldPx(cv, { totalPart }, bigF), hero.y + S(40),
-                   bigF, MonoFont(10, false), Col(t.text_primary), Col(t.text_secondary));
-        const std::string heroSub =
-            Tr("stats.overview.streak", "连续阅读") + " " + std::to_string(sm.current_streak) +
-            Tr("stats.summary.streak_unit", " 天") + " · " +
-            Tr("stats.overview.active", "活跃") + " " + std::to_string(sm.active_days) +
-            Tr("stats.day_unit", " 天") + " · " + RangeLabel();
-        cv.Text(uikit::Ellipsize(cv, U8(heroSub), uikit::Font(9.5), leftW), leftX,
-                hero.y + S(112), uikit::Font(9.5), Col(t.text_secondary));
-
-        const int panelX = hero.x + static_cast<int>(w * 0.50);
-        const int panelW = hero.x + w - S(18) - panelX;
-        if (panelW > S(180)) {
-            cv.Line(panelX - S(8), hero.y + S(20), panelX - S(8), hero.y + hero.height - S(20),
-                    Col(t.border), 1.0);
-            const int midY = hero.y + hero.height / 2;
-            cv.Line(panelX + S(8), midY, hero.x + w - S(20), midY, Col(t.border), 1.0);
-            const int cellW = panelW / 2;
-            const statnum::Parts vals[4] = {
-                statnum::format_duration(sm.today_us), statnum::format_duration(sm.last7_us),
-                statnum::format_duration(sm.last30_us),
-                sm.day_avg_us.is_known() ? statnum::format_duration_kpi(sm.day_avg_us.value)
-                                         : statnum::missing(),
-            };
-            const wxFont cellF = MonoFont(12.5, true);
-            // 两列各自求整数宽度：同列的今日/近 30 天小数点才能对上。
-            const std::vector<statnum::Parts> col0{ vals[0], vals[2] };
-            const std::vector<statnum::Parts> col1{ vals[1], vals[3] };
-            const int cellField[2] = { IntFieldPx(cv, col0, cellF), IntFieldPx(cv, col1, cellF) };
-            // 口径已是滚动窗口（近 7 天 / 近 30 天），文案沿用集成线既有键；
-            // 第 4 列保留「日均」（列宽对齐由上面 IntFieldPx 保证）。
-            const char* labKeys[4] = { "stats.overview.today", "stats.range.week",
-                                       "stats.range.month", "stats.overview.day_avg" };
-            const char* labDefs[4] = { "今日", "近 7 天", "近 30 天", "日均" };
-            for (int i = 0; i < 4; ++i) {
-                const int cx = panelX + (i % 2) * cellW;
-                const int cy = hero.y + (i / 2) * (hero.height / 2);
-                cv.Text(U8(Tr(labKeys[i], labDefs[i])), cx + S(8), cy + S(16), uikit::Font(9),
-                        Col(t.text_secondary));
-                DrawNumber(cv, vals[i], cx + S(8) + cellField[i % 2], cy + S(34), cellF,
-                           MonoFont(9, false), Col(t.text_primary), Col(t.text_secondary));
-            }
-        }
-
-        // 2) KPI 8 项（4 列 × 2 行）。
-        y += HeroH() + S(14);
-        const int gap = S(10);
-        const int kw = (w - gap * 3) / 4;
-        auto count_part = [](int64_t n, const char* unit) {
+        // 1) 左栏常驻数字（版式 B）：总时长 + 12 项，两列、每行两项、第 9 项起换行、
+        // 行距一致——不靠压字号硬塞（A 的 8 张 KPI 卡在 1280 下正是被挤到 14.5 pt 那种）。
+        const int railW = S(300);
+        const int railGap = S(28);
+        struct RailItem { const char* key; const char* def; statnum::Parts val; };
+        auto count_part2 = [](int64_t n, const char* unit) {
             statnum::Parts p;
             p.has_value = true;
             p.integer = std::to_string(n);
             p.unit = unit;
             return p;
         };
-        const statnum::Parts kpiVals[8] = {
-            count_part(sm.active_days, Tr("stats.day_unit", "天").c_str()),
-            sm.longest_session_us.is_known() ? statnum::format_duration(sm.longest_session_us.value)
-                                             : statnum::missing(),
-            sm.avg_session_us.is_known() ? statnum::format_duration(sm.avg_session_us.value)
-                                         : statnum::missing(),
-            sm.median_session_us.is_known() ? statnum::format_duration(sm.median_session_us.value)
-                                            : statnum::missing(),
-            sm.day_avg_us.is_known() ? statnum::format_duration_kpi(sm.day_avg_us.value)
-                                     : statnum::missing(),
-            sm.best_day_us.is_known() ? statnum::format_duration_kpi(sm.best_day_us.value)
-                                      : statnum::missing(),
-            count_part(stats_.meta.bookCount, Tr("home.unit.books", "本").c_str()),
-            stats_.speedCpm.is_known()
-                ? statnum::format_speed(stats_.speedCpm.value, Tr("stats.unit.cpm", "字/分").c_str())
-                : statnum::missing(),
+        auto dur_part = [](const readstats::Maybe<int64_t>& v) {
+            return v.is_known() ? statnum::format_duration_kpi(v.value) : statnum::missing();
         };
-        // 非「有值」的指标用一句话替代数字：样本不足 ≠ 0，也不等于「不适用」。
-        std::string kpiNotes[8];
-        if (stats_.speedCpm.is_unknown()) kpiNotes[7] = Tr("stats.kpi.speed_low", "样本不足");
-        std::vector<statnum::Parts> kpiCols[4] = {
-            { kpiVals[0], kpiVals[4] }, { kpiVals[1], kpiVals[5] },
-            { kpiVals[2], kpiVals[6] }, { kpiVals[3], kpiVals[7] },
+        auto dur_plain = [](const readstats::Maybe<int64_t>& v) {
+            return v.is_known() ? statnum::format_duration(v.value) : statnum::missing();
         };
-        int kpiField[4] = { 0, 0, 0, 0 };
-        for (int c = 0; c < 4; ++c) kpiField[c] = IntFieldPx(cv, kpiCols[c], MonoFont(14.5, true));
-        const char* kpiKeys[8] = {
-            "stats.kpi.active_days", "stats.kpi.longest_session", "stats.kpi.avg_session",
-            "stats.kpi.median_session", "stats.kpi.day_avg", "stats.kpi.best_day",
-            "stats.kpi.books", "stats.kpi.speed" };
-        const char* kpiDefs[8] = { "活跃天数", "最长单次", "平均单次", "中位单次",
-                                   "日均", "最佳单日", "累计书目", "读速" };
-        for (int i = 0; i < 8; ++i) {
-            const wxRect r(x + (i % 4) * (kw + gap), y + (i / 4) * (S(72) + gap), kw, S(72));
-            if (!kpiNotes[i].empty()) {
-                DrawCard(cv, r, t);
-                cv.Text(U8(Tr(kpiKeys[i], kpiDefs[i])), r.x + S(14), r.y + S(12), uikit::Font(9),
+        const RailItem railItems[12] = {
+            { "stats.overview.today", "今日", statnum::format_duration_kpi(sm.today_us) },
+            { "stats.range.week", "近 7 天", statnum::format_duration_kpi(sm.last7_us) },
+            { "stats.range.month", "近 30 天", statnum::format_duration_kpi(sm.last30_us) },
+            { "stats.overview.streak", "连续天数",
+              count_part2(sm.current_streak, Tr("stats.summary.streak_unit", " 天").c_str()) },
+            { "stats.kpi.books", "累计书目",
+              count_part2(stats_.meta.bookCount, Tr("home.unit.books", "本").c_str()) },
+            { "stats.kpi.active_days", "活跃天数",
+              count_part2(sm.active_days, Tr("stats.day_unit", " 天").c_str()) },
+            { "stats.kpi.day_avg", "日均", dur_part(sm.day_avg_us) },
+            { "stats.kpi.best_day", "最佳单日", dur_part(sm.best_day_us) },
+            { "stats.kpi.longest_session", "最长单次", dur_plain(sm.longest_session_us) },
+            { "stats.kpi.avg_session", "平均单次", dur_plain(sm.avg_session_us) },
+            { "stats.kpi.median_session", "中位单次", dur_plain(sm.median_session_us) },
+            { "stats.kpi.speed", "读速",
+              stats_.speedCpm.is_known()
+                  ? statnum::format_speed(stats_.speedCpm.value,
+                                          Tr("stats.unit.cpm", "字/分").c_str())
+                  : statnum::missing() },
+        };
+        const int railCols = 2;
+        const int railRowPitch = S(58);
+        const int railItemsTop = S(74);
+        const int railH = railItemsTop + (12 / railCols + (12 % railCols ? 1 : 0)) * railRowPitch + S(16);
+        // 卡片高度 = 右区总高（左栏数字不足以填满时也不留空白）；右区更矮时退回自身高度。
+        const wxRect railRect(x, y, railW, std::max(railH, OverviewHeight() - S(8) - (stats_.dbRecovered ? S(42) : 0) - S(28)));
+        DrawCard(cv, railRect, t);
+        {
+            const int innerX = railRect.x + S(18);
+            const int innerW = railRect.width - S(36);
+            cv.Text(U8(Tr("stats.overview.total", "总阅读时长")), innerX, railRect.y + S(14),
+                    uikit::Font(9), Col(t.text_secondary));
+            const statnum::Parts totalPart2 = statnum::format_duration_kpi(sm.total_us);
+            const wxFont bigF2 = MonoFont(24, true);
+            DrawNumber(cv, totalPart2, innerX + IntFieldPx(cv, { totalPart2 }, bigF2),
+                       railRect.y + S(32), bigF2, MonoFont(10, false), Col(t.text_primary),
+                       Col(t.text_secondary));
+            const int colW = innerW / railCols;
+            // 与 A 的 KPI 卡同号（14.5 pt）：换版式不降字号——左栏每格 (300-36)/2 ≈ 132 DIP，
+            // 14.5 pt 等宽数字放得下，没有理由为了塞版面把数字缩小。
+            const wxFont rf = MonoFont(14.5, true);
+            for (int i = 0; i < 12; ++i) {
+                const int cx = innerX + (i % railCols) * colW;
+                const int cy = railRect.y + railItemsTop + (i / railCols) * railRowPitch;
+                cv.Text(U8(Tr(railItems[i].key, railItems[i].def)), cx, cy, uikit::Font(9),
                         Col(t.text_secondary));
-                cv.Text(uikit::Ellipsize(cv, U8(kpiNotes[i]), MonoFont(12, false), r.width - S(28)),
-                        r.x + S(14), r.y + S(34), MonoFont(12, false), Col(t.text_secondary));
-                continue;
+                if (i == 11 && stats_.speedCpm.is_unknown()) {
+                    // 与原先 KPI 卡一致：样本不足用一句话说明，不写成 0 或 —
+                    cv.Text(uikit::Ellipsize(cv, U8(Tr("stats.kpi.speed_low", "样本不足")),
+                                             MonoFont(11, false), colW - S(8)),
+                            cx, cy + S(16), MonoFont(11, false), Col(t.text_secondary));
+                    continue;
+                }
+                DrawNumber(cv, railItems[i].val, cx + IntFieldPx(cv, { railItems[i].val }, rf),
+                           cy + S(16), rf, MonoFont(9, false), Col(t.text_primary),
+                           Col(t.text_secondary));
             }
-            DrawKpiCard(cv, r, Tr(kpiKeys[i], kpiDefs[i]), kpiVals[i], kpiField[i % 4], t);
         }
-        y += 2 * S(72) + gap + S(24);
+
+        // 右区从同一顶端开始，宽度让出左栏。
+        x += railW + railGap;
+        w -= railW + railGap;
 
         // 3) 日历热力图（范围内连续每天，含 0 值）。
         {
@@ -1250,6 +1224,46 @@ private:
         }
         y += CalH() + S(24);
 
+        // 3b) 单册（占比 = 占总时长；点一行下钻到章节）。顺序按判据前移：
+        DrawSectionTitle(cv, x, y, Tr("stats.book.title2", "单册时长"), t);
+        y += SecTitleH();
+        {
+            const auto& books = stats_.perBook.books;
+            const int64_t total = std::max<int64_t>(1, stats_.perBook.total_us);
+            const int rows = PerBookRows();
+            const wxFont tf = uikit::Font(10);
+            const wxFont vf = MonoFont(10, true);
+            std::vector<statnum::Parts> pctCol, durCol;
+            for (int i = 0; i < rows; ++i) {
+                const auto& b = books[static_cast<std::size_t>(i)];
+                pctCol.push_back(statnum::format_percent(static_cast<double>(b.us) / total));
+                durCol.push_back(statnum::format_duration(b.us));
+            }
+            const int pctField = IntFieldPx(cv, pctCol, vf);
+            const int durField = IntFieldPx(cv, durCol, vf);
+            for (int i = 0; i < rows; ++i) {
+                const wxRect rr(x, y + i * S(34), w, S(34));
+                bookRows_.push_back(rr);
+                if (i == hoverRow_) cv.Round(rr, S(6), Col(t.hover_bg));
+                if (focusIdx_ == kNavCount + i) cv.RoundStroke(rr, S(6), Col(t.accent), 1.5);
+                const auto& b = books[static_cast<std::size_t>(i)];
+                cv.Text(uikit::Ellipsize(cv, U8(BookTitle(b.book_key)), tf, w - S(200)),
+                        rr.x + S(2), rr.y + S(4), tf, Col(t.text_primary));
+                DrawNumber(cv, pctCol[static_cast<std::size_t>(i)], rr.x + w - S(150),
+                           rr.y + S(4), vf, MonoFont(9, false), Col(t.text_secondary),
+                           Col(t.text_secondary));
+                (void)pctField;
+                DrawNumber(cv, durCol[static_cast<std::size_t>(i)], rr.x + w - S(2),
+                           rr.y + S(4), vf, MonoFont(9, false), Col(t.text_primary),
+                           Col(t.text_secondary));
+                (void)durField;
+                const int barW = std::max(S(2), static_cast<int>((w - S(200)) * b.us / total));
+                cv.Round(wxRect(rr.x + S(2), rr.y + S(26), barW, S(3)), S(1.5), Col(t.accent));
+            }
+        }
+        y += BooksH() + S(24);
+
+
         // 4) 时段分布（跨小时按时长占比摊分）。
         DrawSectionTitle(cv, x, y, Tr("stats.hours.title", "时段分布"), t);
         y += SecTitleH();
@@ -1305,44 +1319,6 @@ private:
         }
         y += S(132) + S(24);
 
-        // 6) 单册（占比 = 占总时长；点一行下钻到章节）。
-        DrawSectionTitle(cv, x, y, Tr("stats.book.title2", "单册时长"), t);
-        y += SecTitleH();
-        {
-            const auto& books = stats_.perBook.books;
-            const int64_t total = std::max<int64_t>(1, stats_.perBook.total_us);
-            const int rows = PerBookRows();
-            const wxFont tf = uikit::Font(10);
-            const wxFont vf = MonoFont(10, true);
-            std::vector<statnum::Parts> pctCol, durCol;
-            for (int i = 0; i < rows; ++i) {
-                const auto& b = books[static_cast<std::size_t>(i)];
-                pctCol.push_back(statnum::format_percent(static_cast<double>(b.us) / total));
-                durCol.push_back(statnum::format_duration(b.us));
-            }
-            const int pctField = IntFieldPx(cv, pctCol, vf);
-            const int durField = IntFieldPx(cv, durCol, vf);
-            for (int i = 0; i < rows; ++i) {
-                const wxRect rr(x, y + i * S(34), w, S(34));
-                bookRows_.push_back(rr);
-                if (i == hoverRow_) cv.Round(rr, S(6), Col(t.hover_bg));
-                if (focusIdx_ == kNavCount + i) cv.RoundStroke(rr, S(6), Col(t.accent), 1.5);
-                const auto& b = books[static_cast<std::size_t>(i)];
-                cv.Text(uikit::Ellipsize(cv, U8(BookTitle(b.book_key)), tf, w - S(200)),
-                        rr.x + S(2), rr.y + S(4), tf, Col(t.text_primary));
-                DrawNumber(cv, pctCol[static_cast<std::size_t>(i)], rr.x + w - S(150),
-                           rr.y + S(4), vf, MonoFont(9, false), Col(t.text_secondary),
-                           Col(t.text_secondary));
-                (void)pctField;
-                DrawNumber(cv, durCol[static_cast<std::size_t>(i)], rr.x + w - S(2),
-                           rr.y + S(4), vf, MonoFont(9, false), Col(t.text_primary),
-                           Col(t.text_secondary));
-                (void)durField;
-                const int barW = std::max(S(2), static_cast<int>((w - S(200)) * b.us / total));
-                cv.Round(wxRect(rr.x + S(2), rr.y + S(26), barW, S(3)), S(1.5), Col(t.accent));
-            }
-        }
-        y += BooksH() + S(24);
 
         // 7) 完成率四态（spine_count = 0 记「未知」，不当 0）。
         DrawSectionTitle(cv, x, y, Tr("stats.completion.title", "完成情况"), t);
