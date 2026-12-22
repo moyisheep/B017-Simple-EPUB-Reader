@@ -70,6 +70,13 @@ struct Data {
     std::string labBooks;
     std::string bookCount;
     std::string bookUnit;     // 「本 / books」单位；本数与画出来的本数在绘制时拼，避免取到空 rows
+    // 每格书脊竖排书名的容量/实际字数/是否省略（绘制时记，供取证钩子回报；不改数据流）。
+    struct CoverFit {
+        int capacity = 0;
+        int shown = 0;
+        bool ellipsis = false;
+    };
+    mutable CoverFit coverFit[4];
     std::string emptyTitle;
     std::string emptyText;
     std::string emptyCta;
@@ -98,8 +105,11 @@ public:
     const wxRect& geom_title() const { return m_title; }
     const wxRect& geom_go() const { return m_go; }
     const wxRect& geom_open_link() const { return m_openLink; }
+    const wxRect& geom_meta() const { return m_meta; }
     const wxRect& geom_summary() const { return m_summary; }
     wxRect geom_row(int i) const { return (i >= 0 && i < 8) ? m_rows[i] : wxRect(); }
+    const wxRect& geom_card() const { return m_data.hasContinue ? m_panel : m_empty; }
+    const wxRect& geom_shelf_rule() const { return m_sideFootRule; }
 
     // 命中测试：客户端物理像素坐标；无命中返回 kActNone。
     int Hit(int x, int y) const;
@@ -133,7 +143,6 @@ private:
     wxRect m_panel;
     wxRect m_eyeLeft, m_continueHit, m_title, m_meta, m_go, m_pct;
     // 续读卡书名折行结果（Layout 里按当前宽度算好，Draw 直接画，避免两处测量不一致）。
-    std::vector<wxString> m_titleLines;
     wxRect m_summary, m_openLink;          // 按钮下方摘要行 / 次要入口「打开文件」
     wxRect m_progress;                     // 已读进度行
     wxRect m_eyeSide, m_sideFootRule, m_sideFoot;   // 右列眉题与页脚

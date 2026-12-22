@@ -62,11 +62,6 @@ private:
 // 按指定字体测量并尾部省略（Canvas 文字绘制前调用，避免依赖 DC 残留字体）。
 wxString Ellipsize(Canvas& cv, const wxString& s, const wxFont& f, int maxW);
 
-// 按宽度折行（等价于 CSS `overflow-wrap: anywhere`：允许在词内断行，CJK 本来就能任意断）。
-// 逐字测量，最多 maxLines 行；超出时最后一行按 Ellipsize 收尾，**不靠删字掩盖内容**。
-std::vector<wxString> WrapText(Canvas& cv, const wxString& s, const wxFont& f, int maxW,
-                               int maxLines);
-
 // 自绘输入框里的输入法组字串：文字 + 下划线（与已提交文本区分），从 x 起画。
 // 返回占用宽度，调用方据此把插入符画在组字光标之后。
 int DrawPreedit(Canvas& cv, int x, int y, const wxString& preedit, const wxFont& f,
