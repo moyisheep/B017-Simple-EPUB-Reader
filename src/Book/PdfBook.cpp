@@ -738,7 +738,9 @@ struct PDFBook::Impl {
             return false;
         }
         api.Bitmap_FillRect(bm, 0, 0, width, height, 0xFFFFFFFFu);
-        api.RenderPageBitmap(bm, page, 0, 0, width, height, 0, PDF_RENDER_FLAGS);
+        // 必须带 FPDF_REVERSE_BYTE_ORDER：BGRx 位图不经它直拷，读成 RGBA 就是红蓝互换
+        // （2026-12-23 实测：50% 红遮罩夹具读出 (127,127,255)，应为 (255,127,127)）。
+        api.RenderPageBitmap(bm, page, 0, 0, width, height, 0, PDF_RENDER_FLAGS_RGBA);
         const int stride = api.Bitmap_GetStride(bm);
         void* buf = api.Bitmap_GetBuffer(bm);
         bool ok = false;

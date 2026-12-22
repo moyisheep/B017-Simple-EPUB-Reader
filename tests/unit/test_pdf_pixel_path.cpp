@@ -227,8 +227,13 @@ int main()
             CHECK(aok);
             if (aok && aw > 0 && ah > 0) {
                 const long long half = count_half_red(ar);
-                std::printf("alpha page: w=%d h=%d ink_px=%lld half_red_px=%lld\n", aw, ah,
-                            count_ink(ar), half);
+                const std::size_t ci =
+                    ((static_cast<std::size_t>(ah) / 2) * static_cast<std::size_t>(aw) +
+                     static_cast<std::size_t>(aw) / 2) * 4;
+                std::printf("alpha page: w=%d h=%d ink_px=%lld half_red_px=%lld "
+                            "center=(%u,%u,%u,%u) corner=(%u,%u,%u,%u)\n",
+                            aw, ah, count_ink(ar), half, ar[ci], ar[ci + 1], ar[ci + 2],
+                            ar[ci + 3], ar[0], ar[1], ar[2], ar[3]);
                 // 整页被 50% 遮罩覆盖 ⇒ 混色像素应占全页四分之一以上（纯红/纯白都不算混色）。
                 CHECK(half > static_cast<long long>(aw) * ah / 4);
             }
