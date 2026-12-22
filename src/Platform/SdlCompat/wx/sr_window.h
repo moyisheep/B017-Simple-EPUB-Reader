@@ -263,12 +263,13 @@ public:
             long style = wxDEFAULT_FRAME_STYLE, const wxString& name = wxString())
         : wxTopLevelWindow(parent, id, title, pos, size, style, name) {}
     ~wxFrame() override {}
-    // 未实现（全屏）：真切换（SDL_SetWindowFullscreen）在今天 04:59 的 7a76673b 里因
-    // 「连续 6 轮切换后进程落进无窗口僵尸态」（窗口枚举数 0、进程存活、CPU 0、测试钩子
-    // 不再被消费）被撤回，根因未定位，不要再原样加回来。定义在 SdlCompatWindow.cpp：
-    // 返回 false 并留一次性日志，避免「看起来有、其实没做」的静默失败。
+    // 全屏：SDL3 桌面全屏（不切显示模式），失败回退「去边框 + 最大化」并留日志。
+    // 历史：7a76673b 的原样实现曾因「连续 6 轮切换后进程落进无窗口僵尸态」被撤回，
+    // 当时无装置、根因未定位。现在的前置条件是装置先行（plat::window_probe_state +
+    // sr_test_fs_rounds 钩子），验收要求 20 轮切换 20/20 无僵尸；不加装置不许再改这里。
     virtual bool ShowFullScreen(bool fullscreen = true, long style = 0);
-    // 只读状态：从 SDL 窗口标志真读，避免调用方把「读不到」当成「不是全屏」而写回 0。
+    // 只读状态：从 SDL 窗口标志真读；回退态（去边框+最大化）同样算全屏，否则壳层会把
+    // chrome 又画回来、回退等于没生效。
     virtual bool IsFullScreen() const;
     // 未实现（状态栏）：v2 状态栏由宿主根面板底部自建，本接口仅为编译期占位。
     void SetStatusBar(wxWindow*) {}

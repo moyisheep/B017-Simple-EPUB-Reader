@@ -70,6 +70,11 @@ struct SrTop {
     bool directValid = false;         // 窗口表面内容 == 上次直写的画布帧（可做行平移直写）
     SrIRect directCanvasRect{0, 0, 0, 0};  // 上次直写覆盖的物理矩形（跨帧保留，供条带平移校验）
     bool maximized = false;
+    // 全屏：进入前的窗口化矩形与最大化态，退出时按它原样还原。
+    bool softFullscreen = false;      // 真全屏被拒时的回退（去边框 + 最大化）
+    bool windowedMaximized = false;
+    int windowedX = 0, windowedY = 0, windowedW = 0, windowedH = 0;
+    unsigned long long fsGeneration = 0;   // 每次切换自增，尸检日志用它对齐轮次
     double scale = 1.0;
     int surfW = 0, surfH = 0;
     std::unique_ptr<SrSoftCanvas> surface;
@@ -966,13 +971,57 @@ void wxWindow::SetIcons(const wxIconBundle& icons)
 
 bool wxFrame::ShowFullScreen(bool fullscreen, long style)
 {
-    (void)fullscreen;
     (void)style;
-    // 未实现：见 sr_window.h 的说明（真实现会把应用带进无窗口僵尸态，已撤回）。
-    static std::atomic<bool> logged{false};
-    if (!logged.exchange(true))
-        plat::debug_log("[wx] ShowFullScreen() 未实现（全屏已撤回），忽略本次调用|");
-    return false;
+    SrTop* t = top_of(this);
+    if (!t || !t->sdl) return false;
+    SDL_Window* sdl = t->sdl;
+    // 幂等：已是目标态就不重复切换（重复切换正是当年僵尸态的触发条件）。
+    if (fullscreen == IsFullScreen()) return true;
+
+    ++t->fsGeneration;
+    if (fullscreen) {
+        SDL_GetWindowPosition(sdl, &t->windowedX, &t->windowedY);
+        SDL_GetWindowSize(sdl, &t->windowedW, &t->windowedH);
+        t->windowedMaximized = (SDL_GetWindowFlags(sdl) & SDL_WINDOW_MAXIMIZED) != 0;
+        // SDL3 语义：true = 桌面全屏（不切显示模式），对阅读器这是唯一合理的一种。
+        if (!SDL_SetWindowFullscreen(sdl, true)) {
+            // 回退：去边框 + 最大化。失败要能看见，不许静默降级成「看起来全屏」。
+            plat::debug_log("[wx] 真全屏被拒，回退去边框+最大化|" + std::string(SDL_GetError()) + "|");
+            SDL_SetWindowBordered(sdl, false);
+            SDL_MaximizeWindow(sdl);
+            t->softFullscreen = true;
+        }
+    } else {
+        if (t->softFullscreen) {
+            SDL_RestoreWindow(sdl);
+            SDL_SetWindowBordered(sdl, true);
+            t->softFullscreen = false;
+        } else {
+            SDL_SetWindowFullscreen(sdl, false);
+        }
+        if (t->windowedW > 0 && t->windowedH > 0) {
+            SDL_SetWindowPosition(sdl, t->windowedX, t->windowedY);
+            SDL_SetWindowSize(sdl, t->windowedW, t->windowedH);
+            if (t->windowedMaximized) SDL_MaximizeWindow(sdl);
+        }
+    }
+    SDL_SyncWindow(sdl);
+
+    // 切换后自证：窗口不许被藏起来。当年「无窗口僵尸态」的表征就是这里为真而没人查。
+    const SDL_WindowFlags flags = SDL_GetWindowFlags(sdl);
+    if (flags & SDL_WINDOW_HIDDEN) {
+        plat::debug_log("[wx] 全屏切换后窗口处于隐藏态，强制重新显示|gen=" +
+                        std::to_string(t->fsGeneration) + "|");
+        SDL_ShowWindow(sdl);
+    }
+    after_geometry_change(t);
+    const bool ok = IsFullScreen() == fullscreen;
+    if (!ok)
+        plat::debug_log("[wx] ShowFullScreen 请求未生效|want=" + std::string(fullscreen ? "1" : "0") +
+                        "|now=" + std::string(IsFullScreen() ? "1" : "0") +
+                        "|soft=" + std::string(t->softFullscreen ? "1" : "0") +
+                        "|gen=" + std::to_string(t->fsGeneration) + "|");
+    return ok;
 }
 
 long long plat::paint_count = 0;   // SR_LOOP_STATS：paint_toplevel 调用次数
@@ -3661,6 +3710,10 @@ SDL_Window* plat::sdl_window_of(wxWindow* w)
 
 bool wxFrame::IsFullScreen() const
 {
+    // 回退态（去边框 + 最大化）也是「对用户而言的全屏」：否则 chrome 侧会在回退时
+    // 把菜单栏又画回来，回退等于没生效。
+    SrTop* t = top_of(const_cast<wxFrame*>(this));
+    if (t && t->softFullscreen) return true;
     SDL_Window* sdl = plat::sdl_window_of(const_cast<wxFrame*>(this));
     return sdl && (SDL_GetWindowFlags(sdl) & SDL_WINDOW_FULLSCREEN) != 0;
 }
