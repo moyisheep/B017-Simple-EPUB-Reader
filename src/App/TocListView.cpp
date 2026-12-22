@@ -250,6 +250,9 @@ void TocListView::UpdateSinkCaret()
 }
 
 // 放大镜热区：标题行右端 12 DIP 方块（比图标大一圈，点得着）。
+// 放大镜：**图标 12 DIP（可见）、热区 20 DIP（命中）**。Fitts 定律下限是 20 DIP，
+// 但图标本身不该跟着变大（会抢「目录」标题的视觉），所以两个矩形分开：
+// 只放大热区，不改行高、不改列表首行位置。
 wxRect TocListView::MagnifierRect() const
 {
     const wxSize sz = GetClientSize();
@@ -257,6 +260,18 @@ wxRect TocListView::MagnifierRect() const
     const int x = std::max(0, sz.x - std::max(6, static_cast<int>(8 * DpiS())) - box);
     const int y = std::max(0, (ListTop() - box) / 2);
     return wxRect(x, y, box, box);
+}
+
+wxRect TocListView::MagnifierHitRect() const
+{
+    const wxRect vis = MagnifierRect();
+    const int box = std::max(20, static_cast<int>(20 * DpiS()));
+    // 热区不许越出标题行（否则会盖到第一行目录）。
+    const int h = std::min(box, std::max(0, ListTop()));
+    const int y = std::clamp(vis.y + vis.height / 2 - box / 2, 0, std::max(0, ListTop() - h));
+    const int x = std::clamp(vis.x + vis.width / 2 - box / 2, 0,
+                             std::max(0, GetClientSize().x - box));
+    return wxRect(x, y, box, h);
 }
 
 // 标题行（静态）：左「目录」+右放大镜，无框无底色；
@@ -1564,7 +1579,7 @@ void TocListView::OnDown(wxMouseEvent& e)
     SetExpandedRow(-1);   // 点击即收起，避免浮层挡着后续点选
     const wxPoint p = e.GetPosition();
     // v7：点过滤框＝进入输入态（光标落在最近位置由点击换算）。
-    if (HeaderIdle() ? (MagnifierRect().Contains(p) || FilterRect().Contains(p))
+    if (HeaderIdle() ? (MagnifierHitRect().Contains(p) || FilterRect().Contains(p))
                      : FilterRect().Contains(p)) {
         FocusFilter();
         wxClientDC dc(this);

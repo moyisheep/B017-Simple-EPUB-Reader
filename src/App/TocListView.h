@@ -156,7 +156,8 @@ private:
     // 标题行（与过滤行同一行、同一行高）：默认只显示「目录 + 放大镜」，
     // 点放大镜才变成输入态；三态行高一致，列表首行位置不动。
     bool HeaderIdle() const { return !FilterFocused() && m_filter.empty(); }
-    wxRect MagnifierRect() const;
+    wxRect MagnifierRect() const;      // 图标可见尺寸（12 DIP）
+    wxRect MagnifierHitRect() const;   // 命中热区（20 DIP，Fitts 下限；不改行高）
     void DrawHeaderIdle(wxDC& dc);
     void ApplyFilterRows();                                  // 按过滤态重算可见行
     void OnFilterChanged();                                  // 承接器文本变化 → 应用过滤
