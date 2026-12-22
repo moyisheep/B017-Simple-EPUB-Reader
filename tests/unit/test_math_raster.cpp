@@ -883,6 +883,38 @@ int main(int argc, char** argv) {
         CHECK(notMapped.unsupported > mapped.unsupported);
     }
 
+    // 5h) mpadded 的 lspace / voffset（Core §3.3.6）：lspace 加宽并右移内容，voffset 正值向上。
+    {
+        auto plain = srmath::layout_mathml("<mrow><mi>x</mi></mrow>", nullptr, 100);
+        auto pad = srmath::layout_mathml(
+            "<mrow><mpadded lspace=\"1em\"><mi>x</mi></mpadded></mrow>", nullptr, 100);
+        CHECK(plain.ok && pad.ok);
+        CHECK(!plain.ops.empty() && !pad.ops.empty());
+        CHECK(pad.width == plain.width + 100);            // lspace 1em @ fs=100 = 100px
+        CHECK(pad.ops[0].x == plain.ops[0].x + 100);       // 内容右移，不是只加宽
+        const int up = srmath::layout_mathml(
+            "<mrow><mpadded voffset=\"0.5em\"><mi>x</mi></mpadded></mrow>", nullptr, 100).ops[0].y;
+        CHECK(up == plain.ops[0].y - 50);                  // voffset 正值向上（y 减小）
+        const int down = srmath::layout_mathml(
+            "<mrow><mpadded voffset=\"-0.2em\"><mi>x</mi></mpadded></mrow>", nullptr, 100).ops[0].y;
+        CHECK(down == plain.ops[0].y + 20);                // 负值向下
+    }
+
+    // 5i) <math alttext>：降级时用作者给的替代文本，而不是 token 拼接。
+    {
+        const std::string h =
+            "<p><math alttext=\"a over b\"><apply><moment/><ci>a</ci></apply></math></p>";
+        auto r = srmath::rewrite_math(h, nullptr);         // 不栅格化 ⇒ 走降级分支
+        CHECK(r.stats.mathml_blocks == 1);
+        CHECK(r.stats.fallback_text == 1);
+        CHECK(r.html.find("a over b") != std::string::npos);
+        // 反向：没有 alttext 时仍用引擎拼的 alt（不然这条断言是恒真的）。
+        auto r2 = srmath::rewrite_math(
+            "<p><math><apply><moment/><ci>a</ci></apply></math></p>", nullptr);
+        CHECK(r2.html.find("a over b") == std::string::npos);
+        CHECK(r2.stats.fallback_text == 1);
+    }
+
     // 5g) MathML Core 运算符字典（附录 B）：表内字符用自己的 lspace/rspace，且 form 影响间距。
     //     期望值直接来自附录 B：'-' infix lspace=rspace=0.2222em、'=' infix 0.2778em、
     //     '-' prefix 两侧均为 0。fs=100 时分别是 22/22px 与 28/28px。

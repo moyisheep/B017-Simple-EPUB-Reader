@@ -1266,6 +1266,8 @@ Box layout_phantom(const MNode& n, int fs) {
 Box layout_padded(const MNode& n, int fs) {
     Box b = layout_seq(n.ch, fs);
     const int oldBase = b.base;
+    const int oldW = b.w;
+    const int oldDepth = std::max(0, b.h - b.base);
     const std::string wv = attr_val(n, "width");
     if (!wv.empty() && lower_tag(wv) != "auto")
         b.w = std::max(0, parse_len_px(wv, fs, b.w, b.w));
@@ -1279,6 +1281,25 @@ Box layout_padded(const MNode& n, int fs) {
     if (!dv.empty() && lower_tag(dv) != "auto") {
         const int D = std::max(0, parse_len_px(dv, fs, b.h - oldBase, b.h - oldBase));
         b.h = b.base + D;
+    }
+    // lspace：在内容左侧加空、内容整体右移，盒子随之变宽（MathML Core §3.3.6）。
+    // 百分比按「加宽前的内容宽」解释。
+    const std::string lv = attr_val(n, "lspace");
+    if (!lv.empty() && lower_tag(lv) != "auto") {
+        const int L = parse_len_px(lv, fs, oldW, 0);
+        if (L != 0) {
+            translate(b, L, 0);
+            b.w = std::max(0, b.w + L);
+        }
+    }
+    // voffset：内容在盒内上下移动，**正值向上**（Core §3.3.6），百分比按内容深度解释。
+    const std::string vv = attr_val(n, "voffset");
+    if (!vv.empty() && lower_tag(vv) != "auto") {
+        const int V = parse_len_px(vv, fs, oldDepth, 0);
+        if (V != 0) {
+            translate(b, 0, -V);
+            b.base = std::clamp(b.base - V, 0, b.h);
+        }
     }
     return b;
 }
@@ -2227,17 +2248,23 @@ MathRewriteResult rewrite_math(const std::string& html, const RasterFn& raster) 
 
         // 外层 <math ...> 属性：display="block" → 块级居中包装（行内保持 <img>）。
         bool is_block = false;
+        std::string alttext;
         {
             const std::string open_tag = r.html.substr(o, open_end - o);
             const size_t sp = open_tag.find_first_of(" \t\r\n");
             if (sp != std::string::npos) {
                 std::vector<std::pair<std::string, std::string>> attrs;
                 parse_attrs(open_tag, sp, open_tag.size() - 1, attrs);   // 末字符 '>'
-                for (const auto& kv : attrs)
+                for (const auto& kv : attrs) {
                     if (kv.first == "display" && lower_tag(kv.second) == "block") is_block = true;
+                    // Core §2.1.1：alttext 是作者写的替代文本（规范说它「无可观察行为」，
+                    // 但阅读器正好该在降级时用它——比 token 拼接更忠于原文）。
+                    if (kv.first == "alttext") alttext = kv.second;
+                }
             }
         }
         MathLayout layout = layout_mathml(block);
+        if (!alttext.empty()) layout.alt = alttext;
         std::string uri;
         // 超子集结构即使能排版也可能语义错误：按 alt 文本降级，不伪图。
         const bool rendered =
