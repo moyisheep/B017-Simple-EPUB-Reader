@@ -61,6 +61,38 @@ std::string text_content()
            "1 0 0 rg 400 400 120 300 re f\n";
 }
 
+// 带 alpha 的页：64x64 纯红图像 XObject + 50% 灰度 SMask。
+// 目的不是「像真的」，而是让页面上出现**真正的半透明像素**：白底上 50% 红应得
+// (255,127,127) 量级的混色。若实现把 BGRx 的填充位当 alpha 合成，这些混色会变成
+// 纯白 ⇒ 「混色像素数」这条判据能掉下去，这正是它能变红的原因。
+std::string pdf_alpha_page()
+{
+    const int side = 64;
+    std::string rgb;
+    rgb.reserve(static_cast<std::size_t>(side) * side * 3);
+    for (int i = 0; i < side * side; ++i) {
+        rgb.push_back(static_cast<char>(255));   // R
+        rgb.push_back(static_cast<char>(0));     // G
+        rgb.push_back(static_cast<char>(0));     // B
+    }
+    std::string mask(static_cast<std::size_t>(side) * side, static_cast<char>(128));  // 50%
+
+    const std::string dims = std::to_string(side) + " /Height " + std::to_string(side);
+    std::vector<std::string> objects;
+    objects.push_back("<< /Type /Catalog /Pages 2 0 R >>");
+    objects.push_back("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    objects.push_back("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "
+                      "/Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>");
+    objects.push_back("<< /Type /XObject /Subtype /Image /Width " + dims +
+                      " /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 6 0 R /Length " +
+                      std::to_string(rgb.size()) + " >>\nstream\n" + rgb + "\nendstream");
+    objects.push_back(stream_object("q 595 0 0 842 0 0 cm /Im0 Do Q\n"));
+    objects.push_back("<< /Type /XObject /Subtype /Image /Width " + dims +
+                      " /ColorSpace /DeviceGray /BitsPerComponent 8 /Length " +
+                      std::to_string(mask.size()) + " >>\nstream\n" + mask + "\nendstream");
+    return make_pdf(objects);
+}
+
 std::string pdf_text_page()
 {
     std::vector<std::string> objects;
@@ -84,15 +116,26 @@ long long count_ink(const std::vector<std::uint8_t>& rgba)
     return ink;
 }
 
+// 半透明混色判据：白底上 50% 红应得 (255,127,127) 量级；放宽到 ±40 以吸收 AA 与
+// 色彩管理的小差。返回落在这个带里的像素数。
+long long count_half_red(const std::vector<std::uint8_t>& rgba)
+{
+    long long n = 0;
+    for (std::size_t i = 0; i + 3 < rgba.size(); i += 4) {
+        const int r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+        if (r > 240 && g > 85 && g < 170 && b > 85 && b < 170) ++n;
+    }
+    return n;
+}
+
 // 基线来源：2026-12-23 02:41 批 67（commit d2a750e6）在**同一份自生成夹具**上用
 // page_rgba(target=0) 实测的墨迹像素数，口径 = min(RGB) < 200、595x842 pt 文本页。
 // 判据带宽 ±10%。
-// **诚实说明**：这条墨迹带对「把 alpha 填充位当 alpha 合成」这个具体缺陷**不能变红**——
-// 反证实测（把 render_page_to 改回透明起渲 + 按第 4 字节合成）ink_px=175371，仍在带内
-// （−1%）。原因是自生成夹具里的页内容落在 pdfium 的 BGRx 路径上时填充位恒为 255，
-// 合成是空操作；真正被洗白的场景要 PDF 页内容带 alpha（如 data/sample1.pdf，实测
-// 14 987 → 386 px）。该缺陷的可失败证据是 app 层 A/B（见批报 §二十九），不是这条单测。
-// 这条单测守的是另外三件事：像素面确实产出、布局口径与解码口径相等、输出不透明。
+// **边界（实测）**：这条墨迹带对「把 BGRx 第 4 字节填充位当 alpha 合成」这个具体缺陷
+// **不能变红**——反臂下 ink_px=175371（−1%，仍在带内），因为文字页的页内容落在 pdfium
+// 的 BGRx 路径上时填充位恒 255、合成是空操作。真正能变红的是下面**半透明夹具**那一条：
+// 反臂下整页混色像素 1 809 600 → 0（同样的反臂操作），这是本文件对那个缺陷的守卫。
+// 墨迹带守的是另外三件事：像素面确实产出、布局口径=解码口径、输出不透明。
 constexpr long long kInkBaseline = 177271;
 
 }  // namespace
@@ -162,6 +205,35 @@ int main()
     const long long total = static_cast<long long>(rgba.size() / 4);
     std::printf("alpha=255: %lld/%lld\n", opaque, total);
     CHECK(opaque == total);
+
+    // ---- 半透明页：混色像素必须存在（这一条才是能对「填充位当 alpha」变红的判据）----
+    {
+        const std::filesystem::path alpha_path = out_dir / "pixel_path_alpha.pdf";
+        const std::string alpha_pdf = pdf_alpha_page();
+        FILE* file = std::fopen(alpha_path.string().c_str(), "wb");
+        CHECK(file != nullptr);
+        if (file) {
+            std::fwrite(alpha_pdf.data(), 1, alpha_pdf.size(), file);
+            std::fclose(file);
+        }
+        PDFBook alpha_book;
+        if (!alpha_book.load(alpha_path.string())) {
+            std::printf("FAIL 带 alpha 的夹具加载失败（%s）\n", alpha_book.last_error().c_str());
+            ++g_fail;
+        } else {
+            std::vector<std::uint8_t> ar;
+            int aw = 0, ah = 0;
+            const bool aok = alpha_book.page_rgba("#img=1", 0, ar, aw, ah);
+            CHECK(aok);
+            if (aok && aw > 0 && ah > 0) {
+                const long long half = count_half_red(ar);
+                std::printf("alpha page: w=%d h=%d ink_px=%lld half_red_px=%lld\n", aw, ah,
+                            count_ink(ar), half);
+                // 整页被 50% 遮罩覆盖 ⇒ 混色像素应占全页四分之一以上（纯红/纯白都不算混色）。
+                CHECK(half > static_cast<long long>(aw) * ah / 4);
+            }
+        }
+    }
 
     std::printf("test_pdf_pixel_path: %s\n", g_fail == 0 ? "PASS" : "FAIL");
     return g_fail == 0 ? 0 : 1;
