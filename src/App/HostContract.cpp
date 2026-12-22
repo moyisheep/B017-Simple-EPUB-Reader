@@ -4091,6 +4091,7 @@ wxWindow* create_host(wxWindow* parent) {
         // 自绘主页：上下选行、回车进入；其余按键（PgDn/Home/End 等）落到既有滚动链。
         // 自绘主页是另一套 IA（上下选行、回车进入），先于阅读作用域处理；
         // 其余按键（PgDn/Home/End 等）落到下面的 keymap 阅读作用域。
+        if (g_host.active && g_host.active->homeActive) {
             const int key = e.GetKeyCode();
             if (key == WXK_UP || key == WXK_DOWN) {
                 const int next = home::panel().StepSelection(key == WXK_DOWN ? 1 : -1);
