@@ -4073,7 +4073,7 @@ wxWindow* create_host(wxWindow* parent) {
             flush_selection_pending(true);
         }
         update_sel_scroll_timer(0.0f);
-        if (!g_host.active->selDragging) clear_selection();
+        // 例外：双击选词刚在 DCLICK 里建立，这次抬起是那一击的收尾，不许清。
         if (!g_host.active->selDragging && !(selKeepAfterUp && !legacyDclickUp)) clear_selection();
         selKeepAfterUp = false;
         g_host.active->selArmed = false;
