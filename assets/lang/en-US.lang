@@ -183,6 +183,8 @@ status.unsupported_format|Unsupported file format (supported: epub/mobi/azw/azw3
 status.text_not_found|Text not found
 status.total_progress|Total progress: 
 status.current_progress|Current position: 
+status.open_failed|Open failed: 
+status.section|Sec: 
 status.reading_time|Reading time: 
 status.font_name|Custom font: 
 status.font_size|Font size: 

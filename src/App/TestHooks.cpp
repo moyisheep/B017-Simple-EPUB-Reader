@@ -2083,6 +2083,28 @@ static void poll_test_hooks_body()
     }
     {
         // 竖排几何自检（真机钩子）：把 layout 里每一列的若干横向位置映射回客户区，
+    {
+        // window resize probe: sr_test_resize.txt (width height, DIP) -> sr_test_resize_done.txt.
+        // The status-bar chapter-name cap must be checked at two widths (1024 / 1600);
+        // there was no resize entry point before this hook.
+        if (std::filesystem::exists(dir + "sr_test_resize.txt")) {
+            int w = 0, h = 0;
+            {
+                std::ifstream f(dir + "sr_test_resize.txt");
+                if (f) f >> w >> h;
+            }
+            std::filesystem::remove(dir + "sr_test_resize.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_resize_done.txt", std::ios::trunc);
+            wxWindow* top = g_host.canvas ? g_host.canvas->GetParent() : nullptr;
+            if (top && w > 200 && h > 200) {
+                top->SetClientSize(w, h);
+                if (wxTheApp) wxTheApp->Yield(true);
+            }
+            const wxSize cs = g_host.canvas ? g_host.canvas->GetClientSize() : wxSize(0, 0);
+            if (rf) rf << "ok=" << ((top && w > 200) ? 1 : 0) << " req=" << w << "x" << h
+                       << " canvas=" << cs.GetWidth() << "x" << cs.GetHeight() << "\n";
+        }
+    }
         // 再喂回**真实命中入口** vertical_hit_client，断言「第 i 列的点必须命中第 i 列」。
         // 绘制与命中消费同一份 VerticalLayout 时逐列为真；一旦有人再引入第二份列几何，
         // 这里立刻出现 MISMATCH（旧实现真机表现：绘制列距 37.4 px、命中列距约 30 px，

@@ -181,6 +181,8 @@ status.unsupported_format|不支持的文件格式（支持 epub/mobi/azw/azw3/p
 status.text_not_found|未找到该文本
 status.total_progress|总进度：
 status.current_progress|当前进度：
+status.open_failed|打开失败：
+status.section|节：
 status.reading_time|阅读时长：
 status.font_name|自定义字体：
 status.font_size|字体大小：

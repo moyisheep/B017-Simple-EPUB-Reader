@@ -4261,7 +4261,7 @@ void update_status_context()
         std::string leaf = g_host.active->path.empty() ? std::string()
                                                        : fs_filename_u8(g_host.active->path);
         // 用已有键（data/lang 不在版本库里，新键在别人机器上会澄成原键名）。
-        std::string txt = std::string(lang::tr_or("msg.open_failed_detail", "Open failed: "));
+        std::string txt = std::string(lang::tr("status.open_failed"));
         if (!leaf.empty()) txt += leaf + "  ";
         txt += g_host.active->lastError;
         chapter = wxString::FromUTF8(txt.c_str());
@@ -4345,8 +4345,7 @@ void update_status_context()
             if (nsec > 0) {
                 const int cur = std::clamp(g_host.active->cur_spine + 1, 1, nsec);
                 segs.push_back({"section",
-                    (wxString::FromUTF8(std::string(lang::tr_or("status.current_progress",
-                                                              "Position: ")).c_str()) +
+                    (wxString::FromUTF8(std::string(lang::tr("status.section")).c_str()) +
                      wxString::Format(wxT("%d/%d"), cur, nsec)).utf8_string()});
             }
         }
