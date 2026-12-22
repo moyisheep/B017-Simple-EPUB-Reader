@@ -152,6 +152,87 @@ int main()
         check(!t.valid && t.empty(), "clear invalidates text range");
     }
 
+    // ---- 6. 选区高亮块装配：同行 + 项间只有空白 ⇒ 每行一块（SIMP-37 竖条缝） ----
+    {
+        // 两端对齐会把行内余量摊在项与项之间：盒与盒之间留 1.2 px 空隙（实测口径），
+        // 旧判据（1 px 容差）会把一行拆成 4 块；新判据必须合成 1 块。
+        auto make_row = [](float y, std::uint32_t& base) {
+            std::vector<sel::RunPiece> row;
+            for (int i = 0; i < 4; ++i) {
+                sel::RunPiece p;
+                p.begin = base;
+                p.end = base + 5;
+                p.box = sel::Rect{ 10.0f + i * 56.2f, y, 55.0f, 19.0f };   // 1.2 px 空隙
+                row.push_back(p);
+                base += 5;
+            }
+            return row;
+        };
+        std::string flat(60, ' ');   // 只放空白：项与项之间就是空白
+        std::vector<sel::RunPiece> pieces;
+        std::uint32_t base = 0;
+        for (int row = 0; row < 3; ++row) {
+            const auto r = make_row(20.0f + row * 24.0f, base);
+            pieces.insert(pieces.end(), r.begin(), r.end());
+        }
+        const auto merged = sel::merge_run_rects(pieces, flat, false);
+        check(merged.size() == 3, "justify slack inside one row merges into one block per row");
+        check(merged.size() > 0 && near(merged[0].x, 10.0f) && near(merged[0].w, 3 * 56.2f + 55.0f),
+              "merged block spans first to last item box on the row");
+        const auto legacy = sel::merge_run_rects(pieces, flat, true);
+        check(legacy.size() == 12, "legacy tolerance keeps one block per item (reverse arm)");
+    }
+
+    // ---- 7. 块边界不合并：同样在同一行，但中间是 '\n' ----
+    {
+        std::string flat = "abcde\nfghij";
+        std::vector<sel::RunPiece> pieces;
+        sel::RunPiece a;
+        a.begin = 0; a.end = 5; a.box = sel::Rect{ 10.0f, 20.0f, 40.0f, 19.0f };
+        sel::RunPiece b;
+        // 同排但并不同一段文字：盒并排（x 有真实间隔，不能靠 1 px 容差合并）。
+        b.begin = 6; b.end = 11; b.box = sel::Rect{ 60.0f, 20.0f, 40.0f, 19.0f };
+        pieces.push_back(a);
+        pieces.push_back(b);
+        check(sel::merge_run_rects(pieces, flat, false).size() == 2,
+              "block boundary (newline between pieces) is not merged");
+        // 非空白字符隔着两块：同样不合并（表格列 / 不同段落）。
+        std::string same = "abcdefghij";
+        check(sel::merge_run_rects(pieces, same, false).size() == 2,
+              "non-space bytes between pieces are not merged");
+    }
+
+    // ---- 8. 隐藏项只续字节、不出块 ----
+    {
+        std::string flat = "abcde fghij";
+        std::vector<sel::RunPiece> pieces;
+        sel::RunPiece a;
+        a.begin = 0; a.end = 5; a.box = sel::Rect{ 10.0f, 20.0f, 40.0f, 19.0f };
+        sel::RunPiece hidden;
+        hidden.begin = 5; hidden.end = 6; hidden.hidden = true;   // 空白文字层：不出块
+        sel::RunPiece b;
+        b.begin = 6; b.end = 11; b.box = sel::Rect{ 53.0f, 20.0f, 40.0f, 19.0f };
+        pieces.push_back(a);
+        pieces.push_back(hidden);
+        pieces.push_back(b);
+        check(sel::merge_run_rects(pieces, flat, false).size() == 1,
+              "hidden piece keeps byte continuity and does not split the run");
+    }
+
+    // ---- 9. 不同行（纵向不重叠过半）不合并 ----
+    {
+        std::string flat = "abcdefghij";
+        std::vector<sel::RunPiece> pieces;
+        sel::RunPiece a;
+        a.begin = 0; a.end = 5; a.box = sel::Rect{ 10.0f, 20.0f, 40.0f, 19.0f };
+        sel::RunPiece b;
+        b.begin = 5; b.end = 10; b.box = sel::Rect{ 10.0f, 40.0f, 40.0f, 19.0f };
+        pieces.push_back(a);
+        pieces.push_back(b);
+        check(sel::merge_run_rects(pieces, flat, false).size() == 2,
+              "pieces on different rows stay separate blocks");
+    }
+
     std::printf("selection_model: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

@@ -127,6 +127,24 @@ struct Rect {
 // 元素盒与选区矩形相交裁剪（文档坐标）；不相交返回 valid=false。
 Rect intersect_box(const Rect& box, const Range& r);
 
+// 选区高亮块装配的输入：一个「文本项」已裁好左右边缘的盒 + 它在扁平文本里的字节区间。
+// hidden = 参与字节顺序但不画高亮的项（空白文字层等），只用来接续 prev_end。
+struct RunPiece {
+    Rect box;
+    std::uint32_t begin = 0;
+    std::uint32_t end = 0;
+    bool hidden = false;
+};
+
+// 选区高亮块装配（纯函数，App 层与单测共用同一份判据）：
+//   · 同一行 = 两块纵向重叠超过较矮者的 50%（行内上下标 / 混排字体项高不同也算同行）；
+//   · 相邻两项之间的扁平文本字节只有空白 ⇒ 合成一块。两端对齐把行内余量摊在项与项
+//     之间（实测 568 px 行宽下每处 1.29 px），项盒不含这段余量，逐项画就是「竖条缝」；
+//     字节里出现 '\n'（block 边界）时不合并，表格列 / 不同段落因此不会被粘起来。
+// legacy_tolerance = 旧判据（同行等高 + 1 px 容差），只给反向取证用。
+std::vector<Rect> merge_run_rects(const std::vector<RunPiece>& pieces,
+                                  const std::string& flat, bool legacy_tolerance);
+
 enum class LinkKind { Internal, AnchorOnly, External, None };
 
 struct LinkTarget {

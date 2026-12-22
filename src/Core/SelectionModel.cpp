@@ -107,6 +107,56 @@ Rect intersect_box(const Rect& box, const Range& r)
     return out;
 }
 
+std::vector<Rect> merge_run_rects(const std::vector<RunPiece>& pieces,
+                                  const std::string& flat, bool legacy_tolerance)
+{
+    std::vector<Rect> out;
+    std::uint32_t prev_end = 0;
+    bool have_prev = false;
+    const auto only_space_between = [&flat](std::uint32_t from, std::uint32_t to) {
+        if (from > to || to > flat.size()) return false;
+        for (std::uint32_t k = from; k < to; ++k) {
+            const unsigned char c = static_cast<unsigned char>(flat[k]);
+            if (c != ' ' && c != '\t') return false;
+        }
+        return true;
+    };
+    for (const RunPiece& piece : pieces) {
+        const Rect r = piece.box;
+        if (piece.hidden || !r.valid || r.w <= 0.0f || r.h <= 0.0f) {
+            prev_end = piece.end;
+            have_prev = true;
+            continue;
+        }
+        if (!out.empty()) {
+            Rect& p = out.back();
+            const float overlap = std::min(p.y + p.h, r.y + r.h) - std::max(p.y, r.y);
+            const bool same_row = legacy_tolerance
+                ? (std::fabs(p.y - r.y) < 1.0f && std::fabs(p.h - r.h) < 1.0f)
+                : (overlap > 0.5f * std::min(p.h, r.h));
+            const bool text_run = !legacy_tolerance && have_prev &&
+                                  only_space_between(prev_end, piece.begin);
+            if (same_row && (text_run || r.x <= p.x + p.w + 1.0f)) {
+                const float nx = std::min(p.x, r.x);
+                const float right = std::max(p.x + p.w, r.x + r.w);
+                const float ny = std::min(p.y, r.y);
+                const float bottom = std::max(p.y + p.h, r.y + r.h);
+                p.x = nx;
+                p.y = ny;
+                p.w = right - nx;
+                p.h = bottom - ny;
+                prev_end = piece.end;
+                have_prev = true;
+                continue;
+            }
+        }
+        out.push_back(r);
+        prev_end = piece.end;
+        have_prev = true;
+    }
+    return out;
+}
+
 bool is_external_scheme(const std::string& href)
 {
     // 去掉前导空白与控制字符。

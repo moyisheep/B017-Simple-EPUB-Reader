@@ -283,6 +283,9 @@ void apply_cursor(const std::string& cursor);
 // P1/P2：选区高亮层。selection_hit_rects() 返回本帧缓存的命中矩形（文档坐标；
 // spread 槽位路径为客户区坐标），供 DC 快速路径叠加与取证钩子使用。
 const std::vector<sel::Rect>& selection_hit_rects();
+// 选区填充的有效色（亮底压深 / 暗底提亮，按 1.2 的明度对比定档；只叠靠近页面底色的
+// 像素，字墨保持正文色）。绘制与取证钩子共用这一份，别各写一套。
+ColorRGBA8 selection_fill_color();
 // P1：把基帧（无高亮）按当前选区缓存矩形叠加高亮到 wxImage（物理像素，alpha 混合）。
 void blend_selection_highlight(wxImage& frame, float dsf);
 // 只混合落在 clipPhys（物理像素，画布客户区坐标）内的部分；nullptr = 全帧（语义同上一行）。

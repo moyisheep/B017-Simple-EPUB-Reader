@@ -13,6 +13,7 @@
 
 #include "ErrorReport.h"    // 错误报告文本（与错误页共用同一份格式化）
 
+#include <algorithm>   // std::clamp（选区填充色的混合比）
 #include <cmath>   // llround：高亮矩形文档→物理像素
 #include <deque>
 #include <unordered_map>
@@ -600,15 +601,57 @@ const std::vector<sel::Rect>& selection_hit_rects()
     return g_host.active->selHitRects;
 }
 
+ColorRGBA8 selection_fill_color()
+{
+    // 选区填充的**有效色**：以页面底色为基准朝 accent 走一档，亮底压深、暗底提亮，
+    // 两侧都按 1.2 的明度对比定档。此前是「selection_bg 固定 alpha 96」——亮色主题下
+    // selection_bg 只有 228，叠出来 244/255 = 1.045，白纸上看不出哪块被选中。
+    const theme::ThemeTokens& tk = theme::current();
+    const auto ch8 = [](float v) {
+        const float s = v * 255.0f + 0.5f;
+        return static_cast<std::uint8_t>(s < 0.0f ? 0.0f : (s > 255.0f ? 255.0f : s));
+    };
+    const ColorRGBA8 page{ 255, ch8(tk.content_bg.r), ch8(tk.content_bg.g), ch8(tk.content_bg.b) };
+    const float page_luma = theme::luma(page);
+    const float accent_luma = theme::luma(tk.accent);
+    const float target = page_luma >= 128.0f
+        ? page_luma / 1.2f
+        : std::min(255.0f, page_luma + std::max(6.0f, page_luma * 0.2f));
+    float k = 0.0f;
+    if (std::fabs(accent_luma - page_luma) > 1.0f)
+        k = (target - page_luma) / (accent_luma - page_luma);
+    k = std::clamp(k, 0.06f, 0.85f);
+    const auto mixc = [k](std::uint8_t from, std::uint8_t to) {
+        const float v = static_cast<float>(from) +
+                        (static_cast<float>(to) - static_cast<float>(from)) * k;
+        return static_cast<std::uint8_t>(v + 0.5f);
+    };
+    return ColorRGBA8{ 255, mixc(page.r, tk.accent.r),
+                       mixc(page.g, tk.accent.g), mixc(page.b, tk.accent.b) };
+}
+
 void blend_selection_highlight_clip(wxImage& frame, float dsf, const wxRect* clipPhys)
 {
     // P1 拖拽快速路径：把缓存命中矩形以 alpha 混合到基帧副本（物理像素）。
     if (!frame.Ok() || !frame.GetData()) return;
     const auto& rects = selection_hit_rects();
     if (rects.empty()) return;
-    const theme::ThemeTokens& tk = theme::current();
-    const int sr = tk.selection_bg.r, sg = tk.selection_bg.g, sb = tk.selection_bg.b;
-    const int a = 96;   // 与 Skia overlay 同透明度
+    // SR_SEL_OLD_FILL=1 是取证开关（反向臂）：恢复「selection_bg + 固定 alpha 96」的旧算法，
+    // 用来证明「对比度判据」能区分（旧值 244/255 = 1.045）。生产路径一律不置位。
+    static const bool oldFill = [] {
+        const char* v = std::getenv("SR_SEL_OLD_FILL");
+        return v && *v && std::string(v) != "0";
+    }();
+    const ColorRGBA8 fill = oldFill ? theme::current().selection_bg : selection_fill_color();
+    const int alpha = oldFill ? 96 : 255;
+    const auto ch8 = [](float v) {
+        const float s = v * 255.0f + 0.5f;
+        return static_cast<std::uint8_t>(s < 0.0f ? 0.0f : (s > 255.0f ? 255.0f : s));
+    };
+    const theme::ThemeTokens& tkNow = theme::current();
+    const ColorRGBA8 page{ 255, ch8(tkNow.content_bg.r), ch8(tkNow.content_bg.g),
+                          ch8(tkNow.content_bg.b) };
+    const float page_luma = theme::luma(page);
     const sel::ViewMapping vm = current_view_mapping();
     unsigned char* data = frame.GetData();
     const int iw = frame.GetWidth(), ih = frame.GetHeight();
@@ -638,9 +681,22 @@ void blend_selection_highlight_clip(wxImage& frame, float dsf, const wxRect* cli
         for (int y = y0; y < y1; ++y) {
             for (int x = x0; x < x1; ++x) {
                 unsigned char* px = data + (static_cast<size_t>(y) * iw + x) * 3;
-                px[0] = static_cast<unsigned char>((px[0] * (255 - a) + sr * a) / 255);
-                px[1] = static_cast<unsigned char>((px[1] * (255 - a) + sg * a) / 255);
-                px[2] = static_cast<unsigned char>((px[2] * (255 - a) + sb * a) / 255);
+                // 只叠「靠近页面底色」的像素：字墨保持正文色（选中文字不许被冲淡/反白），
+                // 与搜索命中高亮同一套掩膜口径（theme::hit_mask_weight）。
+                const float w = oldFill
+                    ? 1.0f
+                    : theme::hit_mask_weight(theme::luma(ColorRGBA8{ 255, px[0], px[1], px[2] }),
+                                             page_luma);
+                if (w <= 0.0f) continue;
+                const float m = w * static_cast<float>(alpha) / 255.0f;
+                const auto blendCh = [m](unsigned char base, std::uint8_t over) {
+                    const float v = static_cast<float>(base) +
+                                    (static_cast<float>(over) - static_cast<float>(base)) * m;
+                    return static_cast<unsigned char>(v + 0.5f);
+                };
+                px[0] = blendCh(px[0], fill.r);
+                px[1] = blendCh(px[1], fill.g);
+                px[2] = blendCh(px[2], fill.b);
             }
         }
     }
@@ -1114,78 +1170,43 @@ void build_range_rects(std::uint32_t b, std::uint32_t e, std::vector<sel::Rect>&
     const std::size_t i0 = item_of_offset(ix, b);
     const std::size_t i1 = item_of_offset(ix, e > 0 ? e - 1 : 0);
     render::IMetrics* m = g_host.active->metrics.get();
-    // 选中区间在扁平文本里是连着的，所以「项与项之间的字节只有空白」= 同一段连续文字。
-    // 两端对齐会把行内余量摊到项与项之间（实测 568 px 行宽下每处 1.29 px），项盒本身
-    // 不含这段余量 ⇒ 逐项画出来就是「一格一格的小竖条」。这类空隙必须合进同一块，
-    // 否则 96/255 的半透明叠底之间露出页面底色，看起来像条纹。
     // SR_SEL_NOMERGE=1 是取证开关（反向臂）：恢复「同行等高等盒 + 1 px 容差」的旧判据，
     // 用来复现竖条缝（判据 A 变红）。生产路径一律不置位。
     static const bool legacyMerge = [] {
         const char* v = std::getenv("SR_SEL_NOMERGE");
         return v && *v && std::string(v) != "0";
     }();
-    std::uint32_t prev_end = 0;
-    bool have_prev = false;
-    const auto only_space_between = [&](std::uint32_t from, std::uint32_t to) {
-        if (from > to) return false;
-        for (std::uint32_t k = from; k < to; ++k) {
-            const unsigned char c = static_cast<unsigned char>(ix.text[k]);
-            if (c != ' ' && c != '\t') return false;
-        }
-        return true;
-    };
+    // 逐项裁好左右边缘后交给 sel::merge_run_rects：合块判据（同行 + 项间只有空白）
+    // 与单测共用同一份实现，别在这里再写第二套。
+    std::vector<sel::RunPiece> pieces;
+    pieces.reserve(i1 - i0 + 1);
     for (std::size_t i = i0; i <= i1 && i < ix.item_count(); ++i) {
-        if (ix.item_kind[i] == ChapterTextIndex::kHidden) continue;
-        const std::uint32_t ib = ix.item_begin[i];
-        const std::uint32_t ie = ix.item_end(i);
-        float x0 = ix.bx[i];
-        float x1 = ix.bx[i] + ix.bw[i];
-        const bool cut_lo = (i == i0 && b > ib);
-        const bool cut_hi = (i == i1 && e < ie);
-        // 公式等原子项无字体句柄：不做项内切分，整盒高亮。
-        if ((cut_lo || cut_hi) && m && ix.item_font[i]) {
-            const std::string item(ix.text, ib, ie - ib);
-            if (cut_lo)
-                x0 = ix.bx[i] + static_cast<float>(
-                    m->text_advance_prefix(item.c_str(), ix.item_font[i], b - ib));
-            if (cut_hi)
-                x1 = ix.bx[i] + static_cast<float>(
-                    m->text_advance_prefix(item.c_str(), ix.item_font[i], e - ib));
-        }
-        if (x1 <= x0) {
-            prev_end = ie;
-            have_prev = true;
+        sel::RunPiece piece;
+        piece.begin = ix.item_begin[i];
+        piece.end = ix.item_end(i);
+        if (ix.item_kind[i] == ChapterTextIndex::kHidden) {
+            piece.hidden = true;
+            pieces.push_back(piece);
             continue;
         }
-        const sel::Rect r{ x0, ix.by[i], x1 - x0, ix.bh[i] };
-        // 同行相邻矩形合并：避免半透明叠色加深，同时减少绘制调用。
-        // 同一行的判据用「纵向重叠过半」而不是逐项等高：行内上下标、混排字体的项高不同，
-        // 等高判据会把一行切成几块，块与块之间同样露底色。
-        if (!out.empty()) {
-            sel::Rect& p = out.back();
-            const float ov = std::min(p.y + p.h, r.y + r.h) - std::max(p.y, r.y);
-            const bool same_row = legacyMerge
-                ? (std::fabs(p.y - r.y) < 1.0f && std::fabs(p.h - r.h) < 1.0f)
-                : (ov > 0.5f * std::min(p.h, r.h));
-            const bool text_run = !legacyMerge && have_prev && only_space_between(prev_end, ib);
-            if (same_row && (text_run || r.x <= p.x + p.w + 1.0f)) {
-                const float nx = std::min(p.x, r.x);
-                const float nright = std::max(p.x + p.w, r.x + r.w);
-                const float ny = std::min(p.y, r.y);
-                const float nbot = std::max(p.y + p.h, r.y + r.h);
-                p.x = nx;
-                p.y = ny;
-                p.w = nright - nx;
-                p.h = nbot - ny;
-                prev_end = ie;
-                have_prev = true;
-                continue;
-            }
+        float x0 = ix.bx[i];
+        float x1 = ix.bx[i] + ix.bw[i];
+        const bool cut_lo = (i == i0 && b > piece.begin);
+        const bool cut_hi = (i == i1 && e < piece.end);
+        // 公式等原子项无字体句柄：不做项内切分，整盒高亮。
+        if ((cut_lo || cut_hi) && m && ix.item_font[i]) {
+            const std::string item(ix.text, piece.begin, piece.end - piece.begin);
+            if (cut_lo)
+                x0 = ix.bx[i] + static_cast<float>(
+                    m->text_advance_prefix(item.c_str(), ix.item_font[i], b - piece.begin));
+            if (cut_hi)
+                x1 = ix.bx[i] + static_cast<float>(
+                    m->text_advance_prefix(item.c_str(), ix.item_font[i], e - piece.begin));
         }
-        out.push_back(r);
-        prev_end = ie;
-        have_prev = true;
+        if (x1 > x0) piece.box = sel::Rect{ x0, ix.by[i], x1 - x0, ix.bh[i] };
+        pieces.push_back(piece);
     }
+    out = sel::merge_run_rects(pieces, ix.text, legacyMerge);
 }
 
 void build_text_rects(std::vector<sel::Rect>& out)
