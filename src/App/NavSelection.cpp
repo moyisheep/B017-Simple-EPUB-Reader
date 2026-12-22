@@ -262,6 +262,33 @@ bool nav_history_back()
     g_host.active->pendingDocH = point.docHeight;
     g_host.active->scroll_y = 0.0f;
     render_current_chapter();
+    // 排版后的兜底落位：跨章返回实测会被别的排版趟次抢先消费掉 pendingAnchor
+    // （同步换章路径里文档重建前后各有一趟 apply_pending_anchor），栈与章号都对、
+    // 位置却停在章首。标记已被消费时这里按同口径再落一次：章高没变就用像素，
+    // 变了就用比例——与 apply_pending_anchor 的降级同一语义。
+    if (!g_host.active->pendingAnchor && g_host.active->doc &&
+        g_host.active->doc_h > 1.0f) {
+        const float avail = std::max(0.0f, g_host.active->doc_h - viewport_h_doc());
+        if (avail > 1.0f) {
+            float target = -1.0f;
+            if (point.docHeight > 1.0f &&
+                std::fabs(point.docHeight - g_host.active->doc_h) <= 2.0f)
+                target = static_cast<float>(point.pixelOffset);
+            else if (point.ratio >= 0.0f)
+                target = point.ratio * avail;
+            if (target >= 0.0f)
+                g_host.active->scroll_y = std::clamp(target, 0.0f, avail);
+            {   // 留痕：这一步到底有没有被用到、anchor 是被谁消费的，下次取证直接看面包屑
+                char buf[200] = {0};
+                std::snprintf(buf, sizeof(buf),
+                              "spine=%d doc_h=%.1f saved_doc_h=%.1f px=%d ratio=%.4f target=%.1f",
+                              point.spine, static_cast<double>(g_host.active->doc_h),
+                              static_cast<double>(point.docHeight), point.pixelOffset,
+                              static_cast<double>(point.ratio), static_cast<double>(target));
+                obs::crumb("navback", buf);
+            }
+        }
+    }
     return true;
 }
 
