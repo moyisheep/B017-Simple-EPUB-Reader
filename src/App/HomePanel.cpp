@@ -420,6 +420,12 @@ Data load_data()
         d.hasContinue = true;
         d.bookTitle   = b.title;
         d.bookMeta    = home_meta_line(b, sd, true);
+        d.bookAuthor  = escape_html(b.author);
+        d.bookRel     = escape_html(stats_fmt_relative(b.lastOpenUs, sd.todayNum));
+        {
+            const std::string dur = stats_fmt_duration(b.totalSec);
+            if (!dur.empty() && dur != lang::tr("stats.dur.zero")) d.bookDur = escape_html(dur);
+        }
         d.bookPath    = b.path;
         d.lastSeen    = stats_fmt_relative(b.lastOpenUs, sd.todayNum);
         // 进度 = 章节序号/总章数；分母缺失或为 0 按无数据处理（不画占位 0%）。
@@ -738,7 +744,25 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
         // 层级：书名（空态标题字号）= 焦点；正文压成**一行**；进度是一条细轨。
         put_ell(d.bookTitle, f.emptyTitle, s.ink1, m_title, 0);
         // 「上次读到哪」跟在百分比后面，不新增行：读者最在意的一个量。
-        std::string metaLine = d.bookMeta;
+        // 两处时长不是同一个量（本书累计 vs 今日合计），不能并成一个数；
+        // 给它们各自加主语，读者一眼知道哪个是哪个。
+        std::string metaLine;
+        {
+            auto add = [&](const std::string& part) {
+                if (part.empty()) return;
+                if (!metaLine.empty()) metaLine += " · ";
+                metaLine += part;
+            };
+            add(d.bookAuthor);
+            add(d.bookRel);
+            if (!d.bookDur.empty()) {
+                const std::string fmt = lang::tr_or("home.meta.this_book", "本书 %s");
+                const size_t at = fmt.find("%s");
+                add(at == std::string::npos ? fmt + " " + d.bookDur
+                                            : fmt.substr(0, at) + d.bookDur + fmt.substr(at + 2));
+            }
+            if (metaLine.empty()) metaLine = d.bookMeta;
+        }
         if (d.progressPct >= 0) {
             metaLine += "  ·  " + std::to_string(d.progressPct) + "%";
         }
@@ -753,7 +777,11 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
             // 所以 100% 也看得出这是"填满的进度条"而不是一条通栏线。
             const wxRect tr = R(m_progress);
             const double radius = tr.height / 2.0;
-            cv.Round(tr, radius, s.track);
+            // 轨道提到与卡片底≥3:1：旧值太浅，读起来像误画的装饰线。
+            const wxColour track((s.panel.Red() + s.accent.Red()) / 2,
+                                 (s.panel.Green() + s.accent.Green()) / 2,
+                                 (s.panel.Blue() + s.accent.Blue()) / 2);
+            cv.Round(tr, radius, track);
             const double ratio = static_cast<double>(d.progressPct) / 100.0;
             // 填充不取纯 accent（100% 时会被读成一条黑粗线）：往面板底混 40%。
             const wxColour fill((s.accent.Red() * 60 + s.panel.Red() * 40) / 100,

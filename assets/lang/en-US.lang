@@ -608,7 +608,8 @@ dlg.prefs.mru_max|Recent books limit
 dlg.prefs.autoscroll_speed|Scroll speed (px/s, 0 = off)
 dlg.prefs.advanced_fail|Could not open settings.toml with the default editor
 home.recent.empty|(No recent books)
-home.stat.month|Last 30 daysThis Month
+home.stat.month|This Month
+home.meta.this_book|This book %s
 home.stat.today|Today
 msg.load_failed_body|Cannot open this file: unsupported format, corrupted file, or a decoder error.
 msg.load_failed_detail|Details:

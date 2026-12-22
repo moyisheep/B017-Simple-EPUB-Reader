@@ -60,6 +60,8 @@ struct Data {
     std::string resume;       // 胶囊「继续阅读」
     std::string bookTitle;    // 续读书名（不预截断，绘制时按列宽省略）
     std::string bookMeta;     // 续读元信息（作者 · 相对时间 · 本书时长）
+    // 主卡要给时长加主语（「本书 10 秒」对「今日 21 分」），所以三段分开存。
+    std::string bookAuthor, bookRel, bookDur;
     std::string lastSeen;     // 上次阅读的相对时间（同上 stats 派生；空 = 无数据不画）
     std::string bookPath;     // 续读书文件路径（空 = 退化为「打开文件」）
     std::string totalTime;    // 总时长复合串（数字与单位混排，如 "16 小时 10 分"）

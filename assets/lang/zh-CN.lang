@@ -608,7 +608,8 @@ dlg.prefs.mru_max|最近书目条数
 dlg.prefs.autoscroll_speed|滚屏速度（像素/秒，0 = 关闭）
 dlg.prefs.advanced_fail|无法用系统默认编辑器打开 settings.toml
 home.recent.empty|（暂无最近书目）
-home.stat.month|近 30 天
+home.stat.month|本月
+home.meta.this_book|本书 %s
 home.stat.today|今日
 msg.load_failed_body|无法打开该文件：可能是不支持的格式、文件损坏或解包器遇到错误。
 msg.load_failed_detail|详细信息：
