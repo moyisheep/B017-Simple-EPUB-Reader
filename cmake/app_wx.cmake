@@ -245,7 +245,26 @@ if(SIMPLEADER_BUILD_WX)
             set(_sr_pdf_copy_cmd COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${SR_PDFIUM_DLL}" $<TARGET_FILE_DIR:app_wx>)
         endif()
-        add_custom_command(TARGET app_wx POST_BUILD
+        # 部署段改成「带 stamp 的输出规则」：资产/脚本/EXE 都不比 stamp 新时整段跳过。
+        # 原因：原 POST_BUILD 无条件每次跑 copy_directory(4 个目录)+DLL 闭包(含全局锁)+许可拷贝，
+        # 是本机每次编都要付的约 13 s 固定成本（详见 artifacts reports/SIMP-39.md）。
+        # 触发面：assets/lang|res|ui、data/fonts、app.ico、pdfium.dll、两个部署脚本、app_wx.exe。
+        file(GLOB_RECURSE SR_DEPLOY_ASSETS
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/lang/*"
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/res/*"
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/ui/*"
+            "${CMAKE_CURRENT_SOURCE_DIR}/data/fonts/*")
+        set(SR_DEPLOY_DEPS ${SR_DEPLOY_ASSETS}
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/res/app.ico"
+            "${SR_DEPLOY_SCRIPT}" "${SR_DEPLOY_LICENSES_SCRIPT}"
+            $<TARGET_FILE:app_wx>)
+        if(SR_PDF_ENABLED AND SR_PDFIUM_DLL)
+            list(APPEND SR_DEPLOY_DEPS "${SR_PDFIUM_DLL}")
+        endif()
+        set(SR_DEPLOY_STAMP "${CMAKE_CURRENT_BINARY_DIR}/deploy-$<CONFIG>.stamp")
+        add_custom_command(
+            OUTPUT "${SR_DEPLOY_STAMP}"
+
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                     ${CMAKE_CURRENT_SOURCE_DIR}/assets/lang
                     $<TARGET_FILE_DIR:app_wx>/lang
@@ -275,8 +294,15 @@ if(SIMPLEADER_BUILD_WX)
                     -DOUT_DIR=$<TARGET_FILE_DIR:app_wx>
                     -DSRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}
                     -P "${SR_DEPLOY_LICENSES_SCRIPT}"
+            
+        
+            COMMAND ${CMAKE_COMMAND} -E touch "${SR_DEPLOY_STAMP}"
+            DEPENDS ${SR_DEPLOY_DEPS}
             COMMENT "Deploy lang/res/pdfium/app.ico + runtime DLL closure + MSVC CRT + licenses (app_wx)"
-        )
+            VERBATIM)
+        add_custom_target(app_wx_deploy ALL DEPENDS "${SR_DEPLOY_STAMP}")
+        add_dependencies(app_wx_deploy app_wx)
+
     else()
         # Linux / macOS：与 Windows 同源中性宿主（wx_portable_host）+ 光栅后端，
         # 无 HWND / D2D / GDI+。B6 起双平台共用 APP_WX_PORTABLE_SOURCES 源集。

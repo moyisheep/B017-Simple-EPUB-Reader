@@ -36,6 +36,12 @@ if(WIN32 AND SIMPLEADER_BUILD_WX)
             set(_sr_msvc_crt_dir "")
         endif()
 
+        if(SR_DEPLOY_STAMP)
+            # SIMP-39：与 app_wx 的部署段共用同一个 stamp 输出（见 app_wx.cmake），
+            # 免掉「ALL 构建每次都重跑闭包+许可部署」。
+            add_custom_target(sr_deploy_runtime ALL DEPENDS "${SR_DEPLOY_STAMP}")
+            return()
+        endif()
         add_custom_target(sr_deploy_runtime ALL
             COMMAND ${CMAKE_COMMAND}
                     -DOUT_DIR="$<TARGET_FILE_DIR:app_wx>"
