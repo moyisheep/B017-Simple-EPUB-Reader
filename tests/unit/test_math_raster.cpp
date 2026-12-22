@@ -936,6 +936,27 @@ int main(int argc, char** argv) {
         CHECK(r2.stats.fallback_text == 1);
     }
 
+    // 5j) accent / accentunder（Core §3.4.2）：重音符贴得更近、且缺省时按字符自动判定；
+    //     上下限（accent="false"）保留原间隙。改前这三个高度应完全相等——真机基线实测
+    //     56px 下 accent 两侧都是 92px 间隙、accentunder 都是 31px（见 reports/SIMP-10.md）。
+    {
+        auto h = [](const char* m) { return srmath::layout_mathml(m, nullptr, 100).height; };
+        const int acc = h("<mrow><mover accent=\"true\"><mi>x</mi><mo>^</mo></mover></mrow>");
+        const int lim = h("<mrow><mover accent=\"false\"><mi>x</mi><mo>^</mo></mover></mrow>");
+        const int dflt = h("<mrow><mover><mi>x</mi><mo>^</mo></mover></mrow>");
+        // 重音符把字形盒压到 0.3em，高度必须严格小于当作上下限时的高度。
+        CHECK(acc < lim);
+        // 缺省判定：'^' 是常见重音符 ⇒ 与显式 accent="true" 同高（防「只有写了属性才生效」）。
+        CHECK(dflt == acc);
+        const int uacc = h("<mrow><munder accentunder=\"true\"><mi>x</mi><mo>^</mo></munder></mrow>");
+        const int ulim = h("<mrow><munder accentunder=\"false\"><mi>x</mi><mo>^</mo></munder></mrow>");
+        CHECK(uacc < ulim);
+        // 非重音符的 overscript（如 'abc' 文本）不该被当重音符压缩：显式 false 与缺省同高。
+        const int tdef = h("<mrow><mover><mi>x</mi><mtext>abc</mtext></mover></mrow>");
+        const int tlim = h("<mrow><mover accent=\"false\"><mi>x</mi><mtext>abc</mtext></mover></mrow>");
+        CHECK(tdef == tlim);
+    }
+
     // 5g) MathML Core 运算符字典（附录 B）：表内字符用自己的 lspace/rspace，且 form 影响间距。
     //     期望值直接来自附录 B：'-' infix lspace=rspace=0.2222em、'=' infix 0.2778em、
     //     '-' prefix 两侧均为 0。fs=100 时分别是 22/22px 与 28/28px。
