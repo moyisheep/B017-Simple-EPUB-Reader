@@ -15,7 +15,7 @@
 #include "ReadingView.h"
 
 #include "HostInternal.h"
-#include "PgMath.h"          // pgmath::page_step：整页 ±1 的钳制口径只有这一处实现
+#include "PgMath.h"          // pgmath::page_step（页内索引钳制的单一口径）
 #include "../Core/SelectionModel.h"
 
 namespace ui_portable {
@@ -77,7 +77,7 @@ protected:
         // D2：章尾/章首按滚动位置衔接相邻章。流式文本书（EPUB/MOBI/TXT 等）与
         // 单页页族书（漫画 CBZ/CBR、DjVu、PDF——每图/每页一个 spine 项，章内
         // 通常 1 页，target≥pages 即章尾）同口径推进；FXL/双页 spread 已被前级
-        // 分支处理，竖排由 vertical_scroll_by 处理。
+        // 分支处理，竖排已由调用方的前置判定接管（vertical_page_turn）。
         const bool crossable = g_host.active->book && !g_host.active->book->is_fxl();
         const int n = crossable ? static_cast<int>(g_host.active->book->get_spine().size()) : 0;
         if (crossable && delta > 0 && (target >= pages || atEnd) && g_host.active->cur_spine + 1 < n) {
@@ -154,6 +154,10 @@ public:
     void turn_page(int delta) override
     {
         if (!g_host.canvas) return;
+        // F18 竖排：一「页」= 一个版心宽的列组，翻页只沿列轴走，不与横排 pagination
+        // 混用。漏掉这条分支时竖排的 PgDn/空格全落在横排 scroll_y 上，画面一动不动。
+        // reading_vertical_active() 内部已排除 is_paged/is_fxl，故只有本视图需要它。
+        if (reading_vertical_active()) { vertical_page_turn(delta); return; }
         // F6 流式双栏：一次翻一个栏高（右栏接续下一纵切片）。
         if (reading_flow_spread_active()) {
             const int fh = std::max(1, g_host.canvas->GetClientSize().GetHeight());

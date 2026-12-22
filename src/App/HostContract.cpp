@@ -4736,13 +4736,9 @@ static void jump_to_global_impl(double g, bool refining) {
         // **明确的未就绪值 0**。旧实现取 max(1.0, 0) = 1，于是「高度稳定 = 就绪」这类
         // 判据会把白屏当成合法版面（实测：首帧整帧纯白时 doc_h 恰好 = 1、nonwhite=0）。
         g_host.active->doc_h = static_cast<float>(targetH > 0.0 ? targetH : 0.0);
-        g_host.active->chapterPlain.clear();
-        g_host.active->doc.reset();
-        g_host.active->cacheBook = nullptr;
-        g_host.active->cacheSpine = -1;
-        g_host.active->preBook = nullptr;
-        g_host.active->preSpine = -1;
-        clear_selection();
+        // SIMP-22：卸载锚点文档 + 清掉所有以它为键的缓存（换章/远跳前的统一出口）。
+        // 顺序与原内联实现一致：先清扁平文本索引，再放文档，再作废排版缓存键，最后清选区。
+        active_view().release_document();
         // 页族/FXL/PDF 在连续模式下既不满足 continuous_handoff_eligible 也不满足
         // paged_text_prefetch_active，prelayout_submit_spine 会直接返回，pending 永不
         // 清除 → 单元通道拿到空 doc → 整屏空白。此时不置 pending，改走同步排版。
@@ -5145,78 +5141,9 @@ static void maybe_start_paged_prefetch()
 
 // ---- moved from wx_portable_host.cpp line 4727 ----
 void page_delta(int delta) {
-    if (!g_host.canvas) return;
-    // F18 竖排：一「页」= 一个版心宽的列组，翻页只沿列轴走，不与横排 pagination 混用。
-    // 漏掉这条分支时，竖排的 PgDn/空格/测试翻页钩子全落在横排 scroll_y 上，
-    // 画面一动不动（真机 2026-12-21 实测：竖排按 PageDown 内容不变）。
-    if (reading_vertical_active()) {
-        vertical_page_turn(delta);
-        return;
-    }
-    if (reading_comic_spread_active()) {
-        spread_nav(delta);
-        return;
-    }
-    if (reading_fxl_spread_active()) {
-        fxl_spread_nav(delta);
-        return;
-    }
-    // FXL 单页：一 spine 项 = 一整页，翻页即换章（±1），与目录跳章同一路径。
-    // 首/末页原地不动——不进入流式「推测下一章/晋升页带」逻辑。
-    if (fxl_page_active()) {
-        const auto& spine = g_host.active->book->get_spine();
-        const int count = static_cast<int>(spine.size());
-        if (count > 0) {
-            const int target = std::clamp(g_host.active->cur_spine + delta, 0, count - 1);
-            if (target != g_host.active->cur_spine) {
-                g_host.active->cur_spine = target;
-                g_host.active->scroll_y = 0.0f;
-                g_host.active->pan_x_doc = 0.0f;
-                render_current_chapter();
-            }
-        }
-        return;
-    }
-    if (reading_flow_spread_active()) {
-        // F6 流式双栏：一次翻一个栏高（右栏接续下一纵切片）。
-        const int fh = std::max(1, g_host.canvas->GetClientSize().GetHeight());
-        scroll_by(delta * std::max(100, fh - 20));
-        return;
-    }
-    if (pg_is_paged()) {
-        const int pages = pg_page_count();
-        // 章尾/章首按滚动位置判定（doc_h 非 vh 整除时最后一页的 page_top 会被
-        // 钳到 maxScroll，pg_current_page() 达不到 pages-1，页索引判定会卡死）。
-        const float maxY = std::max(0.0f, g_host.active->doc_h - pg_viewport_h_doc());
-        const bool atEnd = g_host.active->scroll_y >= maxY - 1.0f;
-        const int target = pg_current_page() + delta;
-        // D2：章尾/章首按滚动位置衔接相邻章。流式文本书（EPUB/MOBI/TXT 等）与
-        // 单页页族书（漫画 CBZ/CBR、DjVu、PDF——每图/每页一个 spine 项，章内
-        // 通常 1 页，target≥pages 即章尾）同口径推进；FXL/双页 spread 已被前级
-        // 分支处理，竖排由 vertical_scroll_by 处理。
-        const bool crossable = g_host.active->book && !g_host.active->book->is_fxl();
-        const int n = crossable ? static_cast<int>(g_host.active->book->get_spine().size()) : 0;
-        if (crossable && delta > 0 && (target >= pages || atEnd) && g_host.active->cur_spine + 1 < n) {
-            g_host.active->cur_spine++;
-            g_host.active->verticalScrollX = 0.0f;
-            // 阶段 12：命中预排版文档零 UI 排版采纳，未命中同步排版兜底。
-            if (!prelayout_try_adopt_paged(g_host.active->cur_spine)) render_current_chapter();
-            pg_goto_page(0);                     // 下一章第 1 页（含 recorder/sync_nav）
-            return;
-        }
-        if (crossable && delta < 0 && target < 0 && g_host.active->cur_spine > 0) {
-            g_host.active->cur_spine--;
-            g_host.active->verticalScrollX = 0.0f;
-            if (!prelayout_try_adopt_paged(g_host.active->cur_spine)) render_current_chapter();
-            pg_goto_page(pg_page_count() - 1);   // 上一章末页（page_top 钳到章底）
-            return;
-        }
-        // 整页 ±1（不因一次按键跳多页），章内页索引钳制由 page_step 统一口径。
-        pg_goto_page(pgmath::page_step(target, 0, pages));
-        return;
-    }
-    const int h = std::max(1, g_host.canvas->GetClientSize().GetHeight());
-    scroll_by(delta * std::max(100, h - 40));
+    // SIMP-22：分派下沉到视图（原 if 链按书族拆进 ReadingView.cpp：竖排列组、
+    // comic/FXL 双页、FXL 单页整章、流式双栏、页内切页、整屏滚动各支逐字保留）。
+    active_view().turn_page(delta);
 }
 
 // ---- moved from wx_portable_host.cpp line 4737 ----
