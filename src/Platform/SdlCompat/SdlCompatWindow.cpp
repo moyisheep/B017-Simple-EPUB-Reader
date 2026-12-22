@@ -942,12 +942,28 @@ bool plat::direct_present_rgb(wxWindow* w, const unsigned char* rgb, int wpx, in
     t->directRect = SrIRect::MakeLTRB(px, py, px + cw, py + ch);
     t->directCanvasRect = t->directRect;
     t->directValid = true;
+    plat::last_present_done_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
     return true;
 }
 
 void plat::direct_present_commit(wxWindow* w)
 {
     if (SrTop* t = top_of(w)) t->skipReadback = true;
+}
+
+double plat::last_present_done_ms = 0.0;
+
+void plat::present_sync_now(wxWindow* w)
+{
+    static const bool syncOn = std::getenv("SR_PRESENT_SYNC") != nullptr;
+    if (!syncOn || std::getenv("SR_NO_PRESENT_SYNC")) return;
+    SrTop* t = top_of(w);
+    if (!t || !t->sdl) return;
+    SDL_SyncWindow(t->sdl);   // 阻塞到窗口内容真正呈现（SDL 3.2+）
+    plat::last_present_done_ms =
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 // 弹层（wxPopupWindow）是独立顶层窗：不设 owner 时它会脱离主窗口独立存在——

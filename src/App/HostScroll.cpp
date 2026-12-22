@@ -463,8 +463,10 @@ void scroll_frame_log(double frameMs, int rows, double y, int inflight, long lon
     const double t = std::chrono::duration<double, std::milli>(
                          std::chrono::steady_clock::now() - t0)
                          .count();
-    std::fprintf(fp, "frame t=%.1f ms=%.2f rows=%d y=%.1f spine=%d inflight=%d wkL=%lld uiL=%lld",
-                 t, frameMs, rows, y, spine, inflight, wkL, uiL);
+    const double wallAbs = std::chrono::duration<double, std::milli>(
+                               std::chrono::system_clock::now().time_since_epoch()).count();
+    std::fprintf(fp, "frame t=%.1f w=%.0f ms=%.2f rows=%d y=%.1f spine=%d inflight=%d wkL=%lld uiL=%lld",
+                 t, wallAbs, frameMs, rows, y, spine, inflight, wkL, uiL);
     std::fputc(10, fp);
     std::fflush(fp);
 }
@@ -736,7 +738,8 @@ void on_scroll_anim_tick() {
     const auto t2 = std::chrono::steady_clock::now();
     if (g_firstPixPending) {
         g_firstPixPending = false;
-        const double tFirst = smooth_now_ms();
+        const double tFirst = plat::last_present_done_ms > 0.0 ? plat::last_present_done_ms
+                                                              : smooth_now_ms();
         // dt 只在这里算一次并落盘：读端拿到的是「输入→首帧落屏完成」的真差值，
         // 不用两端各自换算时钟（跨进程时钟不可比）。
         smooth_dbg_log("firstpix", tFirst - g_lastInputMs, 0, static_cast<float>(tFirst));

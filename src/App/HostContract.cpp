@@ -2159,6 +2159,9 @@ static void present_display_frame(wxDC& dc, TabState* a, const wxImage* srcFrame
         const bool elig = cw && plat::direct_present_eligible(cw);
         if (elig &&
             plat::direct_present_rgb(cw, frameRef.GetData(), w, h)) {
+            // 判据 B 的「真上屏」同步点：SR_PRESENT_SYNC=1 时才真的等（测量臂），
+            // 默认 no-op，否则会把帧时间拉长。
+            plat::present_sync_now(cw);
             plat::direct_present_commit(cw);
             return;
         }

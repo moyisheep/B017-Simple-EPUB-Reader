@@ -477,6 +477,15 @@ namespace plat {
 namespace plat {
     bool direct_present_rgb(wxWindow* w, const unsigned char* rgb, int wpx, int hpx);
     void direct_present_commit(wxWindow* w);
+
+    // ---- SIMP-34 判据 B：真上屏时间戳（不涉及任何表面搬移/像素副本）----
+    // 最近一次「落到窗口表面」的单调时钟时刻（ms；0 = 从未落屏）。与 HostScroll 的
+    // smooth_now_ms 同一时钟（steady_clock since epoch ms），可直接相减。
+    extern double last_present_done_ms;
+    // 阻塞到本帧真正呈现（SDL_SyncWindow），完成后刷新 last_present_done_ms。
+    // SR_NO_PRESENT_SYNC=1 时 no-op（对照臂）。SR_PRESENT_SYNC=1 才启用（默认关：
+    // 阻塞会把帧时间拉长，只用于测量臂）。
+    void present_sync_now(wxWindow* w);
 } // namespace plat
 
 #endif // SR_SDLCOMPAT_WINDOW_H
