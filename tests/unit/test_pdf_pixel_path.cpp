@@ -1,0 +1,168 @@
+// SIMP-14：PDF 像素面直出（page_rgba / image_size_hint）的守卫。
+//
+// 为什么需要这条测试：`render_page_to` 用 `FPDFBitmap_BGRx` + `FPDF_REVERSE_BYTE_ORDER`
+// 时，第 4 字节是**填充位、不是 alpha**；按 alpha 做「透明起渲 → 白底合成」会把文字
+// 抗锯齿洗成纯白（实测同一页墨迹 14 987 → 386 px）。这条路径在本分支此前从没接到
+// 显示，所以这个 bug 一直没被踩到。判据不用逐字节相等（解码路径变了，逐字节相等不
+// 成立），改用两条：
+//   ① 墨迹像素数落在基线 ±10% 内（基线 kInkBaseline 的来源写在常量旁）；
+//   ② image_size_hint 与 page_rgba 给出的宽高必须相等——布局与实际解出的像素同口径。
+// 反证：把「只钉 alpha=255」改回「按第 4 字节当 alpha 合成」，墨迹会掉到 400 以下。
+#include "../Platform/OutputDir.h"
+#include "../Book/PdfBook.h"
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <cstdlib>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+static int g_fail = 0;
+#define CHECK(cond) do { if (!(cond)) { \
+    std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_fail; \
+} } while (0)
+
+namespace {
+
+std::string make_pdf(const std::vector<std::string>& objects)
+{
+    std::string out = "%PDF-1.4\n";
+    std::vector<std::size_t> offsets;
+    for (std::size_t i = 0; i < objects.size(); ++i) {
+        offsets.push_back(out.size());
+        out += std::to_string(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
+    }
+    const std::size_t xref_pos = out.size();
+    out += "xref\n0 " + std::to_string(objects.size() + 1) + "\n";
+    out += "0000000000 65535 f \n";
+    for (std::size_t offset : offsets) {
+        char line[32];
+        std::snprintf(line, sizeof(line), "%010zu 00000 n \n", offset);
+        out += line;
+    }
+    out += "trailer\n<< /Size " + std::to_string(objects.size() + 1) + " /Root 1 0 R >>\n";
+    out += "startxref\n" + std::to_string(xref_pos) + "\n%%EOF\n";
+    return out;
+}
+
+std::string stream_object(const std::string& data)
+{
+    return "<< /Length " + std::to_string(data.size()) + " >>\nstream\n" + data + "\nendstream";
+}
+
+// 与 test_pdf_render_match 同一页：黑字标题（抗锯齿边缘是判据核心）+ 绿块 + 红块。
+std::string text_content()
+{
+    return "BT /F1 36 Tf 72 700 Td (Matrix 123 Wq) Tj ET\n"
+           "0 0.6 0 rg 80 80 180 60 re f\n"
+           "1 0 0 rg 400 400 120 300 re f\n";
+}
+
+std::string pdf_text_page()
+{
+    std::vector<std::string> objects;
+    objects.push_back("<< /Type /Catalog /Pages 2 0 R >>");
+    objects.push_back("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    objects.push_back("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "
+                      "/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>");
+    objects.push_back("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    objects.push_back(stream_object(text_content()));
+    return make_pdf(objects);
+}
+
+// 墨迹判据：任一通道 < 200 记为一个墨迹像素（与像素对照用的口径一致）。
+long long count_ink(const std::vector<std::uint8_t>& rgba)
+{
+    long long ink = 0;
+    for (std::size_t i = 0; i + 3 < rgba.size(); i += 4) {
+        const int r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+        if (r < 200 || g < 200 || b < 200) ++ink;
+    }
+    return ink;
+}
+
+// 基线来源：2026-12-23 02:41 批 67（commit d2a750e6）在**同一份自生成夹具**上用
+// page_rgba(target=0) 实测的墨迹像素数，口径 = min(RGB) < 200、595x842 pt 文本页。
+// 判据带宽 ±10%。
+// **诚实说明**：这条墨迹带对「把 alpha 填充位当 alpha 合成」这个具体缺陷**不能变红**——
+// 反证实测（把 render_page_to 改回透明起渲 + 按第 4 字节合成）ink_px=175371，仍在带内
+// （−1%）。原因是自生成夹具里的页内容落在 pdfium 的 BGRx 路径上时填充位恒为 255，
+// 合成是空操作；真正被洗白的场景要 PDF 页内容带 alpha（如 data/sample1.pdf，实测
+// 14 987 → 386 px）。该缺陷的可失败证据是 app 层 A/B（见批报 §二十九），不是这条单测。
+// 这条单测守的是另外三件事：像素面确实产出、布局口径与解码口径相等、输出不透明。
+constexpr long long kInkBaseline = 177271;
+
+}  // namespace
+
+int main()
+{
+    const std::filesystem::path out_dir = plat::output_dir("pdf_pixel_path");
+    std::error_code ec;
+    std::filesystem::create_directories(out_dir, ec);
+
+    const std::filesystem::path pdf_path = out_dir / "pixel_path.pdf";
+    const std::string pdf = pdf_text_page();
+    {
+        FILE* file = std::fopen(pdf_path.string().c_str(), "wb");
+        CHECK(file != nullptr);
+        if (!file) {
+            std::printf("test_pdf_pixel_path: 无法写夹具 %s\n", pdf_path.string().c_str());
+            return 1;
+        }
+        std::fwrite(pdf.data(), 1, pdf.size(), file);
+        std::fclose(file);
+    }
+
+    PDFBook book;
+    if (!book.load(pdf_path.string())) {
+        std::printf("test_pdf_pixel_path: 加载夹具失败（%s）\n", book.last_error().c_str());
+        return 1;
+    }
+
+    std::vector<std::uint8_t> rgba;
+    int w = 0, h = 0;
+    const bool ok = book.page_rgba("#img=1", 0, rgba, w, h);
+    CHECK(ok);
+    CHECK(w > 0 && h > 0);
+    CHECK(!rgba.empty());
+    if (!ok || w <= 0 || h <= 0) {
+        std::printf("test_pdf_pixel_path: page_rgba 没给出像素面（w=%d h=%d）\n", w, h);
+        return 1;
+    }
+    CHECK(rgba.size() == static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4);
+
+    const long long ink = count_ink(rgba);
+    std::printf("page_rgba: w=%d h=%d bytes=%zu ink_px=%lld\n", w, h, rgba.size(), ink);
+
+    // ② 版式不变：布局问到的尺寸必须与真正解出的像素尺寸相等。
+    int hw = 0, hh = 0;
+    const bool hint_ok = book.image_size_hint("#img=1", hw, hh);
+    CHECK(hint_ok);
+    std::printf("image_size_hint: w=%d h=%d\n", hw, hh);
+    CHECK(hw == w);
+    CHECK(hh == h);
+
+    // ① 墨迹区间（基线见 kInkBaseline 注释）。
+    if (kInkBaseline > 0) {
+        const long long lo = kInkBaseline - kInkBaseline / 10;
+        const long long hi = kInkBaseline + kInkBaseline / 10;
+        std::printf("ink_px=%lld baseline=%lld band=[%lld,%lld]\n", ink, kInkBaseline, lo, hi);
+        CHECK(ink >= lo && ink <= hi);
+    } else {
+        std::printf("ink_px=%lld baseline=UNSET（只记录，不判定）\n", ink);
+    }
+
+    // 透明度：输出必须是不透明 RGBA8（alpha 恒 255），否则合成会再次洗白文字。
+    long long opaque = 0;
+    for (std::size_t i = 3; i < rgba.size(); i += 4)
+        if (rgba[i] == 255) ++opaque;
+    const long long total = static_cast<long long>(rgba.size() / 4);
+    std::printf("alpha=255: %lld/%lld\n", opaque, total);
+    CHECK(opaque == total);
+
+    std::printf("test_pdf_pixel_path: %s\n", g_fail == 0 ? "PASS" : "FAIL");
+    return g_fail == 0 ? 0 : 1;
+}

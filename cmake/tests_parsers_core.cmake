@@ -111,3 +111,24 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll")
 endif()
 add_test(NAME pdf_render_match COMMAND test_pdf_render_match
          WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+
+# ---------------------------------------------------------------------------
+# SIMP-14：PDF 像素面直出（page_rgba / image_size_hint）守卫 —— 墨迹区间 + 同口径尺寸。
+# ---------------------------------------------------------------------------
+add_executable(test_pdf_pixel_path
+    tests/unit/test_pdf_pixel_path.cpp
+)
+target_link_libraries(test_pdf_pixel_path PRIVATE core)
+target_include_directories(test_pdf_pixel_path PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+)
+target_compile_features(test_pdf_pixel_path PRIVATE cxx_std_17)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll")
+    add_custom_command(TARGET test_pdf_pixel_path POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll"
+                "$<TARGET_FILE_DIR:test_pdf_pixel_path>/pdfium.dll"
+        COMMENT "Deploy pdfium.dll beside test_pdf_pixel_path")
+endif()
+add_test(NAME pdf_pixel_path COMMAND test_pdf_pixel_path
+         WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
