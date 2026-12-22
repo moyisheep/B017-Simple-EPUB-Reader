@@ -930,6 +930,7 @@ static void poll_test_hooks_body()
     poll_hooks_part2(dir);
     poll_hooks_part3(dir);
     poll_hooks_part4(dir);
+    poll_platform_sel_probes(dir);
     // SIMP-38：插图查看器脚本钩子（sr_test_imgview.txt）此前**没有被任何地方调用**，
     // 文件永远不被消费（「看起来有、其实没做」的又一例）。接到同一轮 poll 里。
     imgview_script_step(dir);

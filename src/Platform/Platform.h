@@ -122,6 +122,10 @@ void apply_ui_scale(double scale);
 void probe_click_at(void* canvas, int cx, int cy);
 // 同上，但派发一次真实次序的双击：DOWN/UP/DCLICK/DOWN/UP（与 handle_mouse 同序）。
 void probe_dclick_at(void* canvas, int cx, int cy);
+// 拖选探针（SIMP-37 验收）：MOTION → DOWN → N×MOTION(带 FL_LEFT_DOWN) → UP。
+// 用途：真鼠标链路上「按下状态」是否同步（set_flags 写 m_leftDown）只能这样验；
+// 应用层自己构造 wx 事件再手写 m_leftDown = true 会绕过被修的那条路。
+void probe_drag_at(void* canvas, int x1, int y1, int x2, int y2, int steps);
 
 // ---------- 全屏尸检探针（platform/SdlCompat/SdlCompatWindow.cpp） ----------
 // 一行窗口状态：flags=0x.. tops=N client=WxH dpi=.. fs=0/1。

@@ -63,5 +63,7 @@ void poll_hooks_part1(const std::string& dir);
 void poll_hooks_part2(const std::string& dir);
 void poll_hooks_part3(const std::string& dir);
 void poll_hooks_part4(const std::string& dir);
+// SIMP-37 验收：平台级拖选/双击探针（真实 set_flags 链路）。
+void poll_platform_sel_probes(const std::string& dir);
 
 } // namespace ui_portable

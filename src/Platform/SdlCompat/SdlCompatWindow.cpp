@@ -3500,6 +3500,32 @@ void plat::probe_dclick_at(void* canvas, int cx, int cy)
     dispatch_mouse(t, wxEVT_LEFT_UP, x, y, 0, 2, 0);
 }
 
+void plat::probe_drag_at(void* canvas, int x1, int y1, int x2, int y2, int steps)
+{
+    wxWindow* w = static_cast<wxWindow*>(canvas);
+    SrTop* t = w ? top_of(w) : nullptr;
+    if (!t) {
+        imgchain_log("probe_drag", "reason=no-top canvas=%p", canvas);
+        return;
+    }
+    if (steps < 1) steps = 1;
+    int ox = 0, oy = 0;
+    window_abs_logical(w, t, ox, oy);
+    const int ax1 = ox + x1, ay1 = oy + y1;
+    const int ax2 = ox + x2, ay2 = oy + y2;
+    imgchain_log("probe_drag", "canvas=%p from=%d,%d to=%d,%d steps=%d hit=%p", canvas, ax1, ay1,
+                 ax2, ay2, steps, (void*)hit_test(t->win, ax1, ay1));
+    dispatch_mouse(t, wxEVT_MOTION, ax1, ay1, wxMouseEvent::FL_MOTION, 1, 0);
+    dispatch_mouse(t, wxEVT_LEFT_DOWN, ax1, ay1, 0, 1, 0);
+    for (int i = 1; i <= steps; ++i) {
+        const int x = ax1 + (ax2 - ax1) * i / steps;
+        const int y = ay1 + (ay2 - ay1) * i / steps;
+        dispatch_mouse(t, wxEVT_MOTION, x, y,
+                       wxMouseEvent::FL_MOTION | wxMouseEvent::FL_LEFT_DOWN, 1, 0);
+    }
+    dispatch_mouse(t, wxEVT_LEFT_UP, ax2, ay2, 0, 1, 0);
+}
+
 static void handle_motion(SrTop* t, const SDL_Event& e)
 {
     const double sc = top_scale(t);

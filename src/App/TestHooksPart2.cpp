@@ -754,6 +754,52 @@ void poll_hooks_part2(const std::string& dir)
     }
 }
 
+// SIMP-37 验收通道（平台级）：真实鼠标链路上「按下状态」是否同步，只能经平台派发才验得到。
+// 应用层自建 wx 事件再手写 m_leftDown = true 会绕过 set_flags，等于用恒真量当判据。
+//   sr_test_pdrag.txt   = x1 y1 x2 y2 [steps]  → 拖选后落 sr_test_pdrag_dump.txt
+//   sr_test_pdclick.txt = x y                  → 平台级双击后落 sr_test_pdclick_dump.txt
+namespace {
+
+void sel_state_dump(const std::string& path, const char* tag)
+{
+    std::ofstream rf(path, std::ios::trunc);
+    if (!rf || !g_host.active) return;
+    const std::string text = extract_selection_text();
+    rf << tag << " sel_begin=" << g_host.active->textSel.begin
+       << " sel_end=" << g_host.active->textSel.end
+       << " sel_valid=" << (g_host.active->textSel.valid ? 1 : 0)
+       << " textlen=" << text.size() << std::endl;
+}
+
+} // namespace
+
+void poll_platform_sel_probes(const std::string& dir)
+{
+    std::error_code hookEc;
+    if (std::filesystem::exists(dir + "sr_test_pdrag.txt")) {
+        int x1 = 0, y1 = 0, x2 = 0, y2 = 0, steps = 14;
+        {
+            std::ifstream f(dir + "sr_test_pdrag.txt");
+            if (f) f >> x1 >> y1 >> x2 >> y2 >> steps;
+        }
+        std::filesystem::remove(dir + "sr_test_pdrag.txt", hookEc);
+        if (g_host.canvas) plat::probe_drag_at(g_host.canvas, x1, y1, x2, y2, steps);
+        if (wxTheApp) wxTheApp->Yield(true);
+        sel_state_dump(dir + "sr_test_pdrag_dump.txt", "pdrag");
+    }
+    if (std::filesystem::exists(dir + "sr_test_pdclick.txt")) {
+        int x = 0, y = 0;
+        {
+            std::ifstream f(dir + "sr_test_pdclick.txt");
+            if (f) f >> x >> y;
+        }
+        std::filesystem::remove(dir + "sr_test_pdclick.txt", hookEc);
+        if (g_host.canvas) plat::probe_dclick_at(g_host.canvas, x, y);
+        if (wxTheApp) wxTheApp->Yield(true);
+        sel_state_dump(dir + "sr_test_pdclick_dump.txt", "pdclick");
+    }
+}
+
 } // namespace ui_portable
 
 #endif // SR_ENABLE_TEST_HOOKS
