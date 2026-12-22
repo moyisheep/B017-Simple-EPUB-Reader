@@ -3146,7 +3146,18 @@ static void poll_test_hooks_body()
             }
             // 悬停呈现取证：模式 + 行可用宽/标题实测宽（判断是否需要滚动或折行）。
             if (std::filesystem::exists(dir + "sr_test_toc_preview.txt")) {
+                bool expand = false;
+                {
+                    std::ifstream f(dir + "sr_test_toc_preview.txt");
+                    std::string line;
+                    while (std::getline(f, line))
+                        if (line.rfind("expand=1", 0) == 0) expand = true;
+                }
                 std::filesystem::remove(dir + "sr_test_toc_preview.txt", hookEc);
+                if (expand && g_host.toc) {   // 展开到全深度，深层行才量得到
+                    g_host.toc->ExpandAll();
+                    for (int k = 0; k < 10; ++k) { wxTheApp->Yield(true); wxMilliSleep(20); }
+                }
                 std::ofstream rf(dir + "sr_test_toc_preview_result.txt", std::ios::trunc);
                 if (rf && g_host.toc) {
                     rf << "mode=" << (g_host.toc->Mode() == TocListView::HoverMode::Marquee ? "marquee"
