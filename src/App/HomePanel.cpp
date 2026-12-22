@@ -62,10 +62,12 @@ constexpr int kShelfHeights[4] = { 86, 122, 96, 108 };    // 四本的高度序�
 // 记录态书脊要放下**两排**竖排字（书名 11 DIP + 作者·时长 9 DIP + 2 间距 + 左右各 4），
 // 所以按插画顺序加宽到 32–42 DIP：顺序与相对高低保留，只放大。空态**同宽**——
 // 两态切换时书组不整体跳动（Captain 让我判：同宽更稳，取同宽）。
-constexpr int kShelfWidths[4]  = { 32, 38, 42, 32 };
+// 再放宽一档（32→40）：9 DIP 的信息列 + 11 DIP 的书名列 + 5 DIP 列距 + 左右各 4
+// 需要 33 DIP 净宽，40 宽才有 7 DIP 余量，不再靠压缩间距硬塞。
+constexpr int kShelfWidths[4]  = { 40, 46, 50, 40 };
 constexpr int kShelfInkPadX    = 4;    // 文字距书脊左右边缘
 constexpr int kShelfInkPadY    = 8;    // 文字距书脊上下边缘
-constexpr int kShelfColGap     = 2;    // 两排之间的间距
+constexpr int kShelfColGap     = 5;    // 两排之间的间距（盒间距；墨迹间隙实测见报告）
 constexpr int kShelfRadius     = 3;    // 书脊圆角
 constexpr int kShelfArtW = 17 + 24 + 26 + 14 + 3 * 6;     // 插画原宽（99）
 // 参照图（1282 px / 1.25）量测 → 按卡宽 716 / 参照卡宽 894 折算后，插画≈原尺寸 1.1×。
@@ -121,6 +123,56 @@ struct Fonts {
     wxFont summary, cover, coverMeta;
     wxFont emptyTitle, emptyText, emptyCta, emptyLink;
 };
+
+// 截断后括号可能只剩开的一半（`三体全集（十周年`）——把**未闭合的开括号连同其后内容**一起砍掉，
+// 比在行末补一个右括号更诚实：读者看到 `三体全集…`，而不是凭空长出来的 `）`。
+// 全部用码位判断（ASCII 源码，避开源文件编码陷阱）。
+wxString balance_brackets(const wxString& in)
+{
+    static const wxUniChar kOpens[] = { 0xFF08, 0x300C, 0x300E, 0x300A, 0x3008, 0x3010 };
+    static const wxUniChar kCloses[] = { 0xFF09, 0x300D, 0x300F, 0x300B, 0x3009, 0x3011 };
+    wxString out = in;
+    for (;;) {
+        int depth = 0;
+        int cutAt = -1;
+        for (int i = static_cast<int>(out.length()) - 1; i >= 0; --i) {
+            const wxUniChar ch = out[i];
+            bool isClose = false;
+            for (wxUniChar c : kCloses) {
+                if (ch == c) { isClose = true; break; }
+            }
+            if (isClose) { ++depth; continue; }
+            bool isOpen = false;
+            for (wxUniChar o : kOpens) {
+                if (ch == o) { isOpen = true; break; }
+            }
+            if (isOpen) {
+                if (depth == 0) { cutAt = i; break; }
+                --depth;
+            }
+        }
+        if (cutAt < 0) break;
+        out = out.Left(static_cast<size_t>(cutAt));
+    }
+    return out;
+}
+
+wxString trim_open_tail_impl(const wxString& in)
+{
+    // 尾部落单的开括号/顿号/空格：先剥掉，再补省略号。
+    static const wxUniChar kTail[] = { 0xFF08, 0x300C, 0x300E, 0x300A, 0x3008, 0x3010,
+                                       0x0028, 0x005B, 0x007B, 0x3001, 0x0020 };
+    wxString out = in;
+    for (;;) {
+        if (out.empty()) break;
+        bool trimmed = false;
+        for (wxUniChar c : kTail) {
+            if (out.Last() == c) { out.RemoveLast(); trimmed = true; break; }
+        }
+        if (!trimmed) break;
+    }
+    return out;
+}
 
 Fonts make_fonts()
 {
@@ -190,6 +242,17 @@ ShelfTone shelf_slot_tone(int slot, const std::string& key, bool dark)
     return ShelfTone{ v, v, v };
 }
 
+// 按**书脊底色**取一个能拉开指定亮度差的中性字色（浅脊往暗走、深脊往亮走）。
+// contrast = 目标亮度差（0..1）。这样浅脊/深脊两个方向都由同一条规则保证可读。
+wxColour ink_on(const ShelfTone& t, double contrast)
+{
+    const double lum = (0.299 * t.r + 0.587 * t.g + 0.114 * t.b) / 255.0;
+    const double target = lum > 0.5 ? std::max(0.0, lum - contrast)
+                                    : std::min(1.0, lum + contrast);
+    const int v = std::clamp(static_cast<int>(std::lround(target * 255.0)), 0, 255);
+    return wxColour(v, v, v);
+}
+
 ShelfTone shelf_tone(const std::string& key, bool dark)
 {
     // 参照图是**去色的灰阶**：浅灰三档 + 一根深色强调（深色钉在最高的那一格）。
@@ -239,9 +302,9 @@ Skin make_skin()
     s.hover  = uikit::Col(t.hover_bg);
     // 轨道 = 面板底 92% + 正文墨 8%：亮/暗主题都只是"比底色深一点点"。
     {
-        const int tr = (s.panel.Red() * 92 + s.ink1.Red() * 8) / 100;
-        const int tg = (s.panel.Green() * 92 + s.ink1.Green() * 8) / 100;
-        const int tb = (s.panel.Blue() * 92 + s.ink1.Blue() * 8) / 100;
+        const int tr = (s.panel.Red() * 82 + s.ink1.Red() * 18) / 100;
+        const int tg = (s.panel.Green() * 82 + s.ink1.Green() * 18) / 100;
+        const int tb = (s.panel.Blue() * 82 + s.ink1.Blue() * 18) / 100;
         s.track = wxColour(tr, tg, tb);
     }
     if (std::getenv("SR_HOME_TRACE")) {
@@ -283,6 +346,13 @@ bool inside(const wxRect& r, double x, double y)
 }
 
 } // namespace
+
+// 对外包装：截断去悬空开括号的规则既是绘制路径的一部，也是可被用例直接验的函数。
+// 对外规则 = 先砍掉未闭合的括号段，再剥掉尾部的悬空开括号/顿号/空格。
+wxString trim_open_tail(const wxString& in)
+{
+    return trim_open_tail_impl(balance_brackets(in));
+}
 
 // ---------------------------------------------------------------------------
 // 数据聚合
@@ -675,9 +745,14 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
             const double radius = tr.height / 2.0;
             cv.Round(tr, radius, s.track);
             const double ratio = static_cast<double>(d.progressPct) / 100.0;
-            const int wMax = std::max(W(kCardProgH), tr.width - 2 * W(1));
+            // 填充不取纯 accent（100% 时会被读成一条黑粗线）：往面板底混 40%。
+            const wxColour fill((s.accent.Red() * 60 + s.panel.Red() * 40) / 100,
+                                (s.accent.Green() * 60 + s.panel.Green() * 40) / 100,
+                                (s.accent.Blue() * 60 + s.panel.Blue() * 40) / 100);
+            const int reveal = W(2);   // 两端各露 2 DIP 轨道（1.25 缩放下约 2.5 设备像素，肉眼可见）
+            const int wMax = std::max(W(kCardProgH), tr.width - 2 * reveal);
             const int fw = std::clamp(static_cast<int>(std::lround(wMax * ratio)), W(kCardProgH), wMax);
-            cv.Round(wxRect(tr.x + W(1), tr.y, fw, tr.height), radius, s.accent);
+            cv.Round(wxRect(tr.x + reveal, tr.y, fw, tr.height), radius, fill);
         }
         {
             const wxRect r = R(m_go);
@@ -713,12 +788,8 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
         // ---- 书架：与空态**同一处、同一尺寸**；有记录的书写竖排书名，整本可点 ----
         const int shelfN = std::min<int>(static_cast<int>(d.rows.size()), kMaxRows);
         const bool dark = theme::is_dark();
-        // 书脊字色按**底色亮度**取（浅书脊压深字、深书脊压浅字），不靠主题猜。
-        auto spine_ink = [](const ShelfTone& t) {
-            const int lum = (299 * static_cast<int>(t.r) + 587 * static_cast<int>(t.g)
-                             + 114 * static_cast<int>(t.b)) / 1000;
-            return lum > 150 ? wxColour(48, 44, 40) : wxColour(238, 238, 238);
-        };
+        // 书名 ≥45% 亮度差、信息列 ≥28%——两个方向（浅脊/深脊）都按底色算，不按主题猜。
+        auto spine_ink = [](const ShelfTone& t) { return ink_on(t, 0.50); };
         const bool horiz = home_cover_horizontal();
         for (int i = 0; i < shelfN; ++i) {
             const wxRect& br = m_rows[i];
@@ -786,8 +857,9 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
                 wxString shown = uikit::U8(text);
                 bool cut = false;
                 if (static_cast<int>(shown.length()) > cap) {
-                    shown = shown.Left(static_cast<size_t>(std::max(1, cap - 1)))
-                            + wxString::FromUTF8("\xE2\x80\xA6");
+                    shown = shown.Left(static_cast<size_t>(std::max(1, cap - 1)));
+                    shown = trim_open_tail(shown);   // 半截括号整段砍掉 + 行末不留悬空开括号
+                    shown += wxString::FromUTF8("\xE2\x80\xA6");
                     cut = true;
                 }
                 if (countFit) {
@@ -803,17 +875,16 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
                     y += step;
                 }
             };
-            // 信息列：书名色往书脊底色里压 55%，保证在任何底色的脊上都读得出来（暗脊浅、浅脊深）。
-            const wxColour metaInk(
-                (coverInk.Red() * 55 + tone.r * 45) / 100,
-                (coverInk.Green() * 55 + tone.g * 45) / 100,
-                (coverInk.Blue() * 55 + tone.b * 45) / 100);
+            const wxColour metaInk = ink_on(tone, 0.34);
+            d.coverNameLen[i] = static_cast<int>(uikit::U8(row.title).length());
+            d.coverMetaLen[i] = static_cast<int>(uikit::U8(row.coverMeta).length());
             wxFont noop1 = f.cover, noop2 = f.coverMeta;
             stack(row.title, f.cover, rightX, colNameW, coverInk, true, noop1);
             stack(row.coverMeta, f.coverMeta, leftX2, colMetaW, metaInk, false, noop2);
         }
         for (int i = shelfN; i < kMaxRows; ++i) {
             d.coverFit[i] = Data::CoverFit{};
+            d.coverNameLen[i] = d.coverMetaLen[i] = 0;
             m_coverName[i] = m_coverMeta[i] = m_coverFill[i] = wxRect();
         }
         (void)spine_ink;

@@ -78,11 +78,17 @@ struct Data {
         bool ellipsis = false;
     };
     mutable CoverFit coverFit[4];
+    mutable int coverNameLen[4] = { 0, 0, 0, 0 };   // 书名/信息列的实际字符数（0 = 数据缺项）
+    mutable int coverMetaLen[4] = { 0, 0, 0, 0 };
     std::string emptyTitle;
     std::string emptyText;
     std::string emptyCta;
     std::vector<Row> rows;    // 最近阅读（第 2 本起，最多 5 行）
 };
+
+// 书脊书名截断前去掉尾部的悬空开括号/标点（`（「『《〈【( [ {` 与空格），
+// 避免出现「三体全集（十周年…」这种行末挂半个括号的观感。钩子直接调它做用例。
+wxString trim_open_tail(const wxString& in);
 
 // 聚合主页数据（统计/书目 → 呈现层模型）。成本 = 一次 stats_load，调用方按需缓存。
 Data load_data();
