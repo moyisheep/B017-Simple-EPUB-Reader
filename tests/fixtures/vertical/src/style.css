@@ -1,0 +1,77 @@
+@charset "utf-8";
+
+@font-face {
+    font-family: "UpSung";
+    src: url("file:///C:/Windows/Fonts/simsun.ttc");
+}
+
+/* 竖排基准：字身 1em、行距 1.5（列距 24px）。行距语义按浏览器/ JLReq：
+   列距 = line-height，列内字进 = 字身。应用若把行距作用在列内字进上，ch01 就会红。 */
+html {
+    writing-mode: vertical-rl;
+    -epub-writing-mode: vertical-rl;
+    text-orientation: mixed;
+    font-family: "UpSung", "SimSun", serif;
+    font-size: 16px;
+    line-height: 24px;
+    margin: 0;
+    padding: 0;
+    color: #111;
+}
+
+body {
+    margin: 0;
+    padding: 16px;
+}
+
+p {
+    margin: 0;
+}
+
+h1, h2 {
+    font-weight: normal;
+    font-size: 2em;
+    line-height: 2;
+    margin-top: 2em;
+}
+
+.indent {
+    text-indent: 1em;
+}
+
+.poem {
+    margin: 0 0 0 1em;
+}
+
+.chapter-title {
+    font-size: 1.25em;
+    line-height: 2;
+    margin-top: 1em;
+}
+
+/* 章三：注音 50%（JLReq ルビは親文字の 1/2） */
+ruby {
+    ruby-position: over;
+}
+
+rt {
+    font-size: 50%;
+}
+
+/* 章五：竖排里的表格，边框细、单元格不额外加 padding，便于几何可比对 */
+table {
+    border-collapse: collapse;
+    font-size: 16px;
+    line-height: 24px;
+}
+
+td, th {
+    border: 1px solid #444;
+    padding: 0;
+    font-weight: normal;
+}
+
+/* 章六：长段落，显式不设 text-align，判断分列时的行高溢出 */
+.long {
+    text-indent: 1em;
+}

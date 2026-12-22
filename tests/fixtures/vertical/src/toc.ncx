@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1" xml:lang="zh-Hant">
+<head><meta name="dtb:uid" content="urn:uuid:vertical-fixture-sunzi-0001"/><meta name="dtb:depth" content="1"/></head>
+<docTitle><text>孫子兵法（竖排测试夹具）</text></docTitle>
+<navMap>
+<navPoint id="n1" playOrder="1"><navLabel><text>第一篇　計篇</text></navLabel><content src="ch01.xhtml"/></navPoint>
+<navPoint id="n2" playOrder="2"><navLabel><text>第二篇　作戰篇</text></navLabel><content src="ch02.xhtml"/></navPoint>
+<navPoint id="n3" playOrder="3"><navLabel><text>第三篇　謀攻篇</text></navLabel><content src="ch03.xhtml"/></navPoint>
+<navPoint id="n4" playOrder="4"><navLabel><text>第四篇　形篇</text></navLabel><content src="ch04.xhtml"/></navPoint>
+<navPoint id="n5" playOrder="5"><navLabel><text>第五篇　兵勢篇</text></navLabel><content src="ch05.xhtml"/></navPoint>
+<navPoint id="n6" playOrder="6"><navLabel><text>第六篇　虛實篇</text></navLabel><content src="ch06.xhtml"/></navPoint>
+</navMap>
+</ncx>

@@ -1,0 +1,178 @@
+{
+  "_comment": "竖排夹具的期望几何。每条断言必须带 source_kind：spec=JLReq/标准条文；browser=Chromium 实测语义（若与 spec 冲突以 spec 为准）；reference=参考书实测。值不许从我们的实现倒推。",
+  "pins": {
+    "base_font_px": 16,
+    "line_height_px": 24,
+    "stage": [
+      772,
+      688
+    ],
+    "viewport": [
+      804,
+      720
+    ],
+    "device_scale_factor": 1
+  },
+  "chapters": {
+    "ch01": {
+      "goal": "纯竖排正文 + 直排标点（。，；：？！」（））",
+      "assertions": [
+        {
+          "id": "char_advance",
+          "kind": "char_advance",
+          "expect": 16.0,
+          "tol": 0.8,
+          "source_kind": "spec",
+          "source": "JLReq 3.1.1 字進=字身(1em)；夹具 font-size:16px"
+        },
+        {
+          "id": "column_pitch",
+          "kind": "column_pitch",
+          "expect": 24.0,
+          "tol": 0.8,
+          "source_kind": "browser",
+          "source": "夹具 line-height:24px（1.5em，JIS X 4051 行間=1/2 字身）；Chromium 竖排把 line-height 用作列距。若与 spec 冲突以 spec 为准"
+        },
+        {
+          "id": "period_ink_right_top",
+          "kind": "punct_ink_quadrant",
+          "cp": "。",
+          "expect": {
+            "x_rel_min": 0.55,
+            "y_rel_max": 0.45
+          },
+          "source_kind": "spec",
+          "source": "JLReq 3.1.6 句読点は字框の右上に置く"
+        },
+        {
+          "id": "comma_ink_right_top",
+          "kind": "punct_ink_quadrant",
+          "cp": "，",
+          "expect": {
+            "x_rel_min": 0.55,
+            "y_rel_max": 0.45
+          },
+          "source_kind": "spec",
+          "source": "JLReq 3.1.6（コンマも句読点と同じ位置）"
+        }
+      ]
+    },
+    "ch02": {
+      "goal": "竖排里的西文与数字（13 / 公元前 500 年 / A.D. 500）",
+      "assertions": [
+        {
+          "id": "digit_rotated_90",
+          "kind": "glyph_ink_aspect",
+          "el": "num13",
+          "cp": "1",
+          "expect": {
+            "w_over_h_min": 1.05
+          },
+          "source_kind": "spec",
+          "source": "JLReq 3.1.7 縦組の欧文・数字は 90 度回転して組む（夹具 text-orientation:mixed）"
+        },
+        {
+          "id": "latin_rotated_90",
+          "kind": "glyph_ink_aspect",
+          "el": "ad",
+          "cp": "A",
+          "expect": {
+            "w_over_h_min": 1.05
+          },
+          "source_kind": "spec",
+          "source": "JLReq 3.1.7 欧文は回転配置"
+        }
+      ]
+    },
+    "ch03": {
+      "goal": "注音 ruby 与行内夹注",
+      "assertions": [
+        {
+          "id": "ruby_rt_half_size",
+          "kind": "element_size",
+          "el": "rt1",
+          "expect": {
+            "w_max": 9.0
+          },
+          "source_kind": "spec",
+          "source": "JLReq 3.3.1 ルビの字身は親文字の 50%（16px → 8px）；竖排下 rt 的横轴宽度=注音字号，纵轴长度是注音串长度（不参与判定）"
+        },
+        {
+          "id": "ruby_rt_on_right",
+          "kind": "element_relative",
+          "el": "rt1",
+          "base": "ruby1",
+          "expect": {
+            "dx_min": 4.0
+          },
+          "source_kind": "spec",
+          "source": "JLReq 3.3.1 縦組のルビは親文字の右側（行間）に付く → rt 的 x 必须大于亲文字 x"
+        },
+        {
+          "id": "inline_note_single_column",
+          "kind": "element_size",
+          "el": "jiazhu",
+          "expect": {
+            "w_max_plus": 1.0
+          },
+          "source_kind": "spec",
+          "source": "行内夹注不换列：宽度不超过一个字框（16px）；warichu 无 oracle，见 no_oracle"
+        }
+      ],
+      "no_oracle": [
+        {
+          "id": "warichu_double_line",
+          "note": "双行夹注（warichu）Edge 159 不支持，夹具用同字号 .note 行内文本替代；判据只能按 JLReq 4.3.3 人工看截图，报告里必须标注「无 oracle」。"
+        }
+      ]
+    },
+    "ch04": {
+      "goal": "诗词：强制换行在竖排下成为独立列",
+      "assertions": [
+        {
+          "id": "poem_lines_are_columns",
+          "kind": "element_columns",
+          "el": "poem1",
+          "expect": 3,
+          "tol": 0,
+          "source_kind": "spec",
+          "source": "JLReq 诗的短行：每个 <br/> 换行在竖排中就是一列（3 行 → 3 列）"
+        }
+      ]
+    },
+    "ch05": {
+      "goal": "表格在竖排下的方向",
+      "assertions": [
+        {
+          "id": "table_rows_become_columns",
+          "kind": "element_columns",
+          "el": "tbl1",
+          "expect": 6,
+          "tol": 0,
+          "source_kind": "browser",
+          "source": "竖排表格把横排的行方向变成列方向：本表 1 表头 + 5 数据行 = 6 行 → 6 列（Chromium 实测；W3C writing-modes 规范同向）"
+        }
+      ]
+    },
+    "ch06": {
+      "goal": "长段落在竖排下的分列与列高溢出",
+      "assertions": [
+        {
+          "id": "paragraph_paginates",
+          "kind": "chapter_columns_at_least",
+          "expect": 2,
+          "source_kind": "spec",
+          "source": "一段长文必须分到多列：列高 = 688px，1 列只容 43 字，本文 400+ 字"
+        },
+        {
+          "id": "no_vertical_overflow",
+          "kind": "no_overflow",
+          "expect": 688,
+          "tol": 1.0,
+          "source_kind": "spec",
+          "source": "任何字的 box 底边不得越过 stage 高度 688（越界=列高溢出）"
+        }
+      ]
+    }
+  }
+}
