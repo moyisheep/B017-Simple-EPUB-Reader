@@ -502,13 +502,24 @@ void case_corpus(const fs::path& data_dir)
         }
         // 查询词从书里自取（首章中段的 8 字节）：保证命中数 > 0，
         // 否则 old==new 会退化成 0==0 的空断言。
-        const std::string probe = book->get_plain_text(0);
+        std::string probe;
+        int probe_chapter = -1;
+        for (int i = 0; i < static_cast<int>(book->get_spine().size()); ++i) {
+            const std::string t = book->get_plain_text(i);
+            if (t.size() > 64) {
+                probe = t;
+                probe_chapter = i;
+                break;
+            }
+        }
         const std::string query =
-            probe.size() > 64 ? probe.substr(probe.size() / 2, 8) : std::string();
+            probe.empty() ? std::string() : probe.substr(probe.size() / 2, 8);
         if (query.empty()) {
             std::printf("  [SKIP] %s：首章没有足够文本取自取查询词\n", ext);
             continue;
         }
+        std::printf("  [%s] query_chapter=%d plain_bytes=%zu\n", tag, probe_chapter,
+                    probe.size());
         const Totals t = compare_channels(*book, tag, query, 3);
         check(t.chapters > 0, tag + " 实际比对了章节（非空断言）");
         check(t.new_hits > 0, tag + " 自取查询词确实命中（非空断言）");
