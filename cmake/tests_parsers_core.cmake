@@ -121,6 +121,7 @@ add_executable(test_pdf_pixel_path
 target_link_libraries(test_pdf_pixel_path PRIVATE core)
 target_include_directories(test_pdf_pixel_path PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${STB_INCLUDE_DIR}    # 导出 PNG 与像素面直出的逐通道对照要解 PNG
 )
 target_compile_features(test_pdf_pixel_path PRIVATE cxx_std_17)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll")

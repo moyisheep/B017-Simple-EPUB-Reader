@@ -20,6 +20,8 @@
 #include <string>
 #include <vector>
 
+#include <stb_image.h>
+
 static int g_fail = 0;
 #define CHECK(cond) do { if (!(cond)) { \
     std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_fail; \
@@ -236,6 +238,35 @@ int main()
                             ar[ci + 3], ar[0], ar[1], ar[2], ar[3]);
                 // 整页被 50% 遮罩覆盖 ⇒ 混色像素应占全页四分之一以上（纯红/纯白都不算混色）。
                 CHECK(half > static_cast<long long>(aw) * ah / 4);
+
+                // 导出 PNG 与像素面直出必须逐通道一致（用户可见口径）：同一个夹具走
+                // get_binary("#img=1") → PNG 解码，与 page_rgba 的 RGBA 逐像素比。红蓝互换
+                // 是这条唯一能必红的缺陷（混色页把 (255,127,127) 变成 (127,127,255)）。
+                const std::vector<std::uint8_t> png = alpha_book.get_binary("", "#img=1");
+                CHECK(!png.empty());
+                int pw = 0, ph = 0, pcomp = 0;
+                unsigned char* dec = png.empty()
+                                         ? nullptr
+                                         : stbi_load_from_memory(png.data(),
+                                                                 static_cast<int>(png.size()),
+                                                                 &pw, &ph, &pcomp, 4);
+                CHECK(dec != nullptr);
+                if (dec) {
+                    CHECK(pw == aw && ph == ah);
+                    long long diff = 0;
+                    if (pw == aw && ph == ah) {
+                        for (std::size_t i = 0; i + 3 < ar.size(); i += 4) {
+                            if (dec[i] != ar[i] || dec[i + 1] != ar[i + 1] ||
+                                dec[i + 2] != ar[i + 2])
+                                ++diff;
+                        }
+                    }
+                    std::printf("png vs rgba: %dx%d diff_px=%lld png=(%u,%u,%u) "
+                                "rgba=(%u,%u,%u)\n",
+                                pw, ph, diff, dec[0], dec[1], dec[2], ar[0], ar[1], ar[2]);
+                    CHECK(diff == 0);
+                    stbi_image_free(dec);
+                }
             }
         }
     }
