@@ -1,5 +1,6 @@
 // A1-2 命令面板中性目录回归：空查询全列 / ASCII 大小写不敏感子串命中 / 无命中 /
-// 目录完整性（壳层 16 + 语义命令 31 全覆盖；id 唯一；文案键/分类键非空）。
+// 目录完整性（壳层 + 语义命令全覆盖；id 唯一；文案键/分类键非空）。
+// 条数一律从 palette::shell_count()/cmd_count() 取，不写死常量。
 #define NOMINMAX
 #include "../App/PaletteCatalog.h"
 
@@ -25,7 +26,12 @@ int main()
     {
         const auto empty = palette::query("");
         check(empty.size() == all.size(), "empty query returns full table");
-        check(empty.size() == 47, "catalog total = 16 shell + 31 cmd");
+        // 条数不写死常量：从注册表 API 取（606bc977 删掉「图片窗」入口后，写死的 47 变成
+        // 永假断言，而 stale 二进制又把这条红盖了很久——见批报「陈旧测试二进制」一节的教训）。
+        check(empty.size() == palette::shell_count() + palette::cmd_count(),
+              "catalog total = shell_count + cmd_count");
+        check(palette::shell_count() > 0 && palette::cmd_count() > 0,
+              "both kinds non-empty");
     }
 
     // ---- 2. 子串命中：ASCII 大小写不敏感 ----
@@ -55,7 +61,12 @@ int main()
 
     // ---- 4. 目录完整性 ----
     {
-        check(palette::shell_count() == 16, "shell commands = 16");
+        {
+            std::size_t shells = 0, semantic = 0;
+            for (const auto& e : all) (e.kind == palette::Kind::Shell ? shells : semantic)++;
+            check(shells == palette::shell_count(), "shell_count matches entry kinds");
+            check(semantic == palette::cmd_count(), "cmd_count matches entry kinds");
+        }
         check(palette::cmd_count() == 31, "semantic commands = 31");
 
         std::set<std::string> ids;
@@ -78,7 +89,7 @@ int main()
         // 抽样覆盖：代表性壳层命令与语义命令均在目录内。
         const std::set<std::string> must = {
             "shell.open", "shell.home", "shell.exit", "shell.find", "shell.find_full",
-            "shell.image", "shell.shot", "shell.prefs", "shell.stats", "shell.font",
+            "shell.shot", "shell.prefs", "shell.stats", "shell.font",
             "shell.tab_next", "shell.tab_prev", "shell.tab_close",
             "cmd.font_bigger", "cmd.font_smaller", "cmd.font_reset",
             "cmd.line_up", "cmd.line_down", "cmd.line_reset",
@@ -94,7 +105,7 @@ int main()
         bool covered = true;
         for (const auto& m : must)
             if (ids.find(m) == ids.end()) { std::printf("missing: %s\n", m.c_str()); covered = false; }
-        check(covered, "all 39 representative entries present");
+        check(covered, "representative entries present");
     }
 
     std::printf("palette_catalog: %d passed, %d failed\n", g_pass, g_fail);
