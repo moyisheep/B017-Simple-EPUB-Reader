@@ -109,10 +109,39 @@ namespace {
     // 旧实现的第二遍要把整个文件再读一遍、逐字节比对行尾（38MB 单本约 1.7–1.9 s，
     // 占开书总耗时 3/4），而真正需要的只是「几个块切点各自落在哪一行」。切点数量
     // 是 O(块数)≈300 个，每个切点读 8KB 窗口即可定位行边界，第二遍整文件读就此消失。
+    // 源字节读取：内存来源直接用缓冲，路径来源仍按需 seek/read。切片、扫标题、取块
+    // 三处共用同一口径，避免「内存来源」与「文件来源」两条路径各写一套逻辑而慢慢分叉。
+    class ByteSource {
+    public:
+        ByteSource(std::shared_ptr<const std::vector<std::uint8_t>> mem, const std::string& path8)
+            : m_mem(std::move(mem)) {
+            if (!m_mem) m_file.open(bookutil::os_path(path8), std::ios::binary);
+        }
+        bool ok() const { return m_mem ? true : static_cast<bool>(m_file); }
+        bool from_memory() const { return static_cast<bool>(m_mem); }
+        // 从 pos 读至多 want 字节；返回实际读到的字节数（越界返回 0）。
+        size_t read(uint64_t pos, void* dst, size_t want) {
+            if (want == 0) return 0;
+            if (m_mem) {
+                if (pos >= m_mem->size()) return 0;
+                const size_t avail = static_cast<size_t>(m_mem->size() - pos);
+                const size_t n = want < avail ? want : avail;
+                std::memcpy(dst, m_mem->data() + pos, n);
+                return n;
+            }
+            m_file.clear();
+            m_file.seekg(static_cast<std::streamoff>(pos), std::ios::beg);
+            m_file.read(reinterpret_cast<char*>(dst), static_cast<std::streamsize>(want));
+            return static_cast<size_t>(m_file.gcount());
+        }
+    private:
+        std::shared_ptr<const std::vector<std::uint8_t>> m_mem;
+        std::ifstream m_file;
+    };
     class LineCutter {
     public:
-        LineCutter(std::ifstream& file, uint64_t file_size, uint64_t base, TxtEnc enc)
-            : m_file(file), m_file_size(file_size), m_base(base), m_enc(enc) {}
+        LineCutter(ByteSource& src, uint64_t file_size, uint64_t base, TxtEnc enc)
+            : m_src(src), m_file_size(file_size), m_base(base), m_enc(enc) {}
 
         // [from, limit) 内第一个行尾（换行之后的位置）；区间内没有换行时返回 kNoCut。
         uint64_t line_end_after(uint64_t from, uint64_t limit) {
@@ -165,15 +194,12 @@ namespace {
     private:
         bool read_at(uint64_t pos, size_t want) {
             m_window.resize(want);
-            m_file.clear();
-            m_file.seekg(static_cast<std::streamoff>(pos), std::ios::beg);
-            m_file.read(reinterpret_cast<char*>(m_window.data()),
-                        static_cast<std::streamsize>(want));
-            m_window.resize(static_cast<size_t>(m_file.gcount()));
+            const size_t got = m_src.read(pos, m_window.data(), want);
+            m_window.resize(got);
             return !m_window.empty();
         }
 
-        std::ifstream& m_file;
+        ByteSource& m_src;
         uint64_t m_file_size;
         uint64_t m_base;
         TxtEnc m_enc;
@@ -633,6 +659,8 @@ struct TextBook::Impl {
 
     std::string book_path;
     std::string current_dir;
+    // 内存来源背衬：非空表示本书从缓冲解析，块内容一律从这里取（不再碰磁盘）。
+    std::shared_ptr<const std::vector<std::uint8_t>> mem;
     std::string title;
     TxtEnc enc = TxtEnc::Utf8;
     std::vector<ChunkIndex> chunks;        // 块字节区间 + 目录标签（惰性取块）
@@ -653,9 +681,29 @@ struct TextBook::Impl {
     mem::BoundedLruCache<std::string, std::string> html_cache{
         "txt-html", mem::policy::kTxtHtml, TXT_CACHE_ENTRIES};
 
+    // 块字节读取：内存来源直接切片，路径来源维持既有的「按块重开文件」口径。
+    bool read_bytes(uint64_t off, uint64_t len, std::vector<std::uint8_t>& out) const {
+        out.clear();
+        if (len == 0) return true;
+        if (mem) {
+            if (off > mem->size() || len > mem->size() - off) return false;
+            out.assign(mem->begin() + static_cast<std::ptrdiff_t>(off),
+                       mem->begin() + static_cast<std::ptrdiff_t>(off + len));
+            return true;
+        }
+        std::ifstream cf(bookutil::os_path(book_path), std::ios::binary);
+        if (!cf) return false;
+        cf.seekg(static_cast<std::streamoff>(off), std::ios::beg);
+        out.resize(static_cast<size_t>(len));
+        cf.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(len));
+        if (static_cast<uint64_t>(cf.gcount()) != len) { out.clear(); return false; }
+        return true;
+    }
+
     void clear() {
         book_path.clear();
         current_dir.clear();
+        mem.reset();
         title.clear();
         chunks.clear();
         chapters.clear();
@@ -702,11 +750,10 @@ void add_heading_line(const uint8_t* p, size_t n, TxtEnc enc, uint64_t offset,
 }
 
 // 扫全文找标题行；返回是否读到文件。
-bool scan_heading_lines(const std::string& path8, uint64_t start, TxtEnc enc,
+bool scan_heading_lines(ByteSource& src, uint64_t start, TxtEnc enc,
                         std::vector<HeadingLine>& out) {
-    std::ifstream f(bookutil::os_path(path8), std::ios::binary);
-    if (!f) return false;
-    f.seekg(static_cast<std::streamoff>(start), std::ios::beg);
+    if (!src.ok()) return false;
+    uint64_t read_pos = start;
     std::vector<uint8_t> carry;
     carry.reserve(TXT_READ_BLOCK + 4096);
     std::vector<uint8_t> block(TXT_READ_BLOCK);
@@ -716,11 +763,13 @@ bool scan_heading_lines(const std::string& path8, uint64_t start, TxtEnc enc,
     bool eof = false;
     for (;;) {
         if (!eof) {
-            f.read(reinterpret_cast<char*>(block.data()),
-                   static_cast<std::streamsize>(block.size()));
-            const size_t got = static_cast<size_t>(f.gcount());
-            if (got) carry.insert(carry.end(), block.begin(), block.begin() + got);
-            else eof = true;
+            const size_t got = src.read(read_pos, block.data(), block.size());
+            if (got) {
+                carry.insert(carry.end(), block.begin(), block.begin() + got);
+                read_pos += got;
+            } else {
+                eof = true;
+            }
         }
         size_t scan = line_begin;
         for (;;) {
@@ -808,33 +857,49 @@ bool chapter_toc_trusted(const std::vector<HeadingLine>& lines) {
 } // anonymous namespace
 
 bool TextBook::load(const bookio::Source& source) {
-    if (!source.has_path()) {
+    const bool from_mem = source.has_memory();
+    if (!from_mem && !source.has_path()) {
         impl->error_kind = LoadErrorKind::UnsupportedInMemory;
         return false;
     }
-    const std::string& path = source.path();
+    const std::string path8 = from_mem ? source.name_hint() : source.path();
     std::lock_guard<std::mutex> lk(impl->mtx);
     impl->clear();   // 已持 impl->mtx，直接清 Impl（公共 clear() 会重复加锁）
-    if (path.empty()) {
+    if (!from_mem && path8.empty()) {
         impl->error = "文件路径为空";
         impl->error_kind = LoadErrorKind::NotFound;
         return false;
     }
-    const std::string path8 = path;   // 入参即 UTF-8，内部统一 UTF-8 保存
-    impl->book_path = path8;
-    const size_t slash = path8.find_last_of("/\\");
-    impl->current_dir = (slash != std::string::npos)
-        ? path8.substr(0, slash + 1) : "./";
-
-    std::ifstream f(bookutil::os_path(path8), std::ios::binary | std::ios::ate);
-    if (!f) {
-        impl->error = "无法打开文本文件（不存在或没有读取权限）：" + path8;
-        impl->error_kind = LoadErrorKind::NotFound;
-        return false;
+    // 内存来源：不落盘、不留路径；book_path 保持空，块内容一律走 impl->mem。
+    impl->book_path = from_mem ? std::string() : path8;
+    if (from_mem) impl->mem = source.memory_ref();
+    if (!from_mem) {
+        const size_t slash = path8.find_last_of("/\\");
+        impl->current_dir = (slash != std::string::npos)
+            ? path8.substr(0, slash + 1) : "./";
     }
-    const std::streamoff fsz = f.tellg();
-    if (fsz < 0) {   // 不再设整文件大小上限（按需加载口径）
-        impl->error = "无法读取文件大小（文件可能被占用或读取失败）";
+
+    uint64_t fsz = 0;
+    if (from_mem) {
+        fsz = static_cast<uint64_t>(source.size());
+    } else {
+        std::ifstream f(bookutil::os_path(path8), std::ios::binary | std::ios::ate);
+        if (!f) {
+            impl->error = "无法打开文本文件（不存在或没有读取权限）：" + path8;
+            impl->error_kind = LoadErrorKind::NotFound;
+            return false;
+        }
+        const std::streamoff probe = f.tellg();
+        if (probe < 0) {   // 不再设整文件大小上限（按需加载口径）
+            impl->error = "无法读取文件大小（文件可能被占用或读取失败）";
+            impl->error_kind = LoadErrorKind::Io;
+            return false;
+        }
+        fsz = static_cast<uint64_t>(probe);
+    }
+    ByteSource src(from_mem ? source.memory_ref() : nullptr, path8);
+    if (!src.ok()) {
+        impl->error = "无法读取文本来源";
         impl->error_kind = LoadErrorKind::Io;
         return false;
     }
@@ -842,11 +907,12 @@ bool TextBook::load(const bookio::Source& source) {
     // ---- 编码探测（读头部，不整册读入） ----
     uint64_t index_start = 0;
     {
-        std::vector<uint8_t> head(static_cast<size_t>(std::min<std::streamoff>(fsz, 64 * 1024)));
-        if (!head.empty()) {
-            f.seekg(0, std::ios::beg);
-            f.read(reinterpret_cast<char*>(head.data()),
-                   static_cast<std::streamsize>(head.size()));
+        const size_t headWant = static_cast<size_t>(
+            std::min<uint64_t>(fsz, 64u * 1024u));
+        std::vector<uint8_t> head(headWant);
+        if (headWant) {
+            const size_t got = src.read(0, head.data(), headWant);
+            head.resize(got);
         }
         if (head.size() >= 3 && head[0] == 0xEF && head[1] == 0xBB && head[2] == 0xBF) {
             impl->enc = TxtEnc::Utf8;
@@ -875,18 +941,19 @@ bool TextBook::load(const bookio::Source& source) {
     if (ps != std::string::npos) name = name.substr(ps + 1);
     const size_t dot = name.find_last_of('.');
     if (dot != std::string::npos) name = name.substr(0, dot);
+    if (name.empty()) name = "未命名";   // 内存来源可能没有 name_hint
     impl->title = name;
 
     // ---- 第一遍：章节标题扫描（误判闸不通过则丢弃，退回定长分块） ----
     std::vector<HeadingLine> headings;
-    if (!scan_heading_lines(path8, index_start, impl->enc, headings) ||
+    if (!scan_heading_lines(src, index_start, impl->enc, headings) ||
         !chapter_toc_trusted(headings)) {
         headings.clear();
     }
 
     // ---- 切块：章节起点直接取第一遍记下的偏移，续块只在切点附近读窗口对齐 ----
-    const uint64_t file_size = static_cast<uint64_t>(fsz);
-    LineCutter cutter(f, file_size, index_start, impl->enc);
+    const uint64_t file_size = fsz;
+    LineCutter cutter(src, file_size, index_start, impl->enc);
 
     auto push_chunk = [&](uint64_t from, uint64_t upto, int chapter) {
         if (upto <= from) return;
@@ -1041,14 +1108,8 @@ std::string TextBook::get_string(const std::string& path) {
                 const Impl::ChunkIndex& ci = impl->chunks[idx - 1];
                 std::string body;
                 if (ci.length > 0) {
-                    std::ifstream cf(bookutil::os_path(impl->book_path),
-                                     std::ios::binary);
-                    if (cf) {
-                        cf.seekg(static_cast<std::streamoff>(ci.offset), std::ios::beg);
-                        std::vector<uint8_t> raw(static_cast<size_t>(ci.length));
-                        cf.read(reinterpret_cast<char*>(raw.data()),
-                                static_cast<std::streamsize>(ci.length));
-                        if (static_cast<uint64_t>(cf.gcount()) == ci.length) {
+                    std::vector<uint8_t> raw;
+                    if (impl->read_bytes(ci.offset, ci.length, raw)) {
                             const std::string utf8 = decode_range(raw, impl->enc);
                             body.reserve(utf8.size() + 32);
                             size_t start = 0;
@@ -1065,7 +1126,6 @@ std::string TextBook::get_string(const std::string& path) {
                                 }
                                 start = e + 1;
                             }
-                        }
                     }
                 }
                 if (body.empty()) body = "<p></p>";
@@ -1101,12 +1161,8 @@ std::string TextBook::get_plain_text(int spine) {
     const Impl::ChunkIndex& ci = impl->chunks[static_cast<size_t>(idx - 1)];
     if (ci.length == 0) return {};
 
-    std::ifstream cf(bookutil::os_path(impl->book_path), std::ios::binary);
-    if (!cf) return {};
-    cf.seekg(static_cast<std::streamoff>(ci.offset), std::ios::beg);
-    std::vector<uint8_t> raw(static_cast<size_t>(ci.length));
-    cf.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(ci.length));
-    if (static_cast<uint64_t>(cf.gcount()) != ci.length) return {};
+    std::vector<uint8_t> raw;
+    if (!impl->read_bytes(ci.offset, ci.length, raw)) return {};
 
     const std::string utf8 = decode_range(raw, impl->enc);
     std::string plain;
@@ -1151,31 +1207,28 @@ size_t TextBook::get_total_words() {
     std::vector<Impl::ChunkIndex> chunks;
     TxtEnc enc = TxtEnc::Utf8;
     std::string path;
+    bool has_mem = false;
     {
         std::lock_guard<std::mutex> lk(impl->mtx);
         if (impl->words_computed) return impl->total_words;
         chunks = impl->chunks;
         enc = impl->enc;
         path = impl->book_path;
+        has_mem = static_cast<bool>(impl->mem);
     }
-    if (path.empty() || chunks.empty()) {
+    // 内存来源没有 book_path，但块内容可用 —— 以 impl->mem 是否存在作为第二判据。
+    if ((path.empty() && !has_mem) || chunks.empty()) {
         std::lock_guard<std::mutex> lk(impl->mtx);
         impl->words_computed = true;
         return 0;
     }
-    // 按块区间重开文件读取并计数：不驻留正文，单块 ≤512KB，内存有界。
-    std::ifstream f(bookutil::os_path(path), std::ios::binary);
-    if (!f) return 0;   // 文件已不可读：不缓存 0，下次再试
+    // 按块区间取字节并计数：不驻留正文，单块 ≤512KB，内存有界。
+    // 内存来源走同一份 impl->mem 切片；路径来源仍按块重开文件。
     size_t total = 0;
-    std::vector<uint8_t> buf;
     for (const auto& c : chunks) {
         if (c.length == 0) continue;
-        buf.resize(static_cast<size_t>(c.length));
-        f.clear();
-        f.seekg(static_cast<std::streamoff>(c.offset), std::ios::beg);
-        if (!f.read(reinterpret_cast<char*>(buf.data()),
-                    static_cast<std::streamsize>(buf.size())))
-            continue;
+        std::vector<uint8_t> buf;
+        if (!impl->read_bytes(c.offset, c.length, buf)) continue;
         total += bookword::count_text(decode_range(buf, enc));
     }
     std::lock_guard<std::mutex> lk(impl->mtx);

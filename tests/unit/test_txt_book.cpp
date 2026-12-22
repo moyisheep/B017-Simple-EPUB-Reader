@@ -512,6 +512,35 @@ int main(int argc, char** argv) {
         check(b.load(p.u8string()), "单字节文件能打开");
         check_eq(all_text(b), "A", "单字节文件：正文等于该字节");
     }
+    // ---------------- 1x. 内存来源 ≡ 文件来源（逐字节同一份结果） ----------------
+    // 「TXT 支持内存来源」如果只做到"能打开"，断言就退化了；这条把两条来源放在一起，
+    // 逐章比对渲染 HTML、并比对字数/spine 数——任一不同即失败。
+    {
+        std::string body = "第一章 开端\n这是正文第一段。\n\n第二章 继续\n第二段。\n";
+        for (int i = 3; i <= 40; ++i) {
+            body += "第 " + std::to_string(i) + " 章 标题\n正文第" + std::to_string(i) + "段。\n";
+        }
+        const fs::path p = dir / "src_equiv.txt";
+        check(write_bytes(p, body), "写入 src_equiv.txt（文件来源基线）");
+        TextBook fileBook;
+        TextBook memBook;
+        const bool okFile = fileBook.load(p.u8string());
+        const bool okMem = memBook.load(bookio::Source::from_memory(body, "src_equiv.txt"));
+        check(okFile && okMem, "同一份字节：文件来源与内存来源都能打开");
+        check_eq_int(static_cast<long long>(fileBook.get_spine().size()),
+                     static_cast<long long>(memBook.get_spine().size()),
+                     "两来源：spine 数相同");
+        bool sameHtml = true;
+        const size_t n = std::min(fileBook.get_spine().size(), memBook.get_spine().size());
+        for (size_t i = 1; i <= n; ++i) {
+            const std::string key = "#c" + std::to_string(i);
+            if (fileBook.get_string(key) != memBook.get_string(key)) { sameHtml = false; break; }
+        }
+        check(sameHtml && n > 0, "两来源：每章渲染 HTML 逐字节相同");
+        check_eq_int(static_cast<long long>(fileBook.get_total_words()),
+                     static_cast<long long>(memBook.get_total_words()),
+                     "两来源：正文字数相同");
+    }
     {
         const fs::path missing = dir / "does_not_exist.txt";
         TextBook b;
