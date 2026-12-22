@@ -89,6 +89,10 @@ bool system_lang_is_zh();
 // ---------- 线程安全 localtime（Win: localtime_s；POSIX: localtime_r） ----------
 std::tm* localtime_port(const std::time_t* t, std::tm* out);
 
+// ---------- 当前显示器的垂直刷新率（Hz；取不到返回 0） ----------
+// 平滑滚动的帧间隔 T = 1000/hz 由它决定（60/120/144 都要正确）。
+int display_refresh_hz();
+
 // ---------- 精确定时器（替代 timeSetEvent；回调在独立线程触发） ----------
 using TimerCallback = void (*)(void* ctx);
 uintptr_t start_precise_timer(int interval_ms, bool periodic, TimerCallback cb, void* ctx);

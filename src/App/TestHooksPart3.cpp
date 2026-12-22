@@ -98,6 +98,51 @@ void poll_hooks_part3(const std::string& dir)
             { std::ofstream af(dir + "sr_test_wheel_armed.txt", std::ios::trunc); }
             wheel_step(dy);   // 与真机滚轮同一出口：分页/FXL 翻页语义可被钩子覆盖
         }
+        // SIMP-34 滚动 v2 判据钩子：真实连续输入串（定时器驱动，不阻塞 UI）。
+        // 内容 "<count> <intervalMs> <dy>"：每 intervalMs 投一次 wheel_step(dy)，
+        // 投满后停表并写 sr_test_wheel_burst_done.txt（sent/ms）。
+        // 为什么要这个：文件钩子逐格「写→等 done」的往返是秒级，投不出「连续滚 3 秒」。
+        if (std::filesystem::exists(dir + "sr_test_wheel_burst.txt")) {
+            int count = 40, interval = 25, dy = 80;
+            {
+                std::ifstream f(dir + "sr_test_wheel_burst.txt");
+                if (f) f >> count >> interval >> dy;
+            }
+            std::filesystem::remove(dir + "sr_test_wheel_burst.txt", hookEc);
+            std::filesystem::remove(dir + "sr_test_wheel_burst_done.txt", hookEc);
+            static wxTimer* burstTimer = nullptr;
+            static int burstLeft = 0, burstDy = 0, burstSent = 0;
+            static std::string burstDir;
+            static std::chrono::steady_clock::time_point burstT0{};
+            if (!burstTimer && g_host.canvas) {
+                burstTimer = new wxTimer(g_host.canvas, wxID_HIGHEST + 97);
+                g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent& e) {
+                    if (e.GetId() != wxID_HIGHEST + 97) return;
+                    if (burstLeft > 0) {
+                        wheel_step(burstDy);
+                        --burstLeft;
+                        ++burstSent;
+                    }
+                    if (burstLeft <= 0 && burstTimer) {
+                        burstTimer->Stop();
+                        const double ms = std::chrono::duration<double, std::milli>(
+                                              std::chrono::steady_clock::now() - burstT0)
+                                              .count();
+                        std::ofstream rf(burstDir + "sr_test_wheel_burst_done.txt",
+                                         std::ios::trunc);
+                        if (rf) rf << "sent=" << burstSent << " ms=" << ms << std::endl;
+                    }
+                }, wxID_HIGHEST + 97);
+            }
+            if (burstTimer && g_host.canvas) {
+                burstLeft = count;
+                burstSent = 0;
+                burstDy = dy;
+                burstDir = dir;
+                burstT0 = std::chrono::steady_clock::now();
+                burstTimer->Start(std::max(1, interval));
+            }
+        }
         // SIMP-34 键位表取证钩子：sr_test_keymap.txt 每行一个手势
         // （[ctrl+][shift+][alt+] + esc/tab/f11/pgdn/pgup/space/up/down/left/right/
         //   home/end/m/j/c/n/f3，或单个字母），逐个投进画布**真实**的 KEY_DOWN 处理器。

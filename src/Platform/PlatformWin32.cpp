@@ -293,6 +293,16 @@ std::tm* localtime_port(const std::time_t* t, std::tm* out)
     return localtime_s(out, t) == 0 ? out : nullptr;
 }
 
+// ---------- 当前显示器刷新率 ----------
+int display_refresh_hz()
+{
+    DEVMODEW dm{};
+    dm.dmSize = sizeof(dm);
+    if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1)
+        return static_cast<int>(dm.dmDisplayFrequency);
+    return 0;
+}
+
 // ---------- 物理内存总量 ----------
 std::uint64_t physical_memory_bytes()
 {

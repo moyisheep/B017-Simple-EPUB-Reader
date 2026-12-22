@@ -11,15 +11,6 @@ static bool smooth_global_active() {
            book_metrics_active();
 }
 
-// 当前视口顶的全局坐标 G。
-static double smooth_global_pos() {
-    return g_host.active->bookMetrics.prefix(g_host.active->cur_spine) +
-           static_cast<double>(g_host.active->scroll_y);
-}
-
-static double smooth_global_max() {
-    return flow::max_global(g_host.active->bookMetrics, viewport_h_doc());
-}
 
 // D5 诊断：滚动账目打点（SR_SCROLL_TRACE=1）。一次滚动要看清「滚动量 → 位移 → 页码」
 // 三段的中间量：模式、当前单元高度、高度表总高/前缀、章内偏移，缺一项就无法判断
@@ -376,14 +367,148 @@ static bool smooth_scroll_allowed() {
     return true;
 }
 
-// 平滑滚动节拍：wxTimer 在 Windows 上受 WM_TIMER 系统粒度限制（实测仍 ~15.6ms），
-// 改用平台精确定时器（Win: timeSetEvent / Linux: 条件变量线程）按 4ms（~250Hz）触发；
-// 回调线程只投递一次 UI 任务（合并标记防堆积），由 UI 线程推进动画并立即出帧。
-// 4ms 周期 + 合并投递：单帧绘制约 5~6ms 自然成为节拍上限（~140-160fps），
-// 绘制期间定时器只置合并标记不堆积，出帧节奏跟随真实绘制节奏。
+// ============================================================
+// 平滑滚动 v2（SIMP-34 重设计；设计与常量出处见
+// handoffs/SIMP-34/scroll-design-v2.md 与附录 B 的跨平台对照）
+//
+// 模型：输入 → 目标（doc px）→ 三次 Hermite 曲线（v_end = 0，起速 C1 接续）
+//      → 每帧按预算推进一步（预算由刷新率 T 与实测单位行成本 c_row 推导）。
+//
+// 相对旧实现被删掉的：指数收敛 k=1-exp(-dt/50)、写死的 32 行/帧上限、
+// 250 ms 速度下限、余量>1 屏的 jump_to_global 硬跳、4 ms 固定节拍（250 Hz 过采样）。
+// 保留的底层能力：目标+曲线推进、条带基帧 memmove、按 32 行分桶重画、文字栅格化。
+// ============================================================
 namespace {
+
+// 帧间隔 T：显示器刷新率（取不到 → 60）。SR_FRAME_T 覆盖（120 Hz 靶判据用）。
+double scroll_frame_T_ms() {
+    static const double T = [] {
+        if (const char* e = std::getenv("SR_FRAME_T")) {
+            const double v = std::atof(e);
+            if (v >= 4.0 && v <= 40.0) return v;
+        }
+        int hz = plat::display_refresh_hz();
+        if (hz < 40 || hz > 400) hz = 60;   // 取不到（0）或异常值一律按 60
+        return 1000.0 / static_cast<double>(hz);
+    }();
+    return T;
+}
+
+// 成本模型必须按「桶」算，不能按行：条带绘制本身是 32 设备行分桶的
+//（newH = (|d|+31)/32*32），1 行与 32 行的绘制成本几乎相同（固定开销占大头）。
+// 按行摊会把成本算高十几倍 → L 塌到 1 行 → 单格要几十帧、120 Hz 上 342 ms。
+// 所以：bucketMs = 单帧绘制耗时 / 桶数；budget 也按桶取整。
+struct RowCostModel {
+    double ring[16] = {0.0};
+    int n = 0;
+    int pos = 0;
+    double bucketMs = 2.5;   // 每个 32 行桶的绘制成本（初值来自旧实现实测）
+    double present = 4.0;    // 每帧落屏成本
+
+    void add(double paintMs, int rows, double presentMs) {
+        const int buckets = std::max(1, (rows + 31) / 32);
+        const double perBucket = paintMs / static_cast<double>(buckets);
+        if (perBucket > 0.0 && perBucket < 50.0) {
+            ring[pos] = perBucket;
+            pos = (pos + 1) & 15;
+            if (n < 16) ++n;
+        }
+        if (presentMs > 0.0 && presentMs < 40.0) present = present * 0.8 + presentMs * 0.2;
+        if (n >= 3) {
+            double tmp[16];
+            std::copy(ring, ring + n, tmp);
+            std::sort(tmp, tmp + n);
+            const double med = tmp[n / 2];
+            double sum = 0.0;
+            int cnt = 0;
+            for (int i = 0; i < n; ++i)   // 剔除 >3×中位数的尖峰（文本绘制有 120× 尖峰）
+                if (tmp[i] <= med * 3.0) { sum += tmp[i]; ++cnt; }
+            if (cnt > 0) bucketMs = std::clamp(sum / static_cast<double>(cnt), 0.05, 40.0);
+        }
+    }
+};
+
+RowCostModel g_scrollCost;
+
+struct ScrollCurve {
+    bool active = false;
+    double t0 = 0.0;      // 曲线起点（单调时钟 ms）
+    double Td = 0.0;      // 曲线时长（ms）
+    double p0 = 0.0;      // 起点位置（doc px）
+    double v0 = 0.0;      // 起点速度（doc px/ms）
+    double p1 = 0.0;      // 目标位置（doc px）
+    int spine = -1;
+    const void* doc = nullptr;
+    float zoom = 1.0f;
+    bool programmatic = false;   // 程序发起（两端零速）vs 输入冲量（起速接续）
+};
+
+ScrollCurve g_curve;
+
+// 三次 Hermite：h00·p0 + h10·Td·v0 + h01·p1（末速为零，零过冲的结构性来源）。
+double curve_pos(const ScrollCurve& c, double t) {
+    if (c.Td <= 0.0) return c.p1;
+    const double u = std::clamp((t - c.t0) / c.Td, 0.0, 1.0);
+    const double h00 = 2.0 * u * u * u - 3.0 * u * u + 1.0;
+    const double h10 = u * u * u - 2.0 * u * u + u;
+    const double h01 = -2.0 * u * u * u + 3.0 * u * u;
+    return h00 * c.p0 + h10 * c.Td * c.v0 + h01 * c.p1;
+}
+
+double curve_vel(const ScrollCurve& c, double t) {
+    if (c.Td <= 0.0) return 0.0;
+    const double u = std::clamp((t - c.t0) / c.Td, 0.0, 1.0);
+    const double d00 = 6.0 * u * u - 6.0 * u;
+    const double d10 = 3.0 * u * u - 4.0 * u + 1.0;
+    const double d01 = -6.0 * u * u + 6.0 * u;
+    return (d00 * c.p0 + d10 * c.Td * c.v0 + d01 * c.p1) / c.Td;
+}
+
+// 时长规律取自 Chromium cc/animation/scroll_offset_animation_curve.cc：Td ∝ √Δ
+//（单格 ≈120 设备 px → 182 ms）。滚轮上限 200 ms、程序发起 300 ms ——
+// 与 Firefox 的 durationMaxMS≈200 / pages 150–300 收敛在同一档（见文档附录 B）。
+double curve_duration_ms(double deltaDev, bool programmatic) {
+    const double ad = std::fabs(deltaDev);
+    if (ad < 0.5) return 0.0;
+    const double cap = programmatic ? 300.0 : 200.0;
+    return std::clamp(1000.0 * std::sqrt(ad) / 60.0, 60.0, cap);
+}
+
+void scroll_curve_begin(double now, double p0, double v0, double p1, bool programmatic) {
+    ScrollCurve c;
+    c.active = true;
+    c.t0 = now;
+    c.p0 = p0;
+    c.p1 = p1;
+    c.v0 = programmatic ? 0.0 : v0;
+    c.programmatic = programmatic;
+    c.spine = g_host.active ? g_host.active->cur_spine : -1;
+    c.doc = g_host.active ? g_host.active->doc.get() : nullptr;
+    c.zoom = g_host.active ? g_host.active->zoom : 1.0f;
+    const double zoom = std::max(0.25f, c.zoom);
+    double td = curve_duration_ms((c.p1 - c.p0) * zoom, programmatic);
+    // 单调性条件：v0 与 Δ 同号时 Td ≥ 3|Δ|/|v0|，否则 Hermite 先冲后收（过冲）。
+    if (!programmatic && c.v0 != 0.0 && (c.p1 - c.p0) * c.v0 > 0.0) {
+        const double need = 3.0 * std::fabs(c.p1 - c.p0) / std::fabs(c.v0);
+        td = std::max(td, need);
+    }
+    c.Td = td;
+    g_curve = c;
+    auto& ss = g_host.smoothScroll;
+    ss.active = true;
+    ss.zoom = c.zoom;
+    ss.spine = c.spine;
+    ss.doc = c.doc;
+    ss.global = false;
+    ss.target = static_cast<float>(c.p1);
+    ss.expected = g_host.active ? g_host.active->scroll_y : static_cast<float>(c.p0);
+    ss.accum = 0.0f;
+    ss.lastMs = now;
+}
+
 std::atomic<bool> g_scrollTickPosted{false};
 uintptr_t g_scrollPreciseTimer = 0;
+int g_scrollTimerPeriod = 0;
 
 void scroll_precise_cb(void*) {
     if (g_scrollTickPosted.exchange(true)) return;
@@ -399,36 +524,45 @@ void scroll_precise_cb(void*) {
 }
 
 void scroll_timer_start() {
-    if (g_scrollPreciseTimer == 0)
-        g_scrollPreciseTimer = plat::start_precise_timer(4, true, scroll_precise_cb, nullptr);
-    // 平台精确定时器不可用时退回 wxTimer（~66fps 兜底）。
+    const int period = std::max(4, static_cast<int>(std::lround(scroll_frame_T_ms())));
+    if (g_scrollPreciseTimer != 0 && g_scrollTimerPeriod != period) {
+        plat::stop_precise_timer(g_scrollPreciseTimer);
+        g_scrollPreciseTimer = 0;
+    }
+    if (g_scrollPreciseTimer == 0) {
+        g_scrollPreciseTimer = plat::start_precise_timer(period, true, scroll_precise_cb, nullptr);
+        g_scrollTimerPeriod = period;
+    }
     if (g_scrollPreciseTimer == 0 && g_host.scrollAnimTimer &&
         !g_host.scrollAnimTimer->IsRunning())
-        g_host.scrollAnimTimer->Start(8);
+        g_host.scrollAnimTimer->Start(period);
 }
 
 void scroll_timer_stop() {
     if (g_scrollPreciseTimer != 0) {
         plat::stop_precise_timer(g_scrollPreciseTimer);
         g_scrollPreciseTimer = 0;
+        g_scrollTimerPeriod = 0;
     }
     g_scrollTickPosted.store(false, std::memory_order_release);
     if (g_host.scrollAnimTimer) g_host.scrollAnimTimer->Stop();
 }
+
 } // namespace
 
 void scroll_anim_shutdown() {
+    g_curve = ScrollCurve{};
     g_host.smoothScroll.active = false;
     g_host.smoothScroll.accum = 0.0f;
     scroll_timer_stop();
 }
 
 void scroll_anim_stop(bool commit) {
-    auto& ss = g_host.smoothScroll;
-    if (!ss.active) return;
+    if (!g_curve.active && !g_host.smoothScroll.active) return;
     smooth_dbg_log("stop", 0.0, 0, g_host.active ? g_host.active->scroll_y : -1.0f);
-    ss.active = false;
-    ss.accum = 0.0f;
+    g_curve.active = false;
+    g_host.smoothScroll.active = false;
+    g_host.smoothScroll.accum = 0.0f;
     scroll_timer_stop();
     if (!commit || !g_host.active || !g_host.canvas) return;
     if (g_recorder) {
@@ -438,282 +572,152 @@ void scroll_anim_stop(bool commit) {
     sync_nav();
 }
 
-// 测试钩子读数：当前平滑滚动「目标」的全局位置。滚轮加速度这类判据要比的是
-// 「这一次事件让应用决定滚多少」，用 target 而不是最终落点：target 在同一调用栈里
-// 就能读到，不受重绘耗时、章高回投（prefix 漂移）影响。
-// 测试钩子读数：动画是否在推进（「平滑滚动不平滑」专项要比「开/不开」两条腿）。
-bool smooth_anim_active_for_test() { return g_host.smoothScroll.active; }
+// 测试钩子读数：动画是否在推进。
+bool smooth_anim_active_for_test() { return g_curve.active; }
 
+// 测试钩子读数：当前平滑滚动「目标」的全局位置（没有动画时就是当前位置）。
 double smooth_target_g_for_test()
 {
-    const auto& ss = g_host.smoothScroll;
     if (!g_host.active) return 0.0;
-    const double here = g_host.active->bookMetrics.prefix(g_host.active->cur_spine) +
-                        static_cast<double>(g_host.active->scroll_y);
-    if (!ss.active) return here;          // 没有动画时「目标」就是当前位置（不是过期 targetG）
-    if (ss.global) return ss.targetG;
-    return g_host.active->bookMetrics.prefix(g_host.active->cur_spine) +
-           static_cast<double>(ss.target);
+    const double prefix = g_host.active->bookMetrics.prefix(g_host.active->cur_spine);
+    const double here = prefix + static_cast<double>(g_host.active->scroll_y);
+    if (!g_curve.active) return here;
+    return prefix + g_curve.p1;
 }
 
-// 测试钩子专用（SIMP-34 F3）：把平滑滚动置成「active 但没有节拍」。
-// 复现「平台定时器被别的消费者锁死」这种故障形态，断言滚轮会退化成普通滚动。
+// 测试钩子专用：把平滑滚动置成「active 但节拍不跑」（复现平台定时器被锁死），
+// 断言滚轮会退化成普通滚动而不是失灵。
 void smooth_scroll_stall_for_test()
 {
-    auto& ss = g_host.smoothScroll;
-    ss.active = true;
-    ss.global = smooth_global_active();
-    ss.zoom = g_host.active ? g_host.active->zoom : 1.0f;
-    ss.spine = g_host.active ? g_host.active->cur_spine : -1;
-    ss.doc = g_host.active ? g_host.active->doc.get() : nullptr;
-    ss.expected = g_host.active ? g_host.active->scroll_y : 0.0f;
-    ss.target = ss.expected;
-    ss.expectedG = smooth_global_pos();
-    ss.targetG = ss.expectedG;
-    ss.accum = 0.0f;
-    ss.lastMs = smooth_now_ms() - 1000.0;   // 1000 ms 没有任何节拍
+    ScrollCurve c;
+    c.active = true;
+    c.spine = g_host.active ? g_host.active->cur_spine : -1;
+    c.doc = g_host.active ? g_host.active->doc.get() : nullptr;
+    c.zoom = g_host.active ? g_host.active->zoom : 1.0f;
+    c.p0 = g_host.active ? g_host.active->scroll_y : 0.0;
+    c.p1 = c.p0;
+    c.t0 = smooth_now_ms() - 1000.0;
+    c.Td = 1.0;
+    g_curve = c;
+    g_host.smoothScroll.active = true;
     scroll_timer_stop();
 }
 
 void smooth_scroll_wheel(int dy_px) {
     if (dy_px == 0) return;
-    auto& ss = g_host.smoothScroll;
     if (!smooth_scroll_allowed()) {
         scroll_anim_stop(true);
         scroll_by(dy_px);
         return;
     }
-    // SIMP-34 F3 节拍看门狗：动画 active 但上一次节拍已经过去 >250 ms，说明节拍丢了
-    // （平台定时器被别的消费者锁死/系统挂起）。此时绝不吞输入：清掉动画状态，把这一次
-    // 滚轮当普通滚动执行 —— 手感退化成「无动画」，而不是「滚轮失灵」。
-    if (ss.active && smooth_now_ms() - ss.lastMs > 250.0) {
-        smooth_dbg_log("stall", smooth_now_ms() - ss.lastMs, dy_px,
-                       g_host.active ? g_host.active->scroll_y : -1.0f);
-        scroll_anim_stop(false);
-        ss.active = false;
-        scroll_by(dy_px);
-        return;
-    }
-    const bool global = smooth_global_active();
+    const double now = smooth_now_ms();
+    const float zoom = std::max(0.25f, g_host.active->zoom);
+    const double cur = static_cast<double>(g_host.active->scroll_y);
+    const double vmax = std::max(0.0, static_cast<double>(g_host.active->doc_h) - viewport_h_doc());
+    // 同一章/同一文档/同 zoom 视为同一串：保留目标并接续速度（C1 连续，无顿挫）。
+    const bool sameCtx = g_curve.active && g_curve.doc == g_host.active->doc.get() &&
+                         g_curve.spine == g_host.active->cur_spine &&
+                         std::fabs(g_curve.zoom - g_host.active->zoom) < 1.0e-4f;
+    const double base = sameCtx ? g_curve.p1 : cur;
+    double v0 = sameCtx ? curve_vel(g_curve, now) : 0.0;
+    double tgt = base + static_cast<double>(dy_px) / zoom;
+    if ((tgt - cur) * v0 < 0.0) v0 = 0.0;      // 反向输入：刹住再走，不把反向速度带进新相位
+    tgt = std::clamp(tgt, 0.0, vmax);
     d5_scroll_trace("wheel_in", dy_px);
-    // 全局坐标系下换章（锚点/document 变化）不是上下文切换：目标与余量都还在
-    // G 上，继续走就行，否则每过一章动画就重启一次（观感即章界顿一下）。
-    const bool same_ctx =
-        ss.active && ss.global == global &&
-        (global ? true
-                : ss.doc == g_host.active->doc.get() &&
-                  ss.spine == g_host.active->cur_spine) &&
-        std::fabs(ss.zoom - g_host.active->zoom) < 1.0e-4f;
-    if (!same_ctx) {
-        // 上下文切换（换文档/换章/全局↔局部）不能把没走完的余量丢掉：
-        // 连发滚轮时每次切换都会丢一段，用户感受就是「滚不动」。
-        float carry = 0.0f;
-        if (ss.active) {
-            if (ss.global) {
-                carry = static_cast<float>(ss.targetG - smooth_global_pos());
-            } else if (ss.doc == g_host.active->doc.get() &&
-                       std::fabs(ss.zoom - g_host.active->zoom) < 1.0e-4f) {
-                carry = ss.target - g_host.active->scroll_y;
-            }
-        }
-        scroll_anim_stop(true);
-        ss.active = true;
-        ss.global = global;
-        ss.target = g_host.active->scroll_y;
-        ss.expected = g_host.active->scroll_y;
-        ss.zoom = g_host.active->zoom;
-        ss.spine = g_host.active->cur_spine;
-        ss.doc = g_host.active->doc.get();
-        ss.lastMs = smooth_now_ms();
-        ss.accum = 0.0f;
-        if (global) {
-            ss.targetG = smooth_global_pos() + static_cast<double>(carry);
-            ss.expectedG = smooth_global_pos();
-        } else {
-            ss.target += carry;
-        }
-        scroll_timer_start();
-    }
-    const float zoom = std::max(0.25f, ss.zoom);
-    if (global) {
-        // 目标直接落在全局坐标上并按「整本书」钳制：章界不再是动画边界，
-        // 也就没有原来那条「越界即停止动画 + 一次 scroll_by 硬跳」的分支。
-        const float prevRemain = static_cast<float>(ss.targetG - smooth_global_pos());
-        if (prevRemain * static_cast<float>(dy_px) < 0.0f) ss.accum = 0.0f;
-        ss.targetG = flow::clamp_global(g_host.active->bookMetrics,
-                                       ss.targetG + static_cast<double>(dy_px) / zoom,
-                                       viewport_h_doc());
-        smooth_dbg_log("wheelG", 0.0, dy_px, static_cast<float>(ss.targetG));
-        ss.target = g_host.active->scroll_y;
-        ss.expected = g_host.active->scroll_y;
-        ss.spine = g_host.active->cur_spine;
-        ss.doc = g_host.active->doc.get();
-        return;
-    }
-    float minY = 0.0f;
-    float maxY = std::max(0.0f, g_host.active->doc_h - viewport_h_doc());
-    if (continuous_handoff_eligible()) {
-        float vmin = 0.0f, vmax = 0.0f;
-        extern void band_virtual_bounds(float&, float&);
-        band_virtual_bounds(vmin, vmax);
-        const float nextH = vmax - g_host.active->doc_h;
-        minY = vmin;
-        maxY = std::max(maxY, vmax - viewport_h_doc());
-        if (nextH > 0.0f) maxY = std::max(maxY, g_host.active->doc_h);
-    }
-    {
-        const float prevRemain = ss.target - g_host.active->scroll_y;
-        if (prevRemain * static_cast<float>(dy_px) < 0.0f) ss.accum = 0.0f;
-    }
-    ss.target += static_cast<float>(dy_px) / zoom;
-    smooth_dbg_log("wheel", 0.0, dy_px, ss.target);
-    if (ss.target < minY - 1.0e-3f || ss.target > maxY + 1.0e-3f) {
-        const float cur = g_host.active->scroll_y;
-        const int flush = static_cast<int>(std::lround((ss.target - cur) * zoom));
-        ss.target = cur;
-        if (flush != 0) {
-            scroll_anim_stop(true);
-            scroll_by(flush);
-        }
-    }
+    smooth_dbg_log("wheel_v2", static_cast<double>(dy_px), 0, static_cast<float>(tgt));
+    if (std::fabs(tgt - cur) < 0.5) return;    // 已在边界：不拉起零长度曲线
+    scroll_curve_begin(now, cur, v0, tgt, false);
+    scroll_timer_start();
 }
 
 void on_scroll_anim_tick() {
-    // SR_SMOOTH_DBG：整条 tick（推进 + 刷新 + Update 内的绘制）耗时
-    struct TickDur {
-        std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
-        ~TickDur() {
-            const double ms = std::chrono::duration<double, std::milli>(
-                                  std::chrono::steady_clock::now() - t0).count();
-            smooth_dbg_log("dur", ms, 0, 0.0f);
-        }
-    } tickDur;
     auto& ss = g_host.smoothScroll;
-    if (!ss.active) {
+    if (!g_curve.active) {
         scroll_timer_stop();
         return;
     }
-    if (!g_host.active || !g_host.canvas || !g_host.active->doc ||
-        std::fabs(ss.zoom - g_host.active->zoom) > 1.0e-4f || !smooth_scroll_allowed()) {
+    if (!g_host.active || !g_host.canvas || !g_host.active->doc || !smooth_scroll_allowed() ||
+        std::fabs(g_curve.zoom - g_host.active->zoom) > 1.0e-4f) {
         scroll_anim_stop(true);
         return;
     }
-    const bool global = ss.global;
-    if (!global && (ss.doc != g_host.active->doc.get() ||
-                    ss.spine != g_host.active->cur_spine)) {
-        scroll_anim_stop(true);
-        return;
-    }
+    const auto tPaint0 = std::chrono::steady_clock::now();
     const double now = smooth_now_ms();
-    const double rawDt = now - ss.lastMs;
-    ss.lastMs = now;
-    if (rawDt > 250.0) {
-        // 节拍中断（定时器被抢 / 系统挂起）后第一次回来：把余量一次性补上再收尾，
-        // 不按「一帧最多 32 行」逐帧追（那会让用户看到一段很长的追赶动画）。
-        const double zoomNow = std::max(0.25f, ss.zoom);
-        double remDev = 0.0;
-        if (global) remDev = (ss.targetG - smooth_global_pos()) * zoomNow;
-        else remDev = (static_cast<double>(ss.target) - g_host.active->scroll_y) * zoomNow;
-        const int step = static_cast<int>(std::lround(remDev));
-        smooth_dbg_log("resume", rawDt, step, g_host.active ? g_host.active->scroll_y : -1.0f);
-        scroll_anim_stop(false);
-        if (step != 0) scroll_by_impl(step, true);
-        if (g_host.canvas && g_host.canvas->IsShownOnScreen()) g_host.canvas->Update();
+    auto msOf = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
+    const double zoom = std::max(0.25f, g_curve.zoom);
+    const double cur = static_cast<double>(g_host.active->scroll_y);
+    // 外部介入（拖动滚动条 / 跳转 / 重排）：曲线立即作废，不许把用户拉回去。
+    if (std::fabs(cur - static_cast<double>(ss.expected)) > 0.75) {
+        smooth_dbg_log("preempt", cur - ss.expected, 0, static_cast<float>(cur));
+        scroll_anim_stop(true);
         return;
     }
-    double dt = std::clamp(rawDt, 1.0, 64.0);
-    float remain = 0.0f;
-    if (global) {
-        // 全局坐标下的余量：锚点章怎么换都不影响它，跨章因此自然连续。
-        // 高度表在后台回投时 total 会变，目标每帧跟着上限收一次，不会滑出书尾。
-        ss.targetG = std::clamp(ss.targetG, 0.0, smooth_global_max());
-        const double gNow = smooth_global_pos();
-        if (std::fabs(gNow - ss.expectedG) > 0.75) {
-            scroll_anim_stop(true);
-            return;
+
+    // 帧预算：L = ⌊(T − P − 0.1T) / c_row⌋（c_row / P 都是实测自适应值，不写死）。
+    const double T = scroll_frame_T_ms();
+    // 预算按桶：budgetBuckets = ⌊(T − P − 0.1T) / bucketMs⌋，至少 1 桶（32 行）。
+    const double budgetBuckets =
+        std::max(1.0, std::floor((T - g_scrollCost.present - 0.1 * T) /
+                                 std::max(0.05, g_scrollCost.bucketMs)));
+    const int capDev = static_cast<int>(std::clamp(budgetBuckets, 1.0, 8.0) * 32.0);
+
+    const bool ended = (now - g_curve.t0) >= g_curve.Td;
+    const double wantPos = ended ? g_curve.p1 : curve_pos(g_curve, now);
+    int stepDev = static_cast<int>(std::llround((wantPos - cur) * zoom));
+    if (std::abs(stepDev) > capDev) stepDev = (stepDev > 0 ? capDev : -capDev);
+
+    int moved = 0;
+    if (stepDev != 0) {
+        const int oldSpine = g_host.active->cur_spine;
+        const void* oldDoc = g_host.active->doc.get();
+        const double oldDocH = static_cast<double>(g_host.active->doc_h);
+        const double remainBefore = g_curve.p1 - cur;
+        const double vNow = ended ? 0.0 : curve_vel(g_curve, now);
+        scroll_by_impl(stepDev, true);
+        moved = stepDev;
+        const double nowY = static_cast<double>(g_host.active->scroll_y);
+        if (g_host.active->cur_spine != oldSpine || g_host.active->doc.get() != oldDoc) {
+            // 换章：把曲线重定基到新章的局部坐标，余量按「已走掉的量」扣减，
+            // 章界既不重置目标也不硬跳（观感是连着滑过去）。
+            const double walkedDoc = (nowY - cur) + (oldDocH - static_cast<double>(g_host.active->doc_h));
+            double remain = remainBefore - walkedDoc;
+            if (std::fabs(remain) < 0.5) remain = 0.0;
+            const double vmaxNow = std::max(0.0, static_cast<double>(g_host.active->doc_h) -
+                                                   viewport_h_doc());
+            const double tgt = std::clamp(nowY + remain, 0.0, vmaxNow);
+            scroll_curve_begin(now, nowY, vNow, tgt, false);
         }
-        remain = static_cast<float>(ss.targetG - gNow);
-    } else {
-        const float cur = g_host.active->scroll_y;
-        if (std::fabs(cur - ss.expected) > 0.75f) {
-            scroll_anim_stop(true);
-            return;
-        }
-        remain = ss.target - cur;
     }
-    const float zoom = std::max(0.25f, ss.zoom);
-    const float remPhys = remain * zoom;
-    const float absRem = std::fabs(remPhys);
-    if (absRem <= 2.0f) {
-        const int step = static_cast<int>(std::lround(remPhys));
-        if (step != 0) scroll_by_impl(step, true);
+
+    // 收尾：曲线到点且剩余不足半行 → 精确吸附目标并停表。
+    const double remainDev = (g_curve.p1 - static_cast<double>(g_host.active->scroll_y)) * zoom;
+    const bool arriving = (now - g_curve.t0) >= g_curve.Td && std::fabs(remainDev) < 0.5;
+    if (arriving) {
+        const int rest = static_cast<int>(std::llround(remainDev));
+        if (rest != 0) scroll_by_impl(rest, true);
+        smooth_dbg_log("tick", now - ss.lastMs, moved, g_host.active->scroll_y);
         if (g_host.canvas && g_host.canvas->IsShownOnScreen()) g_host.canvas->Update();
         scroll_anim_stop(true);
         return;
     }
-    // 单帧位移上限 32 行（设备行）是条带重绘成本约束：一屏 ≈ 714 行要 22 帧 ≈ 0.4 s，
-    // 十屏要 4.7 s，逐帧追完的观感就是「滚不动」。所以超过 kInstantJumpScreens 屏的余量
-    // 不再逐帧追，本帧收尾并把目标交给 jump_to_global（带跨章晋升与待办队列，S5 已验精度）。
-    // 这是刻意取舍：让长距离仍然跟手，就必须牺牲那段过渡动画（触控板中段量会感到一次硬切）。
-    // 「一次性 scroll_by 大步」试过并否掉：一次调用最多推进到「下一章文档未就绪」处、把目标
-    // 挂进 contPendingG，十屏只走 1058 px。
-    constexpr float kMaxPhysStep = 32.0f;
-    constexpr double kInstantJumpScreens = 1.0;
-    const float instantJumpRows =
-        std::max(1.0f, static_cast<float>(viewport_h_doc() * zoom * kInstantJumpScreens));
-    if (absRem > instantJumpRows) {
-        const double targetG = global
-            ? ss.targetG
-            : g_host.active->bookMetrics.prefix(g_host.active->cur_spine) +
-              static_cast<double>(ss.target);
-        smooth_dbg_log("jump", 0.0, static_cast<int>(std::lround(remPhys)), remain);
-        scroll_anim_stop(true);
-        jump_to_global(targetG);
-        return;
-    }
-    const float k = 1.0f - std::exp(-static_cast<float>(dt) / 50.0f);
-    // 按“位移绝对值 + 方向符号”计算步长：余量始终沿目标方向单调推进，
-    // 避免有符号取整在尾段产生 ±1 来回过冲（观感为收尾抖动/卡顿）。
-    // 单帧位移上限（设备行）：条带重绘代价随露出行数线性增长，限到 64 行内
-    // 才能把每帧绘制压在 120+fps 预算里；余量在后续帧继续收敛。
-    // 一屏以内：加一条速度下限（250 ms 走完剩余量），远一点的滚轮不拖沓。
-    constexpr double kMaxAnimMs = 250.0;
-    const float speedFloor = static_cast<float>(absRem * dt / kMaxAnimMs);
-    const float wantMag = std::max(absRem * k + ss.accum, speedFloor);
-    int mag = 0;
-    if (wantMag >= kMaxPhysStep) {
-        mag = static_cast<int>(kMaxPhysStep);
-        ss.accum = 0.0f;
-    } else {
-        mag = static_cast<int>(std::lround(wantMag));
-        if (mag < 1) mag = 1;
-        ss.accum = std::clamp(wantMag - static_cast<float>(mag), -1.0f, 1.0f);
-    }
-    const int keep = static_cast<int>(std::floor(absRem));
-    if (mag > keep) mag = std::max(1, keep);
-    const int step = remain > 0.0f ? mag : -mag;
-    const int old_spine = g_host.active->cur_spine;
-    const void* old_doc = g_host.active->doc.get();
-    const float old_h = g_host.active->doc_h;
-    scroll_by_impl(step, true);
-    ss.expected = g_host.active->scroll_y;
-    const bool promoted =
-        g_host.active->doc.get() != old_doc && g_host.active->cur_spine != old_spine;
-    if (global) {
-        // G 不随锚点改变：只同步身份，目标与余量原样保留（章界不再有 promo 重定基）。
-        ss.expectedG = smooth_global_pos();
-        ss.spine = g_host.active->cur_spine;
-        ss.doc = g_host.active->doc.get();
-        if (promoted) smooth_dbg_log("promoG", 0.0, step, static_cast<float>(ss.expectedG));
-    } else if (promoted) {
-        ss.target += g_host.active->cur_spine > old_spine ? -old_h : g_host.active->doc_h;
-        ss.spine = g_host.active->cur_spine;
-        ss.doc = g_host.active->doc.get();
-        ss.accum = 0.0f;
-        smooth_dbg_log("promo", 0.0, step, ss.expected);
-    }
-    smooth_dbg_log("tick", dt, step, ss.expected);
+
+    const auto t1 = std::chrono::steady_clock::now();
     if (g_host.canvas && g_host.canvas->IsShownOnScreen()) g_host.canvas->Update();
+    const auto t2 = std::chrono::steady_clock::now();
+    const int rows = std::abs(moved);
+    if (rows > 0) {
+        // 成本模型必须是「固定 + 线性」两段：total = P + c_row·rows。
+        // 直接 total/rows 会把固定落屏成本摊进单位行成本，c_row 被抬高一个数量级，
+        // 于是 L 塌到 1 行、单格要几百毫秒才走完（实测 120 Hz 下单格 1007 ms）。
+        const double updMs = msOf(t2 - t1);
+        const double paintMs = std::max(0.0, msOf(t2 - tPaint0) - updMs);
+        g_scrollCost.add(paintMs, rows, updMs);
+    }
+    smooth_dbg_log("tick", now - ss.lastMs, moved, g_host.active->scroll_y);
+    smooth_dbg_log("dur", msOf(t2 - tPaint0), rows, 0.0f);
+    ss.expected = g_host.active->scroll_y;
+    ss.lastMs = now;
+    ss.target = static_cast<float>(g_curve.p1);
 }
 
 void on_scroll_prefetch_tick() {

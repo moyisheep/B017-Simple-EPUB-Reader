@@ -321,6 +321,9 @@ std::tm* localtime_port(const std::time_t* t, std::tm* out)
     return localtime_r(t, out) == out ? out : nullptr;
 }
 
+// ---------- 当前显示器刷新率（Linux 侧暂不提供；调用方回退 60） ----------
+int display_refresh_hz() { return 0; }
+
 } // namespace plat
 
 #endif // !_WIN32
