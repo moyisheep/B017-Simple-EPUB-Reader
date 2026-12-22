@@ -449,7 +449,9 @@ int main() {
         check(br.columns.size() == 1, "paragraph break keeps the same column");
         check(br.columns[0].glyphs.size() == 4, "paragraph break keeps all four glyphs");
         if (br.columns.size() == 1 && br.columns[0].glyphs.size() == 4) {
-            const float step = 24.0f * 1.8f;
+            // 列内字进 = 1 em（9b719713 起）：line-height 只决定列距，不再乘进字进。
+            // 旧式 24*1.8 会把行距重复算进字进，正是那个提交修掉的偏差。
+            const float step = 24.0f;
             const float gap = br.columns[0].glyphs[2].y - br.columns[0].glyphs[1].y;
             check(std::fabs(gap - 2.0f * step) < 0.01f,
                   "paragraph start indents by one em (two steps between paragraphs)");
