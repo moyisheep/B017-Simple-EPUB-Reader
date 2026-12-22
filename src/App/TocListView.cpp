@@ -777,8 +777,14 @@ int TocListView::TitlePx(wxDC& dc, int row) const
     if (row < 0 || row >= static_cast<int>(m_rows.size())) return 0;
     const toc_model::Row& r = m_rows[static_cast<size_t>(row)];
     const toc_model::Node& n = m_model.nodes[static_cast<size_t>(r.node)];
+    // 必须与 OnPaint 的行字体同源：v9 的行走的是 GetFont() 原样（不做像素覆盖），
+    // 之前这里强行 SetPixelSize(14)，量出的宽度比实际大 ~15%，
+    // 于是 span 偏大 → 滚到 2000 以后整行空白（文字早就走完了）。
     wxFont f = GetFont();
-    f.SetPixelSize(wxSize(0, 14));
+    if (!toc_v9_enabled()) {
+        const bool group = !n.children.empty() && r.depth == 0;
+        if (group) f.SetPixelSize(wxSize(0, std::max(9, static_cast<int>(Em() * 0.85 + 0.5))));
+    }
     dc.SetFont(f);
     return dc.GetTextExtent(wxString::FromUTF8(n.label.c_str())).x;
 }
