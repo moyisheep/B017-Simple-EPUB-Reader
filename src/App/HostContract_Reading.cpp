@@ -259,6 +259,15 @@ bool stream_scroll_active() {
 }
 
 // 锚点派生的全局坐标（视口顶）。无高度索引时退化为章内偏移。
+//
+// **返回值可能超出 G 的合法域 [0, max_global]（max_global = total - viewport_h）**：
+// scroll_y 的合法上限是章高（stream_anchor_max_y），末章附近 prefix(anchor)+scroll_y
+// 可以大于 max_global。本函数**不**做域钳制，这是既有约定，消费方必须自己钳：
+//   ① flow::plan() 内部 clamp_global（paint_flow_slices / flow_view_key）；
+//   ② BookMetrics::visible_range() 内部 std::min(g, total)（窗口半径 / 页族铺帧 / spread 行）；
+//   ③ 需要「合法 G」时用 nav_global_now()，它显式 clamp_global。
+// 另：末章到底后继续向下滚不会出现「画面不动而 scroll_y 继续涨」的空转段
+// （A 组 5 次滚轮 scroll_y 与像素均 0 变化，B 组首格立刻动；SIMP-22 2026-12-22 实测）。
 double stream_global_y() {
     TabState* a = g_host.active;
     if (!a) return 0.0;

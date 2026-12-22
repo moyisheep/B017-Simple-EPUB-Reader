@@ -453,7 +453,7 @@ bool paint_spread_stream(int w, int h);
 // P1b 连续流式（ChapterStream）窗口：全局坐标 + 高度索引 + 交集驱动绘制。
 bool stream_scroll_active();                       // 模式 == ChapterStream
 float unit_height_from_doc(float docH);            // 文档高 → 单元显示高
-double stream_global_y();                          // 锚点派生的全局坐标
+double stream_global_y();   // 锚点派生的全局坐标；**可能 > max_global，消费方须自己钳**
 litehtml::document* stream_ensure_doc(int spine, float& out_height);
 void stream_install_doc(int spine, litehtml::document::ptr doc,
                         std::shared_ptr<PortableContainer> container, float height);
