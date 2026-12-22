@@ -335,6 +335,7 @@ status.format|Format:
 status.encoding|Encoding: 
 status.item.menu|Fields
 status.hide|Hide Status Bar
+status.item.section|Section
 status.item.page|Page
 status.item.info|Messages
 status.item.progress|Total progress

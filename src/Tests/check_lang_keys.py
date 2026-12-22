@@ -38,6 +38,19 @@ REQUIRED_NEW_KEYS = [
 
 # 取词断言：这几句是「译文作数据、%s 作格式」的用法（CWE-134 防护），
 # 少了 %s 提示里就报不出归档文件名，等于用户看不出东西去哪了。
+# 运行时拼接的键前缀登记（2026-12-22 加）：
+# 静态扫描只能看见 tr("字面量")；`tr(std::string("status.item.") + name)` 这类
+# **运行时构造的键**它完全看不见 —— 2026-12-22 就漏掉了 `status.item.section`，
+# 界面直接露出 `status.item.section` / `status.section1/543`。
+# 所以把「前缀 → 该前缀下必须存在的完整键」显式登记，构建期对着两份语言包断言。
+CONSTRUCTED_KEY_PREFIXES = {
+    # 状态栏右键菜单标签：HostContract.cpp 的 kStatusMenuKeys ↔ status.item.<key>
+    "status.item.": [
+        "page", "progress", "section", "format", "font_size", "line_height",
+        "encoding", "time", "zoom", "doc_width", "frame_rate", "render_speed",
+    ],
+}
+
 REQUIRED_PLACEHOLDERS = {
     "stats.db.recovered": "%s",
     "status.db_recovered": "%s",
@@ -103,14 +116,25 @@ def main():
             if not value.strip() and key not in REQUIRED_NEW_KEYS:
                 print("WARN: %s: empty value for key: %s" % (name, key))
 
+    # 运行时拼键的前缀登记检查（见 CONSTRUCTED_KEY_PREFIXES 注释）。
+    for prefix, names in CONSTRUCTED_KEY_PREFIXES.items():
+        for name in names:
+            full = prefix + name
+            for table, label in ((zh, "zh-CN"), (en, "en-US")):
+                if full not in table:
+                    errors.append("%s: constructed key missing: %s" % (label, full))
+                elif not table[full].strip():
+                    errors.append("%s: constructed key has empty value: %s" % (label, full))
+
     if errors:
         for e in errors:
             print("FAIL:", e)
         print("check_lang_keys: %d error(s)" % len(errors))
         return 1
 
-    print("check_lang_keys: %d keys per file, symmetric; %d required new keys present"
-          % (len(zh), len(REQUIRED_NEW_KEYS)))
+    print("check_lang_keys: %d keys per file, symmetric; %d required new keys present; "
+          "%d constructed-key prefixes checked"
+          % (len(zh), len(REQUIRED_NEW_KEYS), sum(len(v) for v in CONSTRUCTED_KEY_PREFIXES.values())))
     return 0
 
 

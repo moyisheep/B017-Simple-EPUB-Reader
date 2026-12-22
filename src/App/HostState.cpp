@@ -45,6 +45,13 @@ wxString tr_label(const char* key)
     std::string s = lang::tr(key);
     const auto t = s.find('\t');
     if (t != std::string::npos) s = s.substr(0, t);
+    // 运行时拼出来的键（如 "status.item." + 字段名）在缺条目时 lang::tr 会把 key
+    // 原样回吐，界面上就出现 "status.item.section" 这种串。统一退化成 key 的末段
+    // （"section"），至少是可读标识；真正防缺条的检查在 check_lang_keys.py。
+    if (s == key) {
+        const auto dot = s.find_last_of('.');
+        if (dot != std::string::npos && dot + 1 < s.size()) s = s.substr(dot + 1);
+    }
     return wxString::FromUTF8(s.c_str());
 }
 

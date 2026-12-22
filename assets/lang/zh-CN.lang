@@ -333,6 +333,7 @@ status.format|格式：
 status.encoding|编码：
 status.item.menu|字段
 status.hide|隐藏状态栏
+status.item.section|节
 status.item.page|页码
 status.item.info|提示信息
 status.item.progress|总进度
