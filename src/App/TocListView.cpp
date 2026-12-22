@@ -573,21 +573,12 @@ void TocListView::ShowHoverTip(int row)
     const int capW = std::max(120, winW > 0 ? winW - 32 : 0);
     const wxString full = wxString::FromUTF8(n.label.c_str());
     const int fullW = dc.GetTextExtent(full).x;
-    wxString shown = full;
-    if (fullW + 2 * padX > static_cast<int>(std::lround(capW * DpiS()))) {
-        // 尾部省略；保底保留 60% 字符（与滚动条提示同一口径）。
-        const wxString ell = wxString::FromUTF8("â¦");
-        const int budget = static_cast<int>(std::lround(capW * DpiS())) - 2 * padX -
-                           dc.GetTextExtent(ell).x;
-        int lo = 1, hi = static_cast<int>(full.length());
-        while (lo < hi) {
-            const int mid = (lo + hi + 1) / 2;
-            if (dc.GetTextExtent(full.Left(static_cast<size_t>(mid))).x <= budget) lo = mid;
-            else hi = mid - 1;
-        }
-        const int floorN = std::max(1, static_cast<int>(std::lround(full.length() * 0.6)));
-        shown = full.Left(static_cast<size_t>(std::max(lo, std::min(floorN, static_cast<int>(full.length()) - 1)))) + ell;
-    }
+    // 截断走 toc_model 的纯函数（单测覆盖）：只把 dc 当量尺传进去。
+    const std::string shownUtf8 = toc_model::ellipsize_tail(
+        n.label, static_cast<int>(std::lround(capW * DpiS())),
+        dc.GetTextExtent(wxString::FromUTF8("\xE2\x80\xA6")).x,
+        [&dc](const std::string& t) { return dc.GetTextExtent(wxString::FromUTF8(t.c_str())).x; });
+    const wxString shown = wxString::FromUTF8(shownUtf8.c_str());
     const int textW = dc.GetTextExtent(shown).x;
     m_tipOverlayText = shown.utf8_string();
     m_tipOverlayFont = font;

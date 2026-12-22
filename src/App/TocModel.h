@@ -7,6 +7,7 @@
 #pragma once
 
 #include <algorithm>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -186,4 +187,26 @@ void visible_rows_kept(const Model& m, const std::vector<char>& keep, std::vecto
 // query 为空（或只有空白）恒返回 npos，避免"清空过滤=全部命中"。
 size_t find_match(const std::string& label, const std::string& query);
 
+// 浮层揭示的宽度截断（纯函数：只靠传入的 measure，不碰 wx）。
+// 超上限时保尾部省略，并保底至少保留 floor_ratio 的字符（与滚动条提示同一口径）。
+inline std::string ellipsize_tail(const std::string& text, int max_width,
+                                  int ellipsis_width,
+                                  const std::function<int(const std::string&)>& measure,
+                                  double floor_ratio = 0.6)
+{
+    if (text.empty() || max_width <= 0 || !measure) return text;
+    if (measure(text) <= max_width) return text;
+    const std::string ell = "\xE2\x80\xA6";
+    const int budget = max_width - ellipsis_width;
+    int lo = 1;
+    int hi = static_cast<int>(text.size());
+    while (lo < hi) {
+        const int mid = (lo + hi + 1) / 2;
+        if (measure(text.substr(0, static_cast<size_t>(mid))) <= budget) lo = mid;
+        else hi = mid - 1;
+    }
+    const int floor_n = std::max(1, static_cast<int>(text.size() * floor_ratio));
+    const int keep = std::min(std::max(lo, floor_n), static_cast<int>(text.size()) - 1);
+    return text.substr(0, static_cast<size_t>(keep)) + ell;
+}
 } // namespace toc_model

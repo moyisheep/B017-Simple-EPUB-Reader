@@ -7,6 +7,7 @@
 #include "../App/TocModel.h"
 
 #include <cstdio>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -539,6 +540,36 @@ int main()
         CHECK(std::find(rseq.begin(), rseq.end(), 1) != rseq.end());
         CHECK(std::find(rseq.begin(), rseq.end(), 2) != rseq.end());
         CHECK(!c2.nodes[2].expanded);
+    }
+
+    // ---- 浮层揭示的宽度截断（纯函数）------------------------------------
+    // 量尺用“每个字符 10 像素”的假实现：模型层不该依赖真实字形宽度。
+    {
+        const std::function<int(const std::string&)> m10 = [](const std::string& t) {
+            return static_cast<int>(t.size()) * 10;
+        };
+        const int ellW = 10;
+
+        // 1) 放得下就不截断（不动一个字）。
+        const std::string fits = "abcde";      // 50 像素
+        CHECK(toc_model::ellipsize_tail(fits, 60, ellW, m10) == fits);
+        CHECK(toc_model::ellipsize_tail(fits, 50, ellW, m10) == fits);
+
+        // 2) 恰好超一个字符就必须截，且末尾是 U+2026（不是三个点、不是两个）。
+        const std::string one_over = "abcdef";  // 60 像素，上限 59
+        const std::string cut = toc_model::ellipsize_tail(one_over, 59, ellW, m10);
+        CHECK(cut != one_over);
+        CHECK(cut.size() >= 2);
+        CHECK(cut.compare(cut.size() - 3, 3, "\xE2\x80\xA6") == 0);
+
+        // 3) 极长标题：至少保留 60% 字符（宽度不足时也不能截到只剩一两个）。
+        std::string huge;
+        for (int i = 0; i < 200; ++i) huge += 'x';   // 2000 像素
+        const std::string hc = toc_model::ellipsize_tail(huge, 900, ellW, m10);
+        const size_t ellLen = 3;                     // UTF-8 的 U+2026
+        const size_t kept = hc.size() >= ellLen ? hc.size() - ellLen : 0;
+        CHECK(kept * 10 >= static_cast<size_t>(huge.size()) * 6);   // ≥ 60%
+        CHECK(hc.compare(hc.size() - ellLen, ellLen, "\xE2\x80\xA6") == 0);
     }
     if (g_fail == 0) std::printf("test_toc_model: OK\n");
     return g_fail == 0 ? 0 : 1;
