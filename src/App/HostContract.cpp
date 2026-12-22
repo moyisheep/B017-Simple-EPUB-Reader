@@ -3781,8 +3781,21 @@ wxWindow* create_host(wxWindow* parent) {
             g_host.relayoutTimer->StartOnce(60);
     });
     // 兜底：canvas 未收到 SIZE 的平台/层级情形，wrap 尺寸变化同样触发防抖重排。
+    // 另外这里必须**重跑 wrapSizer 并重算视口几何**：纵向滚动条可见时它占 16 DIP，
+    // 画布宽要跟着缩窄。少了这一步，全屏退出后画布会停在整幅宽（实测
+    // viewport_w_doc 1008 → 1024），正文整幅重排，退出帧与进入前不可能逐位相同。
+    // 反向开关 SR_NO_SIZE_RELAYOUT=1 关掉这一段，用来证明差异确实由它决定。
     g_host.canvasWrap->Bind(wxEVT_SIZE, [](wxSizeEvent& e) {
         e.Skip();
+        const bool relayoutOff = std::getenv("SR_NO_SIZE_RELAYOUT") != nullptr;
+        if (!relayoutOff && g_host.canvas && g_host.canvasWrap) {
+            const int before = g_host.canvas->GetClientSize().GetWidth();
+            g_host.canvasWrap->Layout();
+            const int after = g_host.canvas->GetClientSize().GetWidth();
+            // 只有画布宽真的变了（= 滚动条重新参与布局）才重算几何，避免拖动窗口时
+            // 每次 SIZE 都触发文档级重排。
+            if (after != before) update_viewport_geometry();
+        }
         if (g_host.relayoutTimer && !g_host.relayoutTimer->IsRunning())
             g_host.relayoutTimer->StartOnce(60);
     });
