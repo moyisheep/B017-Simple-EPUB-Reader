@@ -3080,6 +3080,8 @@ static void poll_test_hooks_body()
                 if (e.rfind("sel=", 0) == 0) g_host.toc->SelectRow(std::atoi(e.c_str() + 4));
                 else if (e.rfind("hover=", 0) == 0)
                     g_host.toc->HoverRowForProbe(std::atoi(e.c_str() + 6));
+                else if (e.rfind("marquee=", 0) == 0)   // 摆到滚动动画的某一帧（中段/结尾）
+                    g_host.toc->SetMarqueeOffsetForProbe(std::atoi(e.c_str() + 8));
             }
             if (g_host.toc && normalize_shot_name(name)) {
                 while (!name.empty() && (name.back() == '\r' || name.back() == '\n')) name.pop_back();
