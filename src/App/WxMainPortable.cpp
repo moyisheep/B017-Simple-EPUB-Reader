@@ -96,7 +96,7 @@ enum {
     IDM_PORT_HOME,
     IDM_PORT_EXIT,
     IDM_PORT_FIND,
-    // 19005 已退役：图片窗（点图全屏替代，见 Dialogs.cpp::open_image_viewer）
+    // 19005 已退役：图片窗清单（点正文插图直接打开查看器，见 ImageViewer.cpp）
     IDM_PORT_SHOT = 19006,
     IDM_PORT_PREFS,
     IDM_PORT_STATS,

@@ -80,13 +80,7 @@ public:
 
     // ---- 阶段 3：worker 预排版支持 ----
     // 绘制目标切换：worker 建好的文档在 UI 绘制前把容器 rt_ 指回主 target。
-    void set_target(render::IRenderTarget* rt) {
-        rt_ = rt;
-        // 换文档（换章）与清空「本章引用过的图片键」必须在同一处，否则会留下只在
-        // 某些路径清的空档。表里只有键，没有像素（解码仍按需）。
-        doc_img_keys_.clear();
-        doc_img_seen_.clear();
-    }
+    void set_target(render::IRenderTarget* rt) { rt_ = rt; }
     // 保留 metrics/target 所有权（容器只持裸指针，见成员声明处说明）。
     void retain_owners(std::shared_ptr<render::IMetrics> m, std::shared_ptr<render::IRenderTarget> rt) {
         own_metrics_ = std::move(m);
@@ -273,12 +267,6 @@ public:
         return static_cast<std::size_t>(double(b.limit()) * IMG_CAP_SHARE);
     }
     static constexpr int IMG_RETRY_MAX = 2;   // 取图失败重试预算（防每帧重试打 zip）
-    std::vector<std::string> doc_img_keys_;
-    std::unordered_set<std::string> doc_img_seen_;
-    void note_doc_image(const std::string& key) {
-        if (key.empty()) return;
-        if (doc_img_seen_.insert(key).second) doc_img_keys_.push_back(key);
-    }
     std::size_t img_bytes_ = 0;
     std::unordered_map<std::string, int> img_fail_;
     void img_touch(const std::string& key) {
@@ -694,7 +682,6 @@ public:
         if (!book_ && !is_data_uri(src)) return;
         const std::string base = (baseurl && *baseurl) ? baseurl : resource_base();
         const std::string key = base + "|" + src;
-        note_doc_image(key);
         if ((img_cache_.find(key) != img_cache_.end())) {
             img_touch(key);
             return;
@@ -1507,10 +1494,6 @@ public:
 
     // B5：图片窗枚举章节已解码图片（只读视图；key = base|src）。
     const std::unordered_map<std::string, DecodedImg>& images() const { return img_cache_; }
-    // 文档里**引用过**的图片键，按 <img> 在文档中的出现顺序（去重）。与 img_cache_
-    // （解码缓存，绘制到才建条目）是两件事：图片查看器该按「文档有没有这张图」
-    // 列举，而不是按「用户滚没滚到」。只存键，不解码。
-    const std::vector<std::string>& image_keys() const { return doc_img_keys_; }
 
 private:
     // N2：重映射门控 = 夜间开关打开 且 当前不是宿主合成页。

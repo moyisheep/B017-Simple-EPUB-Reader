@@ -30,6 +30,9 @@ struct Viewer {
     int client_w = 0, client_h = 0;    // 覆盖层客户区（DIP）
     int view_w = 0, view_h = 0;        // 合成帧（物理 px）
     double scale = 1.0;                // 物理 px / 源 px
+    // 滚轮连续缩放档：>0 时取代三档公式（fit x 1.15^tick）。换档（set_mode*）清零，
+    // 于是「滚轮放大后按 +」不会从 fit 突然跳回去，而是回到该档的确定比例。
+    double free_scale = 0.0;
     int dst_x = 0, dst_y = 0, dst_w = 0, dst_h = 0;
     std::vector<std::uint8_t> frame;   // 合成帧 RGBA（物理 px）
     wxBitmap bmp;                      // frame 的上屏缓存
@@ -65,7 +68,7 @@ int clamp_off(int off, int img, int view) {
 void relayout(Viewer& v, int keep_x, int keep_y) {
     const double src_x = v.scale > 0.0 ? (keep_x - v.dst_x) / v.scale : v.w * 0.5;
     const double src_y = v.scale > 0.0 ? (keep_y - v.dst_y) / v.scale : v.h * 0.5;
-    v.scale = std::max(0.01, mode_scale(v, v.mode));
+    v.scale = std::max(0.01, v.free_scale > 0.0 ? v.free_scale : mode_scale(v, v.mode));
     v.dst_w = std::max(1, static_cast<int>(std::lround(v.w * v.scale)));
     v.dst_h = std::max(1, static_cast<int>(std::lround(v.h * v.scale)));
     v.dst_x = clamp_off(static_cast<int>(std::lround(keep_x - src_x * v.scale)), v.dst_w, v.view_w);
@@ -129,6 +132,26 @@ void redraw(Viewer& v) {
     v.panel->Refresh(false);
 }
 
+// 滚轮缩放：以光标（客户区 DIP）为锚连续缩放，比例 = fit x 1.15^tick。
+// 上下界与三档一致地交给 relayout 的钳制（不自己再写一套边界）：
+// 下界 = Fit（小图不放大到比适应窗口更小），上界 = 8 物理 px / 源 px。
+bool zoom_wheel_at(int client_x, int client_y, int ticks) {
+    Viewer* v = g_viewer;
+    if (!v || ticks == 0) return false;
+    const double fit = mode_scale(*v, Mode::Fit);
+    const double base = v->free_scale > 0.0 ? v->free_scale : v->scale;
+    const double want = base * std::pow(1.15, static_cast<double>(ticks));
+    const double bounded = std::clamp(want, std::min(fit, base), 8.0);
+    if (std::fabs(bounded - v->scale) < 1.0e-9 && v->free_scale > 0.0) return false;
+    v->free_scale = bounded;
+    // 锚点换算成物理 px 再交给 relayout：那一点下的源图像素缩放前后不动。
+    const int ax = static_cast<int>(std::lround(client_x * v->dpr));
+    const int ay = static_cast<int>(std::lround(client_y * v->dpr));
+    relayout(*v, ax, ay);
+    redraw(*v);
+    return true;
+}
+
 class ViewerPanel final : public wxWindow {
 public:
     explicit ViewerPanel(wxWindow* parent)
@@ -175,6 +198,17 @@ public:
             g_viewer->dragged = true;
             pan_by(dx, dy);
         });
+        Bind(wxEVT_MOUSEWHEEL, [this](wxMouseEvent& ev) {
+            if (!g_viewer || g_viewer->panel != this) {
+                ev.Skip();
+                return;
+            }
+            const int delta = ev.GetWheelDelta();
+            if (delta <= 0) return;
+            const int ticks = ev.GetWheelRotation() / delta;
+            if (ticks == 0) return;   // 亚刻度（触控板）：等攒够一格再动
+            if (!zoom_wheel_at(ev.GetX(), ev.GetY(), ticks)) ev.Skip();
+        });
     }
 };
 
@@ -197,6 +231,7 @@ void set_mode_at(Mode m, int client_x, int client_y) {
     Viewer* v = g_viewer;
     if (!v) return;
     v->mode = m;
+    v->free_scale = 0.0;   // 换档即退出滚轮连续档
     const int ax = static_cast<int>(std::lround(client_x * v->dpr));
     const int ay = static_cast<int>(std::lround(client_y * v->dpr));
     relayout(*v, ax, ay);
