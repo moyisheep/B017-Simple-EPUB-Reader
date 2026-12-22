@@ -58,6 +58,12 @@ void attach_menu_bar(wxMenuBar* mb);
 void attach_menu_visibility_sink(std::function<void(bool)> fn);
 // 按 g_cfg.displayMenuBar 应用到菜单栏（设置页勾选 / 命令切换统一入口）。
 void apply_menu_visibility(bool show);
+// 全屏：平台层真切（失败回退去边框+最大化）。全屏期间 chrome（菜单栏/状态栏）
+// 一律不显示，退出后按 g_cfg 里用户自己的设置复原——全屏是瞬时态，不写设置。
+void toggle_fullscreen(wxFrame* frame);
+// 当前是否处于全屏（供启动时恢复全屏后抑制 chrome）。
+extern bool g_fullscreen_mode;
+void set_fullscreen_mode(bool on);
 
 // 文件打开对话框（UTF-8 路径直传 BookFactory）。
 void open_file_dialog();

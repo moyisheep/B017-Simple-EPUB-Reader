@@ -120,6 +120,11 @@ bool execute_impl(Cmd c)
         if (s_ui.show_menubar) s_ui.show_menubar(g_cfg.displayMenuBar);
         g_cfg.save_global();
         return true;
+    case Cmd::ToggleFullScreen:
+        // chrome 侧（全屏期间不显示菜单栏/状态栏、退出按用户设置复原）由壳层实现，
+        // 命令层只转发，不在这里碰 g_cfg——全屏是瞬时态，不该进设置。
+        if (s_ui.toggle_fullscreen) s_ui.toggle_fullscreen();
+        return true;
     case Cmd::ToggleFrameRate:
         g_cfg.displayFrameRate = !g_cfg.displayFrameRate;
         g_cfg.save_global();

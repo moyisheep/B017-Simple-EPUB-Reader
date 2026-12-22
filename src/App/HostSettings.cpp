@@ -65,7 +65,8 @@ void apply_status_theme()
 void apply_status_visibility()
 {
     if (!g_host.statusRow) return;
-    const bool show = g_cfg.displayStatusBar && statusbar_any_field_visible();
+    // 全屏期间状态栏一律不显示（同 apply_menu_visibility）。g_cfg 不动，退出即复原。
+    const bool show = !g_fullscreen_mode && g_cfg.displayStatusBar && statusbar_any_field_visible();
     g_host.statusRow->Show(show);
     if (auto* par = g_host.statusRow->GetParent()) par->Layout();
 }

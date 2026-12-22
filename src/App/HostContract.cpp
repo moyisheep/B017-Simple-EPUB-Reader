@@ -5251,14 +5251,41 @@ void attach_menu_visibility_sink(std::function<void(bool)> fn)
     g_menu_vis_sink = std::move(fn);
 }
 
+bool g_fullscreen_mode = false;
+
 void apply_menu_visibility(bool show)
 {
+    // 全屏是唯一允许 chrome 不显示的场合（规范 §9.1.1）：此期间任何显隐调用都不许把
+    // 菜单栏画回来，否则「进全屏」会被一次无关的重排悄悄撤销。
+    if (g_fullscreen_mode) show = false;
     if (g_menu_vis_sink) {
         g_menu_vis_sink(show);
     } else if (g_host.menubar) {
         g_host.menubar->Show(show);
         if (auto* par = g_host.menubar->GetParent()) par->Layout();
     }
+}
+
+void set_fullscreen_mode(bool on)
+{
+    if (g_fullscreen_mode == on) return;
+    g_fullscreen_mode = on;
+    apply_menu_visibility(g_cfg.displayMenuBar);
+    apply_status_visibility();
+}
+
+void toggle_fullscreen(wxFrame* frame)
+{
+    if (!frame) return;
+    const bool want = !frame->IsFullScreen();
+    if (!frame->ShowFullScreen(want, 0)) {
+        // 失败要能看见：平台层已按自己的能力回退（去边框+最大化）并留痕，这里只记结果。
+        obs::crumb("window", want ? "fullscreen enter refused" : "fullscreen exit refused");
+        obs::log(1, "fullscreen toggle refused by platform");
+        return;
+    }
+    set_fullscreen_mode(want);
+    frame->Layout();
 }
 
 // ---- moved from wx_portable_host.cpp line 4784 ----

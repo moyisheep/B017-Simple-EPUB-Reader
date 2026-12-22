@@ -161,6 +161,7 @@ static const CmdEntry kCmdEntries[] = {
     { 5121, cmds::Cmd::ToggleToc },
     { 5122, cmds::Cmd::ToggleStatusBar },
     { 5123, cmds::Cmd::ToggleMenuBar },
+    { 5164, cmds::Cmd::ToggleFullScreen },   // 全屏（5151-5163 归 SIMP-11，本项取 5164）
     { 5124, cmds::Cmd::ToggleScrollbar },
     { IDM_PORT_PAGEMODE, cmds::Cmd::ViewPaged },
     // 分页设计 A1：页布局单选组（单页/双页 Facing/书籍视图/漫画）。
@@ -520,11 +521,17 @@ public:
         // 全屏记忆：SDL 兼容层的 ShowFullScreen 目前是空桩（恒 false），
         // 这里仍然尝试应用；被拒时留痕而不是静默忽略。
         bool fullscreen_applied = true;
-        if (g_cfg.win_fullscreen && !frame->ShowFullScreen(true, 0)) {
-            fullscreen_applied = false;
-            obs::crumb("window", "fullscreen restore refused (backend stub)");
-            obs::crumb("window", "fullscreen preference kept (platform cannot switch)");
-            obs::log(1, "fullscreen restore refused: ShowFullScreen stub");
+        if (g_cfg.win_fullscreen) {
+            if (frame->ShowFullScreen(true, 0)) {
+                // 恢复成功：chrome 随之抑制（平台层可能已回退成「去边框+最大化」，
+                // IsFullScreen() 在该标记下同样为真）。
+                ui_portable::set_fullscreen_mode(true);
+            } else {
+                fullscreen_applied = false;
+                obs::crumb("window", "fullscreen restore refused by platform");
+                obs::crumb("window", "fullscreen preference kept (will retry next launch)");
+                obs::log(1, "fullscreen restore refused: platform cannot switch");
+            }
         }
         uikit::ApplyAppIcon(frame);
         {
@@ -675,6 +682,7 @@ public:
             if (m_uiBar) m_uiBar->Show(show);
             frame->Layout();
         };
+        ui.toggle_fullscreen = [frame] { ui_portable::toggle_fullscreen(frame); };
         ui.scroll_timer = [](bool) { };
         ui.framerate_timer = [](bool on) { ui_portable::set_frame_rate_monitoring(on); };
         ui.rebuild_global_css = [] { ui_portable::prelayout_clear_unadopted(); };
@@ -880,6 +888,8 @@ private:
         menuView->AppendCheckItem(5122, tr_wx("menu.view.statusbar"));
         menuView->AppendCheckItem(5124, tr_wx("menu.view.scrollbar"));
         menuView->AppendCheckItem(5123, tr_wx("menu.view.menubar"));
+        // 全屏：瞬时态而非勾选设置（退出即按用户原有面板设置复原），故用普通项。
+        menuView->Append(5164, tr_wx("menu.view.fullscreen"));
         menuView->AppendSeparator();
         // 主题是互斥状态：单选项 + 勾选态由 RefreshMenuChecks 按 theme::id() 同步。
         auto* menuTheme = new wxMenu();

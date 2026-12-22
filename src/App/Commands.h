@@ -35,7 +35,7 @@ enum class Cmd {
     ToggleCss, ToggleGlobalCss, ToggleEpubFonts,
     ToggleHoverPreview, ToggleClickPreview, ToggleCustomFont, ToggleScrollAnimation,
     // 面板
-    ToggleToc, ToggleScrollbar, ToggleStatusBar, ToggleMenuBar, ToggleFrameRate,
+    ToggleToc, ToggleScrollbar, ToggleStatusBar, ToggleMenuBar, ToggleFullScreen, ToggleFrameRate,
     // D7 排版
     LayoutParaSpace, LayoutIndent, LayoutJustify, LayoutOverride, LayoutOverrideFont,
     // 滚动/导航/刷新
@@ -69,6 +69,7 @@ struct Ui {
     std::function<void()>  refresh_doc_view;   // UpdateCache + 视图重绘
     std::function<void()>  layout_host;        // 面板显隐重排
     std::function<void(bool)> show_menubar;    // 菜单栏显隐
+    std::function<void()>  toggle_fullscreen;  // 全屏开关（真全屏由平台层做，失败回退去边框+最大化）
     std::function<void(bool)> scroll_timer;    // 自动滚屏定时器 启/停
     std::function<void(bool)> framerate_timer; // 帧率定时器 启/停（停时清状态缓冲）
     std::function<void()>  rebuild_global_css; // g_globalCSS 按开关/排版参数重取
