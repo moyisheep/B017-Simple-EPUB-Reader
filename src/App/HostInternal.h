@@ -251,6 +251,19 @@ bool scroll_to_fragment(const std::string& fragment);
 bool fragment_y(const std::string& fragment, float& y_out);              // S5：片段锚点 → 章内 y
 bool text_offset_y(std::uint32_t offset, float& y_out, float* line_h_out = nullptr);  // S5：偏移 → 章内 y
 void navigate_link(const std::string& href);
+// SIMP-9：正文链接返回栈。push 把当前阅读点压栈（与位置记录同一份锚口径）；
+// back 弹栈并恢复——同章走像素量（逐像素相同），跨章走锚点三级降级。空栈返回 false。
+void nav_history_push_current();
+bool nav_history_back();
+// 当前阅读点锚：章内比例 + 章内字符偏移 + 上下文片段/指纹。
+// 位置落库（update_anchor_record）与返回栈共用同一份，避免两套口径漂移。
+struct ReadingAnchor {
+    float ratio = -1.0f;
+    std::int64_t charOffset = -1;
+    std::string snippet;
+    std::string fingerprint;
+};
+ReadingAnchor capture_reading_anchor();
 void apply_cursor(const std::string& cursor);
 // P1/P2：选区高亮层。selection_hit_rects() 返回本帧缓存的命中矩形（文档坐标；
 // spread 槽位路径为客户区坐标），供 DC 快速路径叠加与取证钩子使用。

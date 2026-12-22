@@ -98,6 +98,7 @@ menu.cmd.zoom_up|Zoom In
 menu.cmd.zoom_down|Zoom Out
 menu.cmd.zoom_reset|Reset Zoom
 menu.cmd.reload|Re-layout
+menu.cmd.nav_back|Back to Previous Location
 menu.settings.globalcss|Global / Book CSS Toggle
 menu.settings.preview|Hover / Click Preview
 menu.settings.typography|Typography Parameters...
@@ -441,6 +442,7 @@ dlg.prefs.keys.tab_prev|Previous tab
 dlg.prefs.keys.tab_close|Close current tab
 dlg.prefs.keys.menubar|Toggle menu bar
 dlg.prefs.keys.reload|Relayout
+dlg.prefs.keys.nav_back|Back to previous location
 dlg.prefs.keys.paged|Toggle paged mode
 dlg.prefs.keys.font_bigger|Increase font size
 dlg.prefs.keys.font_smaller|Decrease font size
@@ -464,6 +466,7 @@ menu.find_full|Search whole book(&W)…
 
 # ---------- L1-b: selection / link navigation ----------
 ui.link.external|External link (not opened in reader)
+ui.nav.no_back|No previous location to go back to
 ui.link.copied|Copied %d characters
 ui.toc.djvu.page_index|No embedded outline; items below are a page index
 ui.toc.chm.index|Index (%d entries from the CHM keyword table)

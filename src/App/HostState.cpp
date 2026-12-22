@@ -271,39 +271,48 @@ bool foreground_active()
 }
 
 // ---- moved from wx_portable_host.cpp line 2330 ----
+// SIMP-30 §2 / SIMP-9：当前阅读点的锚。章内比例由滚动量折算（像素→比例），
+// 片段取比例位置前后各 24 字节并归一空白（回搜时才能跨排版匹配）。
+// 位置落库与返回栈都从这里取，避免出现两套"当前在哪"的口径。
+ReadingAnchor capture_reading_anchor()
+{
+    ReadingAnchor anchor;
+    if (!g_host.active) return anchor;
+    const int vh = std::max(1, g_host.canvas ? g_host.canvas->GetClientSize().GetHeight() : 1);
+    const float avail = std::max(0.0f, g_host.active->doc_h - static_cast<float>(vh));
+    float ratio = avail > 1.0f ? g_host.active->scroll_y / avail : 0.0f;
+    anchor.ratio = std::clamp(ratio, 0.0f, 1.0f);
+
+    const std::string& plain = g_host.active->chapterPlain;
+    if (plain.empty()) return anchor;
+    const size_t center = std::min(plain.size() - 1,
+        static_cast<size_t>(anchor.ratio * static_cast<float>(plain.size())));
+    anchor.charOffset = static_cast<int64_t>(center);
+    const size_t lo = center >= 24 ? center - 24 : 0;
+    const size_t hi = std::min(plain.size(), center + 24);
+    std::string snippet = plain.substr(lo, hi - lo);
+    // 片段内折行/连续空白归一为单空格，保证回搜匹配排版差异。
+    for (char& c : snippet) if (c == '\r' || c == '\n' || c == '\t') c = ' ';
+    size_t a = 0; while (a < snippet.size() && snippet[a] == ' ') ++a;
+    size_t b = snippet.size(); while (b > a && snippet[b - 1] == ' ') --b;
+    anchor.snippet = snippet.substr(a, b - a);
+    if (!anchor.snippet.empty()) anchor.fingerprint = blade16(anchor.snippet);
+    return anchor;
+}
+
 void update_anchor_record()
 {
     if (!g_recorder) return;
     auto& rec = g_recorder->m_book_record;
-    const int vh = std::max(1, g_host.canvas ? g_host.canvas->GetClientSize().GetHeight() : 1);
-    const float avail = std::max(0.0f, g_host.active->doc_h - static_cast<float>(vh));
-    float ratio = avail > 1.0f ? g_host.active->scroll_y / avail : 0.0f;
-    ratio = std::clamp(ratio, 0.0f, 1.0f);
-    rec.anchorRatio = ratio;
-    rec.anchorDocH = g_host.active->doc_h;
-
-    const std::string& plain = g_host.active->chapterPlain;
-    std::string snippet;
-    int64_t anchorOffset = -1;   // SIMP-30：锚点在本章纯文本里的字符位置
-    if (!plain.empty()) {
-        const size_t center = std::min(plain.size() - 1,
-            static_cast<size_t>(ratio * static_cast<float>(plain.size())));
-        anchorOffset = static_cast<int64_t>(center);
-        const size_t lo = center >= 24 ? center - 24 : 0;
-        const size_t hi = std::min(plain.size(), center + 24);
-        snippet = plain.substr(lo, hi - lo);
-        // 片段内折行/连续空白归一为单空格，保证回搜匹配排版差异。
-        for (char& c : snippet) if (c == '\r' || c == '\n' || c == '\t') c = ' ';
-        size_t a = 0; while (a < snippet.size() && snippet[a] == ' ') ++a;
-        size_t b = snippet.size(); while (b > a && snippet[b - 1] == ' ') --b;
-        snippet = snippet.substr(a, b - a);
-    }
-    rec.anchorSnippet = snippet;
-    rec.anchorFingerprint = snippet.empty() ? std::string() : blade16(snippet);
+    const ReadingAnchor anchor = capture_reading_anchor();
+    rec.anchorRatio = anchor.ratio;
+    rec.anchorDocH = g_host.active->doc_h;   // 集成线 OpenController 恢复位置时读它
+    rec.anchorSnippet = anchor.snippet;
+    rec.anchorFingerprint = anchor.fingerprint;
     // SIMP-30 §2：位置带上结构版本与章内字符偏移（与上面的片段同源，自洽）。
     // 版本号来自当前书：下次开书若解析器的分块口径变了，就是靠这两个字段+
     // 上面的片段把位置迁移过去（见 bookpos::resolve）。
-    rec.chapterCharOffset = anchorOffset;
+    rec.chapterCharOffset = anchor.charOffset;
     rec.structureVersion = g_host.active->book
         ? static_cast<int>(g_host.active->book->structure_version()) : 0;
 }

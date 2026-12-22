@@ -15,6 +15,7 @@
 #include <litehtml/el_text.h>
 
 #include "../Book/Book.h"                 // Book (shared_ptr member in TabState)
+#include "../Core/NavHistory.h"           // SIMP-9：正文链接返回栈（navhist::Stack）
 #include "../Render/RenderInterfaces.h"   // render::IMetrics
 #include "../Render/SdlBackend.h"         // render::SdlRenderTarget（target 已抽象为 IRenderTarget）
 #include "../Core/SelectionModel.h"       // sel::Range, TextRange, Point, Rect, PageTextLine
@@ -131,6 +132,8 @@ struct TabState {
     std::string identityKey;
     bool loaded = false;     // 本标签是否已完成 open_book
     bool posKnown = false;   // 本会话已有内存位置快照（优先于 recorder 异步落库）
+    // SIMP-9：正文链接返回栈（每标签一份；脚注弹窗预览不压栈，只有真跳转才压）。
+    navhist::Stack navHistory;
     // C：最近激活序号（单调递增）。保活池超限时据此选最久未激活的后台标签驱逐。
     std::uint64_t lastActiveSeq = 0;
 

@@ -96,6 +96,7 @@ menu.cmd.zoom_up|缩放放大
 menu.cmd.zoom_down|缩放缩小
 menu.cmd.zoom_reset|缩放复位
 menu.cmd.reload|重排
+menu.cmd.nav_back|返回上一位置
 menu.settings.globalcss|全局 CSS / 书目 CSS 开关
 menu.settings.preview|悬停 / 点击预览
 menu.settings.typography|排版参数…
@@ -441,6 +442,7 @@ dlg.prefs.keys.tab_prev|上一标签
 dlg.prefs.keys.tab_close|关闭当前标签
 dlg.prefs.keys.menubar|菜单栏显隐
 dlg.prefs.keys.reload|刷新重排
+dlg.prefs.keys.nav_back|返回上一位置
 dlg.prefs.keys.paged|分页模式切换
 dlg.prefs.keys.font_bigger|字号增大
 dlg.prefs.keys.font_smaller|字号减小
@@ -464,6 +466,7 @@ menu.find_full|全书查找(&W)…
 
 # ---------- L1-b：选区 / 链接导航 ----------
 ui.link.external|外部链接不在书内打开
+ui.nav.no_back|没有可返回的位置
 ui.link.copied|已复制 %d 字
 ui.toc.djvu.page_index|本书无内置目录，以下为页面索引
 ui.toc.chm.index|索引（%d 项，来自 CHM 关键字表）

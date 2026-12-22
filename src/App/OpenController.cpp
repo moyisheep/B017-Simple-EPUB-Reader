@@ -845,6 +845,8 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     // L1-b：换书清空选区与待定位锚点，防旧书坐标残留。
     clear_selection();
     g_host.active->pendingFragment.clear();
+    // SIMP-9：换书/重载同一标签，旧书的返回栈一律作废（点返回不能跳进上一本书）。
+    g_host.active->navHistory.clear();
     // R3/B-3：重载同一标签时先取会话快照（TabState 是唯一真源，下面会清零重算）。
     const BookSessionState memSess = book_session_capture(*g_host.active);
     g_host.active->cur_spine = 0;

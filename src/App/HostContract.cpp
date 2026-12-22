@@ -5348,6 +5348,7 @@ void show_homepage()
     home::panel().SetData(home::load_data());
     clear_selection();       // L1-b：回主页清空选区
     g_host.active->pendingFragment.clear();
+    g_host.active->navHistory.clear();   // SIMP-9：回主页后返回栈无意义
     g_host.active->lastError.clear();
     g_host.active->lastErrorKind = 0;
     for (wxWindow* w = g_host.canvas; w; w = w->GetParent()) {

@@ -147,6 +147,7 @@ static const CmdEntry kCmdEntries[] = {
     { 5012, cmds::Cmd::ZoomReset },
     { 5013, cmds::Cmd::Reload },
     { 5014, cmds::Cmd::NightMode },
+    { 5015, cmds::Cmd::NavBack },   // SIMP-9：正文链接返回上一位置
     // B5：主题预设子菜单
     { 5101, cmds::Cmd::ThemeLight },
     { 5102, cmds::Cmd::ThemeSepia },
@@ -668,7 +669,8 @@ public:
         ui.doc_reload = [] { host::reload(); };
         // SIMP-29：排版字段改完后的收尾（落账 → 发布掩码 → 失效重排）。
         ui.read_state_commit = [] { ui_portable::reading_state_commit_and_redraw(); };
-        ui.doc_nav_back = [] { };
+        // SIMP-9：返回栈已落地，Alt+Left 从空桩接成真动作（弹栈并恢复跳转前的位置）。
+        ui.doc_nav_back = [] { ui_portable::nav_history_back(); };
         ui.refresh_doc_view = [] { ui_portable::refresh_view(); };
         ui.layout_host = [] { ui_portable::layout_host(); };
         ui.show_menubar = [this, frame](bool show) {
@@ -785,6 +787,7 @@ private:
         case cmds::Cmd::ZoomSmaller:    return tr_wx("menu.cmd.zoom_down");
         case cmds::Cmd::ZoomReset:      return tr_wx("menu.cmd.zoom_reset");
         case cmds::Cmd::Reload:         return tr_wx("menu.cmd.reload");
+        case cmds::Cmd::NavBack:        return tr_wx("menu.cmd.nav_back");
         default:                        return wxEmptyString;
         }
     }
@@ -831,6 +834,8 @@ private:
             }
         }
         menuReading->AppendSubMenu(menuAdjust, tr_wx("menu.reading.adjust"));
+        // SIMP-9：正文链接返回上一位置（与 Alt+Left 同一命令；脚注弹窗预览不压栈）。
+        menuReading->Append(5015, view_label(cmds::Cmd::NavBack));
         // D7 排版二级子菜单：段距 / 首行缩进 / 两端对齐 / 字号覆盖 / 字体覆盖。
         auto* menuTypeset = new wxMenu();
         menuTypeset->AppendCheckItem(5141, tr_wx("layout.para_space"));

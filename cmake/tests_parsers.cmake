@@ -54,6 +54,12 @@ target_link_libraries(test_footnote_notes PRIVATE core render lunasvg::lunasvg)
 target_compile_features(test_footnote_notes PRIVATE cxx_std_17)
 add_test(NAME footnote_notes COMMAND test_footnote_notes)
 
+# SIMP-9：正文链接返回栈（纯模型头文件，无外部依赖；LIFO/去重/深度上限/空栈边界）。
+add_executable(test_nav_history tests/unit/test_nav_history.cpp)
+target_include_directories(test_nav_history PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/Core)
+target_compile_features(test_nav_history PRIVATE cxx_std_17)
+add_test(NAME nav_history COMMAND test_nav_history)
+
 # A5-5：video/audio/iframe 降级占位回归（头文件纯算法，无外部依赖）。
 add_executable(test_media_fallback
     tests/unit/test_media_fallback.cpp

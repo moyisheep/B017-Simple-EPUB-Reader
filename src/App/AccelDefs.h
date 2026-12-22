@@ -46,6 +46,8 @@ inline const Def* table()
         { "autoscroll_toggle", "F8",             "dlg.prefs.keys.autoscroll_toggle", -1, cmds::Cmd::AutoscrollToggle },
         { "autoscroll_faster", "Ctrl+Alt+Down",  "dlg.prefs.keys.autoscroll_faster", -1, cmds::Cmd::AutoscrollFaster },
         { "autoscroll_slower", "Ctrl+Alt+Up",    "dlg.prefs.keys.autoscroll_slower", -1, cmds::Cmd::AutoscrollSlower },
+        // SIMP-9：正文链接返回上一位置（Alt+Left，与浏览器同手势）。
+        { "nav_back",     "Alt+Left",        "dlg.prefs.keys.nav_back",      -1,   cmds::Cmd::NavBack },
     };
     return defs;
 }
