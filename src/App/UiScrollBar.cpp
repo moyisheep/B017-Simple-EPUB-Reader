@@ -117,6 +117,7 @@ private:
     void rewrap()
     {
         m_lines.clear();
+        m_keptChars = 0;   // 只有走省略分支才置数
         if (m_text.IsEmpty()) return;
         const int maxLineW = m_maxW > 0 ? m_maxW - 16 : 0;
         std::size_t used = greedy_wrap(m_text, 0, maxLineW, 2, m_lines);
@@ -299,22 +300,20 @@ void UiScrollBar::paint(wxDC& dc)
     dc.SetBrush(wxBrush(mix(bg, text, 0.16f)));
     dc.DrawRoundedRectangle(left, top, trackW, bot - top, trackW / 2);
 
-    // 刻度：7 DIP 短横，居中压在轨道上（不打断连续性），颜色比轨道深一档。
+    // 刻度：宽度 == 轨道宽（**绝不越出轨道横向范围**——「两头戳出的倒刺」就是用户说的
+    // 不好看），只靠变深一档表示章边界；压在轨道上，所以不打断中心线连续性。
     if (!m_marks.empty()) {
-        dc.SetPen(wxPen(mix(bg, text, 0.34f), 1));
-        const int half = 3;   // 7 DIP = 2×3 + 1
+        dc.SetPen(wxPen(mix(bg, text, 0.42f), 1));
         for (const scrollmarks::Mark& m : m_marks) {
             const int y = 2 + std::clamp(static_cast<int>(std::lround(m.norm * track)), 0, track - 1);
-            dc.DrawLine(static_cast<int>(cx) - half, y, static_cast<int>(cx) - half + 6, y);
+            dc.DrawLine(left, y, left + trackW - 1, y);
         }
     }
 
-    // 视口段：比轨道宽 1 DIP、颜色深一档，看得出「这一段是当前可见范围」。
+    // 视口段：同样不越出轨道，只靠亮度差定位当前位置（与轨道差 ≈89 灰阶）。
     dc.SetPen(*wxTRANSPARENT_PEN);
-    dc.SetBrush(wxBrush(mix(bg, text, m_hot ? 0.62f : 0.46f)));
-    const int segW = trackW + 1;
-    const int segX = static_cast<int>(std::lround(cx - segW / 2.0));
-    dc.DrawRoundedRectangle(segX, thumb_top(), segW, th, segW / 2);
+    dc.SetBrush(wxBrush(mix(bg, text, m_hot ? 0.62f : 0.56f)));
+    dc.DrawRoundedRectangle(left, thumb_top(), trackW, th, trackW / 2);
 }
 
 void UiScrollBar::on_left_down(wxMouseEvent& event)
