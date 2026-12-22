@@ -1363,7 +1363,9 @@ void TocListView::OnPaint(wxPaintEvent&)
             continue;   // 长高只为一件事：把标题读全，此行不摆三角与页码
         }
         if (hmode == HoverMode::Marquee && row == m_marqueeRow && m_marqueeSpan > 0) {
-            dc.SetClippingRegion(0, y, sz.x, rowH);
+            // 裁在标题自己的起点上（不是面板左缘）：滚动时编号与缩进位原地不动，
+            // 只有标题文字在框内移动——否则看上去像整行被推走。
+            dc.SetClippingRegion(x, y, std::max(0, sz.x - x), rowH);
             dc.SetTextForeground(v9 ? DepthInk(tk, r.depth) : col(tk.text_primary));
             dc.DrawText(label, x - m_marqueeOffset, textY);
             dc.DestroyClippingRegion();
