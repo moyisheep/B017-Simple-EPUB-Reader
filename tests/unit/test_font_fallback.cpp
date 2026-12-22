@@ -258,10 +258,14 @@ int main() {
                         const std::string what = std::string("标点墨迹框必须量到真实轮廓：") +
                                                  c.name + " " + st.name;
                         expect(got, what.c_str());
-                        // 整格（≈em × em）就是点阵 strike/.notdef 的特征。
-                        const std::string what2 = std::string("标点墨迹框不许是整格：") +
-                                                  c.name + " " + st.name;
-                        expect(got && w < px * 0.9f && hgt < px * 0.9f, what2.c_str());
+                        // .notdef / 点阵 strike 的特征是**宽高都顶满 em 的方框**。
+                        // 只判这个签名：全高标点（「 这类开括号）本来就跨升部到降部，
+                        // 高度接近 em 是正常字形，按「高 < 0.9em」判会把它误判成缺字。
+                        const std::string what2 =
+                            std::string("标点墨迹框不许是整格（.notdef 签名）：") + c.name + " " +
+                            st.name;
+                        const bool full_cell = got && w > px * 0.92f && hgt > px * 0.92f;
+                        expect(!full_cell, what2.c_str());
                         const std::string what3 =
                             std::string("标点墨迹框必须落在字身内：") + c.name + " " + st.name;
                         expect(got && w > 0.0f && hgt > 0.0f, what3.c_str());
