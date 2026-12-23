@@ -1,6 +1,6 @@
 // TocListView.cpp —— 目录栏自绘扁平分级列表实现（UI 重设计批 6）。
 #include "TocListView.h"
-#include "HostInternal.h"   // g_host.active->book：表头取书名（Q-37）
+#include "HostInternal.h"   // ui_portable::g_host.active->book：表头取书名（Q-37）
 
 #include "../Core/Lang.h"
 #include "../Platform/Platform.h"   // plat::ui_scale_factor：离屏合成按设备像素分配位图
@@ -301,6 +301,11 @@ std::string TocListView::HeaderTitle() const
 void TocListView::DrawHeaderIdle(wxDC& dc)
 {
     const theme::ThemeTokens& tk = theme::current();
+    // 表头整块先铺底色：FilterH 里含「细线到首行 10」，这一带在行区裁剪之外，
+    // 不铺就会出现上一帧的残影（实测：单行目录里残留一个旧的生成编号「1」）。
+    dc.SetPen(*wxTRANSPARENT_PEN);
+    dc.SetBrush(wxBrush(uikit::Col(tk.window_bg)));
+    dc.DrawRectangle(0, 0, GetClientSize().x, ListTop());
     // spec §23：15 / 600 / 行高 21，颜色不降灰度（主文字色）；上 12 / 下 10 / 左右 12。
     wxFont f = uikit::Font(15.0);
     f.SetWeight(600);
