@@ -873,25 +873,29 @@ int TocListView::RowHeight(RowKind kind) const
     return std::max(20, static_cast<int>(std::lround(px * DpiS())));
 }
 
-// 行上距（DIP）：L1 12（组与组之间唯一留白）、L2 8、其余 0；首行 8
-// （Q-33：表头细线到首行太贴，留出一点空气）。放进累积高度前缀和，滚动/过滤自动正确。
+// 行上距阶梯（DIP）：L1–L5 = 16 / 10 / 6 / 4 / 3（Q-32，Gemini 2026-12-23）。
+// 首行按本层取值（表头细线下方因此得 16，不再是 0）；这一处替代了先前
+// 「工程师判断」的「首行 8 / L2 8」。放进累积高度前缀和，滚动/过滤自动正确。
 int TocListView::RowTopGapAt(int row) const
 {
     if (row < 0 || row >= static_cast<int>(m_rows.size())) return 0;
-    if (row == 0) return static_cast<int>(std::lround(8 * DpiS()));
-    const int depth = m_rows[static_cast<size_t>(row)].depth;
-    if (depth == 0) return static_cast<int>(std::lround(12 * DpiS()));
-    if (depth == 1) return static_cast<int>(std::lround(8 * DpiS()));   // Q-34：4 → 8
-    return 0;
+    static constexpr int kGapDip[5] = { 16, 10, 6, 4, 3 };
+    const int lvl = std::clamp(m_rows[static_cast<size_t>(row)].depth, 0, 4);
+    return static_cast<int>(std::lround(kGapDip[lvl] * DpiS()));
 }
 
 // 层级字号阶梯（spec §12）：L1 13 SemiBold / L2 12 Medium / L3 12 Regular /
 // L4+ 11.5 Regular。11.5 在 100% 缩放下量化到 12（与 L3 同尺寸），L4 靠 ink3 区分。
 wxFont TocListView::RowFont(int depth) const
 {
-    // SIMP-45：L1 13/18·600、L2 12/18·500、L3 12/17·400、L4–L5 11/16·400。
-    const double px = depth <= 0 ? 13.0 : depth <= 2 ? 12.0 : 11.0;
-    const int weight = depth <= 0 ? 600 : depth == 1 ? 500 : 400;
+    // Q-32（Gemini 2026-12-23）：层级黏连靠「字号 + 字重」一起拉开——
+    // 字号 13 / 12.5 / 11.5 / 10.5 / 10 px，字重 600 / 550 / 400 / 400 / 400
+    // （单位是 GetPixelSize 的像素字号，与 spec 的 DIP 口径一致，不再二次换算）。
+    static constexpr double kPx[5] = { 13.0, 12.5, 11.5, 10.5, 10.0 };
+    static constexpr int kWeight[5] = { 600, 550, 400, 400, 400 };
+    const int lvl = std::clamp(depth, 0, 4);
+    const double px = kPx[lvl];
+    const int weight = kWeight[lvl];
     wxFont f = GetFont();
     f.SetPixelSize(wxSize(0, std::max(9, static_cast<int>(std::lround(px * DpiS())))));
     f.SetWeight(weight);
@@ -1216,11 +1220,14 @@ wxColour TocListView::DepthInk(const theme::ThemeTokens& tk, int depth) const
         };
         return wxColour(ch(a.r, b.r), ch(a.g, b.g), ch(a.b, b.b));
     };
-    if (depth <= 0) return wxColour(tk.text_primary.r, tk.text_primary.g, tk.text_primary.b);
-    if (depth == 1) return lerp(tk.text_primary, tk.text_secondary, 0.5f);
-    if (depth == 2) return wxColour(tk.text_secondary.r, tk.text_secondary.g, tk.text_secondary.b);
-    if (depth == 3) return lerp(tk.text_secondary, tk.text_muted, 0.5f);
-    return wxColour(tk.text_muted.r, tk.text_muted.g, tk.text_muted.b);
+    // Q-32（Gemini 2026-12-23）五级灰度：#171717 / #262626 / #525252 / #6E6E6E / #858585
+    // 是 **Paper** 的值。其余主题按同一「相对位置」推：把每一级看成 text_primary →
+    // window_bg 之间的一段比例（Paper 的比例是 0 / 6.5% / 25.4% / 37.5% / 47.4%），
+    // 在别的主题上按同样的比例落点，保证五套主题的层级差同构。推得值待审。
+    static constexpr float kStep[5] = { 0.0f, 0.065f, 0.254f, 0.375f, 0.474f };
+    const int lvl = std::clamp(depth, 0, 4);
+    if (lvl == 0) return wxColour(tk.text_primary.r, tk.text_primary.g, tk.text_primary.b);
+    return lerp(tk.text_primary, tk.window_bg, kStep[lvl]);
 }
 
 TocListView::RowKind TocListView::RowKindOf(int row) const
