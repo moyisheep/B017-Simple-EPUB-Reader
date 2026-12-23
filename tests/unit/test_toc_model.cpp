@@ -418,6 +418,22 @@ int main()
         for (int d = 1; d <= 6; ++d) {
             CHECK(toc_model::row_ink(d).title_x >= toc_model::row_ink(d - 1).title_x);
         }
+
+        // 深层行仍然算出编号（否则「不画」是空转），且标签行首不出现编号前缀。
+        int deep = 0;
+        for (size_t i = 0; i < six.nodes.size(); ++i) {
+            const Node& n = six.nodes[i];
+            if (n.depth < 4) continue;
+            ++deep;
+            CHECK(!toc_model::inline_prefix(n).empty());
+            const std::string rowText = n.label;
+            CHECK(rowText.compare(0, toc_model::inline_prefix(n).size(),
+                                  toc_model::inline_prefix(n)) != 0);
+            CHECK(toc_model::inline_prefix(n).find('.') != std::string::npos);
+        }
+        CHECK(deep == 4);   // L4 ×1 + L5 ×2 + L6 ×1：样本数必须 > 0
+    }
+
     // ---- 折叠态不变式（2026-12-22）----------------------------------------
     // 三列表：A / A.1 / A.1.1 / A.2 / A.2.1 / B，可折叠父 = A、A.1、A.2。
     // 顺序：先证样本非空 → 再证折叠真的藏 → 最后证来回一趟不失真。

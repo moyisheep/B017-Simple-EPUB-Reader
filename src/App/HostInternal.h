@@ -650,6 +650,8 @@ void scroll_by(int dy);
 void scroll_anim_stop(bool commit);
 void scroll_anim_shutdown();
 void smooth_scroll_wheel(int dy_px);
+// 单调时钟毫秒（HostScroll 定义，HostPaint 的行栅格取证钩子共用）。
+double smooth_now_ms();
 // SIMP-34：滚轮加速度只作用于连续平滑滚动这一支（视图层调用前过一遍）。
 int wheel_scroll_delta(int step_px);
 void sync_display_frame(TabState* a);

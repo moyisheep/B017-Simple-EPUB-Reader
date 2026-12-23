@@ -12,6 +12,7 @@
 #include <wx/event.h>
 #include <wx/window.h>
 
+#include "ScrollBarPaint.h"   // scrollbar::Rect 等共用几何
 #include "ScrollMarks.h"
 
 #include <functional>

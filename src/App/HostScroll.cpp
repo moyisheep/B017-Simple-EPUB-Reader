@@ -335,7 +335,7 @@ void scroll_by_impl(int dy, bool light) {
 
 void scroll_by(int dy) { scroll_by_impl(dy, false); }
 
-static double smooth_now_ms() {
+double smooth_now_ms() {
     return std::chrono::duration<double, std::milli>(
                std::chrono::steady_clock::now().time_since_epoch())
         .count();

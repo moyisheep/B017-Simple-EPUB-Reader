@@ -1599,7 +1599,6 @@ void TocListView::OnPaint(wxPaintEvent&)
         const int lvl = (r.depth == 0 && n.children.empty()) ? 1 : r.depth;
 
         const int rowH = RowHeightAt(row);
-        const bool selected = r.node == m_sel;
 
         if (selected) {
             // SIMP-45 裁决：当前项 = **整行圆角底块**（不再用左侧竖条）。
