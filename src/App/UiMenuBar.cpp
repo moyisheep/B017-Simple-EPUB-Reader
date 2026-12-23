@@ -1293,9 +1293,10 @@ void UiMenuBar::OnPaint(wxPaintEvent&)
             // 助记字母下划线：用同一份字体量前缀宽，位置与字形同尺（不另设公式）。
             const int x0 = tx + dc.GetTextExtent(shown.Left(static_cast<size_t>(e.mnIndex))).x;
             const int x1 = tx + dc.GetTextExtent(shown.Left(static_cast<size_t>(e.mnIndex) + 1)).x;
+            // 压到字符框下沿之下 1px：贴着字形底缘时（F 的下横）会连成一条粗杠。
+            const int uy = ty + dc.GetCharHeight();
             dc.SetPen(wxPen(active || hover ? cHotText : cIdle, 1));
-            dc.DrawLine(x0, ty + dc.GetCharHeight() - 1, std::max(x0 + 1, x1 - 1),
-                        ty + dc.GetCharHeight() - 1);
+            dc.DrawLine(x0, uy, std::max(x0 + 1, x1 - 1), uy);
         }
     }
     // 底部分隔线
