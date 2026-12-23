@@ -1366,7 +1366,7 @@ int TocListView::RowHeightAt(int row) const
             wxScreenDC dc;
             const int hasKids = n0.children.empty() ? 0 : 1;
             const int triW = hasKids ? std::max(8, static_cast<int>(std::lround(10 * DpiS()))) : 0;
-            const int titleMaxX = std::max(PadX() + Em() * 3, GetClientSize().x - RightPad());
+            const int titleMaxX = std::max(PadX() + Em() * 3, PanelW() - RightPad());
             room = std::max(0, titleMaxX - TitleColX() - (hasKids ? triW + 4 : 0));
         }
         const wxString lbl = wxString::FromUTF8(n0.label.c_str());
@@ -1668,6 +1668,7 @@ void TocListView::OnSize(wxSizeEvent& e)
 {
     m_top = std::clamp(m_top, 0, MaxTop());
     m_axisStale = true;   // 可用宽变了，每级轴宽与降级判定要重算
+    RebuildHeights();     // 折行判定依赖面板宽：宽度变了必须重算行高（否则沿用旧宽度的折行结果）
     UpdateSinkCaret();    // 1px 承接器跟着过滤框走
     Refresh(false);
     e.Skip();
