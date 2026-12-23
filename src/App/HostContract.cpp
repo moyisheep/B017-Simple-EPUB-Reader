@@ -6353,7 +6353,13 @@ static void poll_scrollbar_geo_probe()
             const std::size_t first = line.find_first_not_of(" ");
             if (first == std::string::npos) continue;
             line = line.substr(first);
-            if (line.rfind("state", 0) == 0) { state = line.substr(5); continue; }
+            // 首行 "state none|hover|drag"：用 sscanf 取词，别用 substr(5)——那里还留着
+            // 一个空格，比较永远不等（2026-12-23 实测：hover/drag 帧与原帧逐像素相同）。
+            char stateWord[16] = {0};
+            if (std::sscanf(line.c_str(), "state %15s", stateWord) == 1) {
+                state = stateWord;
+                continue;
+            }
             int x = 0, y = 0;
             if (std::sscanf(line.c_str(), "%d %d", &x, &y) == 2) topPoints.push_back(wxPoint(x, y));
         }
