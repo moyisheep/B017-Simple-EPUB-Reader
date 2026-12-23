@@ -24,6 +24,7 @@ struct StatsPage
     // empty && totalRows == 0 = 「还没读过」——两者空态文案与主操作不同。
     int64_t totalRows = 0;
     int64_t buildUs = 0;           // 装配耗时（读库 + 聚合）
+    bool    fromCache = false;     // 本次装配命中页级缓存（没有重扫行/书）
     // S1：本次启动发生过坏库归档时，统计页常驻一行说明（只显示一次，不是每次启动都弹）。
     bool        dbRecovered = false;
     std::string dbArchiveName;
@@ -52,8 +53,15 @@ using WordsFn = std::function<void(const std::vector<stats_model::BookStat>&,
 
 // days < 0 视为 0（全部）。cancel 非空时读库中途可中止，中止后 out.cancelled = true。
 // words 为空 → 不接读速（speedCpm = 不适用）。
+//
+// 页级缓存：键 = (data_dir, days, 今天本地日, 有没有 words 回调)，失效键 = 两个库
+// （含 -wal）的 size+mtime 签名。命中时零条 SQL、零行扫描；`SR_STATS_NOCACHE=1`
+// 关掉缓存（反臂用）。签名必须带 -wal：WAL 模式下新行只写 -wal，主库 size/mtime 不变。
 void build(const std::string& dir8, int days, const std::atomic<bool>* cancel,
            StatsPage& out, const WordsFn& words = {});
+
+// 清空页级缓存（测试隔离 / 诊断）。
+void clear_cache();
 
 // 页族书（spine 即页号）判定：PDF/CBZ/CBR/CB7/DJVU 等按页翻的书。
 bool is_paged_book(const std::string& book_key);

@@ -8,9 +8,12 @@
 #include "SettingsWindow.h"        // 偏好设置入口：复用 HTML 设置窗
 
 #include <atomic>
+#include <cstdio>
 #include <filesystem>
 #include <memory>
+#include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 #include <wx/app.h>        // F12：wxTheApp / CallAfter
 #include <wx/checklst.h>   // F12：wxCheckListBox
@@ -141,11 +144,20 @@ stats_csv::Report build_csv_report(const StatsPage& page)
         rep.speedNote = "样本不足";   // 与页面同一句话，别一边「—」一边「样本不足」
     }
 
-    // 书名按会话键回填（碎片书用路径末段，孤儿也有名字看）。
+    // 书名/元数据按会话键回填：先建两张 O(B) 表再逐本查（旧实现是 B 本 x B 行
+    // 的线性扫，N=5000 时 ~0.5-1.5 s，而且整个跑在 UI 线程、文件框之前）。
+    // 语义与旧扫描逐位一致：书名取「首个非空书名」，元数据取「首个同名 path」。
+    std::unordered_map<std::string, std::string> titleByPath;
+    std::unordered_map<std::string, const stats_model::BookStat*> metaByPath;
+    titleByPath.reserve(page.meta.books.size() * 2);
+    metaByPath.reserve(page.meta.books.size() * 2);
+    for (const auto& b : page.meta.books) {
+        if (!b.title.empty()) titleByPath.emplace(b.path, b.title);
+        metaByPath.emplace(b.path, &b);
+    }
     auto title_of = [&](const std::string& key) {
-        for (const auto& b : page.meta.books) {
-            if (b.path == key && !b.title.empty()) return b.title;
-        }
+        const auto it = titleByPath.find(key);
+        if (it != titleByPath.end()) return it->second;
         const std::size_t slash = key.find_last_of("/\\");
         return slash == std::string::npos ? key : key.substr(slash + 1);
     };
@@ -157,12 +169,10 @@ stats_csv::Report build_csv_report(const StatsPage& page)
         br.sessions = t.sessions;
         br.avgSessionSec = t.sessions > 0 ? (t.us / 1000000) / t.sessions : 0;
         br.lastRead = stats_date_ymd(t.last_us);
-        for (const auto& b : page.meta.books) {
-            if (b.path != t.book_key) continue;
-            br.author = b.author;
-            br.openCount = b.openCount;
-            br.totalWords = b.totalWords;
-            break;
+        if (const auto it = metaByPath.find(t.book_key); it != metaByPath.end()) {
+            br.author = it->second->author;
+            br.openCount = it->second->openCount;
+            br.totalWords = it->second->totalWords;
         }
         rep.books.push_back(std::move(br));
     }
@@ -176,14 +186,96 @@ stats_csv::Report build_csv_report(const StatsPage& page)
     return rep;
 }
 
+// ---- SIMP-79：导出拆成「选路径（UI 线程，一帧内出框）」+「装配/写盘（工作线程）」----
+// 旧路径把 O(N^2) 的书名回填与 sqlite 装配都放在文件框之前的 UI 线程里，
+// 5000 本时点一下导出要 0.5-1.5 s 才能看到文件框。
+std::string export_default_name(bool csv)
+{
+    const time_t now = static_cast<time_t>(stats_now_us() / 1000000);
+    struct tm nowLt {};
+    if (!localtime_port(now, nowLt)) { /* gen 时间失败沿用空串 */ }
+    char name[64]{};
+    std::snprintf(name, sizeof(name), "reading-stats-%04d%02d%02d_%02d%02d%02d.%s",
+        nowLt.tm_year + 1900, nowLt.tm_mon + 1, nowLt.tm_mday,
+        nowLt.tm_hour, nowLt.tm_min, nowLt.tm_sec, csv ? "csv" : "md");
+    return name;
+}
+
+bool export_pick_path(bool csv, std::string& path8)
+{
+    const std::string name = export_default_name(csv);
+    const std::string title = csv
+        ? std::string(lang::tr("stats.export.csv.title"))
+        : std::string(lang::tr_or("stats.export.md.title", "导出 Markdown 统计"));
+    const std::string filter = csv
+        ? std::string(lang::tr("stats.export.csv.filter"))
+        : std::string(lang::tr_or("stats.export.md.filter",
+                                  "Markdown 文件 (*.md)|*.md|所有文件 (*.*)|*.*"));
+    wxFileDialog dlg(parent_frame(), wxString::FromUTF8(title.c_str()),
+        wxEmptyString, wxString::FromUTF8(name), wxString::FromUTF8(filter.c_str()),
+        wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
+    if (dlg.ShowModal() != wxID_OK) return false;
+    path8 = std::string(dlg.GetPath().utf8_str());
+    return true;
+}
+
+void export_write_report(bool csv, const stats_csv::Report& rep, const std::string& path8)
+{
+    const std::string text = csv ? stats_csv::build_report(rep)
+                                 : stats_markdown::build_report(rep);
+    FILE* f = plat::fopen_utf8(path8, "wb");
+    if (!f) {
+        set_status_text(csv ? std::string(lang::tr("stats.export.csv.fail"))
+                            : std::string(lang::tr_or("stats.export.md.fail",
+                                                      "Markdown 导出失败：无法写入文件")));
+        return;
+    }
+    const bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
+    std::fclose(f);
+    if (ok) {
+        char msg[640]{};
+        // CWE-134：译文作数据、字面 "%s" 作格式串，避免译文含多余 % 读野参数。
+        std::string t = csv ? std::string(lang::tr("stats.export.csv.ok"))
+                            : std::string(lang::tr_or("stats.export.md.ok",
+                                                      "Markdown 统计已导出：%s"));
+        const std::size_t p = t.find("%s");
+        if (p != std::string::npos) t.replace(p, 2, path8);
+        std::snprintf(msg, sizeof(msg), "%s", t.c_str());
+        set_status_text(msg);
+    } else {
+        set_status_text(csv ? std::string(lang::tr("stats.export.csv.fail"))
+                            : std::string(lang::tr_or("stats.export.md.fail",
+                                                      "Markdown 导出失败：写入不完整")));
+    }
+}
+
+// 兼容入口：选路径 + 写盘（报表装配由调用方按自己的线程决定）。
 void export_stats_csv(const StatsPage& page)
 {
-    export_report_csv(build_csv_report(page));
+    std::string path8;
+    if (!export_pick_path(true, path8)) return;
+    export_write_report(true, build_csv_report(page), path8);
 }
 
 void export_stats_markdown(const StatsPage& page)
 {
-    export_report_markdown(build_csv_report(page));
+    std::string path8;
+    if (!export_pick_path(false, path8)) return;
+    export_write_report(false, build_csv_report(page), path8);
+}
+
+void export_report_csv(const stats_csv::Report& rep)
+{
+    std::string path8;
+    if (!export_pick_path(true, path8)) return;
+    export_write_report(true, rep, path8);
+}
+
+void export_report_markdown(const stats_csv::Report& rep)
+{
+    std::string path8;
+    if (!export_pick_path(false, path8)) return;
+    export_write_report(false, rep, path8);
 }
 
 // ---- moved from wx_portable_host.cpp line 5425 ----
@@ -192,84 +284,10 @@ void export_stats_csv(const StatsData& data)
     export_report_csv(build_csv_report(data));
 }
 
-void export_report_csv(const stats_csv::Report& rep)
-{
-    const time_t now = static_cast<time_t>(stats_now_us() / 1000000);
-    struct tm nowLt {};
-    if (!localtime_port(now, nowLt)) { /* gen 时间失败沿用空串 */ }
-
-    char name[64]{};
-    std::snprintf(name, sizeof(name), "reading-stats-%04d%02d%02d_%02d%02d%02d.csv",
-        nowLt.tm_year + 1900, nowLt.tm_mon + 1, nowLt.tm_mday,
-        nowLt.tm_hour, nowLt.tm_min, nowLt.tm_sec);
-
-    wxFileDialog dlg(parent_frame(),
-        wxString::FromUTF8(std::string(lang::tr("stats.export.csv.title")).c_str()),
-        wxEmptyString, wxString::FromUTF8(name),
-        wxString::FromUTF8(std::string(lang::tr("stats.export.csv.filter")).c_str()),
-        wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
-    if (dlg.ShowModal() != wxID_OK) return;
-
-    const std::string path8(dlg.GetPath().utf8_str());
-    FILE* f = plat::fopen_utf8(path8, "wb");
-    if (!f) { set_status_error(std::string(lang::tr("stats.export.csv.fail"))); return; }
-    const std::string csv = stats_csv::build_report(rep);
-    const bool ok = std::fwrite(csv.data(), 1, csv.size(), f) == csv.size();
-    std::fclose(f);
-    if (ok) {
-        char msg[640]{};
-        // CWE-134：译文作数据、字面 "%s" 作格式串，避免译文含多余 % 读野参数。
-        std::string t(lang::tr("stats.export.csv.ok"));
-        const std::size_t p = t.find("%s");
-        if (p != std::string::npos) t.replace(p, 2, path8);
-        std::snprintf(msg, sizeof(msg), "%s", t.c_str());
-        set_status_text(msg);
-    } else {
-        set_status_error(std::string(lang::tr("stats.export.csv.fail")));
-    }
-}
-
 // F13：统计 Markdown 导出（与 CSV 共用 build_csv_report 数据面，仅拼装格式不同）。
 void export_stats_markdown(const StatsData& data)
 {
     export_report_markdown(build_csv_report(data));
-}
-
-void export_report_markdown(const stats_csv::Report& rep)
-{
-    const time_t now = static_cast<time_t>(stats_now_us() / 1000000);
-    struct tm nowLt {};
-    if (!localtime_port(now, nowLt)) { /* 时间失败沿用空串 */ }
-
-    char name[64]{};
-    std::snprintf(name, sizeof(name), "reading-stats-%04d%02d%02d_%02d%02d%02d.md",
-        nowLt.tm_year + 1900, nowLt.tm_mon + 1, nowLt.tm_mday,
-        nowLt.tm_hour, nowLt.tm_min, nowLt.tm_sec);
-
-    wxFileDialog dlg(parent_frame(),
-        wxString::FromUTF8(std::string(lang::tr_or("stats.export.md.title", "导出 Markdown 统计")).c_str()),
-        wxEmptyString, wxString::FromUTF8(name),
-        wxString::FromUTF8(std::string(lang::tr_or("stats.export.md.filter", "Markdown 文件 (*.md)|*.md|所有文件 (*.*)|*.*")).c_str()),
-        wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
-    if (dlg.ShowModal() != wxID_OK) return;
-
-    const std::string path8(dlg.GetPath().utf8_str());
-    FILE* f = plat::fopen_utf8(path8, "wb");
-    if (!f) { set_status_error(std::string(lang::tr_or("stats.export.md.fail", "Markdown 导出失败：无法写入文件"))); return; }
-    const std::string md = stats_markdown::build_report(rep);
-    const bool ok = std::fwrite(md.data(), 1, md.size(), f) == md.size();
-    std::fclose(f);
-    if (ok) {
-        char msg[640]{};
-        // CWE-134：译文作数据、字面 "%s" 作格式串，避免译文含多余 % 读野参数。
-        std::string t(lang::tr_or("stats.export.md.ok", "Markdown 统计已导出：%s"));
-        const std::size_t p = t.find("%s");
-        if (p != std::string::npos) t.replace(p, 2, path8);
-        std::snprintf(msg, sizeof(msg), "%s", t.c_str());
-        set_status_text(msg);
-    } else {
-        set_status_error(std::string(lang::tr_or("stats.export.md.fail", "Markdown 导出失败：写入不完整")));
-    }
 }
 
 

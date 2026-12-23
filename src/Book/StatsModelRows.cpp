@@ -7,6 +7,17 @@ namespace stats_model {
 
 namespace {
 
+bool has_column(srutil::SqliteDb& db, const char* table, const char* col)
+{
+    srutil::SqliteStmt pragma;
+    const std::string sql = std::string("PRAGMA table_info(") + table + ");";
+    if (!pragma.prepare(db.get(), sql.c_str())) return false;
+    while (pragma.step() == SQLITE_ROW) {
+        if (pragma.col_text(1) == col) return true;
+    }
+    return false;
+}
+
 int cancel_progress_cb(void* user)
 {
     const std::atomic<bool>* flag = static_cast<const std::atomic<bool>*>(user);
@@ -29,6 +40,7 @@ RowPage load_rows(const std::string& dir8, int days, const std::atomic<bool>* ca
         srutil::SqliteDb db;
         if (db.open_readonly(dir + "Books.db")) {
             srutil::SqliteStmt st;
+            note_sql_statement();
             if (st.prepare(db.get(), "SELECT id, ifnull(path,'') FROM books;")) {
                 while (st.step() == SQLITE_ROW)
                     pathById[st.col_int64(0)] = st.col_text(1);
@@ -44,16 +56,20 @@ RowPage load_rows(const std::string& dir8, int days, const std::atomic<bool>* ca
     if (cancel) sqlite3_progress_handler(db.get(), 2000, cancel_progress_cb,
                                          const_cast<std::atomic<bool>*>(cancel));
 
-    const char* sqlWindow =
-        "SELECT book_id, snap_path, spine_id, current_chapter, start_time, end_time,"
-        "       duration, progress FROM reading_time WHERE start_time >= ?;";
-    const char* sqlAll =
-        "SELECT book_id, snap_path, spine_id, current_chapter, start_time, end_time,"
-        "       duration, progress FROM reading_time;";
+    // tz_offset_min 是追加列（旧库可能还没有）：有则读，没有就整列缺省，
+    // 由 readstats::row_tz_offset 回退到「当前」偏移（旧行口径，报告里说明）。
+    const bool hasTz = has_column(db, "reading_time", "tz_offset_min");
+    std::string sql = "SELECT book_id, snap_path, spine_id, current_chapter, start_time,"
+                      " end_time, duration, progress, id";
+    if (hasTz) sql += ", tz_offset_min";
+    sql += " FROM reading_time";
+    const bool windowed = page.windowStartUs > 0;
+    if (windowed) sql += " WHERE start_time >= ?";
+    sql += ";";
 
     srutil::SqliteStmt st;
-    const bool windowed = page.windowStartUs > 0;
-    if (!st.prepare(db.get(), windowed ? sqlWindow : sqlAll)) return page;
+    note_sql_statement();
+    if (!st.prepare(db.get(), sql.c_str())) return page;
     if (windowed)
         st.bind_int64(1, page.windowStartUs - 6LL * 3600 * 1000000);
 
@@ -61,6 +77,7 @@ RowPage load_rows(const std::string& dir8, int days, const std::atomic<bool>* ca
     // 全库行数：只回答「有没有历史记录」，与范围无关（见 RowPage::totalRows）。
     {
         srutil::SqliteStmt cnt;
+        note_sql_statement();
         if (cnt.prepare(db.get(), "SELECT COUNT(*) FROM reading_time;") &&
             cnt.step() == SQLITE_ROW)
             page.totalRows = cnt.col_int64(0);
@@ -115,6 +132,11 @@ RowPage load_rows(const std::string& dir8, int days, const std::atomic<bool>* ca
         if (sqlite3_column_type(st.get(), 7) != SQLITE_NULL) {
             row.progress_known = true;
             row.progress = st.col_double(7);
+        }
+        row.row_id = st.col_int64(8);
+        if (hasTz && sqlite3_column_type(st.get(), 9) != SQLITE_NULL) {
+            row.tz_offset_min = st.col_int(9);
+            row.tz_known = true;
         }
         page.rows.push_back(std::move(row));
     }

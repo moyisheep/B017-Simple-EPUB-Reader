@@ -15,6 +15,15 @@
 #include <vector>
 
 namespace stats_model {
+
+namespace {
+std::atomic<int64_t> g_sqlCount{0};
+}
+
+int64_t sql_statement_count() { return g_sqlCount.load(std::memory_order_relaxed); }
+void reset_sql_statement_count() { g_sqlCount.store(0, std::memory_order_relaxed); }
+void note_sql_statement() { g_sqlCount.fetch_add(1, std::memory_order_relaxed); }
+
 namespace {
 
 constexpr int64_t US = 1'000'000;
@@ -113,6 +122,7 @@ bool has_column(srutil::SqliteDb& db, const char* table, const char* column)
 {
     std::string sql = std::string("PRAGMA table_info(") + table + ");";
     srutil::SqliteStmt st;
+    note_sql_statement();
     if (!st.prepare(db.get(), sql.c_str())) return false;
     while (st.step() == SQLITE_ROW) {
         if (st.col_text(1) == column) return true;
@@ -163,6 +173,7 @@ static Model load_uncached(const std::string& dir8, int days)
             if (hasAnchorRatio) sql += ", ifnull(anchor_ratio,-1.0)";
             sql += " FROM books;";
             srutil::SqliteStmt st;
+            note_sql_statement();
             if (st.prepare(db.get(), sql.c_str())) {
                 while (st.step() == SQLITE_ROW) {
                     BookRow r;
@@ -186,6 +197,7 @@ static Model load_uncached(const std::string& dir8, int days)
                 }
             }
             srutil::SqliteStmt cnt;
+            note_sql_statement();
             if (cnt.prepare(db.get(), "SELECT COUNT(*) FROM books;") &&
                 cnt.step() == SQLITE_ROW) {
                 m.bookCount = cnt.col_int(0);
@@ -203,6 +215,7 @@ static Model load_uncached(const std::string& dir8, int days)
             srutil::SqliteStmt st;
             // 过滤用 start_time（有索引）；多回退 6h 兜住「起点在窗口前、结束在窗口内」
             // 的跨窗口行，真正的裁剪在下面按重叠比例做。
+            note_sql_statement();
             if (st.prepare(db.get(), wstart > 0
                     ? "SELECT book_id, snap_path, snap_title, snap_authors,"
                       "       spine_id, current_chapter, start_time, end_time, duration "

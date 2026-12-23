@@ -214,6 +214,37 @@ target_link_libraries(test_stats_page_data PRIVATE recorder ${SR_SQLITE_TARGET})
 target_compile_features(test_stats_page_data PRIVATE cxx_std_17)
 add_test(NAME stats_page_data COMMAND test_stats_page_data)
 
+# SIMP-79：数据一致性（KPI 与柱图同尺 / 分桶按行偏移 / 会话折叠确定性）。
+add_executable(test_stats_consistency
+    tests/unit/test_stats_consistency.cpp
+    src/App/StatsPageData.cpp)
+target_include_directories(test_stats_consistency PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)
+target_link_libraries(test_stats_consistency PRIVATE recorder ${SR_SQLITE_TARGET})
+target_compile_features(test_stats_consistency PRIVATE cxx_std_17)
+add_test(NAME stats_consistency COMMAND test_stats_consistency)
+
+# SIMP-79：页级缓存（A->B->A 热命中 0 条 SQL）+ 章节下钻缓存键（该书写入序）。
+add_executable(test_stats_cache
+    tests/unit/test_stats_cache.cpp
+    src/App/StatsPageData.cpp
+    src/Book/ChapterStats.cpp)
+target_include_directories(test_stats_cache PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book)
+target_link_libraries(test_stats_cache PRIVATE recorder ${SR_SQLITE_TARGET})
+target_compile_features(test_stats_cache PRIVATE cxx_std_17)
+add_test(NAME stats_cache COMMAND test_stats_cache)
+
+# SIMP-79：悬停重绘合并（纯头逻辑；横扫 20 行重绘次数 <= ceil(t/16.7)+2）。
+add_executable(test_repaint_throttle
+    tests/unit/test_repaint_throttle.cpp)
+target_include_directories(test_repaint_throttle PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App)
+target_compile_features(test_repaint_throttle PRIVATE cxx_std_17)
+add_test(NAME repaint_throttle COMMAND test_repaint_throttle)
+
 # ---------------------------------------------------------------------------
 # 孤儿测试注册：test_linux_book_smoke（batch16 Linux L0 带书冒烟驱动）
 # 仅 Linux 门控构建并注册 CTest；WIN32 下不定义目标，不影响 Windows 套件。

@@ -6,6 +6,7 @@
 #include "StatsWindow.h"
 
 #include "HostInternal.h"
+#include "RepaintThrottle.h"    // 悬停重绘合并（<=1 次 / 16 ms）
 #include "ScrollBarPaint.h"     // spec §16：与阅读视图共用的滚动条几何/绘制/命中
 #include "StatsLoadGate.h"
 #include "StatNumberFormat.h"   // 数字四段排版（§7.2）
@@ -34,6 +35,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <numeric>
 #include <string>
@@ -163,6 +165,8 @@ public:
         Bind(wxEVT_MOUSEWHEEL, &StatsPanel::OnWheel, this);
         Bind(wxEVT_KEY_DOWN, &StatsPanel::OnKey, this);
         Bind(wxEVT_MOUSE_CAPTURE_LOST, &StatsPanel::OnCaptureLost, this);
+        repaintTimer_ = new wxTimer(this);
+        Bind(wxEVT_TIMER, &StatsPanel::OnRepaintTimer, this);
         Bind(wxEVT_ERASE_BACKGROUND, [](wxEraseEvent&) {});
         days_ = days_for_range(range_);
         ReloadData();
@@ -170,7 +174,15 @@ public:
 
     static int NormalizePage(int p) { return std::clamp(p, 0, 3); }
 
-    ~StatsPanel() override { alive_->store(false); }
+    ~StatsPanel() override
+    {
+        alive_->store(false);
+        if (repaintTimer_) {
+            repaintTimer_->Stop();
+            delete repaintTimer_;
+            repaintTimer_ = nullptr;
+        }
+    }
 
     // 测试/出图路径需要「构造完立刻有数据」：关掉异步，改同步装载。
     void EnableSyncLoad()
@@ -221,6 +233,7 @@ public:
         const std::string keep = selectedPath_;
         loading_ = false;
         stats_ = std::move(loaded);
+        BuildTitleMap();
         BuildBookOrder();
         selectedBook_ = -1;
         if (!keep.empty()) {
@@ -230,7 +243,7 @@ public:
         }
         if (selectedBook_ >= 0) {
             selectedPath_ = stats_.meta.books[static_cast<std::size_t>(selectedBook_)].path;
-            if (loadedPath_ != selectedPath_) LoadChapters();
+            if (ChaptersStale()) LoadChapters();
         } else if (pageId_ != kChapters) {
             if (!keep.empty()) { selectedPath_.clear(); loadedPath_.clear(); chapters_.clear(); chapterOrder_.clear(); }
         }
@@ -972,6 +985,61 @@ public:
         return log + "\n";
     }
 
+    // SIMP-79 判据：横扫 rows 行书目行时，悬停路径实际发出多少次重绘。
+    std::string RunHoverSweepTest(int rows)
+    {
+        if (rows <= 0) rows = 20;
+        SetPage(kBooks);
+        const wxSize sz(1000, 740);
+        wxBitmap bmp(sz.x, sz.y, 24);
+        { wxMemoryDC mdc(bmp); RenderForDump(mdc, 0); }
+        hoverRow_ = -1;
+        repaintRequests_ = 0;
+        const int count = std::min<int>(rows, static_cast<int>(bookRows_.size()));
+        int changes = 0;
+        const auto began = std::chrono::steady_clock::now();
+        for (int i = 0; i < count; ++i) {
+            const wxRect& r = bookRows_[static_cast<std::size_t>(i)];
+            const int before = hoverRow_;
+            UpdateHover(wxPoint(r.x + S(4), r.y + S(4)));
+            if (hoverRow_ != before) ++changes;
+        }
+        const int64_t elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - began).count();
+        char buf[256];
+        std::snprintf(buf, sizeof(buf),
+                      "rows=%d hover_changes=%d refresh_calls=%lld elapsed_ms=%lld\n",
+                      count, changes, static_cast<long long>(repaintRequests_),
+                      static_cast<long long>(elapsed));
+        return buf;
+    }
+
+    // SIMP-79 判据：书目页连续 frames 帧里，书名回填的全库比较次数。
+    std::string RunTitleMapTest(int frames)
+    {
+        if (frames <= 0) frames = 1;
+        SetPage(kBooks);
+        const wxSize sz(1000, 740);
+        wxBitmap bmp(sz.x, sz.y, 24);
+        const std::size_t rowsBefore = bookRows_.size();
+        int perFrame = 0;
+        titleLookups_ = 0;
+        titleMetaComparisons_ = 0;
+        for (int i = 0; i < frames; ++i) {
+            wxMemoryDC mdc(bmp);
+            RenderForDump(mdc, 0);
+            if (i == 0)
+                perFrame = static_cast<int>(bookRows_.size() - rowsBefore);
+        }
+        char buf[512];
+        std::snprintf(buf, sizeof(buf),
+                      "frames=%d books=%d rows=%d lookups=%lld meta_comparisons=%lld\n",
+                      frames, static_cast<int>(stats_.meta.books.size()), perFrame,
+                      static_cast<long long>(titleLookups_),
+                      static_cast<long long>(titleMetaComparisons_));
+        return buf;
+    }
+
     bool RenderForDump(wxDC& dc, int scroll_y)
     {
         dumpMode_ = true;
@@ -1234,12 +1302,24 @@ private:
     }
 
     // 章节时长聚合同样走线程（20 万行实测 189 ms，单次点击也不该堵 UI）。
+    // 章节列表是否需要重取：换书，或这本书的写入序变了（读了新章节）。
+    // 旧实现只看 loadedPath_ => 「读完一章回统计页」拿到旧值。
+    bool ChaptersStale() const
+    {
+        if (loadedPath_ != selectedPath_) return true;
+        if (selectedPath_.empty()) return false;
+        return chapter_stats::needs_reload(
+            loadedPath_, selectedPath_, loadedChapterEpoch_,
+            chapter_stats::book_epoch(ui_portable::resolve_data_dir(), selectedPath_));
+    }
+
     void LoadChapters()
     {
         chapters_.clear();
         chapterOrder_.clear();
         chaptersTotalSec_ = 0;
         loadedPath_ = selectedPath_;
+        loadedChapterEpoch_ = -1;
         if (selectedPath_.empty()) return;
         if (forceSync_) { LoadChaptersNow(selectedPath_); return; }
         const std::string path = selectedPath_;
@@ -1253,6 +1333,8 @@ private:
             wxTheApp->CallAfter([this, path, gen, alive, list = std::move(list)]() mutable {
                 if (!alive->load() || !chapterGate_.accept(gen)) return;
                 loadedPath_ = path;
+                loadedChapterEpoch_ = chapter_stats::book_epoch(
+                    ui_portable::resolve_data_dir(), path);
                 chapters_ = std::move(list);
                 chaptersTotalSec_ = 0;
                 for (const auto& ch : chapters_) chaptersTotalSec_ += ch.sec;
@@ -1265,6 +1347,7 @@ private:
 
     void LoadChaptersNow(const std::string& path)
     {
+        loadedChapterEpoch_ = chapter_stats::book_epoch(ui_portable::resolve_data_dir(), path);
         chapters_ = chapter_stats::load_for_book(ui_portable::resolve_data_dir(), path);
         chaptersTotalSec_ = 0;
         for (const auto& ch : chapters_) chaptersTotalSec_ += ch.sec;
@@ -1340,7 +1423,7 @@ private:
             chSortCol_ = 1;
             chSortDesc_ = true;
         }
-        if (loadedPath_ != selectedPath_) LoadChapters();
+        if (ChaptersStale()) LoadChapters();
     }
 
     void SelectBook(int idx, bool switchPage)
@@ -1349,6 +1432,7 @@ private:
         selectedBook_ = idx;
         selectedPath_ = stats_.meta.books[static_cast<std::size_t>(idx)].path;
         loadedPath_.clear();
+        loadedChapterEpoch_ = -1;
         chSortCol_ = 1;
         chSortDesc_ = true;
         LoadChapters();
@@ -1533,7 +1617,7 @@ private:
         const int hx = x + cv.Measure(U8(label), lf).x + S(12);
         const int avail = (x + ContentW()) - hx;
         if (avail <= S(48)) return;   // 放不下就整句不画，不画半句
-        const wxFont hf = uikit::Font(8.25);
+        const wxFont hf = uikit::Font(9);
         cv.Text(uikit::Ellipsize(cv, U8(hint), hf, avail), hx, y + S(6), hf,
                 Col(t.text_muted));
     }
@@ -1634,7 +1718,7 @@ private:
         // 60 高的顶栏里放下来：字标 15/20 SemiBold（h2），副题 11/16 ink3。
         cv.Round(wxRect(S(22), S(20), S(3), S(20)), S(1.5), Col(t.accent));
         cv.Text(wxT("SimpleReader"), S(34), S(8), uikit::Font(11.25, true), Col(t.text_primary));
-        cv.Text(U8(Tr("stats.title", "阅读统计")), S(34), S(30), uikit::Font(8.25),
+        cv.Text(U8(Tr("stats.title", "阅读统计")), S(34), S(30), uikit::Font(9),
                 Col(t.text_muted));
 
         for (int i = 0; i < kNavCount; ++i) {
@@ -1687,7 +1771,7 @@ private:
         const int x = ContentX();
         const int w = ContentW();
         cv.Line(x, lineY, x + w, lineY, Col(t.border), 1.0);
-        const wxFont f = uikit::Font(8.25);
+        const wxFont f = uikit::Font(9);
         const int ty = lineY + S(14);
         const wxString left = U8(RangeLabel());
         cv.Text(left, x, ty, f, Col(t.text_muted));
@@ -1798,7 +1882,7 @@ private:
         const int btnLeft = btnBack_.IsEmpty() ? (btnCsv_.IsEmpty() ? right : btnCsv_.x) : btnBack_.x;
         const int maxW = std::max(S(80), btnLeft - S(16) - ContentX());
         const wxFont tf = uikit::Font(15, true);    // h1 20/28
-        const wxFont sf = uikit::Font(8.25);        // 口径说明 11/16 ink3
+        const wxFont sf = uikit::Font(9);        // 口径说明 11/16 ink3
         // 面包屑「书目 › 书名」：前缀与「‹书目」按钮是同一个落点（D7 的第二个入口）。
         crumbRect_ = wxRect();
         int titleX = ContentX();
@@ -1921,11 +2005,25 @@ private:
         return m.is_known() ? DurUs(m.value) : std::string("\u2014");
     }
 
+    // 书名表：ApplyLoaded 时建一次 path->title（O(B)），绘制期只查哈希。
+    // 旧实现每帧每行线性扫全库（N=2000 时每帧 1.6 万次字符串比较）。
+    void BuildTitleMap()
+    {
+        titleByPath_.clear();
+        for (const auto& b : stats_.meta.books) {
+            if (b.title.empty()) continue;
+            titleByPath_.emplace(b.path, b.title);   // 首个非空书名赢（与旧线性扫一致）
+        }
+        titleMapEpoch_ = stats_.meta.books.size();
+    }
+
     std::string BookTitle(const std::string& key) const
     {
-        for (const auto& b : stats_.meta.books) {
-            if (b.path == key && !b.title.empty()) return b.title;
-        }
+        ++titleLookups_;
+        // 表命中即返回；未命中走路径末段兜底（不再线性扫全库 ⇒ 全库比较次数恒 0）。
+        const auto it = titleByPath_.find(key);
+        if (it != titleByPath_.end()) return it->second;
+        ++titleMapMisses_;
         const std::size_t slash = key.find_last_of("/\\");
         return slash == std::string::npos ? key : key.substr(slash + 1);
     }
@@ -2080,7 +2178,7 @@ private:
                      bool narrow)
     {
         DrawCard(cv, r, t);
-        const wxFont lf = uikit::Font(8.25);          // 11/16
+        const wxFont lf = uikit::Font(9);          // 11/16
         if (narrow) {
             const wxFont vf = MonoFont(15, true);     // 20/28
             const wxSize lm = cv.Measure(U8(label), lf);
@@ -2144,7 +2242,7 @@ private:
         const int leftX = hero.x + S(24);
         const int leftW = std::max(S(140), static_cast<int>(w * 0.44) - S(28));
         cv.Text(U8(Tr("stats.overview.total", "总阅读时长")), leftX, hero.y + S(20),
-                uikit::Font(8.25), Col(t.text_muted));
+                uikit::Font(9), Col(t.text_muted));
         const statnum::Parts totalPart = statnum::format_duration_kpi(sm.total_us);
         // 主数值是本屏唯一锚点：display-wide 30（design-spec §2），其余一律比它小。
         const wxFont bigF = MonoFont(22, true);
@@ -2155,8 +2253,8 @@ private:
             Tr("stats.summary.streak_unit", " 天") + " · " +
             Tr("stats.overview.active", "活跃") + " " + std::to_string(sm.active_days) +
             Tr("stats.day_unit", " 天") + " · " + RangeLabel();
-        cv.Text(uikit::Ellipsize(cv, U8(heroSub), uikit::Font(8.25), leftW), leftX,
-                hero.y + S(92), uikit::Font(8.25), Col(t.text_muted));
+        cv.Text(uikit::Ellipsize(cv, U8(heroSub), uikit::Font(9), leftW), leftX,
+                hero.y + S(92), uikit::Font(9), Col(t.text_muted));
 
         // 作用域对照：本书（当前打开的那本，范围内累计）与今日（全部书目）。
         // 两个数口径不同，标签必须写出来；没有打开书时「本书」整段不画——
@@ -2177,8 +2275,8 @@ private:
                 ui_portable::stats_fmt_short(static_cast<double>(sm.today_us) / 1000000.0);
             if (!scope.empty()) scope += Tr("stats.scope.sep", " · ");
             scope += today;
-            cv.Text(uikit::Ellipsize(cv, U8(scope), uikit::Font(8.25), leftW), leftX,
-                    hero.y + S(116), uikit::Font(8.25), Col(t.text_muted));
+            cv.Text(uikit::Ellipsize(cv, U8(scope), uikit::Font(9), leftW), leftX,
+                    hero.y + S(116), uikit::Font(9), Col(t.text_muted));
         }
 
         const int panelX = hero.x + static_cast<int>(w * 0.50);
@@ -2208,7 +2306,7 @@ private:
             for (int i = 0; i < 4; ++i) {
                 const int cx = panelX + (i % 2) * cellW;
                 const int cy = hero.y + (i / 2) * (hero.height / 2);
-                cv.Text(U8(Tr(labKeys[i], labDefs[i])), cx + S(8), cy + S(16), uikit::Font(8.25),
+                cv.Text(U8(Tr(labKeys[i], labDefs[i])), cx + S(8), cy + S(16), uikit::Font(9),
                         Col(t.text_muted));
                 DrawNumber(cv, vals[i], cx + S(8) + cellField[i % 2], cy + S(34), cellF,
                            MonoFont(9, false), Col(t.text_primary), Col(t.text_secondary));
@@ -2271,7 +2369,7 @@ private:
                 const wxFont nf = MonoFont(11, false);
                 cv.Text(U8(Tr(kpiKeys[i], kpiDefs[i])),
                         r.x + (kpiNarrow ? S(16) : S(24)),
-                        r.y + (kpiNarrow ? S(16) : S(20)), uikit::Font(8.25), Col(t.text_muted));
+                        r.y + (kpiNarrow ? S(16) : S(20)), uikit::Font(9), Col(t.text_muted));
                 cv.Text(uikit::Ellipsize(cv, U8(kpiNotes[i]), nf, r.width - S(32)),
                         r.x + (kpiNarrow ? S(16) : S(24)),
                         r.y + (kpiNarrow ? S(36) : S(44)), nf, Col(t.text_secondary));
@@ -2302,7 +2400,7 @@ private:
             const int gapCell = S(3);
             const int64_t maxUs = std::max<int64_t>(1, stats_.heat.max_us);
             const auto& days = stats_.heat.days;
-            const wxFont wf = uikit::Font(8.5);
+            const wxFont wf = uikit::Font(9);
             const char* const names[7] = { "一", "二", "三", "四", "五", "六", "日" };
             for (int i = 0; i < 7; ++i) {
                 const wxString label = U8(names[i]);
@@ -2353,10 +2451,10 @@ private:
                 std::snprintf(hb, sizeof(hb), "%02d:00 \u2014 %s", hoverHour_,
                               ui_portable::stats_fmt_duration(
                                   stats_.hours.us[std::clamp(hoverHour_, 0, 23)] / 1000000).c_str());
-                DrawRight(cv, U8(hb), x + w, y - SecTitleH() + S(14), uikit::Font(8.25),
+                DrawRight(cv, U8(hb), x + w, y - SecTitleH() + S(14), uikit::Font(9),
                           Col(t.text_primary));
             }
-            const wxFont lf = uikit::Font(8.25);   // 柱顶标 11 号
+            const wxFont lf = uikit::Font(9);   // 柱顶标 11 号
             // 柱顶数值按柱距抽稀（stride = ceil(标签宽 / 柱距)）：窄窗永不整排消失，
             // 相邻标签中心距 ≥ 标签宽 ⇒ 互不相交。
             const int barPitch = bw + S(4);
@@ -2795,7 +2893,35 @@ private:
         hoverHour_ = hour;
         SetHand(nav >= 0 || btn != BtnNone || sortCol >= 0 || row >= 0 || sb || cal >= 0 ||
                 hour >= 0);
-        if (changed) Refresh(false);
+        if (changed) RequestRepaint();
+    }
+
+    // 悬停变化统一走这里：16 ms 内只放行一次整窗重绘，最后一次变化由延迟定时器
+    // 兜底（合并不会把最终状态丢掉）。
+    void RequestRepaint()
+    {
+        if (repaintThrottle_.request(NowMs())) {
+            ++repaintRequests_;   // 只读插桩：真正放行的重绘请求数
+            Refresh(false);
+        } else if (repaintTimer_ && !repaintTimer_->IsRunning()) {
+            repaintTimer_->StartOnce(ui_portable::RepaintThrottle::kMinIntervalMs);
+        }
+    }
+
+    void OnRepaintTimer(wxTimerEvent&)
+    {
+        if (repaintThrottle_.due(NowMs())) {
+            ++repaintRequests_;
+            Refresh(false);
+        } else if (repaintTimer_) {
+            repaintTimer_->StartOnce(ui_portable::RepaintThrottle::kMinIntervalMs);
+        }
+    }
+
+    static int64_t NowMs()
+    {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch()).count();
     }
 
     // ---------------- 事件 ----------------
@@ -2888,17 +3014,20 @@ private:
         if (btn == BtnEmpty) { ActivateEmptyAction(); return; }
         if (btn == BtnCsv || btn == BtnMd) {
             const bool csv = btn == BtnCsv;
-            // 导出前按当前范围重装配一份（聚合仍走工作线程），文件框留在 UI 线程。
+            // (1) UI 线程只做「选文件名」：文件框立刻出（不再等聚合与报表装配）。
+            std::string path8;
+            if (!ui_portable::export_pick_path(csv, path8)) return;
+            // (2) 重装配 + 报表构建（书名回填曾是 UI 线程 O(N^2)）全在工作线程。
             auto alive = alive_;
             const int days = days_;
-            std::thread([this, csv, alive, days]() {
+            std::thread([csv, alive, days, path8]() {
                 StatsPage fresh;
                 stats_page::build(ui_portable::stats_data_dir(), days, nullptr, fresh,
                                stats_page::load_book_words);
+                stats_csv::Report rep = ui_portable::build_csv_report(fresh);
                 if (!alive->load() || !wxTheApp) return;
-                wxTheApp->CallAfter([csv, page = std::move(fresh)]() mutable {
-                    if (csv) ui_portable::export_stats_csv(page);
-                    else ui_portable::export_stats_markdown(page);
+                wxTheApp->CallAfter([csv, rep = std::move(rep), path8]() mutable {
+                    ui_portable::export_write_report(csv, rep, path8);
                 });
             }).detach();
             return;
@@ -3165,6 +3294,10 @@ private:
     std::vector<int> chapterOrder_;
     std::string selectedPath_;
     std::string loadedPath_;
+    int64_t loadedChapterEpoch_ = -1;   // 章节装载时该书的写入序（缓存键的「新数据」那一半）
+    std::map<std::string, std::string> titleByPath_;   // path -> 非空书名（ApplyLoaded 建一次）
+    size_t titleMapEpoch_ = 0;                        // 建表时的书目数（诊断用）
+    mutable int64_t titleMapMisses_ = 0;              // 表未命中次数（判据：必须 0）
     int64_t chaptersTotalSec_ = 0;   // 本书各章时长之和（章节页「占比」的分母）
 
     int pageId_ = kRange7;
@@ -3214,6 +3347,14 @@ private:
 
     bool dragThumb_ = false;
     int dragGrabDy_ = 0;
+
+    // SIMP-79 只读插桩：书名回填的调用/全库比较次数与悬停重绘请求数（判据用，不参与绘制）。
+    mutable int64_t titleLookups_ = 0;
+    mutable int64_t titleMetaComparisons_ = 0;   // 新表路径下恒 0（没有全库扫了）
+    mutable int64_t repaintRequests_ = 0;
+
+    ui_portable::RepaintThrottle repaintThrottle_;
+    wxTimer* repaintTimer_ = nullptr;
 
     // 异步装载（SIMP-18 S1）：alive_ 供工作线程判断面板是否还在。
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
@@ -3355,6 +3496,62 @@ bool render_page_png(const std::string& path_utf8, int scroll_y, int page,
     }
     wxImage img = bmp.ConvertToImage();
     return img.IsOk() && img.SaveFile(U8(path_utf8), wxBITMAP_TYPE_PNG);
+}
+
+// SIMP-79：书名回填插桩入口（frames 帧书目页渲染，回读比较次数）。
+std::string title_map_selftest(int frames)
+{
+    wxFrame frame(nullptr, wxID_ANY, wxT("stats-title"), wxDefaultPosition, wxSize(1000, 740));
+    frame.Hide();
+    StatsPanel panel(&frame, 1);
+    panel.SetSize(wxSize(1000, 740));
+    panel.EnableSyncLoad();
+    return panel.RunTitleMapTest(frames);
+}
+
+// SIMP-79：导出报表装配成本入口（合成 books 本书的 StatsPage，量 build_csv_report）。
+std::string export_build_selftest(int books)
+{
+    if (books <= 0) books = 1;
+    StatsPage page;
+    page.days = 30;
+    page.meta.books.reserve(static_cast<std::size_t>(books));
+    page.perBook.books.reserve(static_cast<std::size_t>(books));
+    for (int i = 0; i < books; ++i) {
+        stats_model::BookStat b;
+        b.path = "C:/books/book_" + std::to_string(i) + ".epub";
+        b.title = "书 " + std::to_string(i);
+        b.author = "作者 " + std::to_string(i);
+        b.openCount = i % 5;
+        b.totalWords = 1000 * i;
+        page.meta.books.push_back(std::move(b));
+        readstats::BookTotals t;
+        t.book_key = "C:/books/book_" + std::to_string(i) + ".epub";
+        t.us = static_cast<int64_t>(books - i) * 1000000;
+        t.sessions = 1 + i % 3;
+        t.first_us = 1766000000000000LL;
+        t.last_us = 1766000000000000LL;
+        page.perBook.books.push_back(std::move(t));
+    }
+    const auto began = std::chrono::steady_clock::now();
+    const stats_csv::Report rep = ui_portable::build_csv_report(page);
+    const int64_t us = std::chrono::duration_cast<std::chrono::microseconds>(
+                           std::chrono::steady_clock::now() - began).count();
+    char buf[256];
+    std::snprintf(buf, sizeof(buf), "books=%d rows=%d report_build_us=%lld\n",
+                  books, static_cast<int>(rep.books.size()), static_cast<long long>(us));
+    return buf;
+}
+
+// SIMP-79：悬停重绘合并入口（横扫 rows 行，回读重绘请求数）。
+std::string hover_sweep_selftest(int rows)
+{
+    wxFrame frame(nullptr, wxID_ANY, wxT("stats-hover"), wxDefaultPosition, wxSize(1000, 740));
+    frame.Hide();
+    StatsPanel panel(&frame, 1);
+    panel.SetSize(wxSize(1000, 740));
+    panel.EnableSyncLoad();
+    return panel.RunHoverSweepTest(rows);
 }
 
 } // namespace stats_win

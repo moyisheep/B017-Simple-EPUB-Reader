@@ -31,5 +31,13 @@ std::string input_selftest();
 
 // 钩子自测：书目行表 / 排序行序与命中 / 排序锚点 / 章节键盘焦点（一行 key=value）。
 std::string bug_selftest();
+// SIMP-79：书目页 frames 帧渲染期间书名回填的全库比较次数（诊断插桩）。
+std::string title_map_selftest(int frames);
+
+// SIMP-79：导出报表装配成本（合成 books 本书，量 build_csv_report 的耗时）。
+std::string export_build_selftest(int books);
+
+// SIMP-79：悬停重绘合并（横扫 rows 行书目行，回读重绘请求数 / 耗时）。
+std::string hover_sweep_selftest(int rows);
 
 } // namespace stats_win

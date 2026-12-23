@@ -368,6 +368,63 @@ void poll_hooks_part1(const std::string& dir)
         }
     }
     {
+        // SIMP-79：书名回填插桩。第 1 行 = 渲染帧数（默认 120）。
+        // 结果写 sr_test_statstitle_done.txt：frames / books / rows / lookups / meta_comparisons。
+        if (std::filesystem::exists(dir + "sr_test_statstitle.txt")) {
+            std::string frames;
+            { std::ifstream f(dir + "sr_test_statstitle.txt"); std::getline(f, frames); }
+            while (!frames.empty() && (frames.back() == '\r' || frames.back() == '\n'))
+                frames.pop_back();
+            std::filesystem::remove(dir + "sr_test_statstitle.txt", hookEc);
+            const std::string line = stats_win::title_map_selftest(
+                frames.empty() ? 120 : std::atoi(frames.c_str()));
+            if (FILE* f = plat::fopen_utf8(dir + "sr_test_statstitle_done.txt", "wb")) {
+                std::fwrite(line.data(), 1, line.size(), f);
+                std::fclose(f);
+            }
+            std::printf("%s", line.c_str());
+            std::fflush(stdout);
+        }
+    }
+    {
+        // SIMP-79：导出报表装配成本。第 1 行 = 书目数（默认 5000）。
+        // 结果写 sr_test_statsexport_done.txt：books / rows / report_build_us。
+        if (std::filesystem::exists(dir + "sr_test_statsexport.txt")) {
+            std::string books;
+            { std::ifstream f(dir + "sr_test_statsexport.txt"); std::getline(f, books); }
+            while (!books.empty() && (books.back() == '\r' || books.back() == '\n'))
+                books.pop_back();
+            std::filesystem::remove(dir + "sr_test_statsexport.txt", hookEc);
+            const std::string line = stats_win::export_build_selftest(
+                books.empty() ? 5000 : std::atoi(books.c_str()));
+            if (FILE* f = plat::fopen_utf8(dir + "sr_test_statsexport_done.txt", "wb")) {
+                std::fwrite(line.data(), 1, line.size(), f);
+                std::fclose(f);
+            }
+            std::printf("%s", line.c_str());
+            std::fflush(stdout);
+        }
+    }
+    {
+        // SIMP-79：悬停重绘合并。第 1 行 = 横扫行数（默认 20）。
+        // 结果写 sr_test_statshover_done.txt：rows / hover_changes / refresh_calls / elapsed_ms。
+        if (std::filesystem::exists(dir + "sr_test_statshover.txt")) {
+            std::string rows;
+            { std::ifstream f(dir + "sr_test_statshover.txt"); std::getline(f, rows); }
+            while (!rows.empty() && (rows.back() == '\r' || rows.back() == '\n'))
+                rows.pop_back();
+            std::filesystem::remove(dir + "sr_test_statshover.txt", hookEc);
+            const std::string line = stats_win::hover_sweep_selftest(
+                rows.empty() ? 20 : std::atoi(rows.c_str()));
+            if (FILE* f = plat::fopen_utf8(dir + "sr_test_statshover_done.txt", "wb")) {
+                std::fwrite(line.data(), 1, line.size(), f);
+                std::fclose(f);
+            }
+            std::printf("%s", line.c_str());
+            std::fflush(stdout);
+        }
+    }
+    {
         // C 阶段冒烟：设置页导出 PNG（第 1 行输出路径，第 2 行可选滚动偏移，第 3 行可选页码）。
         if (std::filesystem::exists(dir + "sr_test_setpage.txt")) {
             std::string out, scroll, page, drop;

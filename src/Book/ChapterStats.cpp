@@ -4,6 +4,7 @@
 #include "SqliteDb.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <ctime>
 #include <map>
 #include <string>
@@ -105,6 +106,33 @@ std::vector<ChapterDuration> load_for_book(const std::string& dir8, const std::s
         }
     }
     return out;
+}
+
+int64_t book_epoch(const std::string& dir8, const std::string& bookPath)
+{
+    if (dir8.empty() || bookPath.empty()) return -1;
+
+    int64_t bookId = -1;
+    {
+        srutil::SqliteDb books;
+        srutil::SqliteStmt st;
+        if (books.open_readonly(dir8 + "Books.db") &&
+            st.prepare(books.get(), "SELECT id FROM books WHERE path = ? LIMIT 1;")) {
+            st.bind_text(1, bookPath);
+            if (st.step() == SQLITE_ROW) bookId = st.col_int64(0);
+        }
+    }
+
+    srutil::SqliteDb db;
+    if (!db.open_readonly(dir8 + "Time.db")) return -1;
+    srutil::SqliteStmt st;
+    if (!st.prepare(db.get(),
+            "SELECT COALESCE(MAX(id),0) FROM reading_time WHERE book_id = ? OR snap_path = ?;"))
+        return -1;
+    st.bind_int64(1, bookId);
+    st.bind_text(2, bookPath);
+    if (st.step() != SQLITE_ROW) return -1;
+    return st.col_int64(0);
 }
 
 namespace {

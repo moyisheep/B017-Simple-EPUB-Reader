@@ -271,7 +271,8 @@ void ReadingRecorder::initDB(std::filesystem::path dbPath) {
             start_time       INTEGER,
             end_time         INTEGER,
             duration         INTEGER,
-            progress         REAL
+            progress         REAL,
+            tz_offset_min    INTEGER
         );
     )";
     m_dbTime.exec(sqlTime);
@@ -402,6 +403,23 @@ bool ReadingRecorder::recover_if_corrupt(const std::filesystem::path& base, cons
     return true;
 }
 
+/* ---------- 该时刻的本地偏移（分钟，东八区 = 480） ---------- */
+// 写入期定桶（SIMP-79）：分桶偏移跟着「这段阅读发生的时候」走，而不是跟着
+// 「今天打开统计页的时候」走——后者会把历史按当前时区/夏令时重排。
+static int tz_offset_min_at(int64_t us)
+{
+    const time_t sec = static_cast<time_t>(us / 1000000);
+    std::tm lt{};
+#if defined(_WIN32)
+    if (localtime_s(&lt, &sec) != 0) return 0;
+    const time_t as_utc = _mkgmtime(&lt);
+#else
+    if (localtime_r(&sec, &lt) == nullptr) return 0;
+    const time_t as_utc = timegm(&lt);
+#endif
+    return static_cast<int>((as_utc - sec) / 60);
+}
+
 /* ---------- Time.db v1 → v2 一次性结构迁移 ---------- */
 void ReadingRecorder::migrateTimeSchemaIfLegacy(const std::filesystem::path& dbDir)
 {
@@ -460,7 +478,8 @@ void ReadingRecorder::migrateTimeSchemaIfLegacy(const std::filesystem::path& dbD
             start_time       INTEGER,
             end_time         INTEGER,
             duration         INTEGER,
-            progress         REAL
+            progress         REAL,
+            tz_offset_min    INTEGER
         );
     )";
     if (!m_dbTime.exec(createNew)) {
@@ -554,14 +573,29 @@ void ReadingRecorder::migrateTimeColumnsIfLegacy()
             if (!c.empty()) cols.push_back(c);
         }
     }
-    if (cols.empty()) return;   // 新装：CREATE 已带该列
-    if (std::find(cols.begin(), cols.end(), "progress") != cols.end()) return;
+    if (cols.empty()) return;   // 新装：CREATE 已带这些列
+
+    // 每列独立判定（不是「有 progress 就整段跳过」——SIMP-79 加 tz_offset_min 时
+    // 已迁移过的库已有 progress，若沿用旧判据新列永远加不上）。
+    const auto missing = [&cols](const char* name) {
+        return std::find(cols.begin(), cols.end(), name) == cols.end();
+    };
+    const bool needProgress = missing("progress");
+    const bool needTz = missing("tz_offset_min");
+    if (!needProgress && !needTz) return;
 
     // 纯追加列不重写任何数据页（只改 schema），事务包裹失败即回滚；
     // 不做整库 .bak（见 SIMP-18 报告 §6：追加列无需留档，回退只需忽略该列）。
     if (!m_dbTime.exec("BEGIN;")) return;
-    if (!m_dbTime.exec("ALTER TABLE reading_time ADD COLUMN progress REAL;")) {
+    if (needProgress &&
+        !m_dbTime.exec("ALTER TABLE reading_time ADD COLUMN progress REAL;")) {
         LogPrint(("time-columns ALTER failed: " + m_dbTime.last_error() + "\n").c_str());
+        m_dbTime.exec("ROLLBACK;");
+        return;
+    }
+    if (needTz &&
+        !m_dbTime.exec("ALTER TABLE reading_time ADD COLUMN tz_offset_min INTEGER;")) {
+        LogPrint(("time-columns tz ALTER failed: " + m_dbTime.last_error() + "\n").c_str());
         m_dbTime.exec("ROLLBACK;");
         return;
     }
@@ -1307,8 +1341,8 @@ bool ReadingRecorder::writeTimeFragments(std::vector<timeFragment>& batch,
             const char* sqlIns = R"(
                 INSERT INTO reading_time
                 (book_id, snap_path, snap_title, snap_authors, spine_id, current_chapter,
-                 start_time, end_time, duration, progress)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                 start_time, end_time, duration, progress, tz_offset_min)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             )";
             srutil::SqliteStmt ins;
             if (ins.prepare(m_dbTime.get(), sqlIns))
@@ -1331,6 +1365,7 @@ bool ReadingRecorder::writeTimeFragments(std::vector<timeFragment>& batch,
                 ins.bind_int64(9, 0);
                 if (frag.progress >= 0.0f) ins.bind_double(10, frag.progress);
                 else                        ins.bind_null(10);
+                ins.bind_int(11, tz_offset_min_at(frag.timestamp));
 
                 if (ins.step() != SQLITE_DONE)
                 {

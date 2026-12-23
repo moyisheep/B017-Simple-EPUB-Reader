@@ -55,6 +55,11 @@ struct SessionRow {
     int64_t     duration_us = 0;
     bool        progress_known = false;  // false = 该行没有章内进度
     double      progress = 0.0;          // 0..1 章内进度（progress_known 为 false 时无效）
+    // 写入序（reading_time.id）：会话折叠的第三键。同 (start,end) 不同书的行
+    // 谁在前的唯一确定性来源——不许由 std::sort 的实现决定。
+    int64_t     row_id = 0;
+    int         tz_offset_min = 0;   // 该行起点当时的本地偏移（写入期落库）
+    bool        tz_known = false;    // false = 旧行缺列，退回 Params 的「当前」偏移
 };
 
 struct Params {
@@ -71,6 +76,10 @@ struct Range {
     int64_t start_us = 0;
     int64_t end_us = 0;
 };
+
+// 行的分桶偏移：写入期落库的偏移优先（跨 DST / 跨时区历史不被今天的偏移重排），
+// 旧行（无该列）回退 Params.tz_offset_min。
+int row_tz_offset(const SessionRow& row, const Params& params);
 
 // days = 0 → 全部；否则 = 含今天的最近 days 个本地日。
 Range range_days(int days, int64_t now_us, int tz_offset_min);
@@ -110,7 +119,7 @@ struct Summary {
     std::array<int64_t, kSessionBucketCount> session_buckets{};
     std::array<int64_t, 24> hour_us{};   // 按行跨小时的占比摊分
     std::array<int64_t, 7>  weekday_us{};// 0 = 周一
-    int     skipped_rows = 0;            // duration<=0 等被丢弃的行
+    int     skipped_rows = 0;            // duration<=0 或整行落在 range 外的行数
 };
 
 // 章节字数：total_words 与逐章字节数（XHTML 未压缩字节，含标签）。
@@ -203,7 +212,11 @@ Completion completion_of(const BookProgress& book, int64_t now_us,
 // ---------------- 汇总与读速 ----------------
 int64_t day_number(int64_t us, int tz_offset_min);
 
-Summary summarize(const std::vector<SessionRow>& rows, const Params& params);
+// range 是「与柱图/趋势同一把尺」：范围外的行按重叠比例裁剪后再计，
+// 所以同 scope 下 summary.total_us == trend.total_us（差 0）。
+// 默认 Range{} = 无上界无下界（全部），与旧行为一致。
+Summary summarize(const std::vector<SessionRow>& rows, const Params& params,
+                  const Range& range = Range{});
 
 Maybe<double> reading_speed_cpm(const std::vector<SessionRow>& rows,
                                const std::map<std::string, BookWords>& words,

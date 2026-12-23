@@ -287,7 +287,7 @@ private:
         // Q-42（Gemini 定）：标题 20 px 加粗（原来 uikit::Font(16,true) 是 16pt ≈ 21px，
         // 但磅值与 DPI 绑死；改成像素字号 20，与预览同一口径）。
         {
-            wxFont titleFont = uikit::Font(1.0, true);
+            wxFont titleFont = uikit::Font(12.0, true);   // 字号由下面的 SetPixelSize 覆盖
             titleFont.SetPixelSize(wxSize(0, std::max(12, S(20))));
             titleFont.MakeBold();
             cv.Text(U8(Tr("dlg.font.caption", "字体")), S(24), S(20), titleFont,
@@ -396,7 +396,7 @@ private:
         // Q-42：预览样字 20 px（与标题同尺）。wxFontInfo 在本仓 shim 里只有 FaceName，
         // 像素字号走 wxFont::SetPixelSize（SdlCompat sr_base.h:809）。
         const int previewPx = std::max(12, S(20));
-        wxFont f = uikit::Font(1.0);
+        wxFont f = uikit::Font(12.0);   // 字号由下面的 SetPixelSize 覆盖
         f.SetPixelSize(wxSize(0, previewPx));
         if (!s_fontSel.empty()) {
             const wxString face = U8(s_fontSel);

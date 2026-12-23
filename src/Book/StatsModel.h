@@ -107,4 +107,10 @@ struct RowPage {
 RowPage load_rows(const std::string& dir8, int days = 0,
                   const std::atomic<bool>* cancel = nullptr);
 
+// 诊断计数器：本进程内统计读库实际执行的 SQL 语句条数。
+// 判据用（切 scope A→B→A，第二次 A 必须 0 条）；生产路径只多一次原子加。
+int64_t sql_statement_count();
+void reset_sql_statement_count();
+void note_sql_statement();   // 各 prepare 点自增（stats_model 内部使用）
+
 } // namespace stats_model
