@@ -285,11 +285,13 @@ StateMask ReadingState::publish(const ReadingValues& values)
 
 namespace {
 
-// CSS 数值的最短写法：24 → "24"，27.2 → "27.2"（去掉无意义的尾零）。
-std::string css_number(double v)
+// CSS 比值的最短写法：1.7 → "1.7"，17/15 → "1.133333"（去掉无意义的尾零）。
+// 保留 6 位小数：正文行距的整数设备像素要靠这个比值折回去，3 位在 17 px 这类
+// 字号上会把「整设备像素」打回小数（36/21.25 = 1.694118 → 1.694 差 0.0001 em）。
+std::string css_ratio(double v)
 {
     char buf[32];
-    std::snprintf(buf, sizeof(buf), "%.3f", v);
+    std::snprintf(buf, sizeof(buf), "%.6f", v);
     std::string s(buf);
     while (!s.empty() && s.back() == '0') s.pop_back();
     if (!s.empty() && s.back() == '.') s.pop_back();
@@ -305,20 +307,26 @@ std::string build_typography_css(const ReadingValues& v, const std::string& body
     // 缩放（125% → 1.25、150% → 1.5）就变成 33.75 / 40.8 设备像素——基线本身会被
     // lround 落到整行（字形不糊），但**行距会在 40/41 之间交替**，静止态就看得出
     // 行与行不一样宽、滚动时整块抖 1 px。
-    // 口径：先在设备像素上取整（round(font × 倍数 × scale)），再折回 CSS px 写进
-    // line-height；这样「行距 × scale」恒为整数。倍数仍按原样存（兼容旧配置、
-    // 竖排列距也读它）。
+    // 但**不能把这个整数行高写成绝对 px**：绝对值会被 h1/h2/行内大字号 span 原样
+    // 继承，2em 标题的行盒仍是正文字号的行高，字形压进上下行（SIMP-53 实测
+    // 行框/字形 = 0.716–0.735，四档字号全部重叠）。
+    // 口径：写成**无单位倍数** r = 整数行高设备像素 ÷（字号 × scale）——
+    //   正文：r × 字号 = 取整后的行高，仍是整数设备像素（SIMP-41 的保证不变）；
+    //   h1 2em / 1.5em span：r × 自身字号，行盒随字号一起长（litehtml 侧对无单位
+    //   line-height 按元素自身 font-size 计算：css_properties.cpp 的 units_none 分支）。
+    // 倍数仍按原样存（兼容旧配置、竖排列距也读它）。
     const float px_per_dip = device_scale > 0.01f ? device_scale : 1.0f;
     const int line_h_dev = std::max(1, static_cast<int>(std::lround(
         static_cast<double>(v.line_height) * static_cast<double>(v.font_size) *
         static_cast<double>(px_per_dip))));
-    const std::string line_h_css = css_number(static_cast<double>(line_h_dev) /
-                                              static_cast<double>(px_per_dip));
+    const std::string line_h_css = css_ratio(static_cast<double>(line_h_dev) /
+                                            (static_cast<double>(v.font_size) *
+                                             static_cast<double>(px_per_dip)));
     // 拼接顺序与历史实现逐字节一致（见 tests/unit/test_reading_state.cpp 的
     // 期望串断言）：改顺序会让 cacheUserCss 比较失效，也会让旧 golden 无故变红。
     std::string css = "body{font-size:" + std::to_string(v.font_size) +
                       "px;line-height:" + line_h_css +
-                      "px;margin:" + body_margin + ";";
+                      ";margin:" + body_margin + ";";
     // 家族串 = 西文族 → 中文字族 → 通用族（SIMP-19 口径）。拉丁字符命中第一族，
     // CJK 缺字自然落到第二族：这样「英文保持用户的 Georgia、中文用雅黑」不需要在
     // 渲染层做区段判断。行高口径取 SIMP-41 的 line_h_css（整设备像素取整后折回）。
@@ -366,7 +374,7 @@ std::string build_typography_css(const ReadingValues& v, const std::string& body
     //   不覆盖：h1–h6 / pre / code / table 及其单元格（各自有垂直节奏）。
     // 别写成 `*` 或裸 `div`：那会把标题、诗歌、脚注的节奏一起抹平。
     if (force_body_leading) {
-        const std::string lh = "line-height:" + line_h_css + "px !important;";
+        const std::string lh = "line-height:" + line_h_css + " !important;";
         css += "p,li{" + lh + "}";
         css += "div:not(:has(p,div,ul,ol,table,pre,blockquote,h1,h2,h3,h4,h5,h6)){" + lh + "}";
     }
