@@ -1510,9 +1510,14 @@ void TocListView::OnPaint(wxPaintEvent&)
                 // 落笔位置对齐。旧写法 x = titleX 让 L5/L6 落在 L4 的**编号**位上，
                 // 比 L4 的标题还左 35 px，层级反向。口径与 row_ink() 同源：那边也是
                 // 「不画行号仍占编号列」。
+                // 常量预留：编号列宽 + **两倍**列后间距。
+                // L4 的标题落在「内联编号实测宽 + 一个间距」之后，而 "1.1.1.1" 实测比
+                // kNumberColumnDip(22) 还宽一截（真书量到 34 DIP）；只预留一个间距会
+                // 差 5 px、L5 落在 L4 左边（真机：L4=149 / L5=144）。取两个间距作为
+                // 「标题列恰好越过内联编号」的常量余量，不去测前缀宽（不动绘制顺序）。
                 x = titleX +
                     static_cast<int>(std::lround(toc_model::kNumberColumnDip * DpiS())) +
-                    static_cast<int>(std::lround(toc_model::kNumberGapDip * DpiS()));
+                    2 * static_cast<int>(std::lround(toc_model::kNumberGapDip * DpiS()));
             } else if (!prefix.empty()) {
                 const wxString pre = wxString::FromUTF8(prefix.c_str());
                 const int preW = dc.GetTextExtent(pre).x;
