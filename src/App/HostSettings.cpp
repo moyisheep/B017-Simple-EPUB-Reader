@@ -32,7 +32,8 @@ int effect_bits_to_legacy(reading::StateMask changed);
 // ---- 布局/刷新 ----
 
 void layout_host() {
-    apply_toc_visibility();
+    apply_toc_visibility();          // 目录三态：收起 / <680 DIP 整宽覆盖 / ≥680 并排
+    toc_sync_overlay_geometry();     // 覆盖态：目录铺满内容区（非覆盖态无操作）
     if (g_host.tabs && g_host.tabs->GetParent())
         g_host.tabs->GetParent()->Layout();
     if (g_host.splitter) g_host.splitter->Layout();

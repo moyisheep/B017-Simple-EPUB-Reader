@@ -43,20 +43,125 @@ void flush_toc_state() {
     g_cfg.save_global();
 }
 
-void toggle_toc(bool show) {
-    if (!g_host.splitter || !g_host.toc || !g_host.canvasWrap) return;
-    if (show && !g_host.splitter->IsSplit()) {
-        g_host.toc->Show();
-        g_host.splitter->SplitVertically(g_host.toc, g_host.canvasWrap, 220);
-    } else if (!show && g_host.splitter->IsSplit()) {
-        g_host.splitter->Unsplit(g_host.toc);
-    }
+// ---- 目录布局三态：并排 / 整宽覆盖 / 收起 ----
+// 窄窗下目录不能和正文并排：目录固定占 220 DIP，画布只剩「内容区宽 − 220」，
+// 而版心是固定宽（width_mode=1 时恒为 document_width），放不下的那段落在客户区外
+// 被裁掉——用户看到的是「正文右侧被切」。窄窗改「整宽覆盖」：目录改挂到
+// canvasWrap 上绝对定位铺满内容区，画布保持整宽（因此目录收起时正文宽度不变，
+// 滚动位置不动）。
+namespace {
+
+constexpr int kTocSplitMinWidth = 680;   // DIP：内容区 ≥ 此值并排，小于则整宽覆盖
+constexpr int kTocPaneWidth = 220;
+
+enum class TocMode { Hidden, Split, Overlay };
+
+// 兼容层（SdlCompat）没有实现 wxWindow::Reparent，但 parent_ / children_ 与
+// add_child / remove_child 都是公开的，且坐标、顶层指针、绘制顺序都在使用时沿
+// parent_ 链现算（window_abs_logical / top_of / paint 逐子窗递归），所以直接改
+// 父子关系就是 wx Reparent 的等价物；追加到新父的 children_ 末尾 = 画在
+// canvas 与滚动条之上。add_child 会一并把事件传播的 m_parent 指向新父。
+bool toc_reparent(wxWindow* win, wxWindow* newParent) {
+    if (!win || !newParent || win == newParent) return false;
+    if (win->GetParent() == newParent) return true;
+    if (wxWindow* oldParent = win->GetParent()) oldParent->remove_child(win);
+    win->parent_ = newParent;
+    newParent->add_child(win);
+    return true;
 }
+
+TocMode g_tocMode = TocMode::Hidden;
+bool g_tocLayoutBusy = false;    // Unsplit/Split/SetSize 会再发 SIZE，防自激重入
+bool g_tocSizeHookBound = false;
+
+// 阈值取**内容区宽**（splitter 客户区宽，与覆盖/并排态无关），不取画布宽：
+// 用画布宽会在并排态把 220 自理掉，跨阈值来回切态时自激抖动。
+int toc_content_width() {
+    if (!g_host.splitter) return 0;
+    return g_host.splitter->GetClientSize().GetWidth();
+}
+
+// 覆盖态：目录必须是 canvasWrap 的绝对定位子窗，盖住 canvas 与纵向滚动条。
+void toc_enter_overlay() {
+    // ① 先退分栏：分栏还握着 win1_ 指针时会把目录按分栏几何 SetSize，必须先摘。
+    if (g_host.splitter->IsSplit() && g_host.toc->GetParent() == g_host.splitter)
+        g_host.splitter->Unsplit(g_host.toc);
+    // ② 再改父级；③ 铺满内容区并抬到最上层（Raise = 移到 children_ 末尾）。
+    toc_reparent(g_host.toc, g_host.canvasWrap);
+    g_host.toc->SetPosition(wxPoint(0, 0));
+    g_host.toc->SetSize(g_host.canvasWrap->GetClientRect());
+    g_host.toc->Show();
+    g_host.toc->Raise();
+    g_tocMode = TocMode::Overlay;
+}
+
+// 并排态：先改挂回 splitter 再分栏，顺序反了 SplitVertically 会把目录留在原父窗。
+void toc_enter_split() {
+    toc_reparent(g_host.toc, g_host.splitter);
+    if (!g_host.splitter->IsSplit())
+        g_host.splitter->SplitVertically(g_host.toc, g_host.canvasWrap, kTocPaneWidth);
+    g_host.toc->Show();
+    g_tocMode = TocMode::Split;
+}
+
+void toc_enter_hidden() {
+    if (g_host.splitter->IsSplit() && g_host.toc->GetParent() == g_host.splitter)
+        g_host.splitter->Unsplit(g_host.toc);   // Unsplit 连带把窗隐藏
+    if (g_host.toc->GetParent() == static_cast<wxWindow*>(g_host.canvasWrap))
+        g_host.toc->Hide();                     // 覆盖态不搬回去，收起只是隐藏
+    g_tocMode = TocMode::Hidden;
+}
+
+// 窗口改宽：覆盖层跟随内容区、跨阈值自动切态。只绑一次（重复绑会重复消费同一条 SIZE）。
+void ensure_toc_size_hook() {
+    if (g_tocSizeHookBound || !g_host.canvasWrap) return;
+    g_tocSizeHookBound = true;
+    g_host.canvasWrap->Bind(wxEVT_SIZE, [](wxSizeEvent& e) {
+        e.Skip();   // canvasWrap 上还有它的重排/浮层定位处理器，不能吃这条事件
+        if (g_tocLayoutBusy) return;
+        apply_toc_layout(g_tocMode != TocMode::Hidden);
+    });
+}
+
+} // namespace
+
+// 覆盖态：目录尺寸跟随内容区。幂等（尺寸没变不调 wx），因为 render_current_chapter
+// 每帧都会经 apply_toc_visibility 走到这里。
+void toc_sync_overlay_geometry() {
+    if (g_tocMode != TocMode::Overlay || !g_host.toc || !g_host.canvasWrap) return;
+    const wxRect want = g_host.canvasWrap->GetClientRect();
+    if (g_host.toc->GetPosition() == want.GetTopLeft() &&
+        g_host.toc->GetSize() == want.GetSize())
+        return;
+    g_host.toc->SetPosition(want.GetTopLeft());
+    g_host.toc->SetSize(want);
+}
+
+void apply_toc_layout(bool show) {
+    if (!g_host.splitter || !g_host.toc || !g_host.canvasWrap) return;
+    ensure_toc_size_hook();
+    const int width = toc_content_width();
+    TocMode want;
+    if (!show) want = TocMode::Hidden;
+    else if (width <= 0) return;   // 建界面期还没有真实宽度：等第一条 SIZE 再定
+    else want = width < kTocSplitMinWidth ? TocMode::Overlay : TocMode::Split;
+
+    g_tocLayoutBusy = true;
+    if (want != g_tocMode) {
+        if (want == TocMode::Overlay) toc_enter_overlay();
+        else if (want == TocMode::Split) toc_enter_split();
+        else toc_enter_hidden();
+    }
+    g_tocLayoutBusy = false;
+    toc_sync_overlay_geometry();
+}
+
+void toggle_toc(bool show) { apply_toc_layout(show); }
 
 // ---- moved from wx_portable_host.cpp line 4608 ----
 void apply_toc_visibility() {
     const bool inBook = g_host.active->book != nullptr;
-    toggle_toc(inBook && g_cfg.displayTOC);
+    apply_toc_layout(inBook && g_cfg.displayTOC);
     if (g_host.vscroll) {
         const bool was = g_host.vscroll->IsShown();
         const bool want = inBook && g_cfg.displayScrollBar;
