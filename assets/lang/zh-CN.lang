@@ -199,8 +199,10 @@ status.paged_prefix|分页：第
 status.page_unit| 页
 status.chapter_prefix|章：第 
 status.chapter_unit| 章
+theme.paper|Paper
 theme.light|浅色
 theme.sepia|米色
+theme.ink|Ink
 theme.dark|夜间
 theme.green|护眼
 theme.contrast|高对比
@@ -252,6 +254,8 @@ stats.db.unavailable|阅读记录库暂时不可用（原文件未被改动）�
 status.db_unavailable|阅读记录库暂时不可用，本次阅读不会被记录
 stats.title|阅读统计
 stats.subtitle|阅读足迹与习惯一览
+stats.caption|时长只计阅读停留，不含排版与首次解码
+stats.footer.local|记录只在本机
 stats.nav.overview|概览
 stats.nav.books|书目
 stats.nav.rhythm|阅读节律
@@ -518,6 +522,7 @@ palette.cmd.zoom_down|缩放缩小
 palette.cmd.zoom_reset|缩放复位
 palette.cmd.reload|重排
 palette.cmd.night|夜间模式
+palette.cmd.theme_cycle|切换主题
 palette.cmd.theme_light|白天主题
 palette.cmd.theme_sepia|棕褐主题
 palette.cmd.theme_dark|夜间主题
@@ -709,8 +714,10 @@ stats.heat.less|少
 stats.heat.more|多
 status.render_speed|渲染：
 status.item.render_speed|渲染速度
-status.item.open_time|打开耗时（诊断）
+status.item.perf_detail|明细（均·高·低）
+status.item.open_time|开书耗时
 status.open_time|打开 %s（解包 %s / 解析 %s / 排版 %s / 首帧 %s）
+status.open_time_short|打开 %s
 status.metric.avg|均
 status.metric.max|高
 status.metric.min|低
@@ -735,7 +742,7 @@ ui.find.jump_info|第 %d/%d 条
 math.tex_source|公式源码
 viewer.image.decode_failed|这张图解码失败
 stats.hint.calendar|每天一格，越深读得越久
-stats.hint.hours|按会话时长摊到所跨小时
+stats.hint.hours|按会话时长摊到所跨小时，单位分钟
 stats.hint.books|占比 = 占该范围总时长
 stats.hint.completion|按最后位置判定，30 天未打开算弃读；不受范围影响
 stats.hint.trend_day|每根一天合计

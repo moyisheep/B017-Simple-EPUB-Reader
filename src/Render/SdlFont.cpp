@@ -36,6 +36,58 @@ static std::atomic<long long> g_cover_lookups{0};
 static std::atomic<long long> g_cover_fc_matches{0};
 static std::atomic<long long> g_draw_text_calls{0};
 
+// ---- SIMP-50：首帧 text 段分段计时（SR_TEXT_PROF=1 才累加；关掉时只剩一次静态布尔判断）----
+namespace {
+struct TpAtom {
+    std::atomic<long long> v{0};
+    void add(long long d) { v.fetch_add(d, std::memory_order_relaxed); }
+};
+struct TpCounters {
+    TpAtom cover_n, cover_ns, cover_lock_ns, cover_fc;
+    TpAtom lease_n, lease_lock_ns;
+    TpAtom glyph_n, glyph_hit, glyph_miss, raster_n, raster_ns;
+};
+TpCounters g_tpc;
+thread_local bool t_in_text_draw = false;
+
+inline long long ns_since(std::chrono::steady_clock::time_point t0)
+{
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now() - t0)
+        .count();
+}
+inline bool tp_counting() { return t_in_text_draw; }
+} // namespace
+
+bool text_path_prof_on()
+{
+    static const bool on = [] {
+        const char* v = std::getenv("SR_TEXT_PROF");
+        return v && *v && std::strcmp(v, "0") != 0;
+    }();
+    return on;
+}
+
+TextDrawScope::TextDrawScope() : prev(t_in_text_draw) { t_in_text_draw = true; }
+TextDrawScope::~TextDrawScope() { t_in_text_draw = prev; }
+
+TextPathStats take_text_path_stats()
+{
+    TextPathStats s;
+    s.cover_n = g_tpc.cover_n.v.exchange(0);
+    s.cover_ms = double(g_tpc.cover_ns.v.exchange(0)) / 1.0e6;
+    s.cover_lock_ms = double(g_tpc.cover_lock_ns.v.exchange(0)) / 1.0e6;
+    s.cover_fc = g_tpc.cover_fc.v.exchange(0);
+    s.lease_n = g_tpc.lease_n.v.exchange(0);
+    s.lease_lock_ms = double(g_tpc.lease_lock_ns.v.exchange(0)) / 1.0e6;
+    s.glyph_n = g_tpc.glyph_n.v.exchange(0);
+    s.glyph_hit = g_tpc.glyph_hit.v.exchange(0);
+    s.glyph_miss = g_tpc.glyph_miss.v.exchange(0);
+    s.raster_n = g_tpc.raster_n.v.exchange(0);
+    s.raster_ms = double(g_tpc.raster_ns.v.exchange(0)) / 1.0e6;
+    return s;
+}
+
 // ---- fontconfig 全局缓存 ----
 // FcInitLoadConfigAndFonts 会扫描全部系统字体，开销极大；进程级只加载一次。
 // 码点→回退字面缓存：同一码点只做一次 fontconfig 覆盖匹配。
@@ -380,10 +432,17 @@ FT_Face fc_cover_face(FontLibrary& lib, const std::vector<std::string>& families
 FT_Face FontLibrary::covering_face(const SdlFontRec& rec, std::uint32_t cp)
 {
     g_cover_lookups.fetch_add(1, std::memory_order_relaxed);
+    const bool tp = tp_counting();
+    const auto tp_t0 = tp ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    struct TpAdd { bool on; std::chrono::steady_clock::time_point t0;
+        ~TpAdd() { if (on) g_tpc.cover_ns.add(ns_since(t0)); } } tp_add{tp, tp_t0};
+    if (tp) g_tpc.cover_n.add(1);
     // FT_Face 不是线程安全的：与 set_face_size/加载字形等其他线程共享字面时，
     // 查 charmap 也必须在 g_ft_mtx 下进行。
     {
+        auto tw0 = tp ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
+        if (tp) g_tpc.cover_lock_ns.add(ns_since(tw0));
         if (rec.base && FT_Get_Char_Index(rec.base, cp) != 0) return rec.base;
         for (FT_Face f : rec.css_chain)
             if (f && FT_Get_Char_Index(f, cp) != 0) return f;
@@ -406,6 +465,7 @@ FT_Face FontLibrary::covering_face(const SdlFontRec& rec, std::uint32_t cp)
     }
 
     g_cover_fc_matches.fetch_add(1, std::memory_order_relaxed);
+    if (tp_counting()) g_tpc.cover_fc.add(1);
     const FT_Face found = fc_cover_face(*this, families, cp, is_cjk_char(cp) != 0);
 
     {
@@ -521,8 +581,16 @@ FT_Face FontLibrary::thread_face_locked(FT_Face canonical)
 FT_Face thread_face(FT_Face canonical)
 {
     if (!canonical) return nullptr;
-    std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
-    return font_library().thread_face_locked(canonical);
+    const bool tp = tp_counting();
+    const auto tw0 = tp ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    {
+        std::lock_guard<std::recursive_mutex> lk(g_ft_mtx);
+        if (tp) {
+            g_tpc.lease_n.add(1);
+            g_tpc.lease_lock_ns.add(ns_since(tw0));
+        }
+        return font_library().thread_face_locked(canonical);
+    }
 }
 
 void set_thread_face_pool_limit(std::size_t n) { tl_pool().limit = n; }
@@ -907,6 +975,10 @@ std::atomic<long long> g_glyph_raster_n{0};
 CachedGlyphPtr rasterize(FT_Face face, FT_UInt glyph, float px)
 {
     const auto t0 = std::chrono::steady_clock::now();
+    const bool tp = tp_counting();
+    struct TpRaster { bool on; std::chrono::steady_clock::time_point t0;
+        ~TpRaster() { if (on) { g_tpc.raster_ns.add(ns_since(t0)); g_tpc.raster_n.add(1); } } }
+        tp_raster{tp, t0};
     struct ScopedAdd {
         std::atomic<long long>& us;
         std::atomic<long long>& n;
@@ -1029,6 +1101,8 @@ GlyphCacheStats take_glyph_cache_stats()
 CachedGlyphPtr get_glyph(FT_Face face, FT_UInt glyph, float px)
 {
     if (!face) return nullptr;
+    const bool tp = tp_counting();
+    if (tp) g_tpc.glyph_n.add(1);
     // 键 = 面身份 + 字形 + 字号 + 栅格化标志。三者缺一都会串：
     //   去掉面身份 → 面重建/指针复用后拿到旧面位图；
     //   去掉字号   → 小字号位图被大字号借用（糊字）；
@@ -1041,7 +1115,11 @@ CachedGlyphPtr get_glyph(FT_Face face, FT_UInt glyph, float px)
     g_glyph_lookups.fetch_add(1, std::memory_order_relaxed);
     CachedGlyphPtr hit;
     // 锁序：ft → glyph（租约退化为共享 canonical 时持 ft 锁，再进缓存）。
-    if (glyph_cache().get(key, hit)) return hit;
+    if (glyph_cache().get(key, hit)) {
+        if (tp) g_tpc.glyph_hit.add(1);
+        return hit;
+    }
+    if (tp) g_tpc.glyph_miss.add(1);
     g_glyph_misses.fetch_add(1, std::memory_order_relaxed);
     // 栅格化在缓存锁**之外**：FT 面是线程本地的，慢活不该串行化整个缓存。
     // 同一字形被两线程同时栅格化时后写覆盖先写，两份内容相同，无副作用。
@@ -1100,6 +1178,60 @@ MathFontSet& math_font_set()
 } // namespace
 
 bool math_font_available() { return math_font_set().loaded; }
+
+// 文本墨迹包围盒：逐码点取该字面（含 CSS 回退链，与绘制同源）的字形 ink box，
+// 按 advance 累加笔位后并集。**这是数学排版里「盒 ≠ 墨迹」的唯一出口**：
+// 数学间隔/根号顶线右端/重音贴合都必须按墨迹量（SIMP-52 实测按 ascent 量时
+// √x 与 √A 的间隙差 0.300em）。
+bool text_ink_box(litehtml::uint_ptr font, const char* text, float /*px*/,
+                  float* left, float* top, float* right, float* bottom)
+{
+    if (!left || !top || !right || !bottom) return false;
+    const std::shared_ptr<const SdlFontRec> rec = lookup_font(font);
+    if (!rec || !text || !*text) return false;
+    const float em = rec->size;
+    if (em <= 0.0f) return false;
+
+    const std::size_t n = std::strlen(text);
+    auto segs = plan_segments(*rec, text, n);
+    bool any = false;
+    float pen = 0.0f;
+    float l = 0.0f, t = 0.0f, r = 0.0f, b = 0.0f;
+
+    auto accumulate = [&](FT_Face face, const char* seg_text, std::size_t seg_len) {
+        if (!face) return;
+        for (std::size_t i = 0; i < seg_len;) {
+            std::uint32_t cp = 0;
+            const std::size_t adv = utf8_next_cp(seg_text, seg_len, i, &cp);
+            const FT_UInt gi = char_index(face, cp);
+            float kl = 0, kt = 0, kr = 0, kb = 0;
+            const bool has_ink = gi != 0 &&
+                glyph_ink_box(face, gi, em, &kl, &kt, &kr, &kb);
+            if (has_ink) {
+                // glyph_ink_box 的 y 向下为正、相对基线；笔位偏移后并入并集
+                const float gl = pen + kl, gr = pen + kr;
+                const float gt = kt, gb = kb;
+                if (!any) { l = gl; r = gr; t = gt; b = gb; any = true; }
+                else {
+                    l = std::min(l, gl); r = std::max(r, gr);
+                    t = std::min(t, gt); b = std::max(b, gb);
+                }
+            }
+            pen += rec->advance_css(cp);
+            i += adv;
+        }
+    };
+
+    if (segs.empty()) {
+        accumulate(rec->base, text, n);
+    } else {
+        for (const auto& seg : segs)
+            accumulate(seg.face ? seg.face : rec->base, text + seg.begin, seg.end - seg.begin);
+    }
+    if (!any) return false;
+    *left = l; *top = t; *right = r; *bottom = b;
+    return true;
+}
 
 FT_Face math_face(bool bold, bool italic)
 {

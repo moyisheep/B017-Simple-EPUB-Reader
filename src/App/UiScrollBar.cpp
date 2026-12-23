@@ -2,6 +2,7 @@
 #include "UiScrollBar.h"
 
 #include "../Core/Theme.h"
+#include "ScrollBarPaint.h"
 
 #include <wx/app.h>
 #include <wx/bitmap.h>
@@ -28,6 +29,13 @@ wxColour mix(const ColorRGBA8& a, const ColorRGBA8& b, float t)
         return static_cast<std::uint8_t>(x + (y - x) * t + 0.5f);
     };
     return wxColour(lerp(a.r, b.r), lerp(a.g, b.g), lerp(a.b, b.b));
+}
+
+// 矩形打点用（探针一行里给 x,y,w,h，省得脚本再拼）。
+std::string rect_text(const scrollbar::Rect& r)
+{
+    return std::to_string(r.x) + "," + std::to_string(r.y) + "," + std::to_string(r.w) + "," +
+           std::to_string(r.h);
 }
 
 // 章节提示：光标停在轨道上时在条左侧浮一小块「第 N 章 · x%」。
@@ -191,50 +199,76 @@ int UiScrollBar::max_pos() const
     return std::max(0, m_range - m_thumb);
 }
 
-int UiScrollBar::track_height() const
+scrollbar::Range UiScrollBar::range() const
 {
-    return std::max(0, GetClientSize().GetHeight() - 4);
+    return scrollbar::Range{m_pos, m_thumb, m_range};
 }
 
-// 视口段长 = 轨道长 × 视口/内容：按真实比例画（判据 D：与比例差 ≤ 2 px）。
-// 旧实现有 24 px 地板，厚书上一屏的视口会画成 24 px，比例失真；地板降到 3 px
-// 只为「细到看不见」，拖拽手感改用加宽后的热区（thumb_hit）保证，不再靠画粗。
+scrollbar::Rect UiScrollBar::area() const
+{
+    const wxSize sz = GetClientSize();
+    return scrollbar::Rect{0, 0, sz.GetWidth(), sz.GetHeight()};
+}
+
+// 净空由宿主给（正文墨迹右缘 → 轨道左缘）；未接线时按 24（本窗是正文右侧的独立
+// 窄列，16 DIP 的列宽 + 画布右留白本来就够，不会触到降级档）。
+int UiScrollBar::gutter_right() const
+{
+    if (!m_gutterRight) return 24;
+    return std::max(0, m_gutterRight());
+}
+
+scrollbar::Metrics UiScrollBar::metrics() const
+{
+    return scrollbar::metrics_for(gutter_right());
+}
+
+scrollbar::Geometry UiScrollBar::geometry() const
+{
+    return scrollbar::layout(area(), range(), metrics());
+}
+
+int UiScrollBar::text_right() const
+{
+    const scrollbar::Metrics m = metrics();
+    return area().right() - m.rightInset - m.trackW - gutter_right();
+}
+
+// 视口段长 = 轨道长 × 视口/内容（共用布局：轨 4 / 圆角 2 / 上下留 4 / 滑块最小 28）。
+int UiScrollBar::track_height() const
+{
+    const scrollbar::Geometry g = geometry();
+    return g.visible ? g.track.h : 0;
+}
+
 int UiScrollBar::thumb_height() const
 {
-    const int track = track_height();
-    if (track <= 0 || m_range <= 0) return 0;
-    const int h = static_cast<int>(
-        static_cast<long long>(track) * std::max(1, m_thumb) / m_range);
-    return std::clamp(h, std::min(track, 3), track);
+    const scrollbar::Geometry g = geometry();
+    return g.visible ? g.thumb.h : 0;
 }
 
 int UiScrollBar::thumb_top() const
 {
-    const int track = track_height();
-    const int th = thumb_height();
-    const int maxp = max_pos();
-    if (track <= th || maxp <= 0) return 2;
-    return 2 + static_cast<int>(static_cast<long long>(track - th) * m_pos / maxp);
+    const scrollbar::Geometry g = geometry();
+    return g.visible ? g.thumb.y : 0;
 }
 
-int UiScrollBar::pos_from_y(int y) const
-{
-    const int track = track_height();
-    const int th = thumb_height();
-    const int maxp = max_pos();
-    if (track <= th || maxp <= 0) return 0;
-    const int top = std::clamp(y - 2 - th / 2, 0, track - th);
-    return static_cast<int>(static_cast<long long>(maxp) * top / (track - th));
-}
-
-// 视口段按真实比例可能只有几 px，热区仍给到 12 DIP（Fitts：鼠标 20 DIP 是整条
-// 轨道的口径，滑块本身只需要「抓得住」），否则厚书上一屏的段抓不到。
+// hover 判定（滑块 ± 一定余量）：视口段按真实比例可能只有几 DIP，热区仍按 12 DIP
+// 给，否则厚书上一屏的段抓不到。
 bool UiScrollBar::thumb_hit(int y) const
 {
     const int top = thumb_top();
     const int th = thumb_height();
+    if (th <= 0) return false;
     const int pad = std::max(0, (12 - th) / 2);
     return y >= top - pad && y < top + th + pad;
+}
+
+// 命中热区（spec §16）：左扩 min(8, 净空−2)、右吃满 rightInset；与正文墨迹相交面积
+// 恒为 0。热区外的点击交给画布（行尾最后一个字仍然是正文的）。
+bool UiScrollBar::hot_zone_hit(int x, int y) const
+{
+    return scrollbar::hit_test(geometry(), area(), metrics(), text_right(), x, y);
 }
 
 void UiScrollBar::SetScrollbar(int position, int thumbSize, int range,
@@ -268,57 +302,29 @@ void UiScrollBar::on_paint(wxPaintEvent&)
     paint(dc);
 }
 
-// 三段式：① 一条连续细轨（判据 A 的「非底色连续段数 == 1」由它保证）；
-// ② 轨道上按章位置画刻度短横（比轨道深一档，压在同一列上，不会把轨道切断）；
-// ③ 当前视口用一段加宽加深的区段表示（判据 D 的长度 = 视口/全书比例 × 轨道长）。
-// 旧实现没有轨道：「章刻度 + 滑块」两组各自长短不一、彼此断开，读起来像碎片。
+// 绘制全部走 ScrollBarPaint（与统计页同一段代码、同一套 token）：
+// ① 一条连续轨（0.10）；② 章刻度（0.30，压在轨道上不切断它）；③ 滑块（0.36 / hover
+// 0.52 / 拖动 0.68）。取色不许用 accent——彩色主题下会变成一条彩色条。
+// 不可滚动（内容 ≤ 视口）时 layout 给 visible=false ⇒ 这里什么都不画，正文零位移。
 void UiScrollBar::paint(wxDC& dc)
 {
-    const ColorRGBA8& bg = theme::current().window_bg;
-    dc.SetBackground(wxBrush(rgba(bg)));
+    const theme::ThemeTokens& tk = theme::current();
+    dc.SetBackground(wxBrush(rgba(tk.window_bg)));
     dc.Clear();
 
-    const int th = thumb_height();
-    if (th <= 0 || max_pos() <= 0) return;
-
-    const wxSize sz = GetClientSize();
-    const int w = sz.GetWidth();
-    const int h = sz.GetHeight();
-    const ColorRGBA8& text = theme::current().text_primary;
-    const int track = track_height();
-    if (track <= 0) return;
-    // 轨道宽 3 DIP（判据 B）；canvas 已按界面倍率缩放，这里只写 DIP。
-    const int trackW = 3;
-    // 右缘距窗口右边 4 DIP（判据 C）；轨道整体贴在滚动条靠正文的一侧。
-    const int right = std::max(trackW + 4, w - 4);
-    const int left = right - trackW;
-    const int top = 2;
-    const int bot = std::max(top + 1, h - 2);
-    const double cx = (left + right) / 2.0;
-
-    dc.SetPen(*wxTRANSPARENT_PEN);
-    dc.SetBrush(wxBrush(mix(bg, text, 0.16f)));
-    dc.DrawRoundedRectangle(left, top, trackW, bot - top, trackW / 2);
-
-    // 刻度：宽度 == 轨道宽（**绝不越出轨道横向范围**——「两头戳出的倒刺」就是用户说的
-    // 不好看），只靠变深一档表示章边界；压在轨道上，所以不打断中心线连续性。
-    if (!m_marks.empty()) {
-        dc.SetPen(wxPen(mix(bg, text, 0.42f), 1));
-        for (const scrollmarks::Mark& m : m_marks) {
-            const int y = 2 + std::clamp(static_cast<int>(std::lround(m.norm * track)), 0, track - 1);
-            dc.DrawLine(left, y, left + trackW - 1, y);
-        }
-    }
-
-    // 视口段：同样不越出轨道，只靠亮度差定位当前位置（与轨道差 ≈89 灰阶）。
-    dc.SetPen(*wxTRANSPARENT_PEN);
-    dc.SetBrush(wxBrush(mix(bg, text, m_hot ? 0.62f : 0.56f)));
-    dc.DrawRoundedRectangle(left, thumb_top(), trackW, th, trackW / 2);
+    const scrollbar::Geometry g = geometry();
+    if (!g.visible) return;
+    uikit::Canvas cv(dc);
+    scrollbar::draw(cv, g, scrollbar::State{m_hot, m_dragging}, scrollbar::palette(tk), m_marks,
+                   true);
 }
 
 void UiScrollBar::on_left_down(wxMouseEvent& event)
 {
     const int y = event.GetY();
+    // 热区之外不接管（文字保护带以内属于画布）：本窗落在正文右侧的独立窄列里，
+    // 正常情况下整窗都在热区内，只有净空被压到极窄时才会有这一小块。
+    if (!hot_zone_hit(event.GetX(), y)) return;
     if (thumb_hit(y)) {
         m_dragging = true;
         m_drag_grab = y - thumb_top();
@@ -338,7 +344,8 @@ void UiScrollBar::on_motion(wxMouseEvent& event)
 {
     const int y = event.GetY();
     if (m_dragging) {
-        const int next = pos_from_y(y - m_drag_grab + thumb_height() / 2);
+        // 抓住滑块顶的偏移拖：y 换成「指针 − 抓取偏移」再交给共用换算式。
+        const int next = scrollbar::pos_from_y(geometry(), range(), y, m_drag_grab);
         if (next != m_pos) {
             m_pos = next;
             Refresh(false);
@@ -346,7 +353,7 @@ void UiScrollBar::on_motion(wxMouseEvent& event)
         }
         return;
     }
-    const bool hot = thumb_hit(y);
+    const bool hot = hot_zone_hit(event.GetX(), y) && thumb_hit(y);
     if (hot != m_hot) {
         m_hot = hot;
         Refresh(false);
@@ -402,6 +409,12 @@ void UiScrollBar::SetHintMaxWidth(std::function<int()> fn)
     m_hintMaxW = std::move(fn);
 }
 
+void UiScrollBar::SetGutterRight(std::function<int()> fn)
+{
+    m_gutterRight = std::move(fn);
+    Refresh(false);
+}
+
 // 光标所在的章：mark_at 给的是「之上最近的刻度」，也就是当前阅读位置所在的章。
 void UiScrollBar::update_hint(int y)
 {
@@ -409,8 +422,8 @@ void UiScrollBar::update_hint(int y)
         hide_hint();
         return;
     }
-    const int track = track_height();
-    if (track <= 0) {
+    const scrollbar::Geometry g = geometry();
+    if (!g.visible || g.track.h <= 0) {
         hide_hint();
         return;
     }
@@ -445,7 +458,7 @@ void UiScrollBar::update_hint(int y)
     const wxSize hs = hint->GetSize();
     // 竖直中心对准该章刻线（判据 D：与 tick 差 ≤ 8 DIP）；没有刻线时退回光标位置。
     int tick = hint_tick_y(y);
-    if (tick < 0) tick = std::clamp(y - 2, 0, track);
+    if (tick < 0) tick = std::clamp(y, g.track.y, g.track.bottom());
     wxPoint target(origin.x - hs.GetWidth() - 4, origin.y + tick - hs.GetHeight() / 2);
     // SR_LEGACY_SBAR_HINT_POS：反证臂开关——恢复旧行为（屏幕坐标直接当父客户坐标、
     // 不补旧矩形置脏）。判据 C/D 在旧臂上必须变红，否则说明这两条判据测不到东西。
@@ -478,9 +491,10 @@ void UiScrollBar::update_hint(int y)
 int UiScrollBar::hint_mark_index(int y) const
 {
     if (m_marks.empty()) return -1;
-    const int track = track_height();
-    if (track <= 0) return -1;
-    const int rel = std::clamp(y - 2, 0, track);
+    const scrollbar::Geometry g = geometry();
+    if (!g.visible || g.track.h <= 0) return -1;
+    // 刻度位置的口径只在 ScrollBarPaint 里算一次：轨道顶到指针的距离 → 归一化下标。
+    const int rel = std::clamp(y - g.track.y, 0, g.track.h);
     return scrollmarks::mark_at(m_marks, rel);
 }
 
@@ -488,11 +502,7 @@ int UiScrollBar::hint_tick_y(int y) const
 {
     const int index = hint_mark_index(y);
     if (index < 0) return -1;
-    const int track = track_height();
-    if (track <= 0) return -1;
-    return 2 + std::clamp(static_cast<int>(std::lround(
-                              m_marks[static_cast<std::size_t>(index)].norm * track)),
-                          0, track - 1);
+    return scrollbar::mark_y(geometry(), m_marks[static_cast<std::size_t>(index)].norm);
 }
 
 std::string UiScrollBar::hint_text_at(int y) const
@@ -516,6 +526,42 @@ void UiScrollBar::hide_hint()
 }
 
 #ifdef SR_ENABLE_TEST_HOOKS
+void UiScrollBar::probe_set_state(bool hover, bool drag)
+{
+    m_hot = hover;
+    m_dragging = drag;
+    Refresh(false);
+    Update();
+}
+
+// 几何/命中快照一行给全：轨道、滑块、热区、净空、降级档、逐点命中结果。
+// 点按**本窗客户坐标 DIP**（宿主按 top 客户坐标换算后传进来）。
+// 判据「轨宽 5 设备 px」「行尾最后一字仍属正文」都靠这一行 + 取帧两个通道互相印证。
+std::string UiScrollBar::geometry_line(const std::vector<wxPoint>& clientPoints) const
+{
+    const scrollbar::Metrics m = metrics();
+    const scrollbar::Geometry g = geometry();
+    const wxSize sz = GetClientSize();
+    std::string line = "client=" + std::to_string(sz.GetWidth()) + "x" +
+                       std::to_string(sz.GetHeight()) +
+                       " visible=" + std::to_string(g.visible ? 1 : 0) +
+                       " track=" + rect_text(g.track) + " thumb=" + rect_text(g.thumb) +
+                       " hit=" + rect_text(scrollbar::hit_rect(area(), m, text_right())) +
+                       " gutter=" + std::to_string(gutter_right()) +
+                       " degraded=" + std::to_string(m.degraded ? 1 : 0) +
+                       " trackW=" + std::to_string(m.trackW) +
+                       " rightInset=" + std::to_string(m.rightInset) +
+                       " textRight=" + std::to_string(text_right()) +
+                       " pos=" + std::to_string(m_pos) + " thumbSize=" + std::to_string(m_thumb) +
+                       " range=" + std::to_string(m_range) +
+                       " marks=" + std::to_string(m_marks.size()) + " pts=";
+    for (const wxPoint& p : clientPoints) {
+        line += "[" + std::to_string(p.x) + "," + std::to_string(p.y) + ":" +
+                std::to_string(hot_zone_hit(p.x, p.y) ? 1 : 0) + "]";
+    }
+    return line;
+}
+
 // 探针：合成一次 hover 并让浮层保持可见，好让脚本接着抓图；浮层是独立 popup 窗口，
 // 整窗截图不包括它，所以这里把浮层自己的像素另存一张 PNG。
 std::string UiScrollBar::probe_hover(int y, const std::string& pngPath)

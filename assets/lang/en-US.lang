@@ -199,8 +199,10 @@ status.paged_prefix|Page:
 status.page_unit|
 status.chapter_prefix|Chapter: 
 status.chapter_unit|
+theme.paper|Paper
 theme.light|Light
 theme.sepia|Sepia
+theme.ink|Ink
 theme.dark|Dark
 theme.green|Green
 theme.contrast|Contrast
@@ -252,6 +254,8 @@ stats.db.unavailable|The reading database is temporarily unavailable (your file 
 status.db_unavailable|The reading database is temporarily unavailable; this session will not be recorded
 stats.title|Reading Statistics
 stats.subtitle|Your reading footprint at a glance
+stats.caption|Time counts reading dwell only, excluding layout and first decode
+stats.footer.local|Records stay on this device
 stats.nav.overview|Overview
 stats.nav.books|Books
 stats.nav.rhythm|Reading Rhythm
@@ -516,6 +520,7 @@ palette.cmd.zoom_down|Zoom Out
 palette.cmd.zoom_reset|Reset Zoom
 palette.cmd.reload|Relayout
 palette.cmd.night|Night Mode
+palette.cmd.theme_cycle|Switch Theme
 palette.cmd.theme_light|Light Theme
 palette.cmd.theme_sepia|Sepia Theme
 palette.cmd.theme_dark|Dark Theme
@@ -709,8 +714,10 @@ stats.heat.less|Less
 stats.heat.more|More
 status.render_speed|Render: 
 status.item.render_speed|Render speed
-status.item.open_time|Open timing (diagnostic)
+status.item.perf_detail|Detail (avg · max · min)
+status.item.open_time|Open time
 status.open_time|Open %s (unpack %s / parse %s / layout %s / first frame %s)
+status.open_time_short|Open %s
 status.metric.avg|avg
 status.metric.max|max
 status.metric.min|min
@@ -735,7 +742,7 @@ ui.find.jump_info|Match %d of %d
 math.tex_source|TeX source
 viewer.image.decode_failed|failed to decode this image
 stats.hint.calendar|One cell per day; darker means longer
-stats.hint.hours|Session time spread across the hours it spans
+stats.hint.hours|Session time spread across the hours it spans, in minutes
 stats.hint.books|Share = of total time in range
 stats.hint.completion|By last position; 30 days unopened counts as dropped (all time)
 stats.hint.trend_day|One bar per day

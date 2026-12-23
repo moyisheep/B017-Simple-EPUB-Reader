@@ -14,7 +14,14 @@ namespace status_fields {
 struct Seg {
     std::string key;    // 持久化字段键（page/progress/zoom/...）
     std::string text;   // 已本地化的显示文本
+    // 非空 = 这一段的「短形」（省掉明细），宽度不够时先降级成它，而不是把整段丢掉。
+    // 例：帧率段完整形是 `帧率：60 (均 59 · 高 62 · 低 55)`，短形是 `帧率：60`。
+    std::string short_text;
 };
+
+// dropOrder 里的哨兵：轮到它时把各段的明细降级成 short_text，再继续按后面的顺序丢字段。
+// 它不是字段，不会出现在 segs 里；「明细最后才省」这条顺序由它在 dropOrder 里的位置表达。
+inline const char* const kShedDetail = "*detail*";
 
 using Measure = std::function<int(const std::string&)>;
 
@@ -42,6 +49,11 @@ inline std::vector<Seg> fit(std::vector<Seg> segs, int avail, const Measure& mea
     };
     for (const auto& dk : dropOrder) {
         if (total_width(segs, measure, gap) <= avail) break;
+        if (dk == kShedDetail) {
+            for (auto& s : segs)
+                if (!s.short_text.empty() && s.short_text != s.text) s.text = s.short_text;
+            continue;
+        }
         for (size_t i = 0; i < segs.size(); ++i) {
             if (segs[i].key != dk) continue;
             if (is_keep(segs[i].key)) break;

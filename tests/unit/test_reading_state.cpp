@@ -493,21 +493,36 @@ int main(int argc, char** argv)
         const std::string got = reading::build_typography_css(v, "16px");
         // 行距覆盖块（2026-12-23 裁定）固定在末尾：正文构件 p/li 与纯文字 div。
         const std::string kLeadOverride =
-            "p,li{line-height:24px !important;}"
+            "p,li{line-height:1.5 !important;}"
             "div:not(:has(p,div,ul,ol,table,pre,blockquote,h1,h2,h3,h4,h5,h6))"
-            "{line-height:24px !important;}";
+            "{line-height:1.5 !important;}";
         const std::string want =
-            "body{font-size:16px;line-height:24px;margin:16px;"
-            "font-family:\"Georgia\",serif;}"
+            // 合并口径：行高取 SIMP-41 的整设备像素口径，但以**无单位倍数**下发（SIMP-53：
+            // 绝对值会被 h1/大字号 span 继承；1.5×16=24 折回 24/16 = 1.5），
+            // 字族取 SIMP-19（西文族 → 中文字族 → 通用族），行距覆盖块取 SIMP-41 那批。
+            "body{font-size:16px;line-height:1.5;margin:16px;"
+            "font-family:\"Georgia\",\"Microsoft YaHei\",serif;}"
             ":where(p){text-indent:2.000000em;}"
             ":where(body,p,li,div){text-align:justify;}" + kLeadOverride;
-        check(got == want, "默认设置生成的正文样式与旧实现逐字节一致");
+        check(got == want, "默认设置生成的正文样式（行距取 41 + 字族取 19 + 覆盖块）");
+        // 判据：西文仍是请求的族（排第一），中文字族排在其后、通用族之前。
+        check(got.find("font-family:\"Georgia\",\"Microsoft YaHei\",serif;") !=
+                  std::string::npos,
+              "英文仍命中请求的 Georgia，中文落到 Microsoft YaHei");
+        check(got.find("\"Georgia\",serif") == std::string::npos,
+              "不允许把中文打回通用 serif（那正是正文发虚的成因）");
+
+        // 中文字族被清空 ⇒ 回到旧行为（只有西文族 + 通用族）
+        v.cjk_font.clear();
+        const std::string gotCjkEmpty = reading::build_typography_css(v, "16px");
+        check(gotCjkEmpty.find("font-family:\"Georgia\",serif;") != std::string::npos,
+              "中文字族为空时退回「西文族 + 通用族」");
 
         v.font_family.clear();
         v.justify = false;
         v.first_line_indent_em = 0.0f;
         const std::string got2 = reading::build_typography_css(v, "0");
-        check(got2 == "body{font-size:16px;line-height:24px;margin:0;}" + kLeadOverride,
+        check(got2 == "body{font-size:16px;line-height:1.5;margin:0;}" + kLeadOverride,
               "空字体族/关闭缩进与对齐时不产生多余声明");
 
         v.font_family = "A\"B";
@@ -515,7 +530,7 @@ int main(int argc, char** argv)
         v.size_override = true;
         v.para_spacing_px = 12;
         const std::string got3 = reading::build_typography_css(v, "16px");
-        check(got3.find("font-family:\"A\\\"B\",serif;") != std::string::npos,
+        check(got3.find("font-family:\"A\\\"B\"") != std::string::npos,
               "字体族里的引号被转义（否则 CSS 语法被破坏）");
         check(got3.find("p{margin-top:12px;}") != std::string::npos, "段距写成 p 的 margin-top");
         check(got3.find("px !important;") != std::string::npos, "覆盖字号带 !important");
@@ -523,16 +538,50 @@ int main(int argc, char** argv)
         // 行距覆盖书内声明的范围（设计裁决 2026-12-23）：只压正文构件，
         // 标题/预排/表格不在选择器里；:has 用来排除带块级子元素的 div。
         const std::string forced = reading::build_typography_css(base_values(), "16px", true);
-        check(forced.find("p,li{line-height:24px !important;}") != std::string::npos,
+        check(forced.find("p,li{line-height:1.5 !important;}") != std::string::npos,
               "行距覆盖：p / li 带 !important");
         check(forced.find("div:not(:has(p,div,ul,ol,table,pre,blockquote,h1,h2,h3,h4,h5,h6)){"
-                          "line-height:24px !important;}") != std::string::npos,
+                          "line-height:1.5 !important;}") != std::string::npos,
               "行距覆盖：只压纯文字 div（:has 排除块级容器）");
         check(forced.find("h1") == std::string::npos || forced.find("h1{") == std::string::npos,
               "行距覆盖：标题不在选择器表里");
         const std::string plain = reading::build_typography_css(base_values(), "16px", false);
         check(plain.find("!important") == std::string::npos,
               "行距覆盖关（FXL/竖排）时不起任何强制规则");
+    }
+
+    // ------------------------------------------------------------
+    // 4b. 行高必须写成无单位倍数（SIMP-53）
+    // 绝对值会被 h1（2em）/行内大字号 span 原样继承 ⇒ 标题行盒不随字号长，字形压行。
+    // 无单位倍数的正文仍是「取整后的整设备像素行高」，标题按自身字号放大。
+    // ------------------------------------------------------------
+    {
+        reading::ReadingValues v = base_values();   // font_size 16 / line_height 1.5
+        v.line_height = 1.7f;
+        const std::string css125 = reading::build_typography_css(v, "16px", false, 1.25f);
+        // 16×1.7×1.25 = 34 设备像素 → 34/(16×1.25) = 1.7
+        check(css125.find("body{font-size:16px;line-height:1.7;") != std::string::npos,
+              "行距 1.7@125% 折回无单位 1.7（正文行高仍是 34 设备像素）");
+        check(css125.find("line-height:1.7px") == std::string::npos,
+              "行高不得再写成绝对 px（那会让 2em 标题拿到正文行高）");
+        const std::string forced125 =
+            reading::build_typography_css(v, "16px", true, 1.25f);
+        check(forced125.find("p,li{line-height:1.7 !important;}") != std::string::npos,
+              "行距覆盖块也写无单位倍数（否则段落又把绝对行高压回去）");
+
+        // 非整数折回：17×1.7×1.25 = 36.125 → 36；36/(17×1.25) = 1.694118
+        v.font_size = 17;
+        const std::string css17 = reading::build_typography_css(v, "16px", false, 1.25f);
+        check(css17.find("line-height:1.694118;") != std::string::npos,
+              "17px 档折回 6 位小数（3 位会把整设备像素打回小数）");
+        // 反向：1.5@100% 仍是 24/16 = 1.5（不可把倍数直接透传成「行距设置值」——
+        // 二者只在余数为 0 时才相等，必须由整数行高反算）
+        v.font_size = 16;
+        v.line_height = 1.33f;
+        const std::string css133 = reading::build_typography_css(v, "16px", false, 1.0f);
+        check(css133.find("line-height:1.33;") == std::string::npos &&
+                  css133.find("line-height:1.3125;") != std::string::npos,
+              "低倍率按整像素反算（16×1.33=21.28 → 21 → 21/16=1.3125），不是透传 1.33");
     }
 
     // ------------------------------------------------------------

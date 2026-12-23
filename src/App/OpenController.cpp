@@ -127,8 +127,10 @@ static void open_span_reset() {
 }
 
 // apply 收到解析结果：登记本次开书的时钟起点与解包/解析两段。
+// C18（2026-12-23 用户裁定）：这四段耗时是**常驻测量**（状态栏字段可勾选显示），
+// 不再受 SR_TRACE=open 门控——被门控的是落盘（open_trace_line / open_trace_stage），
+// 时间戳与赋值必须无条件发生，否则「不设 SR_TRACE 就没有开书耗时」。
 static void open_span_mark_apply(const OpenBookJob& job) {
-    if (!open_trace_enabled()) return;
     g_openSpan.pending = true;
     g_openSpan.gen = job.gen;
     g_openSpan.tSubmit = job.tSubmit;

@@ -414,6 +414,7 @@ wxRect TocListView::MagnifierHitRect() const
 // 书名是**数据**不是文案，所以不进 lang 文件；取不到书时（主页/无书）才用 lang 回退。
 std::string TocListView::HeaderTitle() const
 {
+    // 本文件在全局作用域（没有 namespace ui_portable 包裹），g_host 必须写全限定。
     if (ui_portable::g_host.active && ui_portable::g_host.active->book) {
         std::string t = ui_portable::g_host.active->book->get_title();
         if (!t.empty()) return t;
@@ -1756,10 +1757,13 @@ void TocListView::OnPaint(wxPaintEvent&)
         if (r.node < 0 || r.node >= static_cast<int>(m_model.nodes.size())) continue;
         const toc_model::Node& n = m_model.nodes[static_cast<size_t>(r.node)];
         const int y = RowTopOf(row);
-        const int rowH = RowHeightAt(row);
         const bool selected = r.node == m_sel;
-        // 卷行 = 顶级分组行：小字重600 + 第三档灰度，上方 1px 分隔线（不进滚动条留白）。
-        const bool group = !n.children.empty() && r.depth == 0;
+        // 卷行 = 顶级分组行（spec §5：L1 14/700 ink，前 +16 上距 + 1 条细线）。
+        const bool group = (r.depth == 0 && !n.children.empty());
+        // 扁平书（无卷层）里 depth 0 就是「章」：按 L2 一档呈现，不套卷的大字重。
+        const int lvl = (r.depth == 0 && n.children.empty()) ? 1 : r.depth;
+
+        const int rowH = RowHeightAt(row);
 
         // 底块（spec §23 定稿）：高 = 行高（上下 0 外扩，L5 只剩 4 DIP 外扩即黏连）、
         // 左缘 6 / 右缘 sz.x − 6、圆角 3；**悬停块与选中块同边界**（悬停曾整行铺满，

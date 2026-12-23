@@ -229,23 +229,28 @@ static void test_defaults()
     CHECK(a.document_width == 600);
     CHECK(a.font_name == "Georgia");   // B8：默认正文字体族（空配置回退值）
     CHECK(a.theme_id == 0);
-    // 状态栏逐项显隐：[statusbar] 段覆盖全部持久化键（page/…/hover_text/open_time 共 16 项），
+    // 状态栏逐项显隐：[statusbar] 段覆盖全部持久化键（page/…/hover_text/open_time 共 18 项，
+    // C17 起含 perf_detail），
     // 无配置时全部为显示（1）；键集以 AppSettings.cpp 的 kStatusKeys 为准。
     // open_time 只在 SR_TRACE=open 诊断下有内容（无数据时该段不渲染），键本身照常持久化。
     const char* const kStatusKeys[] = {"page", "info", "progress", "current", "time",
                                        "font_name", "font_size", "line_height", "doc_width",
                                        "zoom", "format", "encoding", "frame_rate",
-                                       "render_speed", "hover_text", "open_time",
-                                       "section"};
+                                       "render_speed", "perf_detail", "hover_text",
+                                       "open_time", "section"};
     CHECK(a.statusbar_items.size() == sizeof(kStatusKeys) / sizeof(kStatusKeys[0]));
     for (const char* k : kStatusKeys) {
-        // 默认可见性以 AppSettings::status_item_default_off 为准：缩放/版宽/诊断项默认关，
-        // 其余默认开。**不要在这里写死「恒为 1」**——字段默认值改了会让整节假红
+        // 默认可见性以 AppSettings::status_item_default_off 为准：C17 起全部默认开。
+        // **不要在这里写死「恒为 1」**——字段默认值改了会让整节假红
         // （2026-12-23 就是「section 字段没登记进本清单」把这一节拖红的）。
         const int want = AppSettings::status_item_default_off(k) ? 0 : 1;
         CHECK(a.statusbar_items.at(k) == want);
         CHECK(a.status_item_visible(k) == (want != 0));
     }
+    // C17（2026-12-23）：这六个字段曾按「诊断项/有无即时反馈」默认关；默认值一旦回到
+    // 默认关，状态栏就又把用户要看的帧率/渲染藏起来了。按字面钉死要求，不跟着实现漂移。
+    for (const char* k : {"frame_rate", "render_speed", "zoom", "doc_width", "encoding", "time"})
+        CHECK(!AppSettings::status_item_default_off(k));
     CHECK(!a.restore_last_tabs);   // B3：默认不恢复上次标签
     CHECK(!a.enable_tabs);         // S-2：默认关闭多标签页（单阅读视图）
     CHECK(a.toc_state.empty());    // A2：默认无目录展开记录（首次开书全展开）
@@ -380,6 +385,73 @@ static void test_merge_legacy_settings()
     CHECK(b.displayStatusBar == true);
     CHECK(b.displayScrollBar == false);
     std::printf("[MERGE_LEGACY_SETTINGS] %s\n", g_fail == 0 ? "OK" : "FAIL");
+}
+
+// C17 迁移（2026-12-23）：旧文件里六个字段的显式 0 是旧默认写下去的、不是用户的选择。
+// 缺 schema 键 ⇒ 翻成 1 并落 schema=2；有 schema=2 ⇒ 用户后来的勾选一律不动（显式 0 保留）。
+static void test_statusbar_schema_migration()
+{
+    {
+        const fs::path dir = test_dir("sr_statusbar_migrate_old");
+        set_settings_dir(dir);
+        {
+            std::ofstream f(dir / "setting.toml", std::ios::binary);
+            f << R"([statusbar]
+frame_rate = 0
+render_speed = 0
+zoom = 0
+doc_width = 0
+encoding = 0
+time = 0
+open_time = 0
+page = 0
+)";
+        }
+        AppSettings a;
+        a.load_global();
+        for (const char* k : { "frame_rate", "render_speed", "zoom", "doc_width", "encoding", "time",
+                              "open_time" })
+            CHECK(a.status_item_visible(k));      // 旧默认的 0 被翻成可见
+        CHECK(!a.status_item_visible("page"));    // 不在迁移名单里的显式 0 原样保留
+        CHECK(a.statusbar_schema == 2);
+        a.save_global();
+        {
+            std::ifstream f(dir / "setting.toml", std::ios::binary);
+            std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            CHECK(text.find("schema = 2") != std::string::npos);
+        }
+        AppSettings b;
+        b.load_global();
+        CHECK(b.status_item_visible("frame_rate"));   // 迁移结果本身能回环
+        CHECK(!b.status_item_visible("page"));
+    }
+    {
+        const fs::path dir = test_dir("sr_statusbar_migrate_new");
+        set_settings_dir(dir);
+        {
+            std::ofstream f(dir / "setting.toml", std::ios::binary);
+            f << R"([statusbar]
+schema = 2
+frame_rate = 0
+open_time = 0
+)";
+        }
+        AppSettings a;
+        a.load_global();
+        CHECK(!a.status_item_visible("frame_rate"));  // 新语义下的显式 0 = 用户真的关了
+        CHECK(!a.status_item_visible("open_time"));
+        CHECK(a.status_item_visible("render_speed"));
+    }
+    {
+        const fs::path dir = test_dir("sr_statusbar_migrate_fresh");
+        set_settings_dir(dir);
+        AppSettings a;
+        a.load_global();                              // 无 setting.toml：全新安装
+        CHECK(a.status_item_visible("frame_rate"));
+        CHECK(a.status_item_visible("render_speed"));
+        CHECK(a.statusbar_schema == 2);
+    }
+    std::printf("[STATUSBAR_SCHEMA_MIGRATION] %s\n", g_fail == 0 ? "OK" : "FAIL");
 }
 
 // P5.2：统一数据根三态优先级——SR_SETTINGS_DIR > 自定义 data_dir（可写探测）
@@ -684,6 +756,7 @@ int run_suite()
     test_csv();
     test_legacy_switches_roundtrip();
     test_merge_legacy_settings();
+    test_statusbar_schema_migration();
     test_state_store_migration_gc();
     test_legacy_file_rename();
     test_legacy_page_keys_ignored();

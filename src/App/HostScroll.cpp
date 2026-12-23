@@ -335,7 +335,7 @@ void scroll_by_impl(int dy, bool light) {
 
 void scroll_by(int dy) { scroll_by_impl(dy, false); }
 
-static double smooth_now_ms() {
+double smooth_now_ms() {
     return std::chrono::duration<double, std::milli>(
                std::chrono::steady_clock::now().time_since_epoch())
         .count();
@@ -450,6 +450,26 @@ ScrollCurve g_curve;
 //   firstpix t_input=<输入时刻> t_first=<该输入之后第一帧落屏完成时刻> dt=<差值>
 double g_lastInputMs = 0.0;
 bool g_firstPixPending = false;
+double g_stepCarry = 0.0;      // 整数吸附残差（设备行，|carry| < 1）
+
+// 输入/节拍诊断（SR_SCROLL_INPUTS=1 → settings/scroll_inputs.txt）：用于「滚一次之后
+// 要等上一次滚完才响应」这类症状——必须看清「第二次输入到达瞬间」的完整状态。
+void scroll_input_log(const char* tag, const char* fmt, ...) {
+    static const bool on = std::getenv("SR_SCROLL_INPUTS") != nullptr;
+    if (!on) return;
+    static FILE* fp = plat::fopen_utf8(settings_dir() + "scroll_inputs.txt", "wb");
+    if (!fp) return;
+    static const auto t0 = std::chrono::steady_clock::now();
+    const double t = std::chrono::duration<double, std::milli>(
+                         std::chrono::steady_clock::now() - t0).count();
+    std::fprintf(fp, "%s t=%.2f ", tag, t);
+    va_list ap;
+    va_start(ap, fmt);
+    std::vfprintf(fp, fmt, ap);
+    va_end(ap);
+    std::fputc(10, fp);
+    std::fflush(fp);
+}
 
 // 逐帧全字段日志（SR_SCROLL_FRAMES=1 → settings/scroll_frames.txt）：
 // 尖峰归因需要「那一帧 + 前后各几帧」的完整字段，只有 dt/step 看不出是长任务还是累积爆发。
@@ -465,12 +485,37 @@ void scroll_frame_log(double frameMs, int rows, double y, int inflight, long lon
                          .count();
     const double wallAbs = std::chrono::duration<double, std::milli>(
                                std::chrono::system_clock::now().time_since_epoch()).count();
-    std::fprintf(fp, "frame t=%.1f w=%.0f ms=%.2f rows=%d y=%.1f spine=%d inflight=%d wkL=%lld uiL=%lld",
-                 t, wallAbs, frameMs, rows, y, spine, inflight, wkL, uiL);
+    std::fprintf(fp, "frame t=%.1f w=%.0f ms=%.2f rows=%d carry=%.3f y=%.1f spine=%d inflight=%d wkL=%lld uiL=%lld",
+                 t, wallAbs, frameMs, rows, g_stepCarry, y, spine, inflight, wkL, uiL);
     std::fputc(10, fp);
     std::fflush(fp);
 }
 
+// 滚动取证环（SR_TRACE_RING=1）：纯旁路的固定容量环形缓冲，记「时刻 + scroll + 帧类型」。
+// 用途：诊断管道一次往返约 500 ms，抓不到鼠标事件造成的瞬时位移（±1 闪）和滚动中的单帧；
+// 只能让应用自己按帧记，事后一次 dump。关闭即 return，只有**记录**不参与任何绘制/滚动决策。
+namespace {
+
+struct TraceEntry {
+    unsigned long long seq = 0;   // 单调序号 = 时间顺序（环路回绕后仍可还原顺序）
+    double ms = 0.0;              // steady_clock 相对进程启动的毫秒
+    float scroll = 0.0f;          // 记录时的 scroll_y（物理 px）
+    int type = 0;                 // 0=动画帧 1=整帧绘制 2=条带绘制 3=注入点击
+    int a1 = 0;                   // 条带绘制记 d（本帧位移），其余 0
+    int a2 = 0;                   // 条带绘制记 stripRows，其余 0
+};
+
+constexpr int kTraceCap = 2048;
+TraceEntry g_trace[kTraceCap];
+int g_traceHead = 0;              // 下一个写入位
+int g_traceCount = 0;             // 已写入条数（到容量封顶）
+unsigned long long g_traceSeq = 0;
+
+}  // namespace
+
+// 落点取证（SR_ARRIVE_DBG=1，只读）：末段每帧记 p1 / 吸附前浮点位移 / 吸附结果 / carry /
+// 帧后位置，用来判定「收尾回跳 1 设备像素」到底是曲线/吸附把它推过落点，还是 llround 在
+// 落点附近跨了 0.5。只写日志，不改任何滚动决策；关闭即 return。
 // 三次 Hermite：h00·p0 + h10·Td·v0 + h01·p1（末速为零，零过冲的结构性来源）。
 double curve_pos(const ScrollCurve& c, double t) {
     if (c.Td <= 0.0) return c.p1;
@@ -513,10 +558,14 @@ void scroll_curve_begin(double now, double p0, double v0, double p1, bool progra
     c.zoom = g_host.active ? g_host.active->zoom : 1.0f;
     const double zoom = std::max(0.25f, c.zoom);
     double td = curve_duration_ms((c.p1 - c.p0) * zoom, programmatic);
-    // 单调性条件：v0 与 Δ 同号时 Td ≥ 3|Δ|/|v0|，否则 Hermite 先冲后收（过冲）。
+    // 单调性（Hermite 先冲后收 = 过冲）的必要条件是 Td ≥ 3|Δ|/|v0|。
+    // **绝不用延长 Td 来满足它**：Td 的上限是已批规格的硬约束，突破上限会让连滚时
+    // 「剩余时长」涨到秒级（实测 40 格 0.3 s 后 Td_remain 10.4 s，用户感受=滚一次要等它滚完）。
+    // 正确做法是让「速度连续性」让步：需要更长的 Td 时，把起速清零、从静止重新加速。
+    // 用户感觉到的是「时长」，不是「速度是否连续」；|v0| ≪ |Δ| 时保持连续也毫无意义。
     if (!programmatic && c.v0 != 0.0 && (c.p1 - c.p0) * c.v0 > 0.0) {
-        const double need = 3.0 * std::fabs(c.p1 - c.p0) / std::fabs(c.v0);
-        td = std::max(td, need);
+        const double needTd = 3.0 * std::fabs(c.p1 - c.p0) / std::fabs(c.v0);
+        if (needTd > td) c.v0 = 0.0;      // 让步支：起速清零，Td 保持在上限内
     }
     c.Td = td;
     g_curve = c;
@@ -584,6 +633,7 @@ void scroll_anim_shutdown() {
 }
 
 void scroll_anim_stop(bool commit) {
+    g_stepCarry = 0.0;
     if (!g_curve.active && !g_host.smoothScroll.active) return;
     smooth_dbg_log("stop", 0.0, 0, g_host.active ? g_host.active->scroll_y : -1.0f);
     g_curve.active = false;
@@ -642,7 +692,6 @@ void smooth_scroll_wheel(int dy_px) {
     const double now = smooth_now_ms();
     const float zoom = std::max(0.25f, g_host.active->zoom);
     const double cur = static_cast<double>(g_host.active->scroll_y);
-    const double vmax = std::max(0.0, static_cast<double>(g_host.active->doc_h) - viewport_h_doc());
     // 同一章/同一文档/同 zoom 视为同一串：保留目标并接续速度（C1 连续，无顿挫）。
     const bool sameCtx = g_curve.active && g_curve.doc == g_host.active->doc.get() &&
                          g_curve.spine == g_host.active->cur_spine &&
@@ -651,13 +700,41 @@ void smooth_scroll_wheel(int dy_px) {
     double v0 = sameCtx ? curve_vel(g_curve, now) : 0.0;
     double tgt = base + static_cast<double>(dy_px) / zoom;
     if ((tgt - cur) * v0 < 0.0) v0 = 0.0;      // 反向输入：刹住再走，不把反向速度带进新相位
-    tgt = std::clamp(tgt, 0.0, vmax);
+    // 目标钳制：连续流按「全书全局坐标」钳制，允许目标越过本章进入后续章。旧实现按本章
+    // doc_h-vh 钳制，章末时 tgt 被钉在 cur 上、又在下方的边界 early-return 里被丢掉，
+    // 于是连续滚动永远推不动 continuous_scroll_stream 的章界晋升——表现为「章末/短章滚不动」。
+    // 只有真到全书边界才允许丢掉这一次输入。曲线时长/步长等算法参数一律不动。
+    // 反臂开关：SR_SMOOTH_WHEEL_OLDCLAMP=1 复原「章内局部钳制 + 边界 early-return」，
+    // 用于同一二进制做「摘修法必须重现命中」的反证（否则要第二次编译）。
+    static const bool oldClamp = std::getenv("SR_SMOOTH_WHEEL_OLDCLAMP") != nullptr;
+    double distToLimit = 0.0;
+    if (!oldClamp && smooth_global_active()) {
+        const auto& bm = g_host.active->bookMetrics;
+        const double prefix = bm.prefix(g_host.active->cur_spine);
+        const double gmax = std::max(0.0, bm.total() - static_cast<double>(viewport_h_doc()));
+        const double gcur = prefix + cur;
+        const double gbase = prefix + base;
+        const double gtgt = std::clamp(gbase + static_cast<double>(dy_px) / zoom, 0.0, gmax);
+        tgt = gtgt - prefix;                   // 章内局部目标（可超出 doc_h，交给 tick 晋升/重定基）
+        distToLimit = std::fabs(gtgt - gcur);
+    } else {
+        const double vmax = std::max(0.0, static_cast<double>(g_host.active->doc_h) - viewport_h_doc());
+        tgt = std::clamp(tgt, 0.0, vmax);
+        distToLimit = std::fabs(tgt - cur);
+    }
     d5_scroll_trace("wheel_in", dy_px);
+    scroll_input_log("in", "dy=%d cur=%.2f target=%.2f active=%d sameCtx=%d Td_remain=%.1f "
+                           "v0=%.3f timer=%d posted=%d allowed=1 expected=%.2f",
+                     dy_px, cur, g_curve.p1, g_curve.active ? 1 : 0, sameCtx ? 1 : 0,
+                     g_curve.active ? (g_curve.t0 + g_curve.Td - now) : -1.0, v0,
+                     g_scrollPreciseTimer != 0 ? 1 : 0,
+                     g_scrollTickPosted.load(std::memory_order_relaxed) ? 1 : 0,
+                     static_cast<double>(g_host.smoothScroll.expected));
     smooth_dbg_log("input", 0.0, dy_px, static_cast<float>(now));
     g_lastInputMs = now;
     g_firstPixPending = true;
     smooth_dbg_log("wheel_v2", static_cast<double>(dy_px), 0, static_cast<float>(tgt));
-    if (std::fabs(tgt - cur) < 0.5) return;    // 已在边界：不拉起零长度曲线
+    if (distToLimit < 0.5) return;    // 真到全书边界：不拉起零长度曲线
     scroll_curve_begin(now, cur, v0, tgt, false);
     scroll_timer_start();
 }
@@ -680,6 +757,8 @@ void on_scroll_anim_tick() {
     const double cur = static_cast<double>(g_host.active->scroll_y);
     // 外部介入（拖动滚动条 / 跳转 / 重排）：曲线立即作废，不许把用户拉回去。
     if (std::fabs(cur - static_cast<double>(ss.expected)) > 0.75) {
+        scroll_input_log("preempt", "cur=%.2f expected=%.2f target=%.2f", cur,
+                         static_cast<double>(ss.expected), g_curve.p1);
         smooth_dbg_log("preempt", cur - ss.expected, 0, static_cast<float>(cur));
         scroll_anim_stop(true);
         return;
@@ -695,8 +774,34 @@ void on_scroll_anim_tick() {
 
     const bool ended = (now - g_curve.t0) >= g_curve.Td;
     const double wantPos = ended ? g_curve.p1 : curve_pos(g_curve, now);
-    int stepDev = static_cast<int>(std::llround((wantPos - cur) * zoom));
-    if (std::abs(stepDev) > capDev) stepDev = (stepDev > 0 ? capDev : -capDev);
+    const double dbgCur = static_cast<double>(g_host.active->scroll_y);
+    const double dbgP1 = g_curve.p1;
+    // 整数吸附走「同向 carry 累加」，不用每帧 llround 差值：后者在 (wantPos−cur)×zoom
+    // 落在 ±0.5 附近时正负翻转，产生 ±1 设备像素的来回（观感=排版轻微抖动）。
+    // 约束：|carry| < 1 设备行；输入/曲线反向时清零（否则变成延迟跟手）。
+    const double wantDevRaw = (wantPos - cur) * zoom + g_stepCarry;
+    int stepDev = static_cast<int>(std::llround(wantDevRaw));
+    g_stepCarry = std::clamp(wantDevRaw - static_cast<double>(stepDev), -0.999, 0.999);
+    if (std::abs(stepDev) > capDev) {
+        stepDev = (stepDev > 0 ? capDev : -capDev);
+        g_stepCarry = 0.0;               // 被预算截断时不留残差（下一步重新算）
+    }
+    // 落点帧不许越过 p1：曲线已到点（ended）时 llround 会在落点附近跨过 0.5，
+    // 把位置画到落点之外最多半个设备行，下一帧再退回 1 设备像素——观感就是收尾抖一下。
+    // 判据（SR_ARRIVE_DBG 实测）：wantRaw=+1.541 → step=+2 越过 p1 0.46 设备行，
+    // 下一帧 wantRaw=−1.109 → step=−1 退回。单向钳制到不越过 p1 即可消除。
+    if (ended) {
+        const double exactDev = (wantPos - cur) * zoom;   // 不含 carry 的真实剩余
+        int clamped = stepDev;
+        if (exactDev >= 0.0 && stepDev > exactDev)
+            clamped = static_cast<int>(std::floor(exactDev));
+        if (exactDev <= 0.0 && stepDev < exactDev)
+            clamped = static_cast<int>(std::ceil(exactDev));
+        if (clamped != stepDev) {
+            stepDev = clamped;
+            g_stepCarry = 0.0;           // 钳制后残差无意义，落点帧不留 carry
+        }
+    }
 
     int moved = 0;
     if (stepDev != 0) {
@@ -727,6 +832,8 @@ void on_scroll_anim_tick() {
     if (arriving) {
         const int rest = static_cast<int>(std::llround(remainDev));
         if (rest != 0) scroll_by_impl(rest, true);
+        arrive_dbg_log(now - g_curve.t0, dbgP1, dbgCur, wantDevRaw, stepDev, g_stepCarry,
+                       capDev, ended, static_cast<double>(g_host.active->scroll_y), rest, true);
         smooth_dbg_log("tick", now - ss.lastMs, moved, g_host.active->scroll_y);
         if (g_host.canvas && g_host.canvas->IsShownOnScreen()) g_host.canvas->Update();
         scroll_anim_stop(true);
@@ -753,8 +860,15 @@ void on_scroll_anim_tick() {
         const double paintMs = std::max(0.0, msOf(t2 - tPaint0) - updMs);
         g_scrollCost.add(paintMs, rows, updMs);
     }
+    scroll_input_log("tick", "rows=%d cur=%.2f target=%.2f cap=%d budgetBuckets=%.2f bucketMs=%.2f "
+                             "present=%.2f dt=%.1f",
+                     rows, static_cast<double>(g_host.active->scroll_y), g_curve.p1, capDev,
+                     budgetBuckets, g_scrollCost.bucketMs, g_scrollCost.present, now - ss.lastMs);
     smooth_dbg_log("tick", now - ss.lastMs, moved, g_host.active->scroll_y);
     smooth_dbg_log("dur", msOf(t2 - tPaint0), rows, 0.0f);
+    arrive_dbg_log(now - g_curve.t0, dbgP1, dbgCur, wantDevRaw, stepDev, g_stepCarry,
+                   capDev, ended, static_cast<double>(g_host.active->scroll_y), 0, false);
+    scroll_trace_record(0, static_cast<float>(g_host.active->scroll_y), static_cast<int>(rows), 0);
     scroll_frame_log(msOf(t2 - tPaint0), rows, static_cast<double>(g_host.active->scroll_y),
                      static_cast<int>(g_prelaidRequested.size()), worker_layout_count(),
                      ui_layout_count(), g_host.active->cur_spine);
@@ -798,6 +912,72 @@ void on_scroll_prefetch_tick() {
     }
     extern bool band_render_slot(int, int, int, int, int, float, float, bool);
     (void)band_render_slot(other, w, h, w_phys, h_phys, dsf, desired, false);
+}
+
+void scroll_trace_record(int type, float scroll, int a1, int a2)
+{
+    static const bool on = std::getenv("SR_TRACE_RING") != nullptr;
+    if (!on) return;
+    static const auto t0 = std::chrono::steady_clock::now();
+    TraceEntry& e = g_trace[g_traceHead];
+    e.seq = ++g_traceSeq;
+    e.ms = std::chrono::duration<double, std::milli>(
+               std::chrono::steady_clock::now() - t0).count();
+    e.scroll = scroll;
+    e.type = type;
+    e.a1 = a1;
+    e.a2 = a2;
+    g_traceHead = (g_traceHead + 1) % kTraceCap;
+    if (g_traceCount < kTraceCap) ++g_traceCount;
+}
+
+// 落盘：环路会打乱顺序，按 seq（=时间）复原后再写；未写满时的空槽 seq 为 0，自然排最前并被截掉。
+void scroll_trace_dump(const std::string& dir)
+{
+    static const bool on = std::getenv("SR_TRACE_RING") != nullptr;
+    if (!on) return;
+    TraceEntry* buf = new TraceEntry[static_cast<size_t>(g_traceCount) + 1];
+    int n = 0;
+    for (int i = 0; i < kTraceCap; ++i) {
+        if (g_trace[i].seq != 0 && n < g_traceCount) buf[n++] = g_trace[i];
+    }
+    std::sort(buf, buf + n, [](const TraceEntry& a, const TraceEntry& b) {
+        return a.seq < b.seq;
+    });
+    FILE* fp = plat::fopen_utf8(dir + "scroll_trace.txt", "wb");
+    if (fp) {
+        for (int i = 0; i < n; ++i) {
+            std::fprintf(fp, "t=%.3f scroll=%.2f type=%d a1=%d a2=%d",
+                         buf[i].ms, static_cast<double>(buf[i].scroll),
+                         buf[i].type, buf[i].a1, buf[i].a2);
+            std::fputc(10, fp);
+        }
+        std::fclose(fp);
+    }
+    FILE* rf = plat::fopen_utf8(dir + "scroll_trace_result.txt", "wb");
+    if (rf) {
+        std::fprintf(rf, "entries=%d span_ms=%.1f t_min=%.3f t_max=%.3f",
+                     n, n > 0 ? buf[n - 1].ms - buf[0].ms : 0.0,
+                     n > 0 ? buf[0].ms : 0.0, n > 0 ? buf[n - 1].ms : 0.0);
+        std::fputc(10, rf);
+        std::fclose(rf);
+    }
+    delete[] buf;
+}
+
+void arrive_dbg_log(double nowMs, double p1, double cur, double wantRaw, int step,
+                    double carry, int cap, bool ended, double yAfter, int rest, bool arriving)
+{
+    static const bool on = std::getenv("SR_ARRIVE_DBG") != nullptr;
+    if (!on) return;
+    static FILE* fp = plat::fopen_utf8(settings_dir() + "arrive_dbg.txt", "wb");
+    if (!fp) return;
+    std::fprintf(fp, "t=%.1f p1=%.3f cur=%.3f wantRaw=%.3f step=%d carry=%.3f cap=%d "
+                     "ended=%d yAfter=%.3f rest=%d arriving=%d",
+                 nowMs, p1, cur, wantRaw, step, carry, cap,
+                 ended ? 1 : 0, yAfter, rest, arriving ? 1 : 0);
+    std::fputc(10, fp);
+    std::fflush(fp);
 }
 
 } // namespace ui_portable

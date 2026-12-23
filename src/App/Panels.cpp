@@ -653,7 +653,11 @@ std::string render_error_page(int errorKind, const std::string& bodyText,
         // 多除一次把 714 变成 571，留白少算 70，内容整体偏上）。
         viewport_h = static_cast<float>(std::max(1, g_host.canvas->GetClientSize().y));
     }
-    const float pad_top_raw = (viewport_h - 175.0f) * 0.5f - 24.0f;
+    // 组高按 design-spec §8 的版式重算（环 36 + 16 + 状态 16 + 8 + 标题 28 + 16 + 原因 20 +
+    // 8 + 可能原因 20 + 12 + 文件行 16 + 24 + 主按钮 36 + 12 + Esc 提示 16 = 284），
+    // 旧值 175 是四按钮版的量，沿用会把整组顶到视口上方。
+    const float kErrGroupH = 284.0f;
+    const float pad_top_raw = (viewport_h - kErrGroupH) * 0.5f - 24.0f;
     // 排障（SR_ERR_TRACE=1）：错误页几何链路第三跳——宿主算出的视口与留白。
     if (std::getenv("SR_ERR_TRACE") != nullptr) {
         char tbuf[256];
@@ -1042,8 +1046,11 @@ std::string about_html_with_links()
     vars.notice = aboutpage::notice_paragraph_from_notice_text(
         aboutpage::notice_text_from_file(), english);
     std::string html = aboutpage::about_page_html(vars);
-    const std::string marker = "</div></body></html>";
-    const std::size_t pos = html.find(marker);
+    // 链接段落在「底部提示条」（footer.about-foot）之前：design-spec §7 的块序是
+    // 段落块 → 链接行 → 底部 1 DIP 分隔线 + 提示条，链接不许落到提示条下面。
+    const std::string footMarker = "<footer class=\"about-foot\">";
+    std::size_t pos = html.find(footMarker);
+    if (pos == std::string::npos) pos = html.find("</div></body></html>");
     if (pos == std::string::npos) return html;
     const std::string links =
         "<section class=\"sr-links\"><h2>" + esc("about.links") + "</h2>"
@@ -1333,6 +1340,20 @@ bool dump_settings_page_png(const std::string& path_utf8, int scroll_y, int page
                             const std::string& drop_id)
 {
     return settings_win::render_page_png(path_utf8, scroll_y, page, drop_id);
+}
+
+// 取证钩子：关于页出图。关于页是**独立 modeless 对话框**（不在画布里），
+// 整窗钩子抓不到它，所以这里按给定尺寸把对话框布好再让面板自己存 PNG。
+// 与生产链路同一份 html（about_html_with_links），不另拼一份「好看的」版本。
+bool dump_about_page_png(const std::string& path_utf8, int w, int h)
+{
+    if (!g_displayPanel) show_about_page();
+    if (!g_displayDlg || !g_displayPanel) return false;
+    if (w > 0 && h > 0) g_displayDlg->SetSize(w, h);
+    g_displayDlg->Layout();
+    g_displayPanel->refresh_theme();
+    g_displayDlg->Show();
+    return g_displayPanel->core().save_png(path_utf8);
 }
 
 } // namespace ui_portable

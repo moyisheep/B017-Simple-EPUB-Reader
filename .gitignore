@@ -110,3 +110,9 @@ tests/fixtures/extremes/
 
 # 三个运行期依赖的预编译二进制一律不入库
 third_party/pdfium/pdfium.dll
+
+# 夹具与备份文件不进版本库（夹具只留本地：pack_epub.py 可重现）
+*.epub
+*.orig
+*.bak
+*~

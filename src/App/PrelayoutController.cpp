@@ -3,6 +3,7 @@
 //     关停走 job_queue_stop() 的取消+join，不再自持线程。
 #include "HostInternal.h"
 #include "JobQueue.h"
+#include "../Platform/Platform.h"   // plat::ui_scale_factor：行高按设备像素取整
 #include "../Engine/MathLayout.h"   // srmath::rewrite_mathjax_scripts
 #include "../Core/Lang.h"          // 公式源码标识文案
 
@@ -413,8 +414,9 @@ std::string build_user_css(bool body_margin_zero) {
     const bool forceLeading = !(g_host.active && g_host.active->book &&
                                 g_host.active->book->is_fxl()) &&
                               !reading_vertical_active();
-    std::string user_css = reading::build_typography_css(reading_current_values(), bodyMargin,
-                                                         forceLeading);
+    std::string user_css = reading::build_typography_css(
+        reading_current_values(), bodyMargin, forceLeading,
+        static_cast<float>(plat::ui_scale_factor()));
     // 版心宽三层优先级：**用户显式改过宽度 > 书内 max-width > 我们的默认值**。
     // - 用户改过（!= default_document_width）：用 !important 压过作者 CSS，宽度真正生效；
     // - 没改过：不注入，让书内 max-width 说话，最终由版心宽（layout_w）兜底。

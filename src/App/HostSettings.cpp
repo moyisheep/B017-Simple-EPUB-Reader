@@ -32,10 +32,22 @@ int effect_bits_to_legacy(reading::StateMask changed);
 // ---- 布局/刷新 ----
 
 void layout_host() {
-    apply_toc_visibility();
+    const wxSize canvasBefore = g_host.canvas ? g_host.canvas->GetClientSize() : wxSize(0, 0);
+    const float scrollBefore = g_host.active ? g_host.active->scroll_y : 0.0f;
+    apply_toc_visibility();          // 目录三态：收起 / <680 DIP 整宽覆盖 / ≥680 并排
+    toc_sync_overlay_geometry();     // 覆盖态：目录铺满内容区（非覆盖态无操作）
     if (g_host.tabs && g_host.tabs->GetParent())
         g_host.tabs->GetParent()->Layout();
     if (g_host.splitter) g_host.splitter->Layout();
+    // 画布几何没变就不重排：窄窗覆盖层显示/收起正是这种（目录不吃宽度），
+    // 而 render_current_chapter 末尾的 apply_pending_anchor() 会把 scroll_y 重新
+    // 锚到上一次记录的锚点——实测收起目录把 1200 拉回 808。只补一帧并还原位置。
+    const wxSize canvasAfter = g_host.canvas ? g_host.canvas->GetClientSize() : wxSize(0, 0);
+    if (canvasBefore == canvasAfter) {
+        if (g_host.active) g_host.active->scroll_y = scrollBefore;
+        update_viewport_geometry();
+        return;
+    }
     render_current_chapter();
 }
 
@@ -365,10 +377,29 @@ int settings_reading_avail_width()
     return avail > 0.0f ? static_cast<int>(avail) : 0;
 }
 
-namespace {
-
 // 界面缩放下拉的取值序列：0 = 跟随系统，其余为替换系统缩放的绝对倍率。
 static const int kUiScalePercent[6] = { 0, 100, 125, 150, 175, 200 };
+
+namespace {
+// 中文字族档位的字面名。雅黑是默认：宋体系在 16px/1.25 下笔画只有 1px 宽，
+// 墨覆盖率 ~8.3% vs 雅黑 ~14.9%，正文会显灰发虚（12-23 实测指纹）。
+constexpr const char* kCjkFontYahui = "Microsoft YaHei";
+constexpr const char* kCjkFontSong = "Source Han Serif SC";
+} // namespace
+
+int cjk_font_index(const std::string& family)
+{
+    if (family == kCjkFontYahui) return 0;
+    if (family == kCjkFontSong) return 1;
+    return 2;   // 空串或未知族名 = 跟随系统
+}
+
+std::string cjk_font_name_of(int index)
+{
+    if (index == 0) return kCjkFontYahui;
+    if (index == 1) return kCjkFontSong;
+    return std::string();
+}
 
 int cycle_option_count(const std::string& id)
 {
@@ -378,6 +409,7 @@ int cycle_option_count(const std::string& id)
     if (id == "bgMode") return 3;
     if (id == "uiScale") return 6;
     if (id == "imageDim") return 3;
+    if (id == "cjkFont") return 3;
     return 0;
 }
 
@@ -393,6 +425,7 @@ int cycle_current_index(const std::string& id)
         return 0;
     }
     if (id == "imageDim") return std::clamp(g_cfg.image_dim, 0, 2);
+    if (id == "cjkFont") return cjk_font_index(g_cfg.cjk_font_name);
     return 0;
 }
 
@@ -420,6 +453,9 @@ int apply_cycle_index(const std::string& id, int index)
     } else if (id == "widthMode") {
         g_cfg.width_mode = index ? 1 : 0;
         eff |= kSetEffectRelayout;
+    } else if (id == "cjkFont") {
+        g_cfg.cjk_font_name = cjk_font_name_of(std::clamp(index, 0, 2));
+        eff |= kSetEffectRelayout;
     } else if (id == "bgMode") {
         g_cfg.bg_image_mode = std::clamp(index, 0, 2);
     } else if (id == "uiScale") {
@@ -445,8 +481,6 @@ int apply_cycle_index(const std::string& id, int index)
     }
     return eff;
 }
-
-} // namespace
 
 int on_settings_cycle(const std::string& id)
 {

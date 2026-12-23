@@ -57,6 +57,8 @@ Expect expect_for(int id)
                            static_cast<std::uint8_t>(b) };
     };
     switch (id) {
+    // 2026-12-23 设计系统 v2（spec §1）：三级灰改取 ink3 规范值
+    // （Paper #858585 / Sepia #8C8272 / Ink #737373），语义色不变。
     case theme::SEPIA:
         return Expect{ rgb(107, 95, 77), rgb(158, 47, 34), rgb(122, 84, 16), rgb(44, 99, 64) };
     case theme::DARK:

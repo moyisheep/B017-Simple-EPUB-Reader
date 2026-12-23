@@ -178,11 +178,13 @@ namespace {
     }
 
     // [statusbar] 键集：与 Constants.h kStatusItems 的 ini_key 一致（ASCII）
-    // open_time 只对 SR_TRACE=open 诊断模式下的「打开 Xs（解包/解析/排版/首帧）」
-    // 一行生效：无诊断数据时该段整段不渲染，键存在与否都不产生噪音。
+    // open_time = 开书四段耗时（解包/解析/排版/首帧）。C18（2026-12-23）起测量常开，
+    // 只在本次开书真的闭合后才有值；没开过书时该段不渲染。
     const char* const kStatusKeys[] = {
         "page", "info", "progress", "current", "time", "font_name", "font_size",
         "line_height", "doc_width", "zoom", "format", "encoding", "frame_rate", "render_speed",
+        // C17（2026-12-23 用户裁定）：性能两段的「明细（均·高·低）」是独立开关，默认开。
+        "perf_detail",
         "hover_text", "open_time",
         // 2026-12-22：新增的「第 N/M 节」字段必须登记，否则 status_item_visible 恒真、
         // 右键菜单里也没有它的开关——「有字段但不可控」。
@@ -317,6 +319,7 @@ namespace {
         typ.insert_or_assign("document_width", s.document_width);
         typ.insert_or_assign("tooltip_width", s.tooltip_width);
         typ.insert_or_assign("font_name", s.font_name);
+        typ.insert_or_assign("cjk_font_name", s.cjk_font_name);
         {
             std::ostringstream bg;
             bg << static_cast<int>(s.background_color.r * 255.0f + 0.5f) << ','
@@ -380,9 +383,10 @@ namespace {
         doc.insert_or_assign("mru_max", s.mru_max);
 
         toml::table statusbar;
+        statusbar.insert_or_assign("schema", s.statusbar_schema);
         for (const char* k : kStatusKeys) {
-            // 缺键时必须用与 status_item_visible 同一个默认（缩放/版宽/帧率/渲染耗时/编码/
-            // 阅读时长默认关），否则「没写过 setting.toml」与「写过但缺这个键」两侧口径分叉：
+            // 缺键时必须用与 status_item_visible 同一个默认（C17 起默认全开），否则
+            // 「没写过 setting.toml」与「写过但缺这个键」两侧口径分叉：
             // 保存写成 1、读回来变可见，而内存里的默认是不可见。2026-12-23 test_settings_toml
             // 的 ROUNDTRIP 就是被 time/doc_width/zoom/frame_rate 这四条拖红的。
             const auto it = s.statusbar_items.find(k);
@@ -486,6 +490,7 @@ namespace {
         s.document_width = std::clamp(typ["document_width"].value_or<int>(600), 300, 2000);
         s.tooltip_width  = typ["tooltip_width"].value_or<int>(500);
         s.font_name      = typ["font_name"].value_or<std::string>("Georgia");
+        s.cjk_font_name  = typ["cjk_font_name"].value_or<std::string>("Microsoft YaHei");
         apply_background(s, typ["background"].value_or<std::string>(""));
         s.paragraph_spacing_px  = typ["para_spacing_px"].value_or<int>(0);
         s.first_line_indent_em  = typ["indent_em_x100"].value_or<int>(200) / 100.0f;
@@ -538,7 +543,9 @@ namespace {
         if (s.theme_id < 0) s.theme_id = (s.night_mode ? 2 : 0);
         s.theme_id = std::clamp(s.theme_id, 0, 4);   // 预设上界 CONTRAST；越界值不得留在内存里驱动后续 apply
         // F7：主题模式（0 手动 / 1 跟随系统 / 2 自定义）与自定义三色。
-        s.theme_mode = std::clamp(theme["mode"].value_or<int>(0), 0, 2);
+        // 新装/旧配置没有 [theme] mode 时默认「跟随系统深浅色」（设计系统 v2 裁决：
+        // 首次启动不能把暗色用户闪瞎）。写过这个键的用户保持原值。
+        s.theme_mode = std::clamp(theme["mode"].value_or<int>(1), 0, 2);
         s.custom_bg = theme["custom_bg"].value_or<std::string>("");
         s.custom_fg = theme["custom_fg"].value_or<std::string>("");
         s.custom_accent = theme["custom_accent"].value_or<std::string>("");
@@ -552,12 +559,29 @@ namespace {
         s.mru_max = std::clamp(doc["mru_max"].value_or<int>(10), 1, 30);
 
         const auto statusbar = doc["statusbar"];
+        // C17 迁移（2026-12-23）：2026-12-22 那版 save_doc 把 16 个键全部写进 [statusbar]，
+        // 六个字段被写成显式 0——那是默认值，不是用户的选择。缺 schema 键 = 旧文件 ⇒ 把这
+        // 几项的显式 0 翻成 1（用户真正点过的取舍也会被翻一次，代价可接受）；有 schema 的
+        // 文件一律不动。每次保存都落 schema=2，迁移只可能发生一次。
+        const int schema = statusbar["schema"].value_or<int>(0);
+        const bool migrate = schema < 2;
+        s.statusbar_schema = 2;
         s.statusbar_items.clear();
         for (const char* k : kStatusKeys)
-            // 文件里没记录时用与 status_item_visible 相同的默认（诊断项/缩放/版宽默认关），
+            // 文件里没记录时用与 status_item_visible 相同的默认（C17 起默认全开），
             // 否则「没写过 setting.toml」与「写过但没这个键」两侧口径会分叉。
             s.statusbar_items[k] = statusbar[k].value_or<int>(
                                        AppSettings::status_item_default_off(k) ? 0 : 1) ? 1 : 0;
+        if (migrate) {
+            static const char* const kC17Fields[] = { "frame_rate", "render_speed", "zoom",
+                                                      "doc_width", "encoding", "time",
+                                                      "perf_detail", "open_time" };
+            for (const char* k : kC17Fields) {
+                if (statusbar[k].value_or<int>(1) != 0) continue;   // 只翻文件里显式写的 0
+                if (auto it = s.statusbar_items.find(k); it != s.statusbar_items.end())
+                    it->second = 1;
+            }
+        }
 
         // S-1 阶段 1：[tabs] 数组 of table → TabSession 集合
         s.tabs.clear();
@@ -900,6 +924,7 @@ reading::ReadingValues AppSettings::reading_values() const
     v.document_width = std::clamp(document_width, 300, 2000);
     v.width_mode = width_mode ? 1 : 0;
     v.font_family = font_name;
+    v.cjk_font = cjk_font_name;
     v.size_override = body_font_override;
     v.family_override = body_font_family_override;
     v.para_spacing_px = std::max(0, paragraph_spacing_px);
