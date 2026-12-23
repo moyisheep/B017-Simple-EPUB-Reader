@@ -804,6 +804,21 @@ void poll_hooks_part1(const std::string& dir)
                 scroll_by(dy);
                 if (!noYield && wxTheApp) wxTheApp->Yield(true);
             }
+            // 邻章文档未就绪时连续流把跨章余量挂在 contPendingScroll/contPendingG，
+            // worker 回投后 stream_apply_pending() 才续上。立刻读数会让同一输入的
+            // 落点随预排版到达时序变化（D2 实测 17/1/2 三种）。这里泵消息到挂起
+            // 排空（上限 2 s）再落盘，读数才是这次输入的最终落点。
+            if (!noYield && wxTheApp && g_host.active) {
+                const auto tPend0 = std::chrono::steady_clock::now();
+                while (g_host.active->contPendingScroll != 0.0 ||
+                       g_host.active->contPendingG >= 0.0) {
+                    if (std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - tPend0).count() > 2000.0)
+                        break;
+                    wxTheApp->Yield(true);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                }
+            }
             std::ofstream rf(dir + "sr_test_scroll_done.txt", std::ios::trunc);
             if (rf) {
                 rf << "spine=" << g_host.active->cur_spine

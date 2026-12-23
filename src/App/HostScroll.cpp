@@ -117,11 +117,16 @@ void continuous_scroll_stream(float dyDoc, bool light) {
         d5_scroll_trace("queued", a->contPendingScroll);
         return;
     }
+    // 挂起余量的续跑：只要本次消费的是挂起量，就仍走「章内递推」通道（见下），
+    // 不能因为累计后超过 2 屏切换成全局坐标远跳——那时高度表里邻章还是估算值，
+    // 全局坐标换算会落入 guard_reject 并丢掉整笔挂起量（实测 30×600 只剩 1200）。
+    bool hadQueued = false;
     if (a->contPendingScroll != 0.0) {
         const double queued = a->contPendingScroll;
         a->contPendingScroll = 0.0;
         d5_scroll_trace("flush_q", queued);
         dyDoc += queued;
+        hadQueued = true;
     }
     scrollmetrics::BookMetrics& bm = a->bookMetrics;
     // 坐标只在「表与真实文档高度同源」时成立：g = prefix(表) + scroll_y(真实)。
@@ -139,7 +144,9 @@ void continuous_scroll_stream(float dyDoc, bool light) {
     // 小步（<=2 屏）只在章内空间里递推：按真实 doc_h 推进，一次最多跨一章，且必须
     // 该章文档已就绪；未就绪就钉在本章边界并把余量排队，绝不拿旧坐标去新表里换算。
     const double chainLimit = 2.0 * static_cast<double>(vh);
-    if (std::fabs(static_cast<double>(dyDoc)) <= chainLimit) {
+    if (std::fabs(static_cast<double>(dyDoc)) <= chainLimit || hadQueued) {
+        // D2 反臂开关：复原「邻章未就绪时把整笔 remaining 排进 contPendingScroll」的旧算法。
+        static const bool oldPending = std::getenv("SR_CONT_PENDING_OLD") != nullptr;
         double remaining = static_cast<double>(dyDoc);
         int guard = 0;
         while (remaining > 0.0 && guard++ <= n) {
@@ -158,7 +165,12 @@ void continuous_scroll_stream(float dyDoc, bool light) {
             float nextH = 0.0f;
             if (!stream_ensure_doc(next, nextH)) {
                 a->scroll_y = std::max(0.0f, a->doc_h);
-                a->contPendingScroll += remaining;
+                // 挂起的只能是「这一章装不下、要到后续章继续走」的余量：本步已用
+                // scroll_y = doc_h 吃掉 room，再排整笔 remaining 就会在邻章到位时
+                // 多走一个 room（实测跨章漂 +458.9 px，且随预排版到达时序变化）。
+                a->contPendingScroll += oldPending
+                    ? remaining
+                    : std::max(0.0, remaining - std::max(0.0, room));
                 d5_scroll_trace("chain_wait", a->contPendingScroll);
                 remaining = 0.0;
                 break;
@@ -182,7 +194,10 @@ void continuous_scroll_stream(float dyDoc, bool light) {
             float prevH = 0.0f;
             if (!stream_ensure_doc(prev, prevH)) {
                 a->scroll_y = 0.0f;
-                a->contPendingScroll += remaining;
+                // 同上（向上）：已用 scroll_y = 0 吃掉 room，挂起量 = remaining + room（≤0）。
+                a->contPendingScroll += oldPending
+                    ? remaining
+                    : std::min(0.0, remaining + std::max(0.0, room));
                 d5_scroll_trace("chain_wait", a->contPendingScroll);
                 remaining = 0.0;
                 break;
