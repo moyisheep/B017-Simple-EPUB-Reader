@@ -212,6 +212,10 @@ void FontLibrary::release_all()
     mem_face_cache.clear();
     sources.clear();
     font_data.clear();
+    // 逐码点/覆盖匹配两张表只借用 FT_Face（所有权在上面两个容器），面已销毁 ⇒
+    // 必须一并清空，否则显式 release 后再取回退字面会拿到已释放的指针（F1 同族）。
+    g_cp_face_cache.clear();
+    g_cov_face_cache.clear();
     // 释放后再代际失效一次：本函数可能由测试显式调用后又有新绘制，其他线程残留的
     // 池条目/hb 字体必须丢弃（池只丢索引，不会二次 FT_Done_Face）。
     g_face_gen.fetch_add(1, std::memory_order_relaxed);
@@ -1486,6 +1490,14 @@ bool match_system_face(const std::string& family, bool bold, bool italic,
 }
 FT_Face system_face(const std::string& file, int face_index) {
     return render::sdl_detail::font_library().system_face(file, face_index);
+}
+FaceCacheKey face_cache_key(FT_Face face) {
+    if (!face) return FaceCacheKey{};
+    const render::sdl_detail::FaceIdentity id = render::sdl_detail::face_identity(face);
+    return FaceCacheKey{ id.serial, id.generation };
+}
+std::uint64_t face_generation() {
+    return render::sdl_detail::g_face_gen.load(std::memory_order_relaxed);
 }
 
 } // namespace ftface

@@ -42,6 +42,21 @@ void set_face_size(FT_Face face, float px);
 bool face_line_metrics(FT_Face face, float px, float* ascender, float* descender);
 // 字形位图缓存：同一 (字面, 字形, 字号) 不重复栅格化。
 GlyphBitmapPtr get_glyph(FT_Face face, FT_UInt glyph, float px);
+// 字面身份 =（登记序号, 面代际）。**不要用 FT_Face 指针当缓存键**：指针会在
+// release_all()/克隆池淘汰后被重新分配到同一地址，指针相等 ≠ 同一个面
+// （SdlFont.h 的 FaceSource 注释是同一句话）。字形缓存已按这个身份做键，
+// 其他以字面为键的派生表（例如测量宽度）必须同口径，否则会命中已释放面的旧值。
+struct FaceCacheKey {
+    std::uint64_t serial = 0;
+    std::uint64_t generation = 0;
+    bool operator==(const FaceCacheKey& o) const {
+        return serial == o.serial && generation == o.generation;
+    }
+};
+FaceCacheKey face_cache_key(FT_Face face);
+// 字面代际：release_all()/面重建后递增。以字面为键的缓存发现代际变化即整体失效。
+std::uint64_t face_generation();
+
 // 系统族名匹配（fontconfig）与按 file+index 取/建字面。
 bool match_system_face(const std::string& family, bool bold, bool italic,
                        std::string& file, int& face_index);
