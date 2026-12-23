@@ -408,6 +408,9 @@ void render_current_chapter();
 void on_paint(wxPaintEvent&);
 // 滚动取证环（SR_TRACE_RING=1，纯旁路）：type 0=动画帧 1=整帧绘制 2=条带绘制 3=注入点击。
 void scroll_trace_record(int type, float scroll, int a1 = 0, int a2 = 0);
+// 落点取证（SR_ARRIVE_DBG=1，只读）：末段每帧的落点/吸附/carry/帧后位置。
+void arrive_dbg_log(double nowMs, double p1, double cur, double wantRaw, int step,
+                    double carry, int cap, bool ended, double yAfter, int rest, bool arriving);
 void scroll_trace_dump(const std::string& dir);
 void register_portable_contract();
 std::string tip_normalize_ws(const std::string& in);

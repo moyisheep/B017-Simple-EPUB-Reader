@@ -513,6 +513,9 @@ unsigned long long g_traceSeq = 0;
 
 }  // namespace
 
+// 落点取证（SR_ARRIVE_DBG=1，只读）：末段每帧记 p1 / 吸附前浮点位移 / 吸附结果 / carry /
+// 帧后位置，用来判定「收尾回跳 1 设备像素」到底是曲线/吸附把它推过落点，还是 llround 在
+// 落点附近跨了 0.5。只写日志，不改任何滚动决策；关闭即 return。
 // 三次 Hermite：h00·p0 + h10·Td·v0 + h01·p1（末速为零，零过冲的结构性来源）。
 double curve_pos(const ScrollCurve& c, double t) {
     if (c.Td <= 0.0) return c.p1;
@@ -752,6 +755,8 @@ void on_scroll_anim_tick() {
 
     const bool ended = (now - g_curve.t0) >= g_curve.Td;
     const double wantPos = ended ? g_curve.p1 : curve_pos(g_curve, now);
+    const double dbgCur = static_cast<double>(g_host.active->scroll_y);
+    const double dbgP1 = g_curve.p1;
     // 整数吸附走「同向 carry 累加」，不用每帧 llround 差值：后者在 (wantPos−cur)×zoom
     // 落在 ±0.5 附近时正负翻转，产生 ±1 设备像素的来回（观感=排版轻微抖动）。
     // 约束：|carry| < 1 设备行；输入/曲线反向时清零（否则变成延迟跟手）。
@@ -792,6 +797,8 @@ void on_scroll_anim_tick() {
     if (arriving) {
         const int rest = static_cast<int>(std::llround(remainDev));
         if (rest != 0) scroll_by_impl(rest, true);
+        arrive_dbg_log(now - g_curve.t0, dbgP1, dbgCur, wantDevRaw, stepDev, g_stepCarry,
+                       capDev, ended, static_cast<double>(g_host.active->scroll_y), rest, true);
         smooth_dbg_log("tick", now - ss.lastMs, moved, g_host.active->scroll_y);
         if (g_host.canvas && g_host.canvas->IsShownOnScreen()) g_host.canvas->Update();
         scroll_anim_stop(true);
@@ -824,6 +831,8 @@ void on_scroll_anim_tick() {
                      budgetBuckets, g_scrollCost.bucketMs, g_scrollCost.present, now - ss.lastMs);
     smooth_dbg_log("tick", now - ss.lastMs, moved, g_host.active->scroll_y);
     smooth_dbg_log("dur", msOf(t2 - tPaint0), rows, 0.0f);
+    arrive_dbg_log(now - g_curve.t0, dbgP1, dbgCur, wantDevRaw, stepDev, g_stepCarry,
+                   capDev, ended, static_cast<double>(g_host.active->scroll_y), 0, false);
     scroll_trace_record(0, static_cast<float>(g_host.active->scroll_y), static_cast<int>(rows), 0);
     scroll_frame_log(msOf(t2 - tPaint0), rows, static_cast<double>(g_host.active->scroll_y),
                      static_cast<int>(g_prelaidRequested.size()), worker_layout_count(),
@@ -919,6 +928,21 @@ void scroll_trace_dump(const std::string& dir)
         std::fclose(rf);
     }
     delete[] buf;
+}
+
+void arrive_dbg_log(double nowMs, double p1, double cur, double wantRaw, int step,
+                    double carry, int cap, bool ended, double yAfter, int rest, bool arriving)
+{
+    static const bool on = std::getenv("SR_ARRIVE_DBG") != nullptr;
+    if (!on) return;
+    static FILE* fp = plat::fopen_utf8(settings_dir() + "arrive_dbg.txt", "wb");
+    if (!fp) return;
+    std::fprintf(fp, "t=%.1f p1=%.3f cur=%.3f wantRaw=%.3f step=%d carry=%.3f cap=%d "
+                     "ended=%d yAfter=%.3f rest=%d arriving=%d",
+                 nowMs, p1, cur, wantRaw, step, carry, cap,
+                 ended ? 1 : 0, yAfter, rest, arriving ? 1 : 0);
+    std::fputc(10, fp);
+    std::fflush(fp);
 }
 
 } // namespace ui_portable

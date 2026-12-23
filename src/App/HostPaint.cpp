@@ -1143,8 +1143,12 @@ static bool stream_strip_try_present(wxDC& dc, int w, int h, int w_phys, int h_p
     {
         static const char* snapDir = std::getenv("SR_STRIP_SNAP");
         if (snapDir) {
+            static const int snapMax = [] {
+                const char* n = std::getenv("SR_STRIP_SNAP_COUNT");
+                return n ? std::clamp(std::atoi(n), 1, 120) : 3;
+            }();
             static int snapIdx = 0;
-            if (snapIdx < 3 && g_host.canvas) {
+            if (snapIdx < snapMax && g_host.canvas) {
                 const std::string path = std::string(snapDir) + "strip_frame_" +
                                          std::to_string(snapIdx) + ".png";
                 if (plat::dump_window_png(g_host.canvas, path)) {
@@ -1433,7 +1437,10 @@ void on_paint_impl(wxPaintEvent&) {
     }
 
     // ---- 连续文本流滚动条带复用：只重绘新露出的像素带 ----
-    if (stream_strip_try_present(dc, w, h, w_phys, h_phys, dsf)) {
+    // SR_NO_STRIP=1：**只读取证**开关，强制走整帧重画（跳过条带复用），用于 A/B 判「陈旧带
+    // 是否只由条带路径产生」。默认关闭，关闭时行为与原来完全一致。
+    static const bool noStrip = std::getenv("SR_NO_STRIP") != nullptr;
+    if (!noStrip && stream_strip_try_present(dc, w, h, w_phys, h_phys, dsf)) {
         g_paintStrip.fetch_add(1, std::memory_order_relaxed);
         maybe_start_paged_prefetch();
         return;
@@ -1551,6 +1558,26 @@ void on_paint_impl(wxPaintEvent&) {
             std::fflush(stderr);
         }
         maybe_start_paged_prefetch();
+    }
+    // 整帧绘制取证（SR_FULL_SNAP=<目录前缀>）：抓前若干张整帧，用来和条带帧对拍——
+    // 滚动中若整帧与条带帧的正文相位不同，用户看到的就是「每几帧闪一下」。
+    {
+        static const char* fullDir = std::getenv("SR_FULL_SNAP");
+        if (fullDir && g_host.canvas && g_host.active) {
+            static const int fullMax = [] {
+                const char* n = std::getenv("SR_FULL_SNAP_COUNT");
+                return n ? std::clamp(std::atoi(n), 1, 40) : 12;
+            }();
+            static int fullIdx = 0;
+            if (fullIdx < fullMax) {
+                const std::string path = std::string(fullDir) + "full_frame_" +
+                                         std::to_string(fullIdx) + ".png";
+                if (plat::dump_window_png(g_host.canvas, path)) {
+                    scroll_trace_record(5, static_cast<float>(g_host.active->scroll_y), fullIdx, 0);
+                    ++fullIdx;
+                }
+            }
+        }
     }
 }
 
