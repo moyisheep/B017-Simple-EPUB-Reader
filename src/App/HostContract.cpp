@@ -779,17 +779,21 @@ void apply_single_page_fit() {
         g_host.active->scroll_y = 0.0f;   // 整页切换：视口不含相邻页任何残留
 }
 
-// 文本书版心宽（连续/分页、UI/worker 共用口径）：只依赖设置 document_width，
-// 与窗口宽度无关（宽窗居两侧留白、窄窗裁剪右侧不回流重排）。双栏取半宽槽。
+// 跟随窗口模式的版心**外框**上限（DIP，含左右 body 边距）。640 外框 − 2×16 边距
+// = 608 内宽 = 38 个全角字（16 px 字号），正好落在 CJK 行长甜区 32–38 的上沿；
+// 再宽（720 → 42 字）回扫就开始跳行。固定宽度模式不受此值约束。
+constexpr int kFollowWindowMaxOuterW = 640;
+
 // 文本书版心宽（连续/分页、UI/worker 共用口径）：
 //   width_mode=1 固定宽度：恒为 document_width，与窗口无关（宽窗居中留白、窄窗从 0 点
 //     渲染右侧溢出，靠 pan_x_doc 横向平移可达）；
-//   width_mode=0 适应窗口：min(可用宽, document_width)，document_width 此时是最大行宽上限。
+//   width_mode=0 适应窗口：跟随可用宽，但外框不超过 kFollowWindowMaxOuterW（超出部分
+//     由 reading_offset_x_doc 居中留白）；窄于上限时仍按可用宽。
 // 双栏取半宽槽。
 int reading_text_layout_w(int w) {
     const int docW = std::max(200, g_cfg.document_width);
-    const int fitW = std::min(docW, std::max(200, w));
-    const int usable = g_cfg.width_mode == 0 ? fitW : docW;
+    const int followW = std::min(std::max(200, w), kFollowWindowMaxOuterW);
+    const int usable = g_cfg.width_mode == 0 ? followW : docW;
     if (reading_flow_spread_active())
         return std::max(1, (usable - 10) / 2);
     return usable;
