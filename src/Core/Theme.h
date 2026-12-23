@@ -59,6 +59,7 @@ struct ThemeTokens {
     // toc_hover / btn_hover / tab_active，每个控件各漂一点，第四套主题要重挑几十个值。
     // 状态色在 custom_theme::build()/五套预设里**算好存起来**，绘制点只读、不做逐帧混合。
     ColorRGBA8 bg_elevated;   // 抬升面：菜单/弹层/对话框底（比 window_bg 高一层）
+    ColorRGBA8 bg_row_active; // 列表当前项整行底（比 hover 重一档，不含强调色）
     ColorRGBA8 focus_ring;    // 焦点环（外描边 1.5 DIP、0.75 alpha 由绘制点取）
     ColorRGBA8 shadow_rgb;    // 弹层阴影色（alpha 由 Elevation 给，不另存 token）
     bool is_dark = false;     // 亮暗标志：阴影强度/叠色方向只读它，不各自判亮度
@@ -68,7 +69,7 @@ struct ThemeTokens {
     // 编译失败——v3 加 token 时五套预设的聚合初始化没跟上，导致 text_muted 变
     // (0,0,0,0) 整片不可见，这条守卫就是为那次事故加的。
     // v4：末尾多了 bool is_dark（结构体按 4 字节对齐补齐，故 +sizeof(int)）。
-    static constexpr int kFieldCount = 24;
+    static constexpr int kFieldCount = 25;
 };
 
 static_assert(sizeof(ThemeTokens) ==

@@ -136,7 +136,7 @@ int main()
     CHECK(toc_model::row_of_node(rows, 2) == 2);
     CHECK(toc_model::row_of_node(rows, 9) == -1);
 
-    // 深层编号只保留末三段（避免挤压标签宽度）
+    // 深层编号保留末六段（编号列 68 宽、11 号字容得下；三段会与同层别的分支撞号）
     Model m6;
     toc_model::build(m6, { -1, 0, 1, 2 }, { 0, 0, 0, 0 },
                      { "L1", "L2", "L3", "L4" },
@@ -145,7 +145,7 @@ int main()
     CHECK(m6.nodes[0].number == "1");
     CHECK(m6.nodes[1].number == "1.1");
     CHECK(m6.nodes[2].number == "1.1.1");
-    CHECK(m6.nodes[3].number == "1.1.1");   // 第四段被截断，保留末三段
+    CHECK(m6.nodes[3].number == "1.1.1.1");   // 四段完整显示（撞号缺陷的回归点）
     CHECK(m6.nodes[3].depth == 3);
     CHECK(m6.nodes[2].number_short == "1.1");   // 降段显示用末两段
     CHECK(m6.nodes[2].number_tail == "1");      // 再降一级只用末段

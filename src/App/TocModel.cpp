@@ -22,8 +22,10 @@ void dfs(const Model& m, int node, std::vector<Row>& out)
     for (int c : n.children) dfs(m, c, out);
 }
 
-// 层级编号只保留末三段：深层目录（10.1.10.1）编号过长会挤压标签宽度。
-constexpr size_t kMaxNumberSegments = 3;
+// 层级编号保留末六段。旧值 3 是为 22 宽编号列定的；编号列改到 68（行号列收口 x=78、
+// 11 号字）之后，三段会在同层不同分支之间**撞号**：1.1.1.2 的父级若也是 1.1.2，
+// 两者都显示 "1.1.2"。六段既能装下（≈55 px）又不会再撞。
+constexpr size_t kMaxNumberSegments = 6;
 // 降段显示的编号形式（列宽放不下完整编号时启用）。
 constexpr size_t kShortNumberSegments = 2;
 // 编号列宽上限：4.5em，且不超过侧栏可用宽的 40%。
