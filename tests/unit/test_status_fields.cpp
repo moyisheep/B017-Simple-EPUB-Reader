@@ -55,6 +55,44 @@ int main()
     const auto noop = status_fields::fit(segs, 1000, measure, { "none" }, keep, 0);
     CHECK(noop.size() == 3);
 
+    // 6) 明细先降级、再丢整段（C17：帧率/渲染是用户点名要看的字段）
+    //    假测量 10px/字符：page=50，帧率长形 140 / 短形 30，渲染长形 180 / 短形 40。
+    const std::vector<Seg> perf = {
+        { "page", "12/49", "" },
+        { "frame_rate", "F60 (59 62 55)", "F60" },          // 14 字符 = 140 / 3 字符 = 30
+        { "render_speed", "R5.0 (5.1 6.3 4.2)", "R5.0" },   // 18 字符 = 180 / 4 字符 = 40
+    };
+    const std::vector<std::string> perfDrop = { "time", status_fields::kShedDetail,
+                                               "render_speed", "frame_rate" };
+    const std::vector<std::string> keepPP = { "page" };
+
+    // 宽裕：三段都在，且**不降级**（明细保留）
+    const auto wide = status_fields::fit(perf, 400, measure, perfDrop, keepPP, 0);
+    CHECK(wide.size() == 3);
+    CHECK(wide[1].text == "F60 (59 62 55)");
+    CHECK(wide[2].text == "R5.0 (5.1 6.3 4.2)");
+
+    // 中等：放不下长形（370 > 300），先省明细而不是丢段
+    const auto mid = status_fields::fit(perf, 300, measure, perfDrop, keepPP, 0);
+    CHECK(mid.size() == 3);                       // 段一个都没丢
+    CHECK(mid[1].text == "F60");                  // 明细被省成短值
+    CHECK(mid[2].text == "R5.0");
+    CHECK(status_fields::total_width(mid, measure, 0) == 50 + 30 + 40);
+
+    // 很窄：短值也放不下（120 > 100）⇒ 才轮到丢 render_speed
+    const auto tiny = status_fields::fit(perf, 100, measure, perfDrop, keepPP, 0);
+    CHECK(tiny.size() == 2);
+    CHECK(tiny[0].key == "page");
+    CHECK(tiny[1].key == "frame_rate");
+    CHECK(tiny[1].text == "F60");
+
+    // 没有 short_text 的段：明细哨兵是空操作
+    const auto noShort = status_fields::fit(
+        { { "page", "12/49", "" }, { "zoom", "100%", "" } }, 70, measure,
+        { status_fields::kShedDetail, "zoom" }, keepPP, 0);
+    CHECK(noShort.size() == 2);                   // 50+40=90 > 70，但哨兵不丢东西
+    CHECK(status_fields::total_width(noShort, measure, 0) == 90);
+
     if (g_fail == 0) std::printf("test_status_fields: OK\n");
     return g_fail == 0 ? 0 : 1;
 }

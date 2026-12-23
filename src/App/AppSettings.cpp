@@ -183,6 +183,8 @@ namespace {
     const char* const kStatusKeys[] = {
         "page", "info", "progress", "current", "time", "font_name", "font_size",
         "line_height", "doc_width", "zoom", "format", "encoding", "frame_rate", "render_speed",
+        // C17（2026-12-23 用户裁定）：性能两段的「明细（均·高·低）」是独立开关，默认开。
+        "perf_detail",
         "hover_text", "open_time",
         // 2026-12-22：新增的「第 N/M 节」字段必须登记，否则 status_item_visible 恒真、
         // 右键菜单里也没有它的开关——「有字段但不可控」。
@@ -568,7 +570,8 @@ namespace {
                                        AppSettings::status_item_default_off(k) ? 0 : 1) ? 1 : 0;
         if (migrate) {
             static const char* const kC17Fields[] = { "frame_rate", "render_speed", "zoom",
-                                                      "doc_width", "encoding", "time" };
+                                                      "doc_width", "encoding", "time",
+                                                      "perf_detail" };
             for (const char* k : kC17Fields) {
                 if (statusbar[k].value_or<int>(1) != 0) continue;   // 只翻文件里显式写的 0
                 if (auto it = s.statusbar_items.find(k); it != s.statusbar_items.end())

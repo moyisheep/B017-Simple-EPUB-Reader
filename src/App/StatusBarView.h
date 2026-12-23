@@ -144,12 +144,14 @@ private:
     template <typename C>
     static wxColour col(const C& c) { return wxColour(c.r, c.g, c.b, c.a); }
 
-    // 窄窗口丢弃顺序（重要性逆序）：时长 → 格式 → 编码 → 文档宽 → 行距 → 字号 → 缩放。
+    // 窄窗口丢弃顺序（重要性逆序）：时长 → 格式 → 编码 → 文档宽 → 行距 → 字号 → 缩放 →
+    // 明细(均·高·低) → 渲染 → 帧率。明细排在「帧率/渲染整段」之前：宽度不够时先省成短值
+    // （`帧率：60` / `渲染：5.0ms`），只有短值也放不下才丢整段——性能两段是用户点名要看的。
     static const std::vector<std::string>& drop_order()
     {
         static const std::vector<std::string> v = {
             "open_time", "time", "format", "encoding", "doc_width", "line_height", "font_size",
-            "zoom", "render_speed", "frame_rate" };
+            "zoom", status_fields::kShedDetail, "render_speed", "frame_rate" };
         return v;
     }
     // 永不丢弃的关键字段。

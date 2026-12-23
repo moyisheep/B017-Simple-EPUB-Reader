@@ -229,14 +229,15 @@ static void test_defaults()
     CHECK(a.document_width == 600);
     CHECK(a.font_name == "Georgia");   // B8：默认正文字体族（空配置回退值）
     CHECK(a.theme_id == 0);
-    // 状态栏逐项显隐：[statusbar] 段覆盖全部持久化键（page/…/hover_text/open_time 共 16 项），
+    // 状态栏逐项显隐：[statusbar] 段覆盖全部持久化键（page/…/hover_text/open_time 共 18 项，
+    // C17 起含 perf_detail），
     // 无配置时全部为显示（1）；键集以 AppSettings.cpp 的 kStatusKeys 为准。
     // open_time 只在 SR_TRACE=open 诊断下有内容（无数据时该段不渲染），键本身照常持久化。
     const char* const kStatusKeys[] = {"page", "info", "progress", "current", "time",
                                        "font_name", "font_size", "line_height", "doc_width",
                                        "zoom", "format", "encoding", "frame_rate",
-                                       "render_speed", "hover_text", "open_time",
-                                       "section"};
+                                       "render_speed", "perf_detail", "hover_text",
+                                       "open_time", "section"};
     CHECK(a.statusbar_items.size() == sizeof(kStatusKeys) / sizeof(kStatusKeys[0]));
     for (const char* k : kStatusKeys) {
         // 默认可见性以 AppSettings::status_item_default_off 为准：C17 起全部默认开。

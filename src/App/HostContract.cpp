@@ -3656,8 +3656,10 @@ wxWindow* create_host(wxWindow* parent) {
         // 避免出现"勾了没反应"的死开关；"encoding" 补进来（C17 起默认可见、可勾选）。
         // open_time 也在这个名单外：它只有 SR_TRACE=open 诊断态才有数据，正常模式勾了
         // 看不到任何东西（死开关）；键与数据通道保留，只是不给用户一个假开关。
+        // perf_detail = 性能两段的「明细（均·高·低）」，默认开；13 项（菜单宽度随项数走，
+        // 弹层宽度由 uimenu 按最长标签算）。
         "section", "page", "progress", "format", "font_size", "line_height", "encoding",
-        "time", "zoom", "doc_width", "frame_rate", "render_speed" };
+        "time", "zoom", "doc_width", "frame_rate", "render_speed", "perf_detail" };
     auto status_context_menu = []() {
         static constexpr int kMenuIdBase = wxID_HIGHEST + 100;
         static constexpr int kHideId = wxID_HIGHEST + 120;
@@ -5140,27 +5142,35 @@ void update_status_context()
         const wxString labAvg = metricName("status.metric.avg", "均");
         const wxString labMax = metricName("status.metric.max", "高");
         const wxString labMin = metricName("status.metric.min", "低");
+        // 短形（`帧率：60` / `渲染：5.0ms`）总是先算出来：明细开关关 ⇒ 行内只有短形；
+        // 明细开 ⇒ 行内带 (均·高·低)，同时把短形交给 fit()，宽度不够时先降级成短形，
+        // 而不是把用户点名要看的整段丢掉（见 StatusFields::kShedDetail）。
+        const bool perfDetail = g_cfg.status_item_visible("perf_detail");
         if (g_cfg.status_item_visible("frame_rate")) {
             const wxString val = g_host.frameRateValue >= 0.0f
                 ? wxString::Format(wxT("%.0f"), g_host.frameRateValue) : wxString(wxT("--"));
-            wxString text = wxString::FromUTF8(std::string(lang::tr("status.frame_rate")).c_str()) + val;
-            if (g_host.frameRateSamples > 0) {
+            const wxString base =
+                wxString::FromUTF8(std::string(lang::tr("status.frame_rate")).c_str()) + val;
+            wxString text = base;
+            if (perfDetail && g_host.frameRateSamples > 0) {
                 text += wxString::Format(wxT(" (%s %.0f · %s %.0f · %s %.0f)"),
                     labAvg, g_host.frameRateAvg, labMax, g_host.frameRateMax,
                     labMin, g_host.frameRateMin);
             }
-            segs.push_back({"frame_rate", text.utf8_string()});
+            segs.push_back({"frame_rate", text.utf8_string(), base.utf8_string()});
         }
         if (g_cfg.status_item_visible("render_speed")) {
             const wxString val = g_host.renderMsLast >= 0.0f
                 ? wxString::Format(wxT("%.1fms"), g_host.renderMsLast) : wxString(wxT("--"));
-            wxString text = wxString::FromUTF8(std::string(lang::tr("status.render_speed")).c_str()) + val;
-            if (g_host.renderMsFrames > 0) {
+            const wxString base =
+                wxString::FromUTF8(std::string(lang::tr("status.render_speed")).c_str()) + val;
+            wxString text = base;
+            if (perfDetail && g_host.renderMsFrames > 0) {
                 text += wxString::Format(wxT(" (%s %.1f · %s %.1f · %s %.1f)"),
                     labAvg, g_host.renderMsAvg, labMax, g_host.renderMsMax,
                     labMin, g_host.renderMsMin);
             }
-            segs.push_back({"render_speed", text.utf8_string()});
+            segs.push_back({"render_speed", text.utf8_string(), base.utf8_string()});
         }
     }
     // Ctrl+hover 悬浮兜底：任何时候可查看完整字段列表（裁剪由视图按实测宽度决定）。
