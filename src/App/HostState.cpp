@@ -210,11 +210,14 @@ void ensure_bg_image()
 // ---- moved from wx_portable_host.cpp line 2299 ----
 // 画布底部提示带的状态（2026-12-22 用户拍板 C）。
 // 状态栏回归**固定单行**（只有字段流水线），瞬时消息改由画布底部的提示带承载：
-// 贴画布底 8 DIP、水平居中、surface 底 + 1px 边 + 圆角，2 秒后直接消失。
+// 距状态栏上缘 16 DIP、水平居中、bg_elevated 底 + 1 rule_strong 边 + 圆角 8。
+// 停留：普通 2200 ms / 错误 3500 ms（spec §19.7）；连发直接替换，不排队。
 // 提示带是画布绘制的一部分，**不创建窗口**，所以点击/滚轮/拖选照常落到正文。
 static std::string g_toastText;
 static long long g_toastUntilMs = 0;
-static constexpr int kToastMs = 2000;
+static bool g_toastError = false;
+static constexpr int kToastMs = 2200;          // 普通消息
+static constexpr int kToastErrorMs = 3500;     // 错误消息
 
 static long long toast_now_ms()
 {
@@ -234,12 +237,26 @@ static bool toast_to_status_legacy()
     return on;
 }
 
-void show_toast(const std::string& utf8)
+void show_toast(const std::string& utf8, bool error)
 {
+    const long long now = toast_now_ms();
+    // 同文本重复：仍在显示就不重置到期（brief B4：1 s 内连发 10 条相同消息必须
+    // ≤2.2 s 消失；旧实现每条都重置 ⇒ 永不到期）。
+    if (utf8 == g_toastText && now < g_toastUntilMs) return;
     g_toastText = utf8;
-    g_toastUntilMs = toast_now_ms() + kToastMs;
+    g_toastError = error;
+    g_toastUntilMs = now + (error ? kToastErrorMs : kToastMs);
     if (g_host.canvas) g_host.canvas->Refresh(false);
 }
+
+int toast_remaining_ms()
+{
+    if (g_toastText.empty()) return 0;
+    const long long left = g_toastUntilMs - toast_now_ms();
+    return left > 0 ? static_cast<int>(left) : 0;
+}
+
+bool toast_is_error() { return g_toastError; }
 
 bool toast_active() { return !g_toastText.empty() && toast_now_ms() < g_toastUntilMs; }
 const std::string& toast_text() { return g_toastText; }
@@ -249,6 +266,7 @@ void toast_dismiss()
     if (g_toastText.empty()) return;
     g_toastText.clear();
     g_toastUntilMs = 0;
+    g_toastError = false;
     if (g_host.canvas) g_host.canvas->Refresh(false);
 }
 
@@ -265,7 +283,17 @@ void set_status_text(const std::string& utf8)
         if (g_host.statusRow) g_host.statusRow->SetChapterText(utf8);
         return;
     }
-    show_toast(utf8);
+    show_toast(utf8, false);
+}
+
+// 错误档入口：停留 3500 ms，且永不写状态栏常驻字段（单写者）。
+void set_status_error(const std::string& utf8)
+{
+    if (toast_to_status_legacy()) {
+        if (g_host.statusRow) g_host.statusRow->SetChapterText(utf8);
+        return;
+    }
+    show_toast(utf8, true);
 }
 
 // P1a：当前活跃标签对应书的偏好分节键。

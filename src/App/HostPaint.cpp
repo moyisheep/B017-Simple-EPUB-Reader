@@ -1279,11 +1279,14 @@ static void paint_toast_band(wxDC& dc, int w, int h, float dsf)
     if (!toast_active()) return;
     const theme::ThemeTokens& tk = theme::current();
     wxFont f = g_host.canvas ? g_host.canvas->GetFont() : wxFont();
+    f.SetPixelSize(wxSize(0, 12));                 // spec §19.7：12/16
     dc.SetFont(f);
-    const int padX = 16, padY = 6, gapBottom = 8, radius = 6;   // DIP，刻度 4/8/16
+    // spec §19.7（SIMP-75 按 Captain 裁点）：底距状态栏上缘 16、内边距 纵 8 / 横 16、
+    // 圆角 8、最大宽 360。画布底边 == 状态栏上缘，所以「距上缘 16」= 距画布底 16。
+    const int padX = 16, padY = 8, gapBottom = 16, radius = 8;
     std::string text = toast_text();
     // 超宽按字符边界截断并加省略号（U+2026）。
-    const int maxBand = std::max(80, w - 2 * 16);
+    const int maxBand = std::max(80, std::min(360, w - 2 * 16));
     const wxString ellipsis = wxString::FromUTF8("\xe2\x80\xa6");
     auto measure = [&dc](const wxString& t) { return dc.GetTextExtent(t).x; };
     wxString shown = wxString::FromUTF8(text.c_str());
@@ -1291,15 +1294,16 @@ static void paint_toast_band(wxDC& dc, int w, int h, float dsf)
         shown = shown.Left(shown.length() > 1 ? shown.length() - 1 : 0) + ellipsis;
     }
     const int bandW = std::min(maxBand, measure(shown) + 2 * padX);
-    const int bandH = dc.GetCharHeight() + 2 * padY;
+    // 行高固定 16（spec §19.7 的 12/16）：带高 = 16 + 上下内边距，不跟字体实际行高漂。
+    const int bandH = 16 + 2 * padY;
     const int bandX = std::max(0, (w - bandW) / 2);
     const int bandY = std::max(0, h - gapBottom - bandH);
     // wxDC 的圆角矩形就够：surface 底（不透明）+ 1px border 边，不做阴影。
-    dc.SetPen(wxPen(rgba8(tk.border), 1));
-    dc.SetBrush(wxBrush(rgba8(tk.find_popup_bg)));   // 弹层同一 surface token
+    dc.SetPen(wxPen(rgba8(tk.rule_strong), 1));
+    dc.SetBrush(wxBrush(rgba8(tk.bg_elevated)));     // 抬升面（spec §19.7）
     dc.DrawRoundedRectangle(bandX, bandY, bandW, bandH, radius);
     dc.SetTextForeground(rgba8(tk.text_primary));
-    dc.DrawText(shown, bandX + padX, bandY + padY);
+    dc.DrawText(shown, bandX + padX, bandY + padY + (16 - dc.GetCharHeight()) / 2);
     g_toastBandRect[0] = bandX;
     g_toastBandRect[1] = bandY;
     g_toastBandRect[2] = bandW;

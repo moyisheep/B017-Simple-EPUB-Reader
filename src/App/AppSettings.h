@@ -177,9 +177,17 @@ struct AppSettings {
     // 状态栏右键「字段」勾选决定。2026-12-22 曾把帧率/渲染当「诊断项」默认关，那等于
     // 用隐藏字段当调试开关（用户报的就是这一条）。宽度不够时由 StatusBarView 按
     // drop_order 收缩，不改默认显隐。
-    static bool status_item_default_off(const char* /*key*/)
+    // 默认不勾的字段（未写进 [statusbar] 时生效）：
+    //   progress —— 与 page 同义（SIMP-74：1280 下「节/页/进度」三处位置读数并存），
+    //               腾出的宽度给告警槽；仍可在右键「字段」里勾回来。
+    //   frame_rate / render_speed —— 诊断类数据，勾选才占宽（C17 仍满足：显隐只看勾选，
+    //               不再挂 SR_DEBUG）。勾上后进了预算也只降级、不消失。
+    static bool status_item_default_off(const char* key)
     {
-        return false;
+        if (!key) return false;
+        return std::strcmp(key, "progress") == 0 ||
+               std::strcmp(key, "frame_rate") == 0 ||
+               std::strcmp(key, "render_speed") == 0;
     }
     bool status_item_visible(const char* key) const
     {

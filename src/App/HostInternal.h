@@ -209,10 +209,16 @@ std::string palette_shortcut_for(const palette::Entry& e);
 double stats_nice_max(double maxSec);
 void ensure_bg_image();
 void set_status_text(const std::string& utf8);
+// 错误档（停留 3500 ms；普通消息 2200 ms）。错误只走「错误页 + 提示带 + 告警槽」，
+// 永不进状态栏常驻字段（spec §19.7 / SIMP-75 单写者）。
+void set_status_error(const std::string& utf8);
 
 // 画布底部提示带（2026-12-22 用户拍板 C）：瞬时消息不再写状态栏，改成贴在画布
-// 底部内侧的提示带，2 秒后直接消失（不做淡入淡出），不创建任何窗口——所以不吃事件。
-void show_toast(const std::string& utf8);
+// 底部内侧的提示带，到期直接消失（不做淡入淡出），不创建任何窗口——所以不吃事件。
+// 停留：普通 2200 ms / 错误 3500 ms；连发直接替换，不排队。
+void show_toast(const std::string& utf8, bool error = false);
+int toast_remaining_ms();     // 取证：距过期还剩多少毫秒（未显示时 0）
+bool toast_is_error();        // 取证：当前提示带是不是错误档
 bool toast_active();
 const std::string& toast_text();
 void toast_tick();            // 每秒一次的过期检查（由 canvas 定时器驱动）

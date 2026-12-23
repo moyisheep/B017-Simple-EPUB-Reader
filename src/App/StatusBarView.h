@@ -1,15 +1,14 @@
-// StatusBarView.h —— 状态栏自绘行（静墨版，两行）。
+// StatusBarView.h —— 状态栏自绘行（静墨版，固定单行 24 DIP）。
 //
-// 布局（2026-12-22 用户最终口径）：
-//   行一 = **瞬时信息**（由事件写入、过一会儿自己消失的消息：复制成功 / 打开失败 /
-//          悬停提示）。没有消息时这一行为空，它不是常驻骨架。
-//   行二 = **可选字段**（节/页码/进度/格式/编码/缩放/字号/行距/宽度/阅读时长/帧率/
-//          渲染耗时），由字段配置决定显示哪些；一个都没配时**整行收起**。
-// 两行各自独立落位：行二增删字段不改行一任何一项的 x 坐标，反之亦然。
-//
-// 高度只有两种取值：行二有字段 → 40 DIP（两行）；行二为空 → 24 DIP（单行）。
-// 悬停 / 翻页 / 开合目录都不改高度，也不改行一文本——高度只在「配置变化」或
-// 「行二空/非空」时变。
+// 布局（2026-12-22 用户拍板 C；2026-12-23 SIMP-75 按 spec §22 + SIMP-74 实测重排）：
+//   · 总高恒 24 DIP 单行；瞬时消息一律走画布底部提示带（HostState::show_toast），
+//     状态栏只放常驻参考字段。40 DIP 双行只保留为反臂（SR_TOAST_TO_STATUS=1）。
+//   · 字段分三组：位置（section/page/progress）| 排版（其余）| 性能（fps/ms/open_time）。
+//     组内 `  ·  ` 分隔，组间 **32 DIP** 间距；字号 12/16；字色 text_muted（≥4.5:1）。
+//   · 数字等宽：会自动变化的值（页码/节/进度/帧率/渲染）进固定槽（StatusFields::numeric_slot），
+//     值变长不改变本段宽度 ⇒ 右侧字段零位移。
+//   · 左端 **24 DIP 告警槽常驻预留**（16 图标 + 8 间距）：本次会话有未读开书错误时画出
+//     `!` 红点，点击把最近一条错误按「错误」档重新弹成提示带。文本永不进常驻区。
 //
 // 顶边 1px 发丝线（border），已读进度以 2px accent 段叠加其上；颜色全部取自
 // theme::current()。
@@ -19,6 +18,7 @@
 #include <wx/dcbuffer.h>
 
 #include <algorithm>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -48,10 +48,11 @@ public:
         SetBackgroundStyle(wxBG_STYLE_PAINT);
         SetMinSize(wxSize(-1, kBarHeight));
         Bind(wxEVT_PAINT, &StatusBarView::OnPaint, this);
+        Bind(wxEVT_LEFT_UP, &StatusBarView::OnLeftUp, this);
     }
 
     // 内容：可选字段段 + 全书进度（0..1）+ 完整字段（右键菜单兜底）。瞬时信息走
-    // SetChapterText()（老名字保留，语义是「行一的瞬时消息」）。
+    // SetChapterText()（老名字保留，语义是「行一的瞬时消息」，仅反臂用）。
     void SetContent(const std::string& /*chapter*/, std::vector<status_fields::Seg> segs,
                     float progress, const std::string& fullMeta)
     {
@@ -75,6 +76,17 @@ public:
         m_full = fullMeta;
         Refresh(false);
     }
+
+    // 告警槽（单写者的「状态指示」侧）：true = 本次会话有未读开书错误。
+    void SetAlert(bool on)
+    {
+        if (m_alert == on) return;
+        m_alert = on;
+        Refresh(false);
+    }
+    bool AlertShown() const { return m_alert; }
+    // 点击告警槽的处理器（由宿主装配：把最近一条错误按错误档重新弹一次）。
+    void SetAlertClickHandler(std::function<void()> fn) { m_onAlertClick = std::move(fn); }
 
     // 反臂开关（只给取证）：SR_TOAST_TO_STATUS=1 恢复「瞬时消息占一行、总高 40」的旧行为。
     static bool legacy_status_toast()
@@ -104,10 +116,10 @@ public:
     const std::string& ChapterText() const { return m_transient; }
     const std::string& FullMeta() const { return m_full; }
     bool HasMeta() const { return !m_segs.empty(); }
-    // 钩子取证：行二当前是否存在。
+    // 钩子取证：当前高度。
     int BarHeight() const { return GetSize().GetHeight(); }
 
-    // 行二实际渲染的字段文本（测试/诊断用）：段间以 " · " 连接。
+    // 实际渲染的字段文本（测试/诊断用）：段间以 " · " 连接。
     std::string MetaText() const
     {
         std::string out;
@@ -145,15 +157,15 @@ private:
     static wxColour col(const C& c) { return wxColour(c.r, c.g, c.b, c.a); }
 
     // 窄窗口丢弃顺序（重要性逆序）：时长 → 格式 → 编码 → 文档宽 → 行距 → 字号 → 缩放 →
-    // 明细(均·高·低 + 开书四段) → 开书耗时 → 渲染 → 帧率。
-    // 明细排在「整段丢弃」之前：宽度不够时先省成短值（`帧率：60` / `渲染：5.0ms` /
-    // `打开 1.2s`），只有短值也放不下才丢整段——性能两段与开书耗时都是用户点名要看的字段。
+    // 明细(均·高·低) → 开书耗时 → 微形 → 渲染 → 帧率。
+    // 性能两段最后才丢（用户点名的数据）；降级链为「完整 → 短值 → 微形 → 丢弃」。
     // 注意：open_time 排在哨兵之后，所以它总是先降级成短值、再考虑整段丢弃（C18）。
     static const std::vector<std::string>& drop_order()
     {
         static const std::vector<std::string> v = {
             "time", "format", "encoding", "doc_width", "line_height", "font_size",
-            "zoom", status_fields::kShedDetail, "open_time", "render_speed", "frame_rate" };
+            "zoom", status_fields::kShedDetail, "open_time", status_fields::kShedMicro,
+            "render_speed", "frame_rate" };
         return v;
     }
     // 永不丢弃的关键字段。
@@ -163,8 +175,26 @@ private:
         return v;
     }
 
-    // 行二是否有可显示字段（决定单行/双行）。只有配置变化才会翻这个值。
-    bool Row2Present() const { return !m_segs.empty(); }
+    // 状态栏字号：12 DIP（行高 16）。显式 token，不跟系统 UI 字体漂。
+    wxFont UiFont()
+    {
+        if (!m_font.IsOk()) {
+            wxFont f = GetFont();
+            f.SetPixelSize(wxSize(0, kFontPx));
+            m_font = f;
+        }
+        return m_font;
+    }
+
+    void OnLeftUp(wxMouseEvent& e)
+    {
+        const wxPoint p = e.GetPosition();
+        if (m_alert && p.x >= kPadX && p.x < kPadX + kAlertSlotW && p.y >= 0 && p.y < kBarHeight) {
+            if (m_onAlertClick) m_onAlertClick();
+            return;
+        }
+        e.Skip();
+    }
 
     void OnPaint(wxPaintEvent&)
     {
@@ -179,95 +209,155 @@ private:
         dc.SetBackground(wxBrush(col(tk.status_bg)));
         dc.Clear();
 
-        // 顶边发丝线 + 2px accent 进度段（两行共用一条进度线）。
+        // 顶边只有一条 1 px 发丝线（「一块区域 ≤1 种边界手段」）。
+        // 原 2 px accent 进度段已删：进度由字段表达，两种边界叠在同一行读成两套编码。
         dc.SetPen(*wxTRANSPARENT_PEN);
         dc.SetBrush(wxBrush(col(tk.border)));
         dc.DrawRectangle(0, 0, sz.x, 1);
-        const int fill = static_cast<int>(static_cast<float>(sz.x) * m_progress + 0.5f);
-        if (fill > 0) {
-            dc.SetBrush(wxBrush(col(tk.accent)));
-            dc.DrawRectangle(0, 0, fill, 2);
-        }
 
-        dc.SetFont(GetFont());
+        dc.SetFont(UiFont());
         const int charH = dc.GetCharHeight();
-        const int topPad = 4;
-        // 正常运行固定单行（拍板 C）；反臂（瞬时消息占一行）时按两行排。
-        const bool two = legacy_status_toast() && !m_transient.empty();
-        const int rowH = two ? std::max(2, (sz.y - topPad - 1) / 2) : (sz.y - topPad);
-        // 行一固定在上半（单行时占满整条），行二固定在下半——两行互不参与对方排版。
-        const int y1 = topPad + (rowH - charH) / 2;
-        const int y2 = two ? topPad + rowH + (rowH - charH) / 2 : y1;
+        // 垂直居中（SIMP-74 实测旧实现文字偏下 1.5 DIP：24−17 的余量被整段压到上边距）。
+        const int y = std::max(1, (sz.y - charH) / 2);
 
         const auto measure = [&dc](const std::string& t) {
+            if (t.empty()) return 0;
             return dc.GetTextExtent(wxString::FromUTF8(t.c_str())).x;
         };
-        const int sepW = dc.GetTextExtent(wxT("  \u00b7  ")).x;
-        const int avail = std::max(0, sz.x - kPadX * 2);
+        // 等宽数字：本帧最宽数字的字宽作为所有数字的格宽。
+        int digitW = 0;
+        for (char c = '0'; c <= '9'; ++c) digitW = std::max(digitW, measure(std::string(1, c)));
+        // 段内分隔：固定 8 + 点 + 8 ≈ 19 DIP（SIMP-74 实测口径）。
+        // 不用「两空格+·+两空格」的整串宽度：本后端 GetTextExtent 给空格的宽度偏大
+        // （实测 35 DIP），7 个间隙多吃 112 DIP，会把 1280 下的字段挤掉一个。
+        const std::string dotText = "\u00b7";
+        const int dotW = measure(dotText);
+        const int sepW = 6 + dotW + 6;   // ≈19 DIP（实测点宽 7）
 
-        const std::vector<status_fields::Seg> kept =
-            status_fields::fit(m_segs, avail, measure, drop_order(), keep_keys(), sepW);
+        // 数字按固定格宽计宽（含多字节的串退回整串实测）。
+        const auto tab_w = [&](const std::string& s) {
+            int w = 0;
+            for (unsigned char c : s) {
+                if (c >= 0x80) return measure(s);
+                if (c >= '0' && c <= '9') w += digitW;
+                else w += measure(std::string(1, static_cast<char>(c)));
+            }
+            return w;
+        };
+        // 段的数值尾部（value 是 text 后缀时进固定槽；否则整段自然排）。
+        const auto value_suffix = [](const status_fields::Seg& s) {
+            return status_fields::numeric_slot(s.key) && !s.value.empty() &&
+                   s.text.size() >= s.value.size() &&
+                   s.text.compare(s.text.size() - s.value.size(), s.value.size(), s.value) == 0;
+        };
+        // 槽宽 = max(模板宽, 当前值宽)：模板给「典型位数」稳住右侧，值真的更长时槽跟着长
+        // （否则右对齐会把值画到标签上）。
+        const auto slot_px = [&](const status_fields::Seg& s) {
+            return std::max(status_fields::slot_width(status_fields::numeric_slot(s.key), digitW, measure),
+                            tab_w(s.value));
+        };
+        const auto seg_w = [&](const status_fields::Seg& s) -> int {
+            if (value_suffix(s)) {
+                const std::string prefix = s.text.substr(0, s.text.size() - s.value.size());
+                return measure(prefix) + slot_px(s);
+            }
+            return tab_w(s.text);
+        };
 
-        // 瞬时消息不再画在这里（已移到画布底部提示带）：只有反臂下才恢复旧画法。
-        int infoX = -1, infoW = 0;
-        if (two) {
-            infoX = kPadX;
-            infoW = measure(m_transient);
-            dc.SetTextForeground(col(tk.text_secondary));
-            dc.DrawText(wxString::FromUTF8(m_transient.c_str()), kPadX, y1);
+        const int firstX = kPadX + kAlertSlotW;   // 告警槽常驻预留
+        const int avail = std::max(0, sz.x - firstX - kPadX);
+        const std::vector<status_fields::Seg> kept = status_fields::fit(
+            m_segs, avail, seg_w, drop_order(), keep_keys(), sepW, kGroupGap);
+
+        // 告警槽：常驻预留 24 DIP（16 图标 + 8 间距），热区 24×24。
+        if (m_alert) {
+            const int d = 12;
+            const int cx = kPadX + (kAlertSlotW - d) / 2;
+            dc.SetPen(*wxTRANSPARENT_PEN);
+            dc.SetBrush(wxBrush(col(tk.danger)));
+            dc.DrawEllipse(cx, (sz.y - d) / 2, d, d);
+            dc.SetTextForeground(col(tk.status_bg));
+            const wxString bang = wxT("!");
+            const wxSize bw = dc.GetTextExtent(bang);
+            dc.DrawText(bang, cx + (d - bw.x) / 2, y);
         }
 
-        // 行二：可选字段流水线（顺序绘制，逐项量 x）。
-        int pipeX = -1, pipeW = 0, pipeEnd = kPadX;
+        // 字段流水线：组内 sepW，组间 32 DIP。
+        int pipeX = -1, pipeW = 0, pipeEnd = firstX;
         std::string row2Xs;
         {
-            int x = kPadX;
+            int x = firstX;
+            dc.SetTextForeground(col(tk.text_muted));
             for (size_t i = 0; i < kept.size(); ++i) {
-                dc.SetTextForeground(col(tk.text_secondary));
-                const int wpx = measure(kept[i].text);
+                if (i) {
+                    const int g = status_fields::gap_between(kept[i - 1], kept[i], sepW, kGroupGap);
+                    if (g == sepW) {
+                        dc.SetTextForeground(col(tk.text_muted));
+                        dc.DrawText(wxString::FromUTF8(dotText.c_str()), x + 6, y);
+                    }
+                    x += g;
+                }
                 if (pipeX < 0) pipeX = x;
                 if (!row2Xs.empty()) row2Xs += ",";
                 row2Xs += std::to_string(x);
-                dc.DrawText(wxString::FromUTF8(kept[i].text.c_str()), x, y2);
-                x += wpx;
-                if (i + 1 < kept.size()) {
-                    dc.SetTextForeground(col(tk.text_secondary));
-                    dc.DrawText(wxT("  \u00b7  "), x, y2);
-                    x += sepW;
+                dc.SetTextForeground(col(tk.text_muted));
+                if (value_suffix(kept[i])) {
+                    const status_fields::Seg& s = kept[i];
+                    const std::string prefix = s.text.substr(0, s.text.size() - s.value.size());
+                    const int prefixW = measure(prefix);
+                    dc.DrawText(wxString::FromUTF8(prefix.c_str()), x, y);
+                    const int slotW = slot_px(s);
+                    int cx = x + prefixW + slotW - tab_w(s.value);   // 槽内右对齐
+                    for (char c : s.value) {
+                        dc.DrawText(wxString::FromUTF8(std::string(1, c).c_str()), cx, y);
+                        cx += (c >= '0' && c <= '9') ? digitW : measure(std::string(1, c));
+                    }
+                    x += prefixW + slotW;
+                } else {
+                    dc.DrawText(wxString::FromUTF8(kept[i].text.c_str()), x, y);
+                    x += tab_w(kept[i].text);
                 }
             }
             pipeEnd = x;
             if (pipeX >= 0) pipeW = pipeEnd - pipeX;
         }
 
-        // 两栏矩形（取证）：行一文本包围盒 vs 行二绘制区间；isect 是相交像素面积。
-        int isect = 0;
-        if (infoX >= 0 && pipeX >= 0 && y1 == y2) {
-            const int l = std::max(infoX, pipeX);
-            const int r = std::min(infoX + infoW, pipeX + pipeW);
-            if (r > l) isect = (r - l) * charH;
-        }
-
         m_dropped = static_cast<int>(m_segs.size() - kept.size());
+        const bool two = legacy_status_toast() && !m_transient.empty();
         m_lastDiag = "sz_x=" + std::to_string(sz.x) + " h=" + std::to_string(sz.y) +
                      " rows=" + (two ? "2" : "1") +
+                     " font_px=" + std::to_string(kFontPx) +
+                     " char_h=" + std::to_string(charH) +
+                     " text_y=" + std::to_string(y) +
                      " segs=" + std::to_string(m_segs.size()) +
                      " kept=" + std::to_string(kept.size()) +
                      " dropped=" + std::to_string(m_dropped) +
                      " meta_w=" + std::to_string(pipeW) +
                      " avail=" + std::to_string(avail) +
+                     " first_x=" + std::to_string(firstX) +
+                     " alert=" + (m_alert ? "1" : "0") +
+                     " alert_w=" + std::to_string(kAlertSlotW) +
+                     " group_gap=" + std::to_string(kGroupGap) +
+                     " digit_w=" + std::to_string(digitW) +
+                     " sep_w=" + std::to_string(sepW) +
                      " overflow=" + ((pipeEnd > sz.x - kPadX) ? "1" : "0") +
                      " chap_w=" + std::to_string(kept.empty() ? 0 : measure(kept[0].text)) +
                      " overlap=0" +
-                     " row1_h=" + std::to_string(m_transient.empty() ? 0 : rowH) +
-                     " row2_h=" + std::to_string(two ? rowH : 0) +
-                     " info_x=" + std::to_string(infoX) +
-                     " info_rect=" + std::to_string(infoX) + "," + std::to_string(y1) + "," +
-                     std::to_string(infoW) + "," + std::to_string(charH) +
-                     " pipe_rect=" + std::to_string(pipeX) + "," + std::to_string(y2) + "," +
+                     " row1_h=" + std::to_string(m_transient.empty() ? 0 : (two ? sz.y / 2 : sz.y)) +
+                     " row2_h=" + std::to_string(two ? sz.y / 2 : 0) +
+                     " info_x=-1 info_rect=-1,0,0,0" +
+                     " pipe_rect=" + std::to_string(pipeX) + "," + std::to_string(y) + "," +
                      std::to_string(pipeW) + "," + std::to_string(charH) +
-                     " isect=" + std::to_string(isect) +
-                     " row2_xs=" + row2Xs;
+                     " isect=0" +
+                     " row2_xs=" + row2Xs +
+                     " keys=" + [&] {
+                         std::string k;
+                         for (const auto& s2 : kept) {
+                             if (!k.empty()) k += ",";
+                             k += s2.key + ":" + std::to_string(seg_w(s2));
+                         }
+                         return k;
+                     }();
     }
 
 public:
@@ -281,11 +371,20 @@ private:
     // 固定单行高（拍板 C：总高恒 24 DIP；瞬时消息走画布底部提示带）。
     static constexpr int kBarHeight = 24;
     static constexpr int kBarHeightTwoRows = 40;   // 仅反臂（旧行为）用
+    static constexpr int kFontPx = 12;             // 状态栏字号（行高 16）
+    // 告警槽：固定 **16 DIP**（brief A2），不计入 fit() 宽度预算（avail 从槽右侧起算），
+    // 字段带整体右移 16。热区 = 16 宽 × 24 高（行高）。
+    static constexpr int kAlertSlotW = 16;
+    // 组间间距（位置 | 排版 | 性能），spec §22：组内 19 DIP，组间 32 DIP（比 1.67 ≥ 1.5）。
+    static constexpr int kGroupGap = 32;
 
-    std::string m_transient;   // 行一：瞬时信息
-    std::vector<status_fields::Seg> m_segs;   // 行二：可选字段
+    wxFont m_font;
+    std::string m_transient;   // 行一：瞬时信息（仅反臂）
+    std::vector<status_fields::Seg> m_segs;   // 可选字段
     float m_progress = 0.0f;
     std::string m_full;
     std::string m_lastDiag;    // 上一帧布局诊断（钩子取证）
     int m_dropped = 0;         // 上一帧被丢弃的字段数
+    bool m_alert = false;      // 告警槽是否有未读错误
+    std::function<void()> m_onAlertClick;
 };

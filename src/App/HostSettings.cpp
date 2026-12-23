@@ -263,7 +263,7 @@ static bool apply_key_gesture(const std::string& act, const std::string& text)
             if (!cmds::parse_gestures(raw, other)) continue;
             for (const auto& g : other) {
                 if (sigs.count(sigOf(g))) {
-                    set_status_text(std::string(lang::tr("dlg.prefs.keys_conflict")) + " " +
+                    set_status_error(std::string(lang::tr("dlg.prefs.keys_conflict")) + " " +
                                     lang::tr(d.labelKey));
                     return false;
                 }
@@ -441,7 +441,7 @@ int apply_cycle_index(const std::string& id, int index)
             if (custom_theme::build_from_settings(g_cfg.custom_bg, g_cfg.custom_fg, g_cfg.custom_accent, custom))
                 app_theme::apply_custom(custom);
             else
-                set_status_text(std::string(lang::tr_or("theme.custom.missing_colors",
+                set_status_error(std::string(lang::tr_or("theme.custom.missing_colors",
                     "自定义主题颜色未设置：保持当前主题")));
         } else if (g_cfg.theme_mode == 1) {
             app_theme::apply_preset(system_appearance::is_dark() ? theme::DARK : theme::LIGHT);
@@ -519,7 +519,7 @@ bool on_settings_data_dir(const std::string& dir8)
     const std::string newEffective = resolve_data_dir(&fellBack);
     if (fellBack) {
         g_cfg.data_dir = prevDir;
-        set_status_text(std::string(lang::tr("dlg.prefs.data_dir_invalid")));
+        set_status_error(std::string(lang::tr("dlg.prefs.data_dir_invalid")));
         return false;
     }
     copy_record_files(prevEffective, newEffective);
