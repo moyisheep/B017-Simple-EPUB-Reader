@@ -189,11 +189,16 @@ bool tabs_switch_impl(int idx) {
     const auto plan = uitabs::plan_switch(make_tab_view(), idx);
     if (plan.kind == uitabs::SwitchKind::Invalid) return false;
     try {
-        // P1a：先把旧标签的阅读偏好按书分节落盘（仅 dirty 时写，见 snapshot_save_active），再切池/重指。
+        // SIMP-81：先把「上次 tick 到现在」的时长记在旧会话（旧书）上，再落盘。
+        // 之后新书的计时从换绑时刻起算，两本书的时长不会跨过切换点互相借账。
+        on_record_tick();
+        // P1a：旧标签的阅读偏好按书分节落盘（仅 dirty 时写，见 snapshot_save_active）。
         snapshot_save_active();
         if (g_recorder) g_recorder->flushAsync();
         // 方案 A：切标签=重指 active 到该标签的 TabState。
         tab_state_activate(idx);
+        // SIMP-81：id / 标签 / 位置 / 时间基准原子换绑到新书（同一份会话快照）。
+        reading_session_rebind();
         // 全书搜索会话是全局单份（不在 TabState 里）：切标签必须清掉。浮层关闭后
         // 命中集会保留（n/N 要继续用），所以不能指望关浮层时清场。
         cancel_fullbook_impl();
@@ -266,6 +271,8 @@ void tabs_close_impl(int idx) {
     // 再读 active 会用到已释放对象）。
     if (wasActive) snapshot_save_active();
     if (g_recorder) g_recorder->flushAsync();
+    // SIMP-81：会话若正绑在这个标签上，先解绑再销毁 TabState（快照里存着它的指针）。
+    if (reading_session_snapshot().tab == closing) reading_session_clear();
     g_host.tabStates.erase(g_host.tabStates.begin() + idx);
     pl_pool_erase(idx);   // A2：该标签预排版池一并销毁
     if (g_host.tabs) {

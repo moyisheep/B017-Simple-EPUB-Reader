@@ -1289,6 +1289,57 @@ void poll_hooks_part4(const std::string& dir)
             if (wxTheApp) wxTheApp->ExitMainLoop();
         }
     }
+    {
+        // SIMP-81：阅读会话取证。请求文件第 1 行 = 标签（可空）；结果**追加**一行
+        // （脚本多轮取样，trunc 会把前几轮冲掉）。口径：rec_id 来自记录器、
+        // 章名/spine 来自会话快照里绑定的标签——两者能对上才算「同源」。
+        if (std::filesystem::exists(dir + "sr_test_recstate.txt")) {
+            std::string label;
+            {
+                std::ifstream f(dir + "sr_test_recstate.txt");
+                if (f) std::getline(f, label);
+            }
+            std::filesystem::remove(dir + "sr_test_recstate.txt", hookEc);
+            while (!label.empty() && (label.back() == '\r' || label.back() == '\n'))
+                label.pop_back();
+            const ReadingSession s = reading_session_snapshot();
+            std::ofstream rf(dir + "sr_test_recstate_result.txt", std::ios::app);
+            const TabState* tab = s.tab;
+            Book* bk = (tab && tab->book) ? tab->book.get() : nullptr;
+            const std::string chapter =
+                bk ? bk->get_chapter_name_by_id(tab->cur_spine) : std::string();
+            const TabState* act = g_host.active;
+            rf << "label=" << label
+               << " rec_id=" << (g_recorder ? g_recorder->m_book_record.id : -1)
+               << " rec_book=[" << (g_recorder ? basename_of(g_recorder->m_book_record.path) : std::string()) << "]"
+               << " rec_total=" << (g_recorder ? g_recorder->m_book_record.totalTime : 0)
+               << " rec_spine=" << (g_recorder ? g_recorder->m_book_record.lastSpineId : -1)
+               << " sess_id=" << s.bookId << " sess_epoch=" << s.epoch
+               << " sess_tab_idx=" << (tab ? tab_index_of(tab) : -1)
+               << " sess_tab_active=" << ((tab && tab == act) ? 1 : 0)
+               << " active_idx=" << tab_index_of(act)
+               << " active_book=[" << ((act && act->book) ? basename_of(act->book->get_book_path()) : std::string()) << "]"
+               << " cur_spine=" << (act ? act->cur_spine : -1)
+               << " spine_count=" << ((act && act->book) ? static_cast<int>(act->book->get_spine().size()) : -1)
+               << " chapter=[" << chapter << "]"
+               << " active_chapter=[" << ((act && act->book) ? act->book->get_chapter_name_by_id(act->cur_spine) : std::string()) << "]"
+               << " fg=" << (foreground_active() ? 1 : 0)
+               << " last_tick_us=" << g_host.lastTickUs
+               << " tabs=" << g_host.tabStates.size() << "\n";
+            rf << "done=1\n";
+        }
+    }
+    {
+        // SIMP-81：同步落盘钩子（record_flush_now + recorder flush），供外部立刻读库行。
+        if (std::filesystem::exists(dir + "sr_test_recflush.txt")) {
+            std::filesystem::remove(dir + "sr_test_recflush.txt", hookEc);
+            record_flush_now();
+            if (g_recorder) g_recorder->flush();
+            std::ofstream rf(dir + "sr_test_recflush_done.txt", std::ios::trunc);
+            rf << "rec_id=" << (g_recorder ? g_recorder->m_book_record.id : -1) << "\n";
+            rf << "done=1\n";
+        }
+    }
 }
 
 } // namespace ui_portable

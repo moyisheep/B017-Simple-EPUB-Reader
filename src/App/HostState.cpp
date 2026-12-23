@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 
 #include "../App/MruStore.h"       // F12：最近打开 MRU（见 on_record_tick）
 #include "../Core/Theme.h"           // F7：主题 apply
@@ -334,6 +335,92 @@ BookSessionState book_session_capture(const TabState& ts) {
     return s;
 }
 
+// ---- SIMP-81：阅读会话（recorder 绑定 ↔ active 标签）----
+// 串写事故：切标签只把 g_host.active 换到新书，recorder 仍绑在旧书的 books.id 上；
+// 1 Hz 的 on_record_tick 于是拿新书的章名/spine 写进旧书 id（真实库 6 行 / 2 本 /
+// 各 17 s 窗口）。这里把「哪本书（id）↔ 哪个标签」收成一份快照，换绑与取数都只走它。
+namespace {
+std::mutex s_sessMtx;
+ReadingSession s_sess;
+
+// 取证反臂（只用于证明因果，不用于交付）：恢复旧行为——切标签不换绑，
+// tick 分别读 active 与 m_book_record.id。设 SR_RECORDER_LEGACY_BIND=1 打开。
+bool legacy_bind_enabled()
+{
+    static const bool on = [] {
+        const char* v = std::getenv("SR_RECORDER_LEGACY_BIND");
+        return v != nullptr && v[0] != '\0' && v[0] != '0';
+    }();
+    return on;
+}
+
+// 记录位置/累计是否可用：会话快照必须与当前 active 标签、记录器当前行同源。
+bool session_bound_to_active(const ReadingSession& s)
+{
+    if (legacy_bind_enabled())
+        return g_recorder && g_host.active && g_host.active->book &&
+               g_recorder->m_book_record.id >= 0;
+    return g_recorder && s.bookId >= 0 && s.tab && s.tab->book &&
+           s.tab == g_host.active && g_recorder->m_book_record.id == s.bookId;
+}
+}  // namespace
+
+ReadingSession reading_session_snapshot()
+{
+    std::lock_guard<std::mutex> lk(s_sessMtx);
+    return s_sess;
+}
+
+void reading_session_clear()
+{
+    std::lock_guard<std::mutex> lk(s_sessMtx);
+    const std::uint64_t epoch = s_sess.epoch + 1;
+    s_sess = ReadingSession{};
+    s_sess.epoch = epoch;
+}
+
+// 以当前 g_host.active 重绑：id + 标签 + 位置 + 时间基准一次换全。
+// 调用点：切标签（tab_state_activate 之后）、开书成功（位置恢复之后）。
+void reading_session_rebind()
+{
+    std::lock_guard<std::mutex> lk(s_sessMtx);
+    const std::uint64_t epoch = s_sess.epoch + 1;
+    s_sess = ReadingSession{};
+    s_sess.epoch = epoch;
+    if (legacy_bind_enabled()) return;   // 反臂：旧行为不换绑
+    TabState* tab = g_host.active;
+    if (!g_recorder || !tab || !tab->book) return;
+    std::string key = tab->identityKey;
+    if (key.empty()) key = book_identity_key(tab->book->get_book_path());
+    g_recorder->rebindBook(tab->book->get_book_path(), key);
+    if (g_recorder->m_book_record.id < 0) return;   // 记录库不可用：保持解绑
+    // 位置以标签内存态为准（DB 行可能落后一个 flush 周期）。
+    g_recorder->m_book_record.lastSpineId = tab->cur_spine;
+    g_recorder->m_book_record.lastOffset = static_cast<int>(tab->scroll_y);
+    s_sess.bookId = g_recorder->m_book_record.id;
+    s_sess.tab = tab;
+    // 时间基准随会话一起换：切换前的残余间隔不记到新书头上。
+    g_host.lastTickUs = nowUs();
+}
+
+// 开书路径：记录器刚由 openBook() 装载完毕（含位置迁移），这里只把会话令牌
+// 绑到这本书上，不再重读记录行（重读会把迁移后的 spine/结构版本覆盖回旧值）。
+void reading_session_bind_loaded()
+{
+    std::lock_guard<std::mutex> lk(s_sessMtx);
+    const std::uint64_t epoch = s_sess.epoch + 1;
+    s_sess = ReadingSession{};
+    s_sess.epoch = epoch;
+    if (legacy_bind_enabled()) return;   // 反臂：旧行为不换绑
+    TabState* tab = g_host.active;
+    if (!g_recorder || !tab || !tab->book || g_recorder->m_book_record.id < 0) return;
+    g_recorder->m_book_record.lastSpineId = tab->cur_spine;
+    g_recorder->m_book_record.lastOffset = static_cast<int>(tab->scroll_y);
+    s_sess.bookId = g_recorder->m_book_record.id;
+    s_sess.tab = tab;
+    g_host.lastTickUs = nowUs();
+}
+
 // ---- moved from wx_portable_host.cpp line 2306 ----
 void snapshot_save_active()
 {
@@ -346,7 +433,8 @@ void snapshot_save_active()
     const BookSessionState sess = book_session_capture(*g_host.active);
     if (sess.viewPrefsLoaded && sess.viewPrefs.dirty)
         sess.viewPrefs.save(sess.identityKey);
-    if (g_recorder && g_host.active->book && g_recorder->m_book_record.id >= 0) {
+    // SIMP-81：位置只在「记录会话确实绑在这本书」时写。
+    if (session_bound_to_active(reading_session_snapshot())) {
         g_recorder->m_book_record.lastSpineId = sess.spine;
         g_recorder->m_book_record.lastOffset = static_cast<int>(sess.scroll);
     }
@@ -412,7 +500,7 @@ void update_anchor_record()
 void record_flush_now()
 {
     if (!g_host.active || !g_recorder) return;
-    if (g_host.active->book && g_recorder->m_book_record.id >= 0) {
+    if (session_bound_to_active(reading_session_snapshot())) {
         g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;
         g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.active->scroll_y);
         update_anchor_record();
@@ -515,14 +603,19 @@ void on_record_tick()
 
     snapshot_save_active();   // 标签位置内存快照（内含记录内存字段更新）
 
-    if (g_recorder && g_recorder->m_book_record.id >= 0 && g_host.active->book) {
-        g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;
-        g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.active->scroll_y);
+    // SIMP-81：一次取回会话快照——bookId 与标签/书/章名必须同源，不能再分别
+    // 读 g_host.active 与 m_book_record.id（切标签窗口内二者不同书 ⇒ 串写）。
+    const ReadingSession recSess = reading_session_snapshot();
+    // 反臂（旧行为）用 active 自己；修复路径用会话快照里的标签（与 bookId 同源）。
+    TabState* recTab = legacy_bind_enabled() ? g_host.active
+                                             : const_cast<TabState*>(recSess.tab);
+    if (recTab && recTab->book && session_bound_to_active(recSess)) {
+        g_recorder->m_book_record.lastSpineId = recTab->cur_spine;
+        g_recorder->m_book_record.lastOffset = static_cast<int>(recTab->scroll_y);
         update_anchor_record();
         if (counted) {
-            const std::string chapter =
-                g_host.active->book->get_chapter_name_by_id(g_host.active->cur_spine);
-            g_recorder->accumulateTick(g_host.active->cur_spine, chapter, elapsed);
+            const std::string chapter = recTab->book->get_chapter_name_by_id(recTab->cur_spine);
+            g_recorder->accumulateTick(recTab->cur_spine, chapter, elapsed);
         }
     }
 

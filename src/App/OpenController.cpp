@@ -812,6 +812,8 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     g_host.active->contPrevDoc.reset();
     g_host.active->contPrevSpine = -1;
     prelayout_clear_all();
+    // SIMP-81：换书窗口内先解绑阅读会话，防旧会话把新书的章名写进旧 id。
+    reading_session_clear();
     g_host.active->book = b;
     book_metrics_reset_for_book(b.get(), job->chapterChars);
     if (g_host.active->container) g_host.active->container->clear_svg_cache();   // 换书释放 SVG 文档/位图
@@ -947,6 +949,9 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         g_host.active->pendingLastOffset = 0;
     }
     if (g_host.active->container) g_host.active->container->set_book(b);
+    // SIMP-81：位置已恢复（cur_spine/scroll），把阅读会话绑到这本书上
+    // （记录行已由上面的 openBook() 装载，这里不再重读，避免覆盖位置迁移结果）。
+    reading_session_bind_loaded();
     // C：新标签已完成 open_book；若保活标签数超上限，驱逐最久未激活的后台标签
     // （释放 doc/容器/渲染对象，保留位置/偏好快照；切回走冷启动重载）。
     tabs_evict_lru_if_needed();
