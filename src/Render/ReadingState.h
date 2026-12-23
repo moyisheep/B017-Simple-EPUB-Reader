@@ -172,7 +172,10 @@ private:
 // 正文排版样式（单一来源）：App 的 build_user_css 与「每个设置项一条生效断言」
 // 的测试共用本函数，任何字段的接线只在此处发生一次。
 // body_margin: "0"（页族书/分页贴边）或 "16px"（流式默认边距），按原样拼进 CSS。
-std::string build_typography_css(const ReadingValues& v, const std::string& body_margin);
+// force_body_leading：正文行距是否强制覆盖书内声明。FXL 与竖排由调用方传 false
+// （那两条链的垂直节奏由书页/列距决定，不能被正文行距改写）。
+std::string build_typography_css(const ReadingValues& v, const std::string& body_margin,
+                                 bool force_body_leading = true);
 
 // 中西文间隙的像素值（em × 字号）。绘制侧唯一出口。
 float cjk_latin_gap_px(const ReadingValues& v);

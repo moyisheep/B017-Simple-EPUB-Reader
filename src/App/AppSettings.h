@@ -97,7 +97,7 @@ struct AppSettings {
     // 视口分页，A4 版式未实现）。旧 setting.toml 里残留的这几个键会被 load 忽略。
 
     int default_font_size = 16;
-    float default_line_height = 1.7;
+    float default_line_height = 1.7f;
     int default_document_width = 600;   // 与 document_width 初始值一致，否则"重置宽度"会跳到 800
     std::string font_name = "Georgia";
 

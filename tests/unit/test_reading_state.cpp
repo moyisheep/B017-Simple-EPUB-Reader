@@ -514,6 +514,20 @@ int main(int argc, char** argv)
               "字体族里的引号被转义（否则 CSS 语法被破坏）");
         check(got3.find("p{margin-top:12px;}") != std::string::npos, "段距写成 p 的 margin-top");
         check(got3.find("px !important;") != std::string::npos, "覆盖字号带 !important");
+
+        // 行距覆盖书内声明的范围（设计裁决 2026-12-23）：只压正文构件，
+        // 标题/预排/表格不在选择器里；:has 用来排除带块级子元素的 div。
+        const std::string forced = reading::build_typography_css(base_values(), "16px", true);
+        check(forced.find("p,li{line-height:24px !important;}") != std::string::npos,
+              "行距覆盖：p / li 带 !important");
+        check(forced.find("div:not(:has(p,div,ul,ol,table,pre,blockquote,h1,h2,h3,h4,h5,h6)){"
+                          "line-height:24px !important;}") != std::string::npos,
+              "行距覆盖：只压纯文字 div（:has 排除块级容器）");
+        check(forced.find("h1") == std::string::npos || forced.find("h1{") == std::string::npos,
+              "行距覆盖：标题不在选择器表里");
+        const std::string plain = reading::build_typography_css(base_values(), "16px", false);
+        check(plain.find("!important") == std::string::npos,
+              "行距覆盖关（FXL/竖排）时不起任何强制规则");
     }
 
     // ------------------------------------------------------------
