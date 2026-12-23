@@ -86,7 +86,11 @@ void toc_enter_overlay() {
     // ① 先退分栏：分栏还握着 win1_ 指针时会把目录按分栏几何 SetSize，必须先摘。
     if (g_host.splitter->IsSplit() && g_host.toc->GetParent() == g_host.splitter)
         g_host.splitter->Unsplit(g_host.toc);
-    // ② 再改父级；③ 铺满内容区并抬到最上层（Raise = 移到 children_ 末尾）。
+    // ② 分栏记账也要改：Unsplit 后 win1_ 仍指着目录，splitter->Layout() 会继续按
+    //    「只有一个子窗」的分支给**目录**铺满、把 canvasWrap 留在旧宽（实测 679→900
+    //    时画布停在 663、目录被拉成 900）。改登记成 canvasWrap 独占整幅。
+    g_host.splitter->Initialize(g_host.canvasWrap);
+    // ③ 再改父级；④ 铺满内容区并抬到最上层（Raise = 移到 children_ 末尾）。
     toc_reparent(g_host.toc, g_host.canvasWrap);
     g_host.toc->SetPosition(wxPoint(0, 0));
     g_host.toc->SetSize(g_host.canvasWrap->GetClientRect());
@@ -151,6 +155,9 @@ void apply_toc_layout(bool show) {
         if (want == TocMode::Overlay) toc_enter_overlay();
         else if (want == TocMode::Split) toc_enter_split();
         else toc_enter_hidden();
+        // 切态后立刻把两窗几何落地：本次 SIZE 可能就来自「分栏替目录铺满」那一步，
+        // 不主动排一次，画布会停在上一态的宽（SIZE 不会再自己来一遍）。
+        if (g_host.splitter) g_host.splitter->Layout();
     }
     g_tocLayoutBusy = false;
     toc_sync_overlay_geometry();
