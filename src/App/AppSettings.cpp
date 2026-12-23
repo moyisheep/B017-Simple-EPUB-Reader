@@ -178,11 +178,13 @@ namespace {
     }
 
     // [statusbar] 键集：与 Constants.h kStatusItems 的 ini_key 一致（ASCII）
-    // open_time 只对 SR_TRACE=open 诊断模式下的「打开 Xs（解包/解析/排版/首帧）」
-    // 一行生效：无诊断数据时该段整段不渲染，键存在与否都不产生噪音。
+    // open_time = 开书四段耗时（解包/解析/排版/首帧）。C18（2026-12-23）起测量常开，
+    // 只在本次开书真的闭合后才有值；没开过书时该段不渲染。
     const char* const kStatusKeys[] = {
         "page", "info", "progress", "current", "time", "font_name", "font_size",
         "line_height", "doc_width", "zoom", "format", "encoding", "frame_rate", "render_speed",
+        // C17（2026-12-23 用户裁定）：性能两段的「明细（均·高·低）」是独立开关，默认开。
+        "perf_detail",
         "hover_text", "open_time",
         // 2026-12-22：新增的「第 N/M 节」字段必须登记，否则 status_item_visible 恒真、
         // 右键菜单里也没有它的开关——「有字段但不可控」。
@@ -380,9 +382,10 @@ namespace {
         doc.insert_or_assign("mru_max", s.mru_max);
 
         toml::table statusbar;
+        statusbar.insert_or_assign("schema", s.statusbar_schema);
         for (const char* k : kStatusKeys) {
-            // 缺键时必须用与 status_item_visible 同一个默认（缩放/版宽/帧率/渲染耗时/编码/
-            // 阅读时长默认关），否则「没写过 setting.toml」与「写过但缺这个键」两侧口径分叉：
+            // 缺键时必须用与 status_item_visible 同一个默认（C17 起默认全开），否则
+            // 「没写过 setting.toml」与「写过但缺这个键」两侧口径分叉：
             // 保存写成 1、读回来变可见，而内存里的默认是不可见。2026-12-23 test_settings_toml
             // 的 ROUNDTRIP 就是被 time/doc_width/zoom/frame_rate 这四条拖红的。
             const auto it = s.statusbar_items.find(k);
@@ -554,12 +557,29 @@ namespace {
         s.mru_max = std::clamp(doc["mru_max"].value_or<int>(10), 1, 30);
 
         const auto statusbar = doc["statusbar"];
+        // C17 迁移（2026-12-23）：2026-12-22 那版 save_doc 把 16 个键全部写进 [statusbar]，
+        // 六个字段被写成显式 0——那是默认值，不是用户的选择。缺 schema 键 = 旧文件 ⇒ 把这
+        // 几项的显式 0 翻成 1（用户真正点过的取舍也会被翻一次，代价可接受）；有 schema 的
+        // 文件一律不动。每次保存都落 schema=2，迁移只可能发生一次。
+        const int schema = statusbar["schema"].value_or<int>(0);
+        const bool migrate = schema < 2;
+        s.statusbar_schema = 2;
         s.statusbar_items.clear();
         for (const char* k : kStatusKeys)
-            // 文件里没记录时用与 status_item_visible 相同的默认（诊断项/缩放/版宽默认关），
+            // 文件里没记录时用与 status_item_visible 相同的默认（C17 起默认全开），
             // 否则「没写过 setting.toml」与「写过但没这个键」两侧口径会分叉。
             s.statusbar_items[k] = statusbar[k].value_or<int>(
                                        AppSettings::status_item_default_off(k) ? 0 : 1) ? 1 : 0;
+        if (migrate) {
+            static const char* const kC17Fields[] = { "frame_rate", "render_speed", "zoom",
+                                                      "doc_width", "encoding", "time",
+                                                      "perf_detail", "open_time" };
+            for (const char* k : kC17Fields) {
+                if (statusbar[k].value_or<int>(1) != 0) continue;   // 只翻文件里显式写的 0
+                if (auto it = s.statusbar_items.find(k); it != s.statusbar_items.end())
+                    it->second = 1;
+            }
+        }
 
         // S-1 阶段 1：[tabs] 数组 of table → TabSession 集合
         s.tabs.clear();

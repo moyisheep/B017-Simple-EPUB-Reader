@@ -3653,9 +3653,12 @@ wxWindow* create_host(wxWindow* parent) {
     // [statusbar] 并 save_global 原子落盘，再重排状态行。
     static const char* const kStatusMenuKeys[] = {
         // 常驻左区取消后 "current"（章名）不再有对应字段，从菜单里移除，
-        // 避免出现"勾了没反应"的死开关；"encoding" 补进来（现在是默认关、可勾选）。
+        // 避免出现"勾了没反应"的死开关；"encoding" 补进来（C17 起默认可见、可勾选）。
+        // open_time 从 C18（2026-12-23）起进名单：开书四段耗时是常驻测量（不再只存在于
+        // SR_TRACE=open），所以它是一个真实可勾选的字段。
+        // perf_detail = 性能两段的「明细（均·高·低）」，默认开。共 14 项。
         "section", "page", "progress", "format", "font_size", "line_height", "encoding",
-        "time", "zoom", "doc_width", "frame_rate", "render_speed" };
+        "time", "zoom", "doc_width", "frame_rate", "render_speed", "perf_detail", "open_time" };
     auto status_context_menu = []() {
         static constexpr int kMenuIdBase = wxID_HIGHEST + 100;
         static constexpr int kHideId = wxID_HIGHEST + 120;
@@ -5096,10 +5099,14 @@ void update_status_context()
                 wxString::FromUTF8(homepage::format_total_time(sec, !en))).utf8_string()});
         }
     }
-    // 开书四段耗时（SR_TRACE=open 诊断）：只有本次开书真的打了点才出现，
-    // 正常模式没有数据 → 整段不显示，状态栏不多一行。
-    if (g_host.openTotalMs >= 0.0f && g_cfg.status_item_visible("open_time"))
-        segs.push_back({"open_time", open_time_text().utf8_string()});
+    // 开书四段耗时（C18 常开测量）：本次开书真的闭合了才出现（未开书 / 开书中途为 -1）；
+    // 行内默认给四段（用户要看的是分段耗时），宽度不够时由 fit() 降级成短值「打开 1.2s」。
+    if (g_host.openTotalMs >= 0.0f && g_cfg.status_item_visible("open_time")) {
+        const wxString shortText = wxString::Format(
+            wxString::FromUTF8(std::string(lang::tr("status.open_time_short")).c_str()),
+            open_time_value(g_host.openTotalMs));
+        segs.push_back({"open_time", open_time_text().utf8_string(), shortText.utf8_string()});
+    }
     // 性能指标（帧率 + 渲染速度）：不依赖是否在书内，首页/书内都显示；
     // 以状态栏右键「字段」逐项显隐为唯一开关（displayFrameRate 仅作兼容同步）。
     if (g_cfg.status_item_visible("frame_rate") ||
@@ -5110,27 +5117,35 @@ void update_status_context()
         const wxString labAvg = metricName("status.metric.avg", "均");
         const wxString labMax = metricName("status.metric.max", "高");
         const wxString labMin = metricName("status.metric.min", "低");
+        // 短形（`帧率：60` / `渲染：5.0ms`）总是先算出来：明细开关关 ⇒ 行内只有短形；
+        // 明细开 ⇒ 行内带 (均·高·低)，同时把短形交给 fit()，宽度不够时先降级成短形，
+        // 而不是把用户点名要看的整段丢掉（见 StatusFields::kShedDetail）。
+        const bool perfDetail = g_cfg.status_item_visible("perf_detail");
         if (g_cfg.status_item_visible("frame_rate")) {
             const wxString val = g_host.frameRateValue >= 0.0f
                 ? wxString::Format(wxT("%.0f"), g_host.frameRateValue) : wxString(wxT("--"));
-            wxString text = wxString::FromUTF8(std::string(lang::tr("status.frame_rate")).c_str()) + val;
-            if (g_host.frameRateSamples > 0) {
+            const wxString base =
+                wxString::FromUTF8(std::string(lang::tr("status.frame_rate")).c_str()) + val;
+            wxString text = base;
+            if (perfDetail && g_host.frameRateSamples > 0) {
                 text += wxString::Format(wxT(" (%s %.0f · %s %.0f · %s %.0f)"),
                     labAvg, g_host.frameRateAvg, labMax, g_host.frameRateMax,
                     labMin, g_host.frameRateMin);
             }
-            segs.push_back({"frame_rate", text.utf8_string()});
+            segs.push_back({"frame_rate", text.utf8_string(), base.utf8_string()});
         }
         if (g_cfg.status_item_visible("render_speed")) {
             const wxString val = g_host.renderMsLast >= 0.0f
                 ? wxString::Format(wxT("%.1fms"), g_host.renderMsLast) : wxString(wxT("--"));
-            wxString text = wxString::FromUTF8(std::string(lang::tr("status.render_speed")).c_str()) + val;
-            if (g_host.renderMsFrames > 0) {
+            const wxString base =
+                wxString::FromUTF8(std::string(lang::tr("status.render_speed")).c_str()) + val;
+            wxString text = base;
+            if (perfDetail && g_host.renderMsFrames > 0) {
                 text += wxString::Format(wxT(" (%s %.1f · %s %.1f · %s %.1f)"),
                     labAvg, g_host.renderMsAvg, labMax, g_host.renderMsMax,
                     labMin, g_host.renderMsMin);
             }
-            segs.push_back({"render_speed", text.utf8_string()});
+            segs.push_back({"render_speed", text.utf8_string(), base.utf8_string()});
         }
     }
     // Ctrl+hover 悬浮兜底：任何时候可查看完整字段列表（裁剪由视图按实测宽度决定）。

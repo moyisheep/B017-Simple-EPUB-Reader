@@ -162,19 +162,20 @@ struct AppSettings {
     // F2.4 状态栏信息位逐项显隐：INI [statusbar] 段（键=项名，见 Constants.h
     // kStatusItems 的 ini_key；值 0/1）。无记录的键 = 显示（默认全 1 = 现集合）。
     std::map<std::string, int> statusbar_items;
-    // 默认关闭的字段（2026-12-22 定）：诊断项（帧率/渲染）与「改完立刻有画面反馈」的两项
-    // （文档缩放/文档宽度）。字号与行距保留常驻——它们没有即时视觉反馈，撤掉等于用户调完
-    // 没有任何确认（「改字号时短暂浮层」尚未实现）。1024 窗实测：全开需 1362 px，只用
-    // 默认集后 590 px，章名才能拿到 ~29 字的宽度。
-    static bool status_item_default_off(const char* key)
+    // [statusbar] 段版本。2 = C17（字段默认全开）之后的语义；缺键 = 2026-12-22 那版
+    // （六个字段被 save_doc 全量写成显式 0，那不是用户点的）。读到缺 schema 的旧文件时
+    // apply_doc 把这几项的显式 0 翻成 1 并落 schema=2；有 schema 的文件一律不动。
+    int statusbar_schema = 2;
+    // 字段默认显隐的唯一出口：三处调用（status_item_visible / save_doc / apply_doc）都
+    // 走这里，改默认只改这一处，三侧口径不可能分叉。
+    // C17（2026-12-23 用户裁定）：「不要把我状态栏的条目帧率那些字段给隐藏了，我要看，
+    // 不要设置成调试模式才有，靠字段选择」+「用户自己定」⇒ **默认全部可见**，显隐只由
+    // 状态栏右键「字段」勾选决定。2026-12-22 曾把帧率/渲染当「诊断项」默认关，那等于
+    // 用隐藏字段当调试开关（用户报的就是这一条）。宽度不够时由 StatusBarView 按
+    // drop_order 收缩，不改默认显隐。
+    static bool status_item_default_off(const char* /*key*/)
     {
-        if (!key) return false;
-        // 默认集（1024 窗实测 590 px 内）：节位置 / 页码 / 进度 / 格式 / 字号 / 行距。
-        // 关：编码与阅读时长（2026-12-22 定），以及缩放/版宽（改完画面立刻有反馈）、
-        // 帧率/渲染（诊断项）。
-        return std::strcmp(key, "zoom") == 0 || std::strcmp(key, "doc_width") == 0 ||
-               std::strcmp(key, "frame_rate") == 0 || std::strcmp(key, "render_speed") == 0 ||
-               std::strcmp(key, "encoding") == 0 || std::strcmp(key, "time") == 0;
+        return false;
     }
     bool status_item_visible(const char* key) const
     {
