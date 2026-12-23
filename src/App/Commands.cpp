@@ -187,9 +187,11 @@ bool execute_impl(Cmd c)
     case Cmd::LineHeightUp:     host::line_height_step(+0.1f); return true;
     case Cmd::LineHeightDown:   host::line_height_step(-0.1f); return true;
     case Cmd::LineHeightReset:  host::line_height_reset();     return true;
-    case Cmd::LineSpacingCompact: host::line_spacing_preset(1.30f); return true;
-    case Cmd::LineSpacingNormal:  host::line_spacing_preset(1.50f); return true;
-    case Cmd::LineSpacingLoose:   host::line_spacing_preset(1.80f); return true;
+    // 行距三档按整数 DIP 落地（16 px 字号）：紧凑 24 / 标准 27 / 宽松 30。
+    // 存的是倍数，渲染时取整到设备像素（reading::build_typography_css）。
+    case Cmd::LineSpacingCompact: host::line_spacing_preset(1.50f);  return true;
+    case Cmd::LineSpacingNormal:  host::line_spacing_preset(1.70f);  return true;
+    case Cmd::LineSpacingLoose:   host::line_spacing_preset(1.875f); return true;
     case Cmd::PageMarginNarrow:   host::page_margin_preset(8);      return true;
     case Cmd::PageMarginMedium:   host::page_margin_preset(16);     return true;
     case Cmd::PageMarginWide:     host::page_margin_preset(28);     return true;

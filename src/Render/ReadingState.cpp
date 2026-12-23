@@ -2,6 +2,8 @@
 // 依赖仅标准库：Render/App/测试三个方向都能直接编译，不需要 litehtml/Skia。
 #include "ReadingState.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -10,7 +12,7 @@ namespace {
 
 // 指纹算法版本：样式生成或指纹口径变化时必须 +1，否则旧缓存（章高度表、
 // 文档缓存）会以「键相同」为由复用上一口径的结果。
-constexpr const char* kKeyVersion = "rs1";
+constexpr const char* kKeyVersion = "rs2";   // rs2：行高改按整数像素落地
 
 std::uint64_t fnv1a64(const char* data, std::size_t n, std::uint64_t seed = 1469598103934665603ull)
 {
@@ -281,11 +283,16 @@ StateMask ReadingState::publish(const ReadingValues& values)
 
 std::string build_typography_css(const ReadingValues& v, const std::string& body_margin)
 {
+    // 行高在渲染前落到**整数设备像素**：16 px 字号配 1.7 倍是 27.2，逐行取整会
+    // 让相邻行盒差 1 px（滚动时整片正文发丝闪烁）。倍数仍按原样存（兼容旧配置、
+    // 竖排列距也读它），这里一次取整后整章行盒高度恒定。
+    const int line_h_px = std::max(1, static_cast<int>(
+        std::lround(v.line_height * static_cast<float>(v.font_size))));
     // 拼接顺序与历史实现逐字节一致（见 tests/unit/test_reading_state.cpp 的
     // 期望串断言）：改顺序会让 cacheUserCss 比较失效，也会让旧 golden 无故变红。
     std::string css = "body{font-size:" + std::to_string(v.font_size) +
-                      "px;line-height:" + std::to_string(v.line_height) +
-                      ";margin:" + body_margin + ";";
+                      "px;line-height:" + std::to_string(line_h_px) +
+                      "px;margin:" + body_margin + ";";
     if (!v.font_family.empty())
         css += "font-family:\"" + css_quote(v.font_family) + "\",serif;";
     css += "}";

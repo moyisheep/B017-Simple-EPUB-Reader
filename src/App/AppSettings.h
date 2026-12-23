@@ -72,7 +72,9 @@ struct AppSettings {
     bool tooltipCtrlHover = true;
 
     int font_size = 16;
-    float line_height = 1.5f; //倍数
+    // 行距倍数：渲染前一律取整到设备像素（16 × 1.7 → 27 px），见
+    // reading::build_typography_css。1.7 ≈ 27/16，落在 CJK 正文 1.65–1.85 带内。
+    float line_height = 1.7f; //倍数
     // 流式正文档心边距（CSS px）。页族书（分页/FXL）恒贴边，不使用此值。
     // 默认 16 = 旧硬编码值，老用户升级后版式逐像素不变。
     int   body_margin_px = 16;
@@ -95,7 +97,7 @@ struct AppSettings {
     // 视口分页，A4 版式未实现）。旧 setting.toml 里残留的这几个键会被 load 忽略。
 
     int default_font_size = 16;
-    float default_line_height = 1.5;
+    float default_line_height = 1.7;
     int default_document_width = 600;   // 与 document_width 初始值一致，否则"重置宽度"会跳到 800
     std::string font_name = "Georgia";
 

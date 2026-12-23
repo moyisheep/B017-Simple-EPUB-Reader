@@ -1013,9 +1013,9 @@ private:
         check(5144, g_cfg.body_font_override);
         check(5145, g_cfg.body_font_family_override);
         // 排版预设：按当前值反推档位；值不在档位上时全不勾（不谎报当前档）。
-        check(5151, std::fabs(g_cfg.line_height - 1.30f) < 0.005f);
-        check(5152, std::fabs(g_cfg.line_height - 1.50f) < 0.005f);
-        check(5153, std::fabs(g_cfg.line_height - 1.80f) < 0.005f);
+        check(5151, std::fabs(g_cfg.line_height - 1.50f) < 0.005f);
+        check(5152, std::fabs(g_cfg.line_height - 1.70f) < 0.005f);
+        check(5153, std::fabs(g_cfg.line_height - 1.875f) < 0.005f);
         check(5161, g_cfg.body_margin_px == 8);
         check(5162, g_cfg.body_margin_px == 16);
         check(5163, g_cfg.body_margin_px == 28);
