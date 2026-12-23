@@ -29,4 +29,7 @@ std::string switch_selftest(const std::vector<int>& pages, int settle_ms);
 // 钩子自测：焦点环（Tab 序列 / Enter 激活）与 hover 命中文案。
 std::string input_selftest();
 
+// 钩子自测：书目行表 / 排序行序与命中 / 排序锚点 / 章节键盘焦点（一行 key=value）。
+std::string bug_selftest();
+
 } // namespace stats_win
