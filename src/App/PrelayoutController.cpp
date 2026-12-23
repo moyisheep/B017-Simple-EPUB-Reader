@@ -427,6 +427,13 @@ std::string build_user_css(bool body_margin_zero) {
     }
     if (g_host.active->book && !g_host.active->book->is_fxl()) {
         user_css += "img{max-width:100%;height:auto;}";
+        // SIMP-88：正文流的三类越界兜底——
+        //   ① 无空格长串（URL/长词）允许词内折行，不再被列右缘硬切（overflow-wrap 可继承）；
+        //   ② 独占一段的图片作块级排版，不吃 <p> 的首行缩进（2em 缩进会把它顶出列右缘）；
+        //   ③ <pre> 长行折行：白空格默认 `white-space:pre` 会溢出列宽，而本仓没有文本层横向滚动。
+        user_css += "body{overflow-wrap:break-word;}";
+        user_css += "p>img:only-child{display:block;text-indent:0;}";
+        user_css += "pre{white-space:pre-wrap;}";
     }
     // 印刷复制管线（sbo-rt-content）兼容：作者 CSS「#sbo-rt-content div{...white;
     // height:1008px}」会命中嵌套的不可见文字层（color:transparent），整页白盒
