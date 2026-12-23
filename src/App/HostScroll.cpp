@@ -642,7 +642,6 @@ void smooth_scroll_wheel(int dy_px) {
     const double now = smooth_now_ms();
     const float zoom = std::max(0.25f, g_host.active->zoom);
     const double cur = static_cast<double>(g_host.active->scroll_y);
-    const double vmax = std::max(0.0, static_cast<double>(g_host.active->doc_h) - viewport_h_doc());
     // 同一章/同一文档/同 zoom 视为同一串：保留目标并接续速度（C1 连续，无顿挫）。
     const bool sameCtx = g_curve.active && g_curve.doc == g_host.active->doc.get() &&
                          g_curve.spine == g_host.active->cur_spine &&
@@ -651,13 +650,34 @@ void smooth_scroll_wheel(int dy_px) {
     double v0 = sameCtx ? curve_vel(g_curve, now) : 0.0;
     double tgt = base + static_cast<double>(dy_px) / zoom;
     if ((tgt - cur) * v0 < 0.0) v0 = 0.0;      // 反向输入：刹住再走，不把反向速度带进新相位
-    tgt = std::clamp(tgt, 0.0, vmax);
+    // 目标钳制：连续流按「全书全局坐标」钳制，允许目标越过本章进入后续章。旧实现按本章
+    // doc_h-vh 钳制，章末时 tgt 被钉在 cur 上、又在下方的边界 early-return 里被丢掉，
+    // 于是连续滚动永远推不动 continuous_scroll_stream 的章界晋升——表现为「章末/短章滚不动」。
+    // 只有真到全书边界才允许丢掉这一次输入。曲线时长/步长等算法参数一律不动。
+    // 反臂开关：SR_SMOOTH_WHEEL_OLDCLAMP=1 复原「章内局部钳制 + 边界 early-return」，
+    // 用于同一二进制做「摘修法必须重现命中」的反证（否则要第二次编译）。
+    static const bool oldClamp = std::getenv("SR_SMOOTH_WHEEL_OLDCLAMP") != nullptr;
+    double distToLimit = 0.0;
+    if (!oldClamp && smooth_global_active()) {
+        const auto& bm = g_host.active->bookMetrics;
+        const double prefix = bm.prefix(g_host.active->cur_spine);
+        const double gmax = std::max(0.0, bm.total() - static_cast<double>(viewport_h_doc()));
+        const double gcur = prefix + cur;
+        const double gbase = prefix + base;
+        const double gtgt = std::clamp(gbase + static_cast<double>(dy_px) / zoom, 0.0, gmax);
+        tgt = gtgt - prefix;                   // 章内局部目标（可超出 doc_h，交给 tick 晋升/重定基）
+        distToLimit = std::fabs(gtgt - gcur);
+    } else {
+        const double vmax = std::max(0.0, static_cast<double>(g_host.active->doc_h) - viewport_h_doc());
+        tgt = std::clamp(tgt, 0.0, vmax);
+        distToLimit = std::fabs(tgt - cur);
+    }
     d5_scroll_trace("wheel_in", dy_px);
     smooth_dbg_log("input", 0.0, dy_px, static_cast<float>(now));
     g_lastInputMs = now;
     g_firstPixPending = true;
     smooth_dbg_log("wheel_v2", static_cast<double>(dy_px), 0, static_cast<float>(tgt));
-    if (std::fabs(tgt - cur) < 0.5) return;    // 已在边界：不拉起零长度曲线
+    if (distToLimit < 0.5) return;    // 真到全书边界：不拉起零长度曲线
     scroll_curve_begin(now, cur, v0, tgt, false);
     scroll_timer_start();
 }
