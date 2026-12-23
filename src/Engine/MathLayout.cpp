@@ -1074,10 +1074,13 @@ Box layout_sqrt(const MNode& n, int fs) {
     const int headInset = std::max(1, static_cast<int>(std::lround(0.06 * static_cast<double>(fs))));
     const int dx = std::max(1, rw - headInset);
     // 内容下移量：让**被开方体墨迹顶**落在「顶线底边 + gapInk」，而不是按 ascent 顶。
+    // 这个量必须**允许为负**：被开方体盒自带头部留空（STIX 的 x 墨迹顶只到 0.450em、
+    // A 到 0.674em），留空比 gap 大时就得把内容往上提，否则间隙等于留空本身
+    // （实测 max(1,·) 把 dy 夹住 ⇒ 同一条规则在 √A/√(x²+y²)/嵌套上给出 9/4/2 px）。
     const BoxInk radInk = ink_of(rad);
-    const int dy = std::max(1, t + gapInk - radInk.t);
+    const int dy = t + gapInk - radInk.t;
     b.w = rad.w + dx;
-    b.h = rad.h + dy;
+    b.h = std::max(rad.h + dy, t + 1 + (radInk.b - radInk.t));
     b.base = rad.base + dy;
     b.content = rad.content;
     MathOp radical;
@@ -1106,7 +1109,7 @@ Box layout_root(const MNode& n, int fs) {
     const int dx = std::max(1, rw - headInset);
     const BoxInk radInk = ink_of(rad);
     const BoxInk idxInk = ink_of(idx);
-    const int dy = std::max(1, t + gapInk - radInk.t);
+    const int dy = t + gapInk - radInk.t;   // 同上：可负，抵消被开方体盒自带的头部留空
     // 根指数放到钩子**左上**（MathML3 §3.5.4 / 所有浏览器口径；旧实现放在右上、被顶线横穿）。
     // 指数底边 = 根号墨迹底 − 0.55 × 根号墨迹高（STIX RadicalDegreeBottomRaisePercent）；
     // 整根式向右让位 max(0, degW + 0.065em − 0.335em)（KernBeforeDegree/KernAfterDegree）。
@@ -1118,7 +1121,8 @@ Box layout_root(const MNode& n, int fs) {
     const int idxW = idx.w > 0
         ? idx.w + static_cast<int>(std::lround(0.065 * static_cast<double>(fs))) : 0;
     b.w = idxW + dx + rad.w;
-    b.h = std::max(dy + rad.h, idxTopY + idx.h);
+    // 盒高必须同时罩住顶线（0..t）、被开方体墨迹底部与根指数
+    b.h = std::max({dy + rad.h, idxTopY + idx.h, t + 1 + (radInk.b - radInk.t)});
     b.base = dy + rad.base;
     b.content = rad.content || idx.content;
     MathOp radical;
