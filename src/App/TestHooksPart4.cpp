@@ -401,6 +401,12 @@ void poll_hooks_part4(const std::string& dir)
                        << " content_h=" << home::panel().ContentHeight()
                        << " rows=" << home::panel().data().rows.size()
                        << " pct=" << home::panel().data().progressPct
+                       // 卡片矩形取 Paint 里记录的落笔几何（不是按公式重算）：
+                       // 「卡外墨迹 == 0」这条判据只有拿真实矩形才有意义。
+                       << " card=" << home::panel().geom_card().x << ","
+                       << home::panel().geom_card().y << ","
+                       << home::panel().geom_card().width << ","
+                       << home::panel().geom_card().height
                        << " out=" << out;
                 }
             }
