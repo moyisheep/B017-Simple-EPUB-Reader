@@ -99,7 +99,8 @@ ThemeTokens make_dark()
     t.find_popup_focus = rgb(229, 229, 229);
     t.status_bg = rgb(29, 29, 29);            // surface
     t.content_bg = Color4F{ 18.f / 255.f, 18.f / 255.f, 18.f / 255.f, 1.f };
-    t.text_muted = rgb(115, 115, 115);        // ink3
+    // ink3 下限 #8A8A8A（评审：spec 的 #737373 在暗底上偏灰、读不清）
+    t.text_muted = rgb(138, 138, 138);
     t.danger = rgb(224, 147, 138);
     t.warning = rgb(214, 168, 94);
     t.success = rgb(134, 188, 150);
