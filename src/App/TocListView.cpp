@@ -895,7 +895,12 @@ wxFont TocListView::RowFont(int depth) const
     // L4 与 L5 同尺寸——它明确否决 9 px：中文在 100% 缩放下糊成色块，且「L4/L5 拉 1 px」
     // 的收益低于损失；这两级改由灰度 + 上距（3 vs 2）区分。
     static constexpr double kPx[5] = { 14.0, 13.0, 12.0, 11.0, 11.0 };
-    static constexpr int kWeight[5] = { 600, 550, 400, 400, 400 };
+    // 字重只能落在 400 / 700(粗) 两档：绘制路径把字重压成布尔粗体
+    // （`src/Platform/SdlCompat/SdlCompatDraw.cpp:60` `bold = weight >= 600`，
+    //  fontconfig 只请求 FC_WEIGHT_BOLD/REGULAR：`src/Render/SdlFont.cpp:240`），
+    // 所以 550 与 400 完全同一个字面——不可达。L1/L2 真正分层靠字号 14 vs 13、
+    // 灰度 #171717 vs #262626；字重按任务态取 600/600/400/400/400。
+    static constexpr int kWeight[5] = { 600, 600, 400, 400, 400 };
     const int lvl = std::clamp(depth, 0, 4);
     const double px = kPx[lvl];
     const int weight = kWeight[lvl];
