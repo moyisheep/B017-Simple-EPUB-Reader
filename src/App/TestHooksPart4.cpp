@@ -610,6 +610,9 @@ void poll_hooks_part4(const std::string& dir)
                        << " label=" << g_host.toc->RowPaintLabel(r) << "\n";
                 }
                 rf << "rows=" << n << "\n";
+                                // spec §12 栅格（逐行字号/字重/行高/L1 上距/编号列）：与绘制同源取值。
+                rf << g_host.toc->ProbeRowGrid();
+                rf << g_host.toc->ProbeTruncation();
                 rf.flush();
             }
         }
@@ -901,11 +904,12 @@ void poll_hooks_part4(const std::string& dir)
         // 会让 125% 下只截到左上 1/1.25——这是 ⑫/⑬ 两笔取证通道错的同一族。
         // 存在意义：滚动条拇指、目录栏这类独立子窗口此前没有任何真实界面证据。
         if (std::filesystem::exists(dir + "sr_test_window_png.txt")) {
-            std::string key, name;
+            std::string key, name, extra;
             {
                 std::ifstream f(dir + "sr_test_window_png.txt");
                 std::getline(f, key);
                 std::getline(f, name);
+                std::getline(f, extra);
             }
             std::filesystem::remove(dir + "sr_test_window_png.txt", hookEc);
             for (std::string* s : { &key, &name })
@@ -934,6 +938,11 @@ void poll_hooks_part4(const std::string& dir)
                 // 一帧不够：自绘控件（目录栏、滚动条）的 paint 可能排在定时器/布局之后，
                 // 只做一次 Refresh+Update 会抓到未绘制状态（整幅全黑）。与
                 // capture_find_bar_png 同口径：多轮 Refresh/Update/Yield 再 Blit。
+                // 自绘顶栏：mn=1 强制助记态（"文件(F)" + 字母下划线），缺省为常态。
+                if (key == "menubar") {
+                    if (auto* mb = dynamic_cast<UiMenuBar*>(win))
+                        mb->SetMnemonicVisibleForProbe(extra.find("mn=1") != std::string::npos);
+                }
                 for (int i = 0; i < 3; ++i) {
                     win->Refresh(false);
                     win->Update();

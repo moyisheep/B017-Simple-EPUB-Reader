@@ -106,6 +106,19 @@ public:
     std::string RowPaintLabel(int row) const;
     int RowPaintCount() const { return static_cast<int>(m_paintX.size()); }
     int RowHeightForProbe(int row) const { return RowHeightAt(row); }
+    // 取证（spec §12）：逐行栅格 —— depth / 字号 px / 字重 / 行高 / L1 前上距 / 标题列 x /
+    // 编号列宽与右缘 / 编号实测宽。数字全部取自绘制同源的 RowFont()/RowHeightAt()，
+    // 不是从公式另算一套。
+    std::string ProbeRowGrid();
+    // 取证（判据）：在目录面板**实际宽度**下，全模型逐行算「标题测量宽 > 可用宽」的比例，
+    // 分别按「无缩进（spec §12）」与「有缩进（旧口径 12 DIP/级，封顶 3 级）」两种栅格。
+    // 用来回答「去缩进会不会让截断变多」——不是靠肉眼，是逐行测量。
+    std::string ProbeTruncation();
+    int TitleColXForProbe() const { return TitleColX(); }
+    int NumberColWidthForProbe() const { return NumberColWidth(); }
+    int RowTopGapForProbe(int row) const { return RowTopGapAt(row); }
+    int CollapsibleRowsForProbe() const;   // 有子项的可见行数（折叠承载得住缩到 20–40 行）
+    int CollapsedRowsForProbe() const;     // 当前处于折叠态的行数
     void ApplyTheme() { Refresh(false); }
     // 取证用：把某一行置为 hover 态（mock 要拍 hover 态；桌面抓图不可用，无法真移鼠标）。
     void HoverRowForProbe(int row);
@@ -152,6 +165,13 @@ private:
     // 行高按行类型取；行索引一律走累积高度前缀和 m_rowTop。
     enum class RowKind { Volume, Part, Chapter, Section };
     int RowHeight(RowKind kind) const;
+    // spec §12 栅格（全部 DIP）：编号列 52 + 列后间距 10，四级同一列（C3：不缩进）。
+    wxFont RowFont(int depth) const;      // 层级字号/字重阶梯
+    wxFont NumberFont() const;            // 编号列 11
+    int NumberColWidth() const;
+    int NumberColRightX() const;
+    int TitleColX() const;
+    int RowTopGapAt(int row) const;       // L1 前上距 12（第一行除外）
     RowKind RowKindOf(int row) const;
     int RowHeightAt(int row) const;
     int RowH() const { return RowHeight(RowKind::Chapter); }   // 兼容旧调用点（章行高）

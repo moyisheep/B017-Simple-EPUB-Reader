@@ -807,22 +807,59 @@ private:
     }
 
     // 菜单栏构建（初始装配与语言切换重建共用同一函数；文案全部 lang::tr()）。
-    // IA（6 顶级）：文件 / 阅读 / 视图 / 工具 / 设置 / 帮助，按「对象 → 动作 → 帮助」归位。
+    // IA（4 顶级，spec §13）：文件 / 阅读 / 视图 / 帮助。
+    // 原「工具」「设置」不再单独成列：检索与阅读行为并进「阅读」，排版与显示开关并进
+    // 「视图」，程序级设置（偏好/语言/高级）归「文件」。**命令一条不丢**——改前 6 个
+    // 顶层里的每条 ID 在新结构里都还在（改前/改后的 sr_test_menutree 逐条对照）。
     wxMenuBar* build_menu_bar()
     {
-        // 文件：文档入口（打开 / 最近 / 主页）→ 书籍信息 → 退出。
+        // 文件：文档进出（打开 / 最近 / 关闭 / 主页 / 书籍信息）→ 程序级设置（偏好 /
+        // 语言 / 高级）→ 输出（截图）→ 退出。
         auto* menuFile = new wxMenu();
         menuFile->Append(IDM_PORT_OPEN, tr_wx("menu.file.open"));
         m_recentMenu = new wxMenu();
         menuFile->AppendSubMenu(m_recentMenu, tr_wx("home.section.recent"));
-        menuFile->Append(IDM_PORT_HOME, tr_wx("menu.file.home"));
+        // §13 的「关闭」= 关闭当前书（与 Ctrl+W 同一命令，原在「视图 ▸ 标签」组里）。
+        menuFile->Append(IDM_PORT_TAB_CLOSE, tr_wx("menu.tab.close"));
         menuFile->AppendSeparator();
+        menuFile->Append(IDM_PORT_HOME, tr_wx("menu.file.home"));
         menuFile->Append(IDM_PORT_BOOKINFO, tr_wx("menu.tools.bookinfo"));
+        menuFile->AppendSeparator();
+        menuFile->Append(IDM_PORT_PREFS, tr_wx("menu.settings.preferences"));
+        // 语言同样互斥：单选项 + 勾选态按 g_cfg.ui_lang（0/1/2）同步。
+        auto* menuLang = new wxMenu();
+        menuLang->AppendRadioItem(5111, tr_wx("menu.settings.lang_auto"));
+        menuLang->AppendRadioItem(5112, tr_wx("menu.settings.lang_zh"));
+        menuLang->AppendRadioItem(5113, tr_wx("menu.settings.lang_en"));
+        menuFile->AppendSubMenu(menuLang, tr_wx("menu.settings.language"));
+        menuFile->Append(IDM_PORT_ADVANCED, tr_wx("menu.settings.advanced"));
+        menuFile->AppendSeparator();
+        menuFile->Append(IDM_PORT_SHOT, tr_wx("menu.view.shot"));
         menuFile->AppendSeparator();
         menuFile->Append(IDM_PORT_EXIT, tr_wx("menu.file.exit"));
 
-        // 阅读：重排 → 排版（调整 / 选项 / 布局 / 平滑滚动）→ 自动滚屏组。
+        // 阅读：目录 → 检索与导航 → 滚屏行为 → 统计（原「工具」整组并入这里）。
         auto* menuReading = new wxMenu();
+        menuReading->AppendCheckItem(5121, tr_wx("menu.view.toc"));
+        menuReading->AppendSeparator();
+        menuReading->Append(IDM_PORT_FIND, tr_wx("menu.find"));
+        menuReading->Append(IDM_PORT_FIND_FULL, tr_wx("menu.find_full"));
+        menuReading->Append(IDM_PORT_GOTO, tr_wx("menu.tools.goto"));
+        menuReading->Append(IDM_PORT_PALETTE, tr_wx("menu.tools.palette"));
+        // SIMP-9：正文链接返回上一位置（与 Alt+Left 同一命令；脚注弹窗预览不压栈）。
+        menuReading->Append(5015, view_label(cmds::Cmd::NavBack));
+        menuReading->AppendSeparator();
+        menuReading->AppendCheckItem(IDM_PORT_AUTOSCROLL, tr_wx("menu.autoscroll"));
+        menuReading->AppendCheckItem(IDM_PORT_AUTOSCROLL_PAUSE, tr_wx("menu.autoscroll_pause"));
+        menuReading->Append(5148, tr_wx("menu.autoscroll_faster"));
+        menuReading->Append(5149, tr_wx("menu.autoscroll_slower"));
+        // 平滑滚动属于显示行为，与滚屏同为「阅读时的动效」，不再单独成组。
+        menuReading->AppendCheckItem(5147, tr_wx("menu.reading.smooth_scroll"));
+        menuReading->AppendSeparator();
+        menuReading->Append(IDM_PORT_STATS, tr_wx("menu.settings.stats"));
+
+        // 视图：排版（调整 / 排版 / 布局）→ 重排 → 主题与字体 → 显示开关 → 全屏。
+        auto* menuView = new wxMenu();
         // 排版调整：显式白名单 12 项（按字号 / 行距 / 宽度 / 缩放分组）。
         auto* menuAdjust = new wxMenu();
         static const CmdEntry kAdjustEntries[] = {
@@ -847,9 +884,7 @@ private:
                 menuAdjust->AppendRadioItem(5153, tr_wx("layout.line_loose"));
             }
         }
-        menuReading->AppendSubMenu(menuAdjust, tr_wx("menu.reading.adjust"));
-        // SIMP-9：正文链接返回上一位置（与 Alt+Left 同一命令；脚注弹窗预览不压栈）。
-        menuReading->Append(5015, view_label(cmds::Cmd::NavBack));
+        menuView->AppendSubMenu(menuAdjust, tr_wx("menu.reading.adjust"));
         // D7 排版二级子菜单：段距 / 首行缩进 / 两端对齐 / 字号覆盖 / 字体覆盖。
         auto* menuTypeset = new wxMenu();
         menuTypeset->AppendCheckItem(5141, tr_wx("layout.para_space"));
@@ -863,7 +898,7 @@ private:
         menuTypeset->AppendRadioItem(5161, tr_wx("layout.margin_narrow"));
         menuTypeset->AppendRadioItem(5162, tr_wx("layout.margin_medium"));
         menuTypeset->AppendRadioItem(5163, tr_wx("layout.margin_wide"));
-        menuReading->AppendSubMenu(menuTypeset, tr_wx("menu.reading.typeset"));
+        menuView->AppendSubMenu(menuTypeset, tr_wx("menu.reading.typeset"));
         // 页面布局：四单选（互斥）→ 竖排 / FXL 双页 / 连续 → 分页 / 漫画。
         auto* menuLayout = new wxMenu();
         menuLayout->AppendRadioItem(5131, tr_wx("menu.reading.layout_single"));
@@ -878,26 +913,9 @@ private:
         menuLayout->AppendCheckItem(IDM_PORT_PAGEMODE, tr_wx("dlg.prefs.paged_mode"));
         menuLayout->AppendCheckItem(IDM_PORT_COMIC_RTL, tr_wx("menu.comic_rtl"));
         menuLayout->AppendCheckItem(IDM_PORT_COMIC_FIT, tr_wx("menu.comic_fit_width"));
-        menuReading->AppendSubMenu(menuLayout, tr_wx("menu.reading.layout"));
-        // 重排（F5）从「排版调整」三级提到一级：它是阅读中最常按的一个动作，
-        // 埋在二级菜单的末项等于没有入口。
-        menuReading->Append(5013, view_label(cmds::Cmd::Reload));
-        // 平滑滚动属于显示行为，与页面布局同组；旧版被两条分隔线夹成孤岛。
-        menuReading->AppendCheckItem(5147, tr_wx("menu.reading.smooth_scroll"));
-        menuReading->AppendSeparator();
-        menuReading->AppendCheckItem(IDM_PORT_AUTOSCROLL, tr_wx("menu.autoscroll"));
-        menuReading->AppendCheckItem(IDM_PORT_AUTOSCROLL_PAUSE, tr_wx("menu.autoscroll_pause"));
-        menuReading->Append(5148, tr_wx("menu.autoscroll_faster"));
-        menuReading->Append(5149, tr_wx("menu.autoscroll_slower"));
-
-        // 视图：面板显隐 → 主题 → 标签页（帧率/渲染速度已迁状态栏右键菜单）。
-        auto* menuView = new wxMenu();
-        menuView->AppendCheckItem(5121, tr_wx("menu.view.toc"));
-        menuView->AppendCheckItem(5122, tr_wx("menu.view.statusbar"));
-        menuView->AppendCheckItem(5124, tr_wx("menu.view.scrollbar"));
-        menuView->AppendCheckItem(5123, tr_wx("menu.view.menubar"));
-        // 全屏：瞬时态而非勾选设置（退出即按用户原有面板设置复原），故用普通项。
-        menuView->Append(5164, tr_wx("menu.view.fullscreen"));
+        menuView->AppendSubMenu(menuLayout, tr_wx("menu.reading.layout"));
+        // 重排（F5）：阅读中最常按的动作，与排版同组、一级可见。
+        menuView->Append(5013, view_label(cmds::Cmd::Reload));
         menuView->AppendSeparator();
         // 主题是互斥状态：单选项 + 勾选态由 RefreshMenuChecks 按 theme::id() 同步。
         auto* menuTheme = new wxMenu();
@@ -907,38 +925,20 @@ private:
         menuTheme->AppendRadioItem(5104, tr_wx("theme.green"));
         menuTheme->AppendRadioItem(5105, tr_wx("theme.contrast"));
         menuView->AppendSubMenu(menuTheme, tr_wx("menu.view.theme"));
+        menuView->Append(IDM_PORT_FONT, tr_wx("menu.settings.choose_font"));
         menuView->AppendSeparator();
+        menuView->AppendCheckItem(5122, tr_wx("menu.view.statusbar"));
+        menuView->AppendCheckItem(5124, tr_wx("menu.view.scrollbar"));
+        // 标签页：关闭项已归「文件 ▸ 关闭」，这里只留切换与总开关（不在两处重复）。
         auto* menuTabs = new wxMenu();
         menuTabs->Append(IDM_PORT_TAB_NEXT, tr_wx("menu.tab.next"));
         menuTabs->Append(IDM_PORT_TAB_PREV, tr_wx("menu.tab.prev"));
-        menuTabs->Append(IDM_PORT_TAB_CLOSE, tr_wx("menu.tab.close"));
         menuTabs->AppendSeparator();
         menuTabs->AppendCheckItem(IDM_PORT_TABS_TOGGLE, tr_wx("menu.tab.enable"));
         menuView->AppendSubMenu(menuTabs, tr_wx("menu.top.tabs"));
-
-        // 工具：检索（查找 / 全书 / 命令面板）→ 画面（图片窗 / 截图）→ 统计。
-        auto* menuTools = new wxMenu();
-        menuTools->Append(IDM_PORT_FIND, tr_wx("menu.find"));
-        menuTools->Append(IDM_PORT_FIND_FULL, tr_wx("menu.find_full"));
-        menuTools->Append(IDM_PORT_PALETTE, tr_wx("menu.tools.palette"));
-        menuTools->Append(IDM_PORT_GOTO, tr_wx("menu.tools.goto"));
-        menuTools->AppendSeparator();
-        menuTools->Append(IDM_PORT_SHOT, tr_wx("menu.view.shot"));
-        menuTools->AppendSeparator();
-        menuTools->Append(IDM_PORT_STATS, tr_wx("menu.settings.stats"));
-
-        // 设置：偏好 / 字体 / 语言 → 高级。
-        auto* menuSettings = new wxMenu();
-        menuSettings->Append(IDM_PORT_PREFS, tr_wx("menu.settings.preferences"));
-        menuSettings->Append(IDM_PORT_FONT, tr_wx("menu.settings.choose_font"));
-        // 语言同样互斥：单选项 + 勾选态按 g_cfg.ui_lang（0/1/2）同步。
-        auto* menuLang = new wxMenu();
-        menuLang->AppendRadioItem(5111, tr_wx("menu.settings.lang_auto"));
-        menuLang->AppendRadioItem(5112, tr_wx("menu.settings.lang_zh"));
-        menuLang->AppendRadioItem(5113, tr_wx("menu.settings.lang_en"));
-        menuSettings->AppendSubMenu(menuLang, tr_wx("menu.settings.language"));
-        menuSettings->AppendSeparator();
-        menuSettings->Append(IDM_PORT_ADVANCED, tr_wx("menu.settings.advanced"));
+        menuView->AppendCheckItem(5123, tr_wx("menu.view.menubar"));
+        // 全屏：瞬时态而非勾选设置（退出即按用户原有面板设置复原），故用普通项。
+        menuView->Append(5164, tr_wx("menu.view.fullscreen"));
 
         // 帮助：快捷键帮助 → 关于。
         auto* menuHelp = new wxMenu();
@@ -950,8 +950,6 @@ private:
         bar->Append(menuFile, tr_wx("menu.top.file"));
         bar->Append(menuReading, tr_wx("menu.top.reading"));
         bar->Append(menuView, tr_wx("menu.top.view"));
-        bar->Append(menuTools, tr_wx("menu.top.tools"));
-        bar->Append(menuSettings, tr_wx("menu.top.settings"));
         bar->Append(menuHelp, tr_wx("menu.top.help"));
         return bar;
     }

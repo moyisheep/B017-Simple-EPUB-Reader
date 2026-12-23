@@ -16,6 +16,7 @@ namespace theme {
 // token 清单（详见 docs/analysis/05-ui-ux.md C 节）
 // B1：面板视图色收口为可移植 ColorRGBA8（A,R,G,B 序）；消费点在使用处转
 // 中性 UI 类型，头文件不依赖任何平台头文件。
+// 禁止控件名（menu_/popup_/find_/toc_/btn_/dialog_/card_）。状态在 custom_theme::build() 里派生。
 struct ThemeTokens {
     ColorRGBA8 window_bg;        // 窗口/面板背景（TocPanel/StatsPanel/FontPanel/查找条）
     ColorRGBA8 text_primary;     // 主文字
@@ -53,16 +54,45 @@ struct ThemeTokens {
     ColorRGBA8 warning;        // 警告、截断提示
     ColorRGBA8 success;        // 完成、校验通过
 
+    // v4（C6「设计从长远看」）：系统级语义 token，纯新增、不改既有字段名。
+    // 命名只按「类别_级别」，**不出现任何控件名**——加了 menu_hover 就会一路长出
+    // toc_hover / btn_hover / tab_active，每个控件各漂一点，第四套主题要重挑几十个值。
+    // 状态色在 custom_theme::build()/五套预设里**算好存起来**，绘制点只读、不做逐帧混合。
+    ColorRGBA8 bg_elevated;   // 抬升面：菜单/弹层/对话框底（比 window_bg 高一层）
+    ColorRGBA8 focus_ring;    // 焦点环（外描边 1.5 DIP、0.75 alpha 由绘制点取）
+    ColorRGBA8 shadow_rgb;    // 弹层阴影色（alpha 由 Elevation 给，不另存 token）
+    bool is_dark = false;     // 亮暗标志：阴影强度/叠色方向只读它，不各自判亮度
+
     // 字段数守卫：所有 token 只有 ColorRGBA8 与唯一的 Color4F 两种形态且无填充，
     // 因此 sizeof 可反推字段数。新增字段必须同步 +1，否则下面的 static_assert
     // 编译失败——v3 加 token 时五套预设的聚合初始化没跟上，导致 text_muted 变
     // (0,0,0,0) 整片不可见，这条守卫就是为那次事故加的。
-    static constexpr int kFieldCount = 21;
+    // v4：末尾多了 bool is_dark（结构体按 4 字节对齐补齐，故 +sizeof(int)）。
+    static constexpr int kFieldCount = 24;
 };
 
 static_assert(sizeof(ThemeTokens) ==
-                  (ThemeTokens::kFieldCount - 1) * sizeof(ColorRGBA8) + sizeof(Color4F),
+                  (ThemeTokens::kFieldCount - 1) * sizeof(ColorRGBA8) + sizeof(Color4F) +
+                      sizeof(int),
               "ThemeTokens 字段数变了：请同步 kFieldCount、五套预设的逐字段赋值与 test_theme_tokens");
+
+// ---- 抬升：三档（v4，C6）----------------------------------------------------
+// 只描述「这一层离画布多远」，底色/描边/阴影强度全部来自已经算好的 token，
+// 绘制点不挑 hex、不做逐帧混合（混合结果存进 token，可被单测锁住）。
+enum class Elevation : int { Flat = 0, Raised, Overlay };
+
+//   Flat    = bg_canvas，无框无影
+//   Raised  = window_bg + 1 DIP border（border_subtle）
+//   Overlay = bg_elevated + 1 DIP rule_strong（border_strong 角色）+ 阴影 shadow_rgb
+struct SurfaceSpec {
+    ColorRGBA8 fill;
+    ColorRGBA8 border;
+    float shadow_alpha = 0.0f;
+};
+SurfaceSpec surface_spec(const ThemeTokens& t, Elevation e);
+
+// 禁用态前景不透明度（0..1）。
+inline float disabled_ink_alpha() { return 0.40f; }
 
 // 预设 token（含派生面，任何字段都不会留空）。自定义主题以明暗最近的一档作
 // 语义色基准，避免 danger/warning/success 在自定义色下留空。

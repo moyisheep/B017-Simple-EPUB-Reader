@@ -96,6 +96,10 @@ void check_alive(const theme::ThemeTokens& t, const char* who)
         { "danger", &t.danger },
         { "warning", &t.warning },
         { "success", &t.success },
+        // v4 系统级语义（按「类别_级别」命名，不含控件名）
+        { "bg_elevated", &t.bg_elevated },
+        { "focus_ring", &t.focus_ring },
+        { "shadow_rgb", &t.shadow_rgb },
     };
     for (const Field& f : fields) {
         if (f.c->a == 0) {
@@ -151,6 +155,42 @@ int main()
         CHECK(!same(t.surface_sunken, ColorRGBA8{}));
         // 三级灰不能与主文字同值（那等于没有三级层级）。
         CHECK(!same(t.text_muted, t.text_primary));
+
+        // v4（C6）：系统级语义 token 的三条可量化判据。
+        //   1) 主文字对比度 ≥ 7（AAA 正文）；
+        //   2) 三级灰对比度 ≥ 3（三级灰是「微注释/页码」这个角色，spec 自己的
+        //      ink3 #858585 在 Paper 上只有 3.69 —— 4.5 会把现有五套主题里
+        //      三套的辅助文字判红，属另一条改动，这里先锁住角色下限并逐套报数）；
+        //   3) 抬升面必须与画布不同（相同等于没有层级）。
+        {
+            const float cr_ink = theme::contrast_ratio(t.text_primary, t.window_bg);
+            const float cr_muted = theme::contrast_ratio(t.text_muted, t.window_bg);
+            std::printf("v4: %-8s ink/bg=%.2f muted/bg=%.2f elevated=(%u,%u,%u) dark=%d\n",
+                        preset_name(id), cr_ink, cr_muted, t.bg_elevated.r, t.bg_elevated.g,
+                        t.bg_elevated.b, t.is_dark ? 1 : 0);
+            CHECK(cr_ink >= 7.0f);
+            CHECK(cr_muted >= 3.0f);
+            CHECK(!same(t.bg_elevated, t.window_bg));
+            // 抬升面的灰阶必须朝「离画布更远」的方向（亮主题更亮、暗主题更亮一档）。
+            const long luma_sign = static_cast<long>(theme::luma(t.bg_elevated)) -
+                                   static_cast<long>(theme::luma(t.window_bg));
+            CHECK(luma_sign > 0);
+            // 别名口径（v4）：抬升面 / 强描边 / 焦点环三项必须与既有字段同值。
+            CHECK(same(t.find_popup_bg, t.bg_elevated));
+            CHECK(same(t.find_popup_border, t.rule_strong));
+            CHECK(same(t.find_popup_focus, t.focus_ring));
+            // hover 底必须是中性的（向正文色偏），且真的偏离画布 ≥3 亮度：
+            // 混强调色的旧口径在彩色主题下会把每一行都染色。
+            const float dh = theme::luma(t.hover_bg) - theme::luma(t.window_bg);
+            const float dh_ink = theme::luma(t.hover_bg) - theme::luma(t.text_primary);
+            CHECK((dh < 0.0f ? -dh : dh) >= 3.0f);
+            CHECK((dh < 0.0f) == (dh_ink > 0.0f));   // 落在 bg 与 ink 之间（中性）
+            CHECK(!same(t.hover_bg, t.accent_soft));
+            const theme::SurfaceSpec ov = theme::surface_spec(t, theme::Elevation::Overlay);
+            CHECK(same(ov.fill, t.bg_elevated));
+            CHECK(same(ov.border, t.rule_strong));
+            CHECK(ov.shadow_alpha == (t.is_dark ? 0.35f : 0.08f));
+        }
 
         // v7：命中底的可量化判据（Captain 2026-12-20 定调）。
         //   · 不透明度固定 140（token 自带，渲染侧不再硬编码）；

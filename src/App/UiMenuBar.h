@@ -14,8 +14,10 @@
 
 #include <wx/menu.h>
 #include <wx/panel.h>
+#include <wx/weakref.h>
 
 #include <functional>
+#include <string>
 #include <vector>
 
 class UiMenuPopup;
@@ -72,17 +74,28 @@ public:
     void SetGlobalKeySink(std::function<bool(wxKeyEvent&)> fn) { m_globalKeySink = std::move(fn); }
     void ApplyTheme() { Refresh(false); }
 
+    // 助记符显隐（spec §13）：标签里的 "(&F)" 默认**不画**，只在按住 Alt、顶栏有焦点、
+    // 或某个菜单已展开时显示，并在助记字母下画 1 DIP 下划线（Win10/11 惯例）。
+    bool MnemonicVisible() const;
+    void SetMnemonicVisibleForProbe(bool on);   // 探针强制打开（与真实路径同一段绘制）
+
+    // 取证：顶栏几何与文案（DIP / 未缩放前的值），供「高 28、无 (F)、显示 4 项」核对。
+    std::string ProbeBar() const;
+
 protected:
     wxSize DoGetBestSize() const override;
 
 private:
     struct Entry {
-        wxString text;
+        wxString text;         // 常态文案（助记符已剥掉）
+        wxString mnText;       // 助记态文案（"文件(F)"；无括号形式时与 text 同）
+        int mnIndex = -1;      // mnText 里助记字母的字符下标（-1 = 无下划线）
         wxChar mnemonic = 0;   // 大写 ASCII，0 表示无
         wxRect rect;
     };
 
     void Rebuild();
+    void SyncMnemonicVisual();
     void OnPaint(wxPaintEvent& e);
     void OnDown(wxMouseEvent& e);
     void OnMotion(wxMouseEvent& e);
@@ -95,6 +108,9 @@ private:
     std::vector<Entry> m_entries;
     int m_hover = -1;
     int m_open = -1;
+    bool m_mnForced = false;   // 探针开关：只加不减，真实触发条件仍在 MnemonicVisible()
+    bool m_mnShown = false;    // 上一帧的助记态（只在翻转时请求重画）
+    wxWeakRef<wxWindow> m_keyWatch;   // 已挂按键监听的顶层窗口
     UiMenuPopup* m_popup = nullptr;
     std::function<bool(wxKeyEvent&)> m_globalKeySink;
 };

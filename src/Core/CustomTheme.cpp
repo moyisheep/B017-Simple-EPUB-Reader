@@ -98,6 +98,14 @@ ThemeTokens build(const ColorRGBA8& bg, const ColorRGBA8& fg, const ColorRGBA8& 
     t.find_popup_focus = accent;
     t.status_bg = mix(bg, fg, 0.06f);
     t.content_bg = Color4F{bg.r / 255.0f, bg.g / 255.0f, bg.b / 255.0f, 1.0f};
+    // v4 系统级语义：抬升面从自定义底色向正文色抬一小步（不套预设的绝对色），
+    // 叠色按明暗取反，焦点环取自定义 accent。
+    t.bg_elevated = mix(bg, fg, 0.06f);
+    t.focus_ring = accent;
+    t.shadow_rgb = ColorRGBA8{ 255, 0, 0, 0 };
+    t.is_dark = lum < 0.5;
+    // v4：hover 底改中性叠色（不向 accent 混），强调色只留给选中与焦点环。
+    t.hover_bg = mix(bg, fg, lum < 0.5 ? 0.08f : 0.05f);
     return t;
 }
 
