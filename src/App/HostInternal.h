@@ -663,4 +663,15 @@ void export_stats_markdown(const StatsPage& page);
 void export_stats_csv(const StatsData& data);
 void export_stats_markdown(const StatsData& data);
 
+// SIMP-39 阶段四：HostNav.cpp（原 HostContract.cpp F 块）共享的计数器与助手。
+// g_refine* 是原 HostContract.cpp 文件级 static，定义已随 jump_maybe_refine 搬进 HostNav.cpp；
+// 校验统计出口 pl_jump_refine_stats() 仍在 HostContract.cpp，故在此 extern。
+extern int g_refineCalls;
+extern int g_refineNewSkip;
+extern int g_refineHidden;
+extern int g_refineRan;
+extern double g_refineMaxResid;
+// 文本书相邻章预排版（定义仍留在 HostContract.cpp，HostNav.cpp 的 jump_to_global_impl 也调用）。
+void text_prefetch_neighbors();
+
 } // namespace ui_portable
