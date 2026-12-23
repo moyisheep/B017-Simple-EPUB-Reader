@@ -458,6 +458,10 @@ void refresh_palette_rows();
 void close_palette_impl();
 void activate_palette_row(int idx);
 std::string window_book_title(Book* b, const std::string& path);
+// D6：窗口标题唯一文本口径与唯一写入出口（控制字符剔除 + 空白折叠 + 码点截断至
+// 64 并以 U+2026 收尾）。开书入口与状态更新同用一份，SetTitle 入参有界。
+std::string window_title_text(const std::string& book, const std::string& chapter);
+void apply_window_title(const std::string& book, const std::string& chapter);
 bool statusbar_any_field_visible();
 void apply_status_theme();
 void apply_panel_theme();   // 目录树/画布容器底色随主题刷新

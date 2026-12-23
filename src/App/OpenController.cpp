@@ -978,14 +978,8 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     }   // 页族书同步出文档 → 排版段闭合
     if (g_host.canvas && g_host.active->doc) g_host.canvas->Update();
     // batch16 遗留-3：窗口标题随书名更新（沿父链找 wxFrame；argv/菜单/拖放
-    // 三种入口统一在此生效）
-    for (wxWindow* w = g_host.canvas; w; w = w->GetParent()) {
-        if (auto* frame = dynamic_cast<wxFrame*>(w)) {
-            frame->SetTitle(L"SimpleReader - " +
-                wxString::FromUTF8(window_book_title(b.get(), path)));
-            break;
-        }
-    }
+    // 三种入口统一在此生效）。D6：走唯一出口（与状态更新同一份截断/清理规则）。
+    apply_window_title(window_book_title(b.get(), path), std::string());
     if (open_trace_enabled()) {
         // tab=新建标签页/切页；recorder=记录库建行+open_event（UI 线程 SQLite）；
         // setup=高度表重建/缓存清空/换书重置/set_book/驱逐；toc=目录树重建；
