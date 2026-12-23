@@ -239,8 +239,8 @@ static void test_defaults()
                                        "section"};
     CHECK(a.statusbar_items.size() == sizeof(kStatusKeys) / sizeof(kStatusKeys[0]));
     for (const char* k : kStatusKeys) {
-        // 默认可见性以 AppSettings::status_item_default_off 为准：缩放/版宽/诊断项默认关，
-        // 其余默认开。**不要在这里写死「恒为 1」**——字段默认值改了会让整节假红
+        // 默认可见性以 AppSettings::status_item_default_off 为准：C17 起全部默认开。
+        // **不要在这里写死「恒为 1」**——字段默认值改了会让整节假红
         // （2026-12-23 就是「section 字段没登记进本清单」把这一节拖红的）。
         const int want = AppSettings::status_item_default_off(k) ? 0 : 1;
         CHECK(a.statusbar_items.at(k) == want);

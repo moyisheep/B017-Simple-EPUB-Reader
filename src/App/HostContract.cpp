@@ -3653,7 +3653,7 @@ wxWindow* create_host(wxWindow* parent) {
     // [statusbar] 并 save_global 原子落盘，再重排状态行。
     static const char* const kStatusMenuKeys[] = {
         // 常驻左区取消后 "current"（章名）不再有对应字段，从菜单里移除，
-        // 避免出现"勾了没反应"的死开关；"encoding" 补进来（现在是默认关、可勾选）。
+        // 避免出现"勾了没反应"的死开关；"encoding" 补进来（C17 起默认可见、可勾选）。
         "section", "page", "progress", "format", "font_size", "line_height", "encoding",
         "time", "zoom", "doc_width", "frame_rate", "render_speed" };
     auto status_context_menu = []() {

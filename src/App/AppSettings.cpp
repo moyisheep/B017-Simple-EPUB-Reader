@@ -381,8 +381,8 @@ namespace {
 
         toml::table statusbar;
         for (const char* k : kStatusKeys) {
-            // 缺键时必须用与 status_item_visible 同一个默认（缩放/版宽/帧率/渲染耗时/编码/
-            // 阅读时长默认关），否则「没写过 setting.toml」与「写过但缺这个键」两侧口径分叉：
+            // 缺键时必须用与 status_item_visible 同一个默认（C17 起默认全开），否则
+            // 「没写过 setting.toml」与「写过但缺这个键」两侧口径分叉：
             // 保存写成 1、读回来变可见，而内存里的默认是不可见。2026-12-23 test_settings_toml
             // 的 ROUNDTRIP 就是被 time/doc_width/zoom/frame_rate 这四条拖红的。
             const auto it = s.statusbar_items.find(k);
@@ -554,7 +554,7 @@ namespace {
         const auto statusbar = doc["statusbar"];
         s.statusbar_items.clear();
         for (const char* k : kStatusKeys)
-            // 文件里没记录时用与 status_item_visible 相同的默认（诊断项/缩放/版宽默认关），
+            // 文件里没记录时用与 status_item_visible 相同的默认（C17 起默认全开），
             // 否则「没写过 setting.toml」与「写过但没这个键」两侧口径会分叉。
             s.statusbar_items[k] = statusbar[k].value_or<int>(
                                        AppSettings::status_item_default_off(k) ? 0 : 1) ? 1 : 0;
