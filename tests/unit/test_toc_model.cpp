@@ -396,60 +396,28 @@ int main()
         CHECK(six.nodes[4].depth == 4 && six.nodes[5].depth == 5);
         CHECK(six.nodes[6].depth == 5 && six.nodes[7].depth == 4);
 
-        // 缩进阶梯与封顶。
-        CHECK(toc_model::depth_indent(0) == 0);
-        CHECK(toc_model::depth_indent(1) == 12);
-        CHECK(toc_model::depth_indent(2) == 24);
-        CHECK(toc_model::depth_indent(3) == 36);
-        CHECK(toc_model::depth_indent(4) == 36);    // L4 封顶
-        CHECK(toc_model::depth_indent(5) == 36);
-        CHECK(toc_model::depth_indent(9) == 36);
-
-        // L1–L3：行号进编号列（右对齐），标题落在列后。
-        for (int d = 0; d <= 2; ++d) {
+        // v10（设计系统 §5，用户硬约束「目录不用缩进」）：**零缩进**，
+        // 层级只靠字号/字重/灰度；编号一律进右对齐编号列（56/48 宽够放 "1.1.1.1"）。
+        for (int d = 0; d <= 9; ++d) CHECK(toc_model::depth_indent(d) == 0);
+        for (int d = 0; d <= 6; ++d) {
             const toc_model::RowInk ink = toc_model::row_ink(d);
-            CHECK(ink.number_drawn);
-            CHECK(!ink.number_inline);
-            CHECK(ink.number_x == ink.indent + 22);
-            CHECK(ink.title_x == ink.indent + 22 + 8);
+            CHECK(ink.number_drawn);         // 每级都画行号（列宽放得下完整编号）
+            CHECK(!ink.number_inline);       // 不再内联进标题
+            CHECK(ink.indent == 0);          // 零缩进
+            CHECK(ink.title_x == 0);         // 标题起点由渲染层按列宽算（同一左边界）
         }
-        // L4：编号并入标题，列宽仍占（标题起点不变）。
-        {
-            const toc_model::RowInk ink = toc_model::row_ink(3);
-            CHECK(ink.number_drawn);
-            CHECK(ink.number_inline);
-            CHECK(ink.title_x == 36 + 22 + 8);
-        }
+        // 列宽/间距常量与 spec §5 一致（宽窗 56/12，窄窗 48/10）。
+        CHECK(toc_model::kNumberColWideDip == 56);
+        CHECK(toc_model::kNumberColNarrowDip == 48);
+        CHECK(toc_model::kNumberGapWideDip == 12);
+        CHECK(toc_model::kNumberGapNarrowDip == 10);
+        CHECK(toc_model::kRowHWideDip == 32);
+        CHECK(toc_model::kRowHNarrowDip == 36);
 
-        // L5/L6：不画行号，但**仍占编号列** —— 标题起始 x 落在同一条右缘之后，
-        // 否则深层行会比父级更靠左（用户 2026-12-22 复审报的「层级回弹」）。
-        int deep = 0;
-        for (size_t i = 0; i < six.nodes.size(); ++i) {
-            const Node& n = six.nodes[i];
-            if (n.depth < 4) continue;
-            ++deep;
-            const toc_model::RowInk ink = toc_model::row_ink(n.depth);
-            CHECK(!ink.number_drawn);
-            CHECK(!ink.number_inline);
-            CHECK(ink.title_x == ink.indent + 22 + 8);
-            // 非空断言：模型确实给这一行算出了编号，否则「不画」是空转。
-            CHECK(!toc_model::inline_prefix(n).empty());
-            // 行文本串：不并入编号时就是标签本身，行首不得出现编号前缀。
-            const std::string rowText = n.label;
-            CHECK(rowText.compare(0, toc_model::inline_prefix(n).size(),
-                                  toc_model::inline_prefix(n)) != 0);
-            // 对照侧：同级行若把编号画出来（v8 口径），行首**会**出现编号——证明上面
-            // 的断言不是恒真。
-            CHECK(toc_model::inline_prefix(n).find('.') != std::string::npos);
-        }
-        CHECK(deep == 4);   // L4 兄弟 ×1 + L5 ×2 + L6 ×1：样本数必须 > 0，且与夹具层级数一致
-
-        // 左边界单调：每一层的标题起点不得比上一层更靠左（允许相等）。
+        // 左边界单调（零缩进下恒真，作为回归护栏保留）。
         for (int d = 1; d <= 6; ++d) {
             CHECK(toc_model::row_ink(d).title_x >= toc_model::row_ink(d - 1).title_x);
         }
-    }
-
     // ---- 折叠态不变式（2026-12-22）----------------------------------------
     // 三列表：A / A.1 / A.1.1 / A.2 / A.2.1 / B，可折叠父 = A、A.1、A.2。
     // 顺序：先证样本非空 → 再证折叠真的藏 → 最后证来回一趟不失真。

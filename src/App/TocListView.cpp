@@ -860,10 +860,12 @@ void TocListView::DrawExpandedOverlay(wxDC& dc)
 
 int TocListView::RowHeight(RowKind kind) const
 {
-    // v9：行高统一（约 2.0 em），不再按层级变高——层级由缩进与颜色表达，
-    // 「大小不一的杂牌列表」是用户点名要去掉的观感。
-    if (toc_v9_enabled())
-        return std::max(20, static_cast<int>(std::lround(Em() * 2.0 * 1.0)));
+    // v10（设计系统 §5）：行高统一 —— 宽窗 32 / 窄窗 36 DIP，行间 0（靠行高）。
+    if (toc_v9_enabled()) {
+        const bool narrow = GetClientSize().GetWidth() < static_cast<int>(680 * DpiS());
+        return std::max(20, static_cast<int>(std::lround(
+            (narrow ? toc_model::kRowHNarrowDip : toc_model::kRowHWideDip) * DpiS())));
+    }
     const double px = kind == RowKind::Volume    ? 34.0
                       : kind == RowKind::Part    ? 30.0
                       : kind == RowKind::Chapter ? 28.0
@@ -958,6 +960,18 @@ int TocListView::TitlePx(wxDC& dc, int row) const
     }
     dc.SetFont(f);
     return dc.GetTextExtent(wxString::FromUTF8(n.label.c_str())).x;
+}
+
+// 层级字体（设计系统 §5）：L1 14/700、L2 13/600、L3 13/400、L4+ 12/400。
+// 本后端字重只有「<600 常规 / ≥600 粗体」两档（SdlCompatDraw.cpp），所以 600 与 700
+// 同形，500 与 400 同形；这里按规范写数值，不另造档位。
+static wxFont toc_level_font(const wxFont& base, int depth)
+{
+    wxFont f = base;
+    const int px = depth <= 0 ? 14 : (depth == 3 ? 12 : 13);
+    f.SetPixelSize(wxSize(0, px));
+    f.SetWeight(depth <= 0 ? 700 : depth == 1 ? 600 : 400);
+    return f;
 }
 
 int TocListView::MarqueeSpanOf(int row) const
@@ -1093,16 +1107,11 @@ std::string TocListView::ProbeHoverLoop()
 
 wxColour TocListView::DepthInk(const theme::ThemeTokens& tk, int depth) const
 {
-    // 一级主色，往下逐级降一档（向底色混合）：0.70 / 0.50 / 0.40。
-    // 层级只用「一档」差：100 / 80 / 65 / 55%。旧的 70/50/40 越深越灰，
-    // 深层目录直接看不清（审评扣分项）；缩进与编号不变。
-    const double keep = depth <= 0 ? 1.0 : depth == 1 ? 0.80 : depth == 2 ? 0.65 : 0.55;
-    const auto mix = [&](unsigned char fg, unsigned char bg) {
-        return static_cast<unsigned char>(std::lround(bg + (fg - bg) * keep));
-    };
-    return wxColour(mix(tk.text_primary.r, tk.window_bg.r),
-                    mix(tk.text_primary.g, tk.window_bg.g),
-                    mix(tk.text_primary.b, tk.window_bg.b));
+    // 设计系统 §5：层级靠「字号/字重/灰度」之一档差，且全部取 token：
+    // L1/L2 = ink（字重区分），L3 = ink2，L4+ = ink3（Paper #858585 / Ink #737373）。
+    if (depth <= 1) return uikit::Col(tk.text_primary);
+    if (depth == 2) return uikit::Col(tk.text_secondary);
+    return uikit::Col(tk.text_muted);
 }
 
 TocListView::RowKind TocListView::RowKindOf(int row) const
@@ -1123,7 +1132,13 @@ TocListView::RowKind TocListView::RowKindOf(int row) const
 
 int TocListView::RowHeightAt(int row) const
 {
-    const int base = RowHeight(RowKindOf(row));
+    int base = RowHeight(RowKindOf(row));
+    // L1（卷）组头前留 16 上距 + 1 条细线（spec §5）：间距算进行高，
+    // 行顶仍落在栅格上，滚动/命中只认这一份高度。
+    if (toc_v9_enabled() && row >= 0 && row < static_cast<int>(m_rows.size())) {
+        const toc_model::Row& r = m_rows[static_cast<size_t>(row)];
+        if (r.depth == 0) base += static_cast<int>(std::lround(toc_model::kGroupGapDip * DpiS()));
+    }
     if (Mode() == HoverMode::Grow && row == m_growRow && row >= 0)
         return base + static_cast<int>(std::lround(20 * DpiS()));   // 多出的一行（正文 14 + 行距）
     return base;
@@ -1451,96 +1466,81 @@ void TocListView::OnPaint(wxPaintEvent&)
         if (r.node < 0 || r.node >= static_cast<int>(m_model.nodes.size())) continue;
         const toc_model::Node& n = m_model.nodes[static_cast<size_t>(r.node)];
         const int y = RowTopOf(row);
-        const int rowH = RowHeightAt(row);
         const bool selected = r.node == m_sel;
-        // 卷行 = 顶级分组行：小字重600 + 第三档灰度，上方 1px 分隔线（不进滚动条留白）。
-        const bool group = !n.children.empty() && r.depth == 0;
+        // 卷行 = 顶级分组行（spec §5：L1 14/700 ink，前 +16 上距 + 1 条细线）。
+        const bool group = (r.depth == 0 && !n.children.empty());
+        // 扁平书（无卷层）里 depth 0 就是「章」：按 L2 一档呈现，不套卷的大字重。
+        const int lvl = (r.depth == 0 && n.children.empty()) ? 1 : r.depth;
 
-        if (selected) {
-            dc.SetPen(*wxTRANSPARENT_PEN);
-            dc.SetBrush(wxBrush(col(tk.accent_soft)));
-            dc.DrawRectangle(0, y, sz.x, rowH);
-        } else if (row == m_hover) {
+        const int rowH = RowHeightAt(row);
+        const int groupGap = (v9 && r.depth == 0)
+                                 ? static_cast<int>(std::lround(toc_model::kGroupGapDip * DpiS()))
+                                 : 0;
+        const int baseH = std::max(1, rowH - groupGap);
+        const bool narrowRow =
+            GetClientSize().GetWidth() < static_cast<int>(680 * DpiS());
+
+        // 选中态只靠「当前项竖条 + 字重」表达（spec §5），不再整行铺淡底：
+        // 整行底色会让目录看起来像复选框列表。悬停仍是 surface 淡底（交互反馈）。
+        if (row == m_hover) {
             dc.SetPen(*wxTRANSPARENT_PEN);
             dc.SetBrush(wxBrush(col(tk.hover_bg)));
-            dc.DrawRectangle(0, y, sz.x, rowH);
+            dc.DrawRectangle(0, y + groupGap, sz.x, baseH);
         }
 
-        // v8/v9：逐行分割线全部去掉——行与行靠留白与层级区分，不再画线。
-        if (!v9 && group) {
+        // L1 组头：上距之后一条 1 DIP 细线（细线 + 上距一起表示「新的一卷」）。
+        if (v9 && r.depth == 0 && groupGap > 0) {
             dc.SetPen(wxPen(col(tk.border), 1));
-            dc.DrawLine(padX, y, titleRight, y);
+            dc.DrawLine(padX, y + groupGap, titleRight, y + groupGap);
         }
 
-        // 当前项：左侧 2 DIP 竖条，长度 = 行高 60%、垂直居中（旧值只有 42% 且偏上，
-        // 看起来像一根文本光标）；颜色 = 主题 accent，不是纯黑。
+        // 层级字体（字号 + 字重）与灰度是唯一的层级手段（目录零缩进）。
+        const wxFont rowFont = v9 ? toc_level_font(chapterFont, lvl)
+                                  : (group ? groupFont : (selected ? chapterSelFont : chapterFont));
+        dc.SetFont(rowFont);
+        const int textH = dc.GetCharHeight();
+        const int textY = y + groupGap + (baseH - textH) / 2;
+
+        // v10 栅格：左边界恒定；编号列宽 56（窄窗 48）右对齐、列后 12（窄窗 10）。
+        const int originX = v9 ? TextOriginX() : padX;
+        const int colW = static_cast<int>(std::lround(
+            (narrowRow ? toc_model::kNumberColNarrowDip : toc_model::kNumberColWideDip) * DpiS()));
+        const int colGap = static_cast<int>(std::lround(
+            (narrowRow ? toc_model::kNumberGapNarrowDip : toc_model::kNumberGapWideDip) * DpiS()));
+        const int numRight = originX + colW;
+        const int titleX = originX + colW + colGap;
+
+        // 当前项竖条：挂标题左缘 -8（宽窗 -10），宽 2、高 12（宽窗 20）、圆角 1。
         if (selected) {
-            const int markH = std::max(6, static_cast<int>(std::lround(rowH * 0.6)));
+            const int barH = static_cast<int>(std::lround(
+                (narrowRow ? toc_model::kBarHNarrowDip : toc_model::kBarHWideDip) * DpiS()));
+            const int barInset = static_cast<int>(std::lround(
+                (narrowRow ? toc_model::kBarInsetNarrowDip : toc_model::kBarInsetWideDip) * DpiS()));
+            const int barW = std::max(2, static_cast<int>(std::lround(2 * DpiS())));
             dc.SetPen(*wxTRANSPARENT_PEN);
             dc.SetBrush(wxBrush(col(tk.accent)));
-            dc.DrawRectangle(static_cast<int>(4 * DpiS()), y + (rowH - markH) / 2,
-                             std::max(2, static_cast<int>(2 * DpiS())), markH);
+            dc.DrawRoundedRectangle(titleX - barInset, textY + (textH - barH) / 2, barW, barH,
+                                    std::max(1, static_cast<int>(std::lround(1 * DpiS()))));
         }
 
-        dc.SetFont(v9 ? chapterFont : (group ? groupFont : (selected ? chapterSelFont : chapterFont)));
-        const int textH = dc.GetCharHeight();
-        // v9：文字落在行内（组间留白之后），垂直居中；行高统一 → 基线间隔恒定。
-        const int textY = y + (rowH - textH) / 2;
-
-        // 层级编号并入标题行（不单列）：标签自带编号时不重复画。
-        // v9：缩进按真实层级递增（步长递减），且作用于「编号+标题」整组——
-        // 编号列随之右移，不是只把文字推走。栅格常数与规则在 toc_model
-        //（depth_indent / row_ink），此处只做 DIP→设备像素换算。
-        const int indentD = v9 ? toc_model::depth_indent(r.depth) : 0;
-        const int indent = v9 ? std::min(static_cast<int>(std::lround(indentD * DpiS())),
-                                         std::max(0, (titleMaxX - padX) / 2))
-                              : 0;
-        int x = v9 ? TextOriginX() + indent : padX + indent;
-        const std::string prefix = toc_model::inline_prefix(n);
-        dc.SetTextForeground(v9 ? DepthInk(tk, r.depth) : col(tk.text_muted));
+        const std::string prefix = v9 ? toc_model::inline_prefix(n) : toc_model::inline_prefix(n);
+        int x = titleX;
         if (v9) {
-            const toc_model::RowInk ink = toc_model::row_ink(r.depth);
-            const int numGap = static_cast<int>(std::lround(toc_model::kNumberGapDip * DpiS()));
-            const int numRight = x + static_cast<int>(std::lround(toc_model::kNumberColumnDip * DpiS()));
-            const int titleX = x + static_cast<int>(std::lround(ink.title_x * DpiS()));
-            const bool hideNum = !ink.number_drawn;
-            const bool inlineNum = ink.number_inline;
-            if (hideNum) {
-                // 不画行号但**仍预留编号列宽 + 列后间距**：与 L4「编号内联」后的
-                // 落笔位置对齐。旧写法 x = titleX 让 L5/L6 落在 L4 的**编号**位上，
-                // 比 L4 的标题还左 35 px，层级反向。口径与 row_ink() 同源：那边也是
-                // 「不画行号仍占编号列」。
-                // 常量预留：编号列宽 + **两倍**列后间距。
-                // L4 的标题落在「内联编号实测宽 + 一个间距」之后，而 "1.1.1.1" 实测比
-                // kNumberColumnDip(22) 还宽一截（真书量到 34 DIP）；只预留一个间距会
-                // 差 5 px、L5 落在 L4 左边（真机：L4=149 / L5=144）。取两个间距作为
-                // 「标题列恰好越过内联编号」的常量余量，不去测前缀宽（不动绘制顺序）。
-                x = titleX +
-                    static_cast<int>(std::lround(toc_model::kNumberColumnDip * DpiS())) +
-                    2 * static_cast<int>(std::lround(toc_model::kNumberGapDip * DpiS()));
-            } else if (!prefix.empty()) {
+            // 编号列：右对齐、tabular、一律 ink3（值小标小，不与标题抢层级）。
+            dc.SetFont(rowFont);
+            dc.SetTextForeground(col(tk.text_muted));
+            if (!prefix.empty()) {
                 const wxString pre = wxString::FromUTF8(prefix.c_str());
-                const int preW = dc.GetTextExtent(pre).x;
-                if (inlineNum) {
-                    dc.DrawText(pre, titleX, textY);
-                    x = titleX + preW + numGap;
-                } else {
-                    dc.DrawText(pre, numRight - preW, textY);
-                    x = titleX;
-                }
-            } else {
-                x = titleX;   // 没有编号的行也落在同一标题列上（栅格优先）
+                dc.DrawText(pre, numRight - dc.GetTextExtent(pre).x, textY);
             }
         } else if (!prefix.empty()) {
+            dc.SetTextForeground(col(tk.text_muted));
             const wxString pre = wxString::FromUTF8(prefix.c_str());
             dc.DrawText(pre, x, textY);
             x += dc.GetTextExtent(pre).x + std::max(2, Em() / 3);
         }
 
-        // 标题：截断在页码前，页码位置不受影响；三级（深度≥2）用第三档灰度。
-        // v9：全目录同一字号、零 bold，层级只靠缩进与颜色。
-        const wxFont rowFont =
-            v9 ? chapterFont : (group ? groupFont : (selected ? chapterSelFont : chapterFont));
+        // 标题：截断在页码前；层级已由 rowFont（字号/字重）与 DepthInk（灰度）表达。
         dc.SetFont(rowFont);
         const wxString label = wxString::FromUTF8(n.label.c_str());
         wxString shown = label;
@@ -1555,7 +1555,7 @@ void TocListView::OnPaint(wxPaintEvent&)
         if (hmode == HoverMode::Grow && row == m_growRow) {
             const int lh = std::max(1, Em() + 6);
             const std::vector<wxString> lines = WrapLabel(dc, label, room + triW + 4, 2);
-            dc.SetTextForeground(v9 ? DepthInk(tk, r.depth) : col(tk.text_primary));
+            dc.SetTextForeground(v9 ? DepthInk(tk, lvl) : col(tk.text_primary));
             for (size_t li = 0; li < lines.size() && li < 2; ++li)
                 dc.DrawText(lines[li], x, textY + static_cast<int>(li) * lh);
             m_truncated[static_cast<size_t>(row)] = false;
@@ -1565,7 +1565,7 @@ void TocListView::OnPaint(wxPaintEvent&)
             // 裁在标题自己的起点上（不是面板左缘）：滚动时编号与缩进位原地不动，
             // 只有标题文字在框内移动——否则看上去像整行被推走。
             dc.SetClippingRegion(x, y, std::max(0, sz.x - x), rowH);
-            dc.SetTextForeground(v9 ? DepthInk(tk, r.depth) : col(tk.text_primary));
+            dc.SetTextForeground(v9 ? DepthInk(tk, lvl) : col(tk.text_primary));
             // 偏移按「整字符」实现：直接把整串画到负 x 时，GDI 在起点远在可视区外会整串不画
             // （实测 offset=span 那一帧整行空白）。改成跳过前若干字符 + 残余像素偏移。
             // 跳过的字符数按「前缀实测宽」二分求：逐字累加会和整串测量对不上
@@ -1615,7 +1615,7 @@ void TocListView::OnPaint(wxPaintEvent&)
             const wxString wBefore = wxString::FromUTF8(before.c_str());
             const wxString wMatched = wxString::FromUTF8(matched.c_str());
             const wxString wAfter = wxString::FromUTF8(after.c_str());
-            dc.SetTextForeground(v9 ? DepthInk(tk, r.depth) : col(ink));
+            dc.SetTextForeground(v9 ? DepthInk(tk, lvl) : col(ink));
             dc.DrawText(wBefore, labelEndX, textY);
             labelEndX += dc.GetTextExtent(wBefore).x;
             dc.SetFont(hitFont);
@@ -1633,7 +1633,7 @@ void TocListView::OnPaint(wxPaintEvent&)
             dc.DrawText(wAfter, labelEndX, textY);
             labelEndX += dc.GetTextExtent(wAfter).x;
         } else {
-            dc.SetTextForeground(v9 ? DepthInk(tk, r.depth) : col(ink));
+            dc.SetTextForeground(v9 ? DepthInk(tk, lvl) : col(ink));
             dc.DrawText(shown, x, textY);
             labelEndX = x + dc.GetTextExtent(shown).x;
         }
@@ -1667,6 +1667,48 @@ void TocListView::OnPaint(wxPaintEvent&)
             dc.DrawPolygon(3, tri);
         }
 
+    }
+
+    // L1（卷）组头吸顶（spec §5）：滚过组头后把「当前卷」钉在列表顶部。
+    // 只是绘制覆盖，不进入行高与命中——被盖住的那一行仍按原坐标接收点击。
+    if (v9 && !m_rows.empty()) {
+        int pin = -1;
+        const int topRow = std::clamp(m_top, 0, static_cast<int>(m_rows.size()) - 1);
+        for (int row = topRow; row >= 0; --row) {
+            if (m_rows[static_cast<size_t>(row)].depth == 0) { pin = row; break; }
+        }
+        if (pin >= 0 && RowTopOf(pin) < listTop) {
+            const toc_model::Row& pr = m_rows[static_cast<size_t>(pin)];
+            const toc_model::Node& pn = m_model.nodes[static_cast<size_t>(pr.node)];
+            const int h = RowHeightAt(pin);
+            dc.SetPen(*wxTRANSPARENT_PEN);
+            dc.SetBrush(wxBrush(col(tk.window_bg)));
+            dc.DrawRectangle(0, listTop, sz.x, h);
+            const bool narrowSticky =
+                GetClientSize().GetWidth() < static_cast<int>(680 * DpiS());
+            const int colWs = static_cast<int>(std::lround(
+                (narrowSticky ? toc_model::kNumberColNarrowDip : toc_model::kNumberColWideDip) * DpiS()));
+            const int colGs = static_cast<int>(std::lround(
+                (narrowSticky ? toc_model::kNumberGapNarrowDip : toc_model::kNumberGapWideDip) * DpiS()));
+            const int originXs = TextOriginX();
+            const int numRights = originXs + colWs;
+            const int titleXs = originXs + colWs + colGs;
+            const wxFont pinFont = toc_level_font(chapterFont, 0);
+            dc.SetFont(pinFont);
+            const int textY = listTop + (h - dc.GetCharHeight()) / 2;
+            const std::string pinPrefix = toc_model::inline_prefix(pn);
+            dc.SetTextForeground(col(tk.text_muted));
+            if (!pinPrefix.empty()) {
+                const wxString pre = wxString::FromUTF8(pinPrefix.c_str());
+                dc.DrawText(pre, numRights - dc.GetTextExtent(pre).x, textY);
+            }
+            dc.SetTextForeground(uikit::Col(tk.text_primary));
+            const wxString pinLabel = wxString::FromUTF8(pn.label.c_str());
+            dc.DrawText(uikit::Ellipsize(dc, pinLabel, std::max(10, titleRight - titleXs)),
+                        titleXs, textY);
+            dc.SetPen(wxPen(col(tk.border), 1));
+            dc.DrawLine(padX, listTop + h, titleRight, listTop + h);
+        }
     }
 
     // 过滤后一行都没有：给一句明确空态（否则是一整片空白，看不出是"无匹配"还是"没目录"）。

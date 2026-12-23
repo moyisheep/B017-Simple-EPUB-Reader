@@ -298,20 +298,22 @@ std::string inline_prefix(const Node& n)
 
 int depth_indent(int depth)
 {
-    return kIndentStepDip * std::clamp(depth, 0, kIndentCapLevel);
+    // v10（设计系统 §5，用户硬约束「目录不用缩进」）：所有层级同一左边界，
+    // 层级改由字号/字重/灰度表达。保留函数是为了让绘制与命中继续走同一处口径。
+    (void)depth;
+    return 0;
 }
 
 RowInk row_ink(int depth)
 {
+    // v10：编号一律进右对齐的编号列（56/48 宽足够放 "1.1.1.1"），不再内联/隐藏；
+    // 缩进恒 0。列宽与列后间距由渲染层按窗口宽度取（toc_model 的两个常量）。
     RowInk ink;
-    ink.indent = depth_indent(depth);
-    ink.number_drawn = depth < kNumberHiddenLevel;
-    ink.number_inline = ink.number_drawn && depth >= kNumberInlineLevel;
-    ink.number_x = ink.indent + kNumberColumnDip;
-    // 不显示行号时**仍预留编号列**。旧口径把这一列还给标题，结果 L5/L6
-    // 的标题回弹到缩进位（18 DIP），看起来比 L1 还靠左——层级在屏幕上崩掉。
-    // 现在不管画不画行号，标题起点都落在同一条右缘之后。
-    ink.title_x = ink.number_x + kNumberGapDip;
+    ink.indent = 0;
+    ink.number_drawn = depth >= 0;
+    ink.number_inline = false;
+    ink.number_x = 0;
+    ink.title_x = 0;
     return ink;
 }
 
