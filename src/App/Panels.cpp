@@ -653,7 +653,11 @@ std::string render_error_page(int errorKind, const std::string& bodyText,
         // 多除一次把 714 变成 571，留白少算 70，内容整体偏上）。
         viewport_h = static_cast<float>(std::max(1, g_host.canvas->GetClientSize().y));
     }
-    const float pad_top_raw = (viewport_h - 175.0f) * 0.5f - 24.0f;
+    // 组高按 design-spec §8 的版式重算（环 36 + 16 + 状态 16 + 8 + 标题 28 + 16 + 原因 20 +
+    // 8 + 可能原因 20 + 12 + 文件行 16 + 24 + 主按钮 36 + 12 + Esc 提示 16 = 284），
+    // 旧值 175 是四按钮版的量，沿用会把整组顶到视口上方。
+    const float kErrGroupH = 284.0f;
+    const float pad_top_raw = (viewport_h - kErrGroupH) * 0.5f - 24.0f;
     // 排障（SR_ERR_TRACE=1）：错误页几何链路第三跳——宿主算出的视口与留白。
     if (std::getenv("SR_ERR_TRACE") != nullptr) {
         char tbuf[256];
