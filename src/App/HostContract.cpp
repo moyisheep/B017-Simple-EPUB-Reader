@@ -3654,10 +3654,11 @@ void update_status_context()
         segs.push_back({"open_time", open_time_text().utf8_string(), shortText.utf8_string()});
     }
     // 性能指标（帧率 + 渲染速度）：不依赖是否在书内，首页/书内都显示；
-    // 以状态栏右键「字段」逐项显隐为唯一开关（displayFrameRate 仅作兼容同步）。
-    if (std::getenv("SR_DEBUG") != nullptr &&
-        (g_cfg.status_item_visible("frame_rate") ||
-         g_cfg.status_item_visible("render_speed"))) {
+    // 以状态栏右键「字段」逐项显隐为**唯一**开关（displayFrameRate 仅作兼容同步）。
+    // C17：这两个字段不许挂 SR_DEBUG —— 用户要的是「带不带调试开关都看得到」，
+    // 旧条件的 getenv 门会让默认启动直接看不到这两段。
+    if (g_cfg.status_item_visible("frame_rate") ||
+        g_cfg.status_item_visible("render_speed")) {
         auto metricName = [](const char* key, const char* def) {
             return wxString::FromUTF8(std::string(lang::tr_or(key, def)).c_str());
         };

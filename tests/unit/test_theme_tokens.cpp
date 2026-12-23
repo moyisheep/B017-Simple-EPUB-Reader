@@ -102,6 +102,16 @@ void check_alive(const theme::ThemeTokens& t, const char* who)
         { "focus_ring", &t.focus_ring },
         { "shadow_rgb", &t.shadow_rgb },
     };
+    // F6：kFieldCount 只锁「字段数」，锁不住「顺序与取值」。新增 token 时若忘了登记进
+    // 这张表，它的 alpha 就没人查（空 token 又会静默变黑）——这里让漏登记直接编不过。
+    const std::size_t n_fields = sizeof(fields) / sizeof(fields[0]);
+    const std::size_t k_colors = static_cast<std::size_t>(theme::ThemeTokens::kFieldCount - 1);
+    if (n_fields != k_colors) {
+        std::printf("FAIL %s: 字段表 %zu 项，kFieldCount 要求 %zu 个颜色字段"
+                    "（新增 token 必须登记进本表，否则 alpha=0 无人查）\n",
+                    who, n_fields, k_colors);
+        ++g_fail;
+    }
     for (const Field& f : fields) {
         if (f.c->a == 0) {
             std::printf("FAIL %s: 字段 %s 的 alpha 为 0（空 token）\n", who, f.name);
@@ -124,6 +134,60 @@ int main()
     const std::size_t expect_size =
         (theme::ThemeTokens::kFieldCount - 1) * sizeof(ColorRGBA8) + sizeof(Color4F) + sizeof(int);
     CHECK(sizeof(theme::ThemeTokens) == expect_size);
+
+    // ---- 量具自证（SIMP-73 F2）：对比度参考值全是独立算术常数 ----
+    // 五套主题的验收全部调用生产函数 theme::contrast_ratio（Theme.cpp），反伽马常数
+    // （0.04045 / 12.92 / 2.4）一旦写错，五主题会集体「通过」。这组 WCAG 参考值按
+    // 相对亮度定义手算，与实现无关（容差 0.01）：
+    //   #000000:#FFFFFF = (1.05)/(0.05)                    = 21.000
+    //   #767676:#FFFFFF = 1.05 / (0.18116 + 0.05)          = 4.542
+    //   #595959:#FFFFFF = 1.05 / (0.09990 + 0.05)          = 7.005
+    // 顺带把「按纯白算 4.54」这条口径钉死：同一 #767676 落在主题实底色上更低——
+    //   Sepia rgb(241,233,216) = 3.761、Green rgb(230,234,223) = 3.720。
+    {
+        struct Ref {
+            const char* name;
+            ColorRGBA8 fg, bg;
+            float want;
+        };
+        auto gray = [](int v) { return ColorRGBA8{ 255, static_cast<std::uint8_t>(v),
+                                                  static_cast<std::uint8_t>(v),
+                                                  static_cast<std::uint8_t>(v) }; };
+        auto rgb255 = [](int r, int g, int b) {
+            return ColorRGBA8{ 255, static_cast<std::uint8_t>(r), static_cast<std::uint8_t>(g),
+                               static_cast<std::uint8_t>(b) };
+        };
+        const Ref refs[] = {
+            { "#000000:#FFFFFF", gray(0), gray(255), 21.000f },
+            { "#767676:#FFFFFF", gray(118), gray(255), 4.542f },
+            { "#595959:#FFFFFF", gray(89), gray(255), 7.005f },
+            { "#767676:Sepia#F1E9D8", gray(118), rgb255(241, 233, 216), 3.761f },
+            { "#767676:Green#E6EADF", gray(118), rgb255(230, 234, 223), 3.720f },
+        };
+        for (const Ref& r : refs) {
+            const float got = theme::contrast_ratio(r.fg, r.bg);
+            const float d = got > r.want ? got - r.want : r.want - got;
+            std::printf("wcag: %-22s got=%.4f want=%.3f d=%.4f\n", r.name, got, r.want, d);
+            if (d > 0.01f) {
+                std::printf("FAIL wcag: %s 偏离 %.4f > 0.01（量具坏了 ⇒ 五主题验收作废）\n",
+                            r.name, d);
+                ++g_fail;
+            }
+        }
+    }
+
+    // ---- 颜色通道顺序自证（SIMP-73 F6）----
+    // ColorRGBA8 的构造是 (A, R, G, B)，alpha 在**第一位**；kFieldCount 只锁字段数，
+    // 不锁顺序与取值。这里用「构造参数 vs 成员」与「已知 hex token 反查」两路锁住。
+    {
+        const ColorRGBA8 probe = ColorRGBA8(7, 11, 13, 17);
+        CHECK(probe.a == 7 && probe.r == 11 && probe.g == 13 && probe.b == 17);
+        const theme::ThemeTokens light = theme::preset_tokens(theme::LIGHT);
+        // Paper ink = #171717：三通道同值且不透明 ⇒ 若 A/R 位置互换会立刻红。
+        CHECK(light.text_primary.a == 255);
+        CHECK(light.text_primary.r == 23 && light.text_primary.g == 23 &&
+              light.text_primary.b == 23);
+    }
 
     // ---- 五套预设：不留空 token，且语义色对得上声明值 ----
     for (int id = theme::LIGHT; id <= theme::CONTRAST; ++id) {

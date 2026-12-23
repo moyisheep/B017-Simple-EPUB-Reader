@@ -143,12 +143,16 @@ bool run_sample(const Sample& c, const char* tag) {
 }
 } // namespace
 
+// CTest SKIP_RETURN_CODE（SIMP-73 F1）：缺夹具 / pdfium 未部署 = 跳过。
+// 以前这里 return 0，CTest 记 passed ⇒ 没部署的树里 PDF 两条静默全绿。
+constexpr int kSkipExit = 77;
+
 int main(int argc, char** argv) {
     const std::string td = testdata_dir(argc, argv);
     const auto samples = find_all(td, {".mobi", ".azw3", ".azw"});
     if (samples.empty()) {
         std::printf("test_mobi: SKIP (no mobi/azw sample under %s)\n", td.c_str());
-        return 0;
+        return kSkipExit;   // CTest SKIP_RETURN_CODE：跳过错列，不算通过
     }
 
     bool any = false;
@@ -156,7 +160,11 @@ int main(int argc, char** argv) {
         std::printf("test_mobi: using %s\n", samples[i].path.c_str());
         if (run_sample(samples[i], "mobi")) any = true;
     }
-    if (!any) { std::printf("test_mobi: WARN no loadable fixture\n"); }
+    // 夹具在盘上却一本都打不开 = 真失败（旧写法只打 WARN 就返回 0，属假绿）。
+    if (!any) {
+        std::printf("FAIL test_mobi: %zu 个夹具在盘上但没有一本能打开\n", samples.size());
+        return 1;
+    }
 
     // 截断样本：必须干净返回 false，不得崩溃
     namespace fs = std::filesystem;

@@ -21,6 +21,10 @@
 #include <vector>
 
 #include "SdlCompatInternal.h"
+#include "../Render/SdlFont.h"   // SIMP-73 F1：显式 release_all() 后继续测量的回归
+
+#include <string>
+#include <thread>
 
 // sdl_compat 整对象链接会带进 SdlCompatCore.cpp 的 wxEntry，它引用应用侧 wxCreateApp。
 class wxApp;
@@ -127,11 +131,93 @@ void case_polygon_respects_clip()
     check(alpha_at(bmp, 24, 34) == 255, "clip_kept_for_later_draws", alpha_at(bmp, 24, 34), 255);
 }
 
+// ---- SIMP-73 F1：显式 release_all() 之后继续测量 ----
+// 旧实现里 measure_text 的键是 FT_Face 裸指针、且 release_all 不清这张表 ⇒ 释放后再
+// 遇到缓存未命中的串，会拿已 FT_Done_Face 的面去要字形（崩或垃圾宽度）。
+// 判据：释放前先量两条串（进缓存），释放后①同串宽度逐值不变 ②**新串**必须量出正宽度
+// ③再量一次同串仍相同（键没把两次不同的面混在一起）。
+void case_measure_survives_release()
+{
+    wxBitmap bmp(80, 60, 24);
+    wxMemoryDC dc(bmp);
+    const wxSize before1 = dc.GetTextExtent(wxString(L"release-guard 123"));
+    const wxSize before2 = dc.GetTextExtent(wxString(L"\x4E2D\x6587 456"));
+    render::sdl_detail::font_library().release_all();
+    const wxSize after1 = dc.GetTextExtent(wxString(L"release-guard 123"));
+    const wxSize after2 = dc.GetTextExtent(wxString(L"\x4E2D\x6587 456"));
+    const wxSize fresh = dc.GetTextExtent(wxString(L"brand new run after release 789"));
+    check(before1.x > 0 && after1.x == before1.x, "measure_same_string_after_release",
+          after1.x, before1.x);
+    check(before2.x > 0 && after2.x == before2.x, "measure_cjk_after_release", after2.x,
+          before2.x);
+    check(fresh.x > 0, "measure_new_string_after_release", fresh.x, 1);
+    dc.SelectObject(wxNullBitmap);
+}
+
+// ---- SIMP-73 F2：两线程各量 2 万次（旧实现是并发 insert unordered_map 的 UB）----
+// 判据两条：不崩；同一串的宽度在两线程里与单线程结果逐值一致（键不串面/不串字号）。
+void case_measure_concurrent()
+{
+    wxBitmap bmp_a(80, 60, 24), bmp_b(80, 60, 24);
+    const wxString probe(L"concurrent measure \x4E2D\x6587");
+    wxMemoryDC ref(bmp_b);
+    const int want = ref.GetTextExtent(probe).x;
+    ref.SelectObject(wxNullBitmap);
+
+    int got[2] = { -1, -1 };
+    auto worker = [&](int slot, wxBitmap& bmp) {
+        wxMemoryDC dc(bmp);
+        int last = -1;
+        for (int i = 0; i < 20000; ++i) {
+            last = dc.GetTextExtent(probe).x;
+            if (i % 1000 == 0) {
+                // 混入不同串，逼出插入路径（命中已缓存的键不会走到「要不要插」）。
+                dc.GetTextExtent(wxString::Format(wxT("filler-%d"), i));
+            }
+        }
+        got[slot] = last;
+        dc.SelectObject(wxNullBitmap);
+    };
+    std::thread t_a(worker, 0, std::ref(bmp_a));
+    std::thread t_b(worker, 1, std::ref(bmp_b));
+    t_a.join();
+    t_b.join();
+    check(want > 0 && got[0] == want && got[1] == want, "concurrent_measure_consistent",
+          got[0] == want ? got[1] : got[0], want);
+}
+
+// ---- SIMP-73 F3：匹配失败的族不得被永久记住 ----
+// 旧实现 `cache[key] = nullptr` 会把「这个族不存在」写死（字体后来可用也不重试）。
+// 判据：同一不存在的族连续请求两次，行为一致（不崩、不返回半截值）；随后换回存在的族，
+// 宽度必须与之前一致 —— 失败结果没有污染其它键。
+void case_measure_retries_missing_family()
+{
+    wxBitmap bmp(80, 60, 24);
+    wxMemoryDC dc(bmp);
+    const wxSize good = dc.GetTextExtent(wxString(L"Hello 123"));
+
+    wxFont missing(13, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL);
+    missing.face_ = L"SR No Such Family 9f3a";
+    dc.SetFont(missing);
+    const wxSize miss1 = dc.GetTextExtent(wxString(L"Hello 123"));
+    const wxSize miss2 = dc.GetTextExtent(wxString(L"Hello 123"));
+    check(miss1.x == miss2.x, "missing_family_stable", miss2.x, miss1.x);
+
+    wxFont back(13, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL);
+    dc.SetFont(back);
+    check(dc.GetTextExtent(wxString(L"Hello 123")).x == good.x, "family_recovers_after_failure",
+          dc.GetTextExtent(wxString(L"Hello 123")).x, good.x);
+    dc.SelectObject(wxNullBitmap);
+}
+
 } // namespace
 
 int main()
 {
     case_state_survives_polygon();
+    case_measure_survives_release();
+    case_measure_concurrent();
+    case_measure_retries_missing_family();
     case_polygon_actually_paints();
     case_polygon_respects_clip();
     std::printf("[drawstate] pass=%d fail=%d\n", g_pass, g_fail);

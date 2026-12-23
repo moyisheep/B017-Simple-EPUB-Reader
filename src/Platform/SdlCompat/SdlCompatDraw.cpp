@@ -52,10 +52,22 @@ struct TypefaceKeyHash {
 
 FT_Face primary_typeface(const std::wstring& face, int weight, bool italic)
 {
+    // 本表跨线程访问（measure_text 自述会被多线程调用），无锁 insert 是 UB；
+    // 键里带面代际：release_all()/面重建后缓存里的 FT_Face 已释放，必须整体作废。
+    static std::mutex cache_mtx;
     static std::unordered_map<TypefaceKey, FT_Face, TypefaceKeyHash> cache;
+    static std::uint64_t cache_gen = 0;
+    const std::uint64_t gen = ftface::face_generation();
     TypefaceKey key{face, weight, italic};
-    auto it = cache.find(key);
-    if (it != cache.end()) return it->second;
+    {
+        std::lock_guard<std::mutex> lk(cache_mtx);
+        if (cache_gen != gen) {
+            cache.clear();
+            cache_gen = gen;
+        }
+        auto it = cache.find(key);
+        if (it != cache.end()) return it->second;
+    }
 
     const bool bold = weight >= 600;
     std::string file; int idx = 0;
@@ -64,8 +76,15 @@ FT_Face primary_typeface(const std::wstring& face, int weight, bool italic)
     if (ftface::match_system_face(f8, bold, italic, file, idx)) tf = ftface::system_face(file, idx);
     if (!tf && ftface::match_system_face("sans-serif", bold, italic, file, idx))
         tf = ftface::system_face(file, idx);
-    cache[key] = tf;
-    return tf;
+    // 匹配失败**不进缓存**：字体后来装好/被登记必须能重试（负缓存会让整段文字永远不画）。
+    // 锁外做匹配（fontconfig 很慢），同名并发插入无害——system_face 自己按 file+index 去重。
+    if (!tf) return nullptr;
+    std::lock_guard<std::mutex> lk(cache_mtx);
+    if (cache_gen != gen) {
+        cache.clear();
+        cache_gen = gen;
+    }
+    return cache.emplace(key, tf).first->second;
 }
 
 FT_Face fallback_typeface(uint32_t cp, int /*weight*/, bool /*italic*/)
@@ -132,8 +151,11 @@ float measure_text(const std::wstring& text, const wxFont& f)
     // 字形加载已走线程字面（get_glyph 内部无线程争用），本表自身需要互斥。
     static std::mutex cache_mtx;
     static std::unordered_map<std::string, float> cache;
-    const std::string key = std::to_string(reinterpret_cast<std::uintptr_t>(primary)) + "|" +
-                            std::to_string(px) + "|" + plat::wide_to_utf8(text);
+    // 键里的面身份用（序号, 代际），不用 FT_Face 指针：指针会在 release_all()/克隆池
+    // 淘汰后被重新分配到同一地址，只按指针做键会命中已释放面的旧宽度。
+    const ftface::FaceCacheKey fid = ftface::face_cache_key(primary);
+    const std::string key = std::to_string(fid.serial) + ":" + std::to_string(fid.generation) +
+                            "|" + std::to_string(px) + "|" + plat::wide_to_utf8(text);
     {
         std::lock_guard<std::mutex> lk(cache_mtx);
         auto it = cache.find(key);

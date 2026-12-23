@@ -103,6 +103,10 @@ bool pdfium_unavailable(const std::string& err) {
 }
 } // namespace
 
+// CTest SKIP_RETURN_CODE（SIMP-73 F1）：缺夹具 / pdfium 未部署 = 跳过。
+// 以前这里 return 0，CTest 记 passed ⇒ 没部署的树里 PDF 两条静默全绿。
+constexpr int kSkipExit = 77;
+
 int main(int argc, char** argv) {
     const std::string td = testdata_dir(argc, argv);
     namespace fs = std::filesystem;
@@ -113,6 +117,8 @@ int main(int argc, char** argv) {
     fs::create_directories(gen_dir, ec);
 
     uint64_t pdf_bytes = 0;
+    // 缺样本 / pdfium 未部署 = 跳过（CTest 单列 skipped；旧写法 return 0 会假绿）。
+    bool skipped = false;
     const std::string good = find_largest_pdf(td, pdf_bytes);
 
     if (!good.empty()) {
@@ -122,7 +128,7 @@ int main(int argc, char** argv) {
         if (!ok && pdfium_unavailable(book.get_error())) {
             std::printf("test_pdf_stream: SKIP (pdfium unavailable: %s)\n",
                         book.get_error().c_str());
-            return 0;
+            return kSkipExit;
         }
         check(ok, "largest pdf loads");
         if (ok) {
@@ -149,6 +155,7 @@ int main(int argc, char** argv) {
         }
     } else {
         std::printf("test_pdf_stream: SKIP (no .pdf under %s)\n", td.c_str());
+        skipped = true;
     }
 
     // ---- 畸形/截断样本：干净失败，不崩溃 ----
@@ -181,6 +188,7 @@ int main(int argc, char** argv) {
     }
 
     if (g_fail) { std::printf("test_pdf_stream: %d FAILED\n", g_fail); return 1; }
+    if (skipped) return kSkipExit;
     std::printf("test_pdf_stream: %d checks passed\n", g_pass);
     if (!sr_test::cleanup_temp("pdf_stream", "test_pdf_stream")) {
         std::printf("FAIL: temp artifacts not cleaned\n");

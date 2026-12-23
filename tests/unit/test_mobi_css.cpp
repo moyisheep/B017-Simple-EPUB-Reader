@@ -283,6 +283,10 @@ int scan_all_samples(const std::string& td) {
 }
 } // namespace
 
+// CTest SKIP_RETURN_CODE（SIMP-73 F1）：缺夹具 / pdfium 未部署 = 跳过。
+// 以前这里 return 0，CTest 记 passed ⇒ 没部署的树里 PDF 两条静默全绿。
+constexpr int kSkipExit = 77;
+
 int main(int argc, char** argv) {
     namespace fs = std::filesystem;
     const std::string td = testdata_dir(argc, argv);
@@ -291,8 +295,11 @@ int main(int argc, char** argv) {
         return scan_all_samples(td);
 
     // ---- 1) MOBI7《理想国》----
+    // 两个分区各自跑没跑，决定「全量跳过」时以 SKIP_RETURN_CODE 退出。
+    bool ran_mobi7 = false, ran_kf8 = false;
     const std::string mobi = find_first(td, ".mobi");
     if (!mobi.empty()) {
+        ran_mobi7 = true;
         std::printf("test_mobi_css: MOBI7 sample=%s\n",
                     fs::path(mobi).filename().string().c_str());
         mobi::MobiBook book;
@@ -339,6 +346,7 @@ int main(int argc, char** argv) {
     if (!azw3.empty()) {
         std::printf("test_mobi_css: KF8 sample=%s\n",
                     fs::path(azw3).filename().string().c_str());
+        ran_kf8 = true;
         mobi::MobiBook book;
         if (!book.load(azw3)) {
             check(false, "KF8 sample loads cleanly");
@@ -413,6 +421,11 @@ int main(int argc, char** argv) {
     }
 
     if (g_fail) { std::printf("test_mobi_css: %d FAILED\n", g_fail); return 1; }
+    // 两个分区都没跑 = 跳过（缺 .mobi 与 .azw3 夹具），不算通过。
+    if (!ran_mobi7 && !ran_kf8) {
+        std::printf("test_mobi_css: SKIP (no MOBI7/KF8 fixture)\n");
+        return kSkipExit;
+    }
     std::printf("test_mobi_css: %d checks passed\n", g_pass);
     return 0;
 }

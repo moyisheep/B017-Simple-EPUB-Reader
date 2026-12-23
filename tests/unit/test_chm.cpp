@@ -56,12 +56,16 @@ bool copy_prefix(const std::string& src, const std::string& dst, size_t n) {
 }
 } // namespace
 
+// CTest SKIP_RETURN_CODE（SIMP-73 F1）：缺夹具 / pdfium 未部署 = 跳过。
+// 以前这里 return 0，CTest 记 passed ⇒ 没部署的树里 PDF 两条静默全绿。
+constexpr int kSkipExit = 77;
+
 int main(int argc, char** argv) {
     const std::string td = testdata_dir(argc, argv);
     const std::string sample = find_first(td, ".chm");
     if (sample.empty()) {
         std::printf("test_chm: SKIP (no .chm sample under %s)\n", td.c_str());
-        return 0;
+        return kSkipExit;   // CTest SKIP_RETURN_CODE：跳过错列，不算通过
     }
     std::printf("test_chm: using %s\n", sample.c_str());
 
