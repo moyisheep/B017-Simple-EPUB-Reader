@@ -281,18 +281,41 @@ StateMask ReadingState::publish(const ReadingValues& values)
 // 唯一派生出口：正文样式
 // ------------------------------------------------------------
 
-std::string build_typography_css(const ReadingValues& v, const std::string& body_margin,
-                                 bool force_body_leading)
+namespace {
+
+// CSS 数值的最短写法：24 → "24"，27.2 → "27.2"（去掉无意义的尾零）。
+std::string css_number(double v)
 {
-    // 行高在渲染前落到**整数设备像素**：16 px 字号配 1.7 倍是 27.2，逐行取整会
-    // 让相邻行盒差 1 px（滚动时整片正文发丝闪烁）。倍数仍按原样存（兼容旧配置、
-    // 竖排列距也读它），这里一次取整后整章行盒高度恒定。
-    const int line_h_px = std::max(1, static_cast<int>(
-        std::lround(v.line_height * static_cast<float>(v.font_size))));
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.3f", v);
+    std::string s(buf);
+    while (!s.empty() && s.back() == '0') s.pop_back();
+    if (!s.empty() && s.back() == '.') s.pop_back();
+    return s.empty() ? std::string("0") : s;
+}
+
+} // namespace
+
+std::string build_typography_css(const ReadingValues& v, const std::string& body_margin,
+                                 bool force_body_leading, float device_scale)
+{
+    // 行盒高必须先落到**整数设备像素**：16 px 字号配 1.7 倍是 27.2 DIP，再乘界面
+    // 缩放（125% → 1.25、150% → 1.5）就变成 33.75 / 40.8 设备像素——基线本身会被
+    // lround 落到整行（字形不糊），但**行距会在 40/41 之间交替**，静止态就看得出
+    // 行与行不一样宽、滚动时整块抖 1 px。
+    // 口径：先在设备像素上取整（round(font × 倍数 × scale)），再折回 CSS px 写进
+    // line-height；这样「行距 × scale」恒为整数。倍数仍按原样存（兼容旧配置、
+    // 竖排列距也读它）。
+    const float px_per_dip = device_scale > 0.01f ? device_scale : 1.0f;
+    const int line_h_dev = std::max(1, static_cast<int>(std::lround(
+        static_cast<double>(v.line_height) * static_cast<double>(v.font_size) *
+        static_cast<double>(px_per_dip))));
+    const std::string line_h_css = css_number(static_cast<double>(line_h_dev) /
+                                              static_cast<double>(px_per_dip));
     // 拼接顺序与历史实现逐字节一致（见 tests/unit/test_reading_state.cpp 的
     // 期望串断言）：改顺序会让 cacheUserCss 比较失效，也会让旧 golden 无故变红。
     std::string css = "body{font-size:" + std::to_string(v.font_size) +
-                      "px;line-height:" + std::to_string(line_h_px) +
+                      "px;line-height:" + line_h_css +
                       "px;margin:" + body_margin + ";";
     if (!v.font_family.empty())
         css += "font-family:\"" + css_quote(v.font_family) + "\",serif;";
@@ -317,7 +340,7 @@ std::string build_typography_css(const ReadingValues& v, const std::string& body
     //   不覆盖：h1–h6 / pre / code / table 及其单元格（各自有垂直节奏）。
     // 别写成 `*` 或裸 `div`：那会把标题、诗歌、脚注的节奏一起抹平。
     if (force_body_leading) {
-        const std::string lh = "line-height:" + std::to_string(line_h_px) + "px !important;";
+        const std::string lh = "line-height:" + line_h_css + "px !important;";
         css += "p,li{" + lh + "}";
         css += "div:not(:has(p,div,ul,ol,table,pre,blockquote,h1,h2,h3,h4,h5,h6)){" + lh + "}";
     }
