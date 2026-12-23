@@ -200,9 +200,9 @@ void case_measure_retries_missing_family()
     wxFont base(13, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL);
     dc.SetFont(base);
     const wxSize good = dc.GetTextExtent(wxString(L"Hello 123"));
-    std::printf("[drawstate] f3 base: face='%s' pt=%.1f px=%d width=%d\n",
-                wxString(base.GetFaceName()).utf8_string().c_str(), base.GetPointSize(),
-                base.GetPixelSize().y, good.x);
+    // 直接读成员的 pt_/px_：容器的 GetPointSize()/GetPixelSize() 在本兼容层不映射这两个字段。
+    std::printf("[drawstate] f3 base: face='%s' pt_=%.1f px_=%d width=%d\n",
+                wxString(base.face_).utf8_string().c_str(), base.pt_, base.px_, good.x);
 
     wxFont missing = base;
     missing.face_ = L"SR No Such Family 9f3a";
