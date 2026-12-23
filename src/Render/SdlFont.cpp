@@ -1371,6 +1371,7 @@ float advance_sum_css(FT_Face face, const char* text, std::size_t n, float px,
 {
     if (!face || !text || n == 0 || px <= 0.0f) return 0.0f;
     set_face_size(face, px);
+    const bool prefetch_on = glyph_prefetch_on();
     float total = 0.0f;
     std::size_t i = 0;
     while (i < n) {
@@ -1392,8 +1393,9 @@ float advance_sum_css(FT_Face face, const char* text, std::size_t n, float px,
                 adv = 4;
             }
         }
-        total += glyph_step_css(face, char_index(face, cp), px, letter_spacing, prev_cp, cp,
-                                g_cjk_latin_gap_px);
+        const FT_UInt gi = char_index(face, cp);
+        total += glyph_step_css(face, gi, px, letter_spacing, prev_cp, cp, g_cjk_latin_gap_px);
+        if (prefetch_on) prefetch_glyph(face, gi, px);
         prev_cp = cp;
         i += adv;
     }
