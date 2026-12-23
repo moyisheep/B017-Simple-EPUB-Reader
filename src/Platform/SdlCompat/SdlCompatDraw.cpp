@@ -11,6 +11,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <atomic>
 
 #include "SdlCompatSoft.h"
 #include "../../Platform/FreeTypeFaceApi.h"   // D6：下层接口，不再引上层头
@@ -141,6 +142,9 @@ void for_each_run(const std::wstring& text, FT_Face primary, int weight, bool it
     }
 }
 
+// 测试用：测量缓存的未命中次数（取走即清零）。证明「换代后必然重算」用得上。
+std::atomic<long long> g_measure_misses{0};
+
 float measure_text(const std::wstring& text, const wxFont& f)
 {
     const float px = font_pixel_size(f);
@@ -161,6 +165,7 @@ float measure_text(const std::wstring& text, const wxFont& f)
         auto it = cache.find(key);
         if (it != cache.end()) return it->second;
     }
+    g_measure_misses.fetch_add(1, std::memory_order_relaxed);
     float total = 0.0f;
     for_each_run(text, primary, f.weight_, f.italic_,
                     [&](FT_Face tf, const char* data, size_t len) {
@@ -1202,3 +1207,7 @@ wxString wxControlBase::Ellipsize(const wxString& label, const wxDC& dc, int mod
     }
     return best;
 }
+
+// ---- plat 导出（测试用钩子）----
+
+long long plat::take_measure_cache_misses() { return g_measure_misses.exchange(0); }

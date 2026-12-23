@@ -22,6 +22,7 @@
 
 #include "SdlCompatInternal.h"
 #include "../Render/SdlFont.h"   // SIMP-73 F1：显式 release_all() 后继续测量的回归
+#include "../Platform/FreeTypeFaceApi.h"   // face_cache_key / face_generation
 
 #include <string>
 #include <thread>
@@ -218,12 +219,54 @@ void case_measure_retries_missing_family()
     dc.SelectObject(wxNullBitmap);
 }
 
+// ---- SIMP-73 F1（单元级，替代「改回指针再编一版」的反臂）----
+// 三条互不依赖的证明：
+//   ① 键里真的有面身份（serial 非零）且代际取的是当前活代际；
+//   ② 命中路径确实是「缓存命中」（未命中计数为 0），即计数器量的就是我们以为的量；
+//   ③ release_all() 换代后，**同一个串、同一个字体**再量必须重算（未命中 ≥1）
+//      —— 旧键里没有新代际，所以「命中旧键、拿已释放面的宽度」在结构上不可能发生。
+void case_measure_key_carries_generation()
+{
+    std::string file;
+    int idx = 0;
+    const bool matched = ftface::match_system_face("Segoe UI", false, false, file, idx);
+    check(matched, "f1_system_face_matched", static_cast<int>(matched), 1);
+    FT_Face face = matched ? ftface::system_face(file, idx) : nullptr;
+    if (!face) {
+        std::printf("[drawstate] f1: 取不到系统字面，本条记未验\n");
+        return;
+    }
+    const ftface::FaceCacheKey k0 = ftface::face_cache_key(face);
+    check(k0.serial != 0, "f1_key_serial_nonzero", static_cast<int>(k0.serial != 0), 1);
+    check(k0.generation == ftface::face_generation(), "f1_key_generation_is_live",
+          static_cast<int>(k0.generation), static_cast<int>(ftface::face_generation()));
+    const std::uint64_t g0 = ftface::face_generation();
+
+    wxBitmap bmp(80, 60, 24);
+    wxMemoryDC dc(bmp);
+    const wxString probe(L"generation probe 42");
+    (void)dc.GetTextExtent(probe);        // 先进缓存
+    plat::take_measure_cache_misses();    // 清零
+    (void)dc.GetTextExtent(probe);        // 这一次必须是命中
+    const long long hit_misses = plat::take_measure_cache_misses();
+    check(hit_misses == 0, "f1_cache_hit_no_miss", static_cast<int>(hit_misses), 0);
+
+    render::sdl_detail::font_library().release_all();
+    const std::uint64_t g1 = ftface::face_generation();
+    check(g1 > g0, "f1_release_bumps_generation", static_cast<int>(g1 - g0), 1);
+    (void)dc.GetTextExtent(probe);        // 换季后同一个串必须重算
+    const long long after = plat::take_measure_cache_misses();
+    check(after >= 1, "f1_reload_after_release", static_cast<int>(after), 1);
+    dc.SelectObject(wxNullBitmap);
+}
+
 } // namespace
 
 int main()
 {
     case_state_survives_polygon();
     case_measure_survives_release();
+    case_measure_key_carries_generation();
     case_measure_concurrent();
     case_measure_retries_missing_family();
     case_polygon_actually_paints();

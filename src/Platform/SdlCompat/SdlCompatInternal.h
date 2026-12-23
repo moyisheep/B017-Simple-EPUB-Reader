@@ -66,6 +66,10 @@ namespace plat {
     // 测试钩子可直接调用做无输入法的可复现验证。
     void apply_text_editing(wxWindow* target, const char* utf8, int start, int length);
 
+    // 测量缓存未命中累计次数（取走即清零）。只给测试用：证明 release_all() 换代后
+    // 同一串必然重新走一遍字形加载，而不是命中旧键（F1）。
+    long long take_measure_cache_misses();
+
     // ---- 坐标：wx 逻辑屏幕坐标（DIP） ↔ SDL 物理屏幕像素 ----
     wxPoint physical_to_logical(const wxPoint& pp);
     wxPoint logical_to_physical(const wxPoint& lp);
