@@ -98,6 +98,7 @@ if(SIMPLEADER_BUILD_WX)
         src/App/HostContract.cpp
         src/App/HostContract_Reading.cpp
         src/App/HostNav.cpp
+        src/App/HostPaint.cpp
         src/App/HostMetrics.cpp
         src/App/HostScroll.cpp
         src/App/ReadingView.cpp   # SIMP-22：阅读视图接缝（flow/paged/fxl 分派实现）
@@ -136,6 +137,7 @@ if(SIMPLEADER_BUILD_WX)
             src/App/HostContract.cpp
             src/App/HostContract_Reading.cpp
             src/App/HostNav.cpp
+            src/App/HostPaint.cpp
             src/App/JobQueue.cpp
             src/App/UiStateStore.cpp
             src/App/BookCache.cpp
