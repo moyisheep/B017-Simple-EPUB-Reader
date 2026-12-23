@@ -388,7 +388,8 @@ if(SIMPLEADER_BUILD_WX)
     target_include_directories(test_sdl_compat_drawstate PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform/SdlCompat
     )
-    target_link_libraries(test_sdl_compat_drawstate PRIVATE sdl_compat platform)
+    # render：SIMP-73 的 F1 判据要显式调 render::sdl_detail::font_library().release_all()
+    target_link_libraries(test_sdl_compat_drawstate PRIVATE sdl_compat platform render)
     if(WIN32)
         target_link_libraries(test_sdl_compat_drawstate PRIVATE dwmapi)
     endif()
