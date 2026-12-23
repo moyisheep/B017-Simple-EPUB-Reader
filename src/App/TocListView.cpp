@@ -300,6 +300,11 @@ std::string TocListView::HeaderTitle() const
 void TocListView::DrawHeaderIdle(wxDC& dc)
 {
     const theme::ThemeTokens& tk = theme::current();
+    // 表头整块先铺底色：FilterH 里含「细线到首行 10」，这一带在行区裁剪之外，
+    // 不铺就会出现上一帧的残影（实测：单行目录里残留一个旧的生成编号「1」）。
+    dc.SetPen(*wxTRANSPARENT_PEN);
+    dc.SetBrush(wxBrush(uikit::Col(tk.window_bg)));
+    dc.DrawRectangle(0, 0, GetClientSize().x, ListTop());
     // spec §23：15 / 600 / 行高 21，颜色不降灰度（主文字色）；上 12 / 下 10 / 左右 12。
     wxFont f = uikit::Font(15.0);
     f.SetWeight(600);
