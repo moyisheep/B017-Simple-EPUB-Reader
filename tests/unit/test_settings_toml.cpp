@@ -246,6 +246,10 @@ static void test_defaults()
         CHECK(a.statusbar_items.at(k) == want);
         CHECK(a.status_item_visible(k) == (want != 0));
     }
+    // C17（2026-12-23）：这六个字段曾按「诊断项/有无即时反馈」默认关；默认值一旦回到
+    // 默认关，状态栏就又把用户要看的帧率/渲染藏起来了。按字面钉死要求，不跟着实现漂移。
+    for (const char* k : {"frame_rate", "render_speed", "zoom", "doc_width", "encoding", "time"})
+        CHECK(!AppSettings::status_item_default_off(k));
     CHECK(!a.restore_last_tabs);   // B3：默认不恢复上次标签
     CHECK(!a.enable_tabs);         // S-2：默认关闭多标签页（单阅读视图）
     CHECK(a.toc_state.empty());    // A2：默认无目录展开记录（首次开书全展开）
