@@ -225,7 +225,15 @@ CachedGlyphPtr get_glyph(FT_Face face, FT_UInt glyph, float px);
 // 同一张字形缓存，首帧绘制就只剩混合。字号 = CSS 字号 × 最近一次绘制用的设备倍率
 // （note_draw_scale 记录；没有绘制过时倍率为 0 ⇒ 不预取，不会污染缓存键）。
 // SR_TEXT_PREFETCH=0 关闭（反臂用），默认开。
+// 字号必须与绘制**逐位相同**（字形缓存键 = 面身份 + 字形 + int(px*64+0.5) + 加载标志）：
+// 绘制期 px = 字号 × zoom × 光栅倍率，排版期只有宿主知道这两个因子，所以由宿主在
+// 下发布局任务前用 set_doc_scale() 明确告知；没有告知（=0）时**不预取**，避免
+// 排一次版白栅格化一整章。第一版预取拿的是「最近一次目标/绘制」的倍率，实测
+// 预取做了 600–1100 次而绘制侧 miss 仍是 843 ⇒ 两者字号不一致；K 诊断行
+// （pre_px / draw_px）给出这两个字号的直接物证。
+void set_doc_scale(float zoom_x_dsf);
 void note_draw_scale(float ky);
+void note_draw_px(float px);
 void prefetch_glyph(FT_Face face, FT_UInt glyph, float css_px);
 bool glyph_prefetch_on();
 // 清空字形位图缓存（release_all 释放字面之前必须调用；测试也用它验证重取一致性）。
@@ -261,6 +269,9 @@ struct TextPathStats {
     double raster_copy_ms = 0.0;    // 其中位图拷贝
     long long pre_raster_n = 0;     // draw_text 之外（预排版预取）的栅格化
     double pre_raster_ms = 0.0;
+    float pre_px = 0.0f;            // 第一次预取用的字号（诊断：必须等于 draw_px）
+    float draw_px = 0.0f;           // 第一次绘制用的字号
+    float doc_scale = 0.0f;         // 宿主下发/最近一次绘制得到的设备倍率
 };
 TextPathStats take_text_path_stats();
 bool text_path_prof_on();
