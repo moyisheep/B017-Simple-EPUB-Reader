@@ -4269,26 +4269,24 @@ wxWindow* create_host(wxWindow* parent) {
         if (binding && repeat_stop_if(binding->action)) return;
         e.Skip();
     });
-    // #5：画布右键上下文菜单。静墨 IA：选择 → 查找 → 视图开关（目录/滚屏，
-    // 与菜单栏同源勾选态）→ 文档动作 → 书籍信息。夜间模式不入右键。
-    // 主页与书内是两套 IA：主页只有「打开 / 统计 / 偏好」，阅读菜单在主页上会
-    // 有 5 项恒置灰（复制/查找/全书查找/自动滚屏/书籍特性），看起来像坏掉的菜单。
+    // 画布右键上下文菜单（design-spec §9）：四组、总数 ≤12、只放光标处能用的阅读动作。
+    // 组序：选区 → 导航 → 视图 → 文件。菜单栏才是完整命令目录（§14），所以排版长尾
+    //（平滑滚动 / 自动滚屏 / 缩放 / 全书查找 / 书籍信息）留在这里之外，不再挤进右键。
+    // 规范点名的「高亮 / 添加笔记 / 查词 / 书签」在本仓尚无实现（C15：不许造空桩命令），
+    // 落地后再加回对应组，不先占位。
     g_host.canvas->Bind(wxEVT_RIGHT_DOWN, [](wxMouseEvent& e) {
         const bool inBook = g_host.active->book && !g_host.active->homeActive;
         if (!inBook) {
+            // 主页只有「去向」这一类动作（§14：顶栏/右键只做去向，不做完整偏好设置）。
             static constexpr int idHomeOpen  = wxID_HIGHEST + 30;
             static constexpr int idHomeStats = wxID_HIGHEST + 31;
-            static constexpr int idHomePrefs = wxID_HIGHEST + 32;
             auto* homeMenu = new wxMenu();
             homeMenu->Append(idHomeOpen, tr_label("menu.file.open"));
-            homeMenu->AppendSeparator();
             homeMenu->Append(idHomeStats, tr_label("menu.settings.stats"));
-            homeMenu->Append(idHomePrefs, tr_label("menu.settings.preferences"));
             homeMenu->Bind(wxEVT_MENU, [](wxCommandEvent& ev) {
                 switch (ev.GetId()) {
                 case idHomeOpen:  open_file_dialog();             return;
                 case idHomeStats: show_stats_dialog();            return;
-                case idHomePrefs: show_preferences_dialog(0);     return;
                 default: return;
                 }
             });
@@ -4297,75 +4295,44 @@ wxWindow* create_host(wxWindow* parent) {
             return;
         }
         auto* menu = new wxMenu();
-        static constexpr int idCopy  = wxID_HIGHEST + 10;
-        static constexpr int idOpen  = wxID_HIGHEST + 11;
-        static constexpr int idToc   = wxID_HIGHEST + 12;
-        static constexpr int idHome  = wxID_HIGHEST + 13;
-        static constexpr int idFind  = wxID_HIGHEST + 14;
-        static constexpr int idInfo  = wxID_HIGHEST + 15;
-        static constexpr int idFindFull = wxID_HIGHEST + 16;
-        static constexpr int idAuto  = wxID_HIGHEST + 17;
-        static constexpr int idSmooth = wxID_HIGHEST + 18;
-        static constexpr int idZoomIn = wxID_HIGHEST + 19;
-        static constexpr int idZoomOut = wxID_HIGHEST + 20;
-        static constexpr int idZoomReset = wxID_HIGHEST + 21;
+        static constexpr int idCopy   = wxID_HIGHEST + 10;
+        static constexpr int idOpen   = wxID_HIGHEST + 11;
+        static constexpr int idToc    = wxID_HIGHEST + 12;
+        static constexpr int idGoto   = wxID_HIGHEST + 24;
         static constexpr int idFontUp = wxID_HIGHEST + 22;
         static constexpr int idFontDn = wxID_HIGHEST + 23;
-        static constexpr int idGoto  = wxID_HIGHEST + 24;
+        static constexpr int idTheme  = wxID_HIGHEST + 40;
 
-        // 组序与菜单栏一致：复制 → 视图开关 → 缩放与字号 → 检索与跳转 → 文档。
-        // 「同一动作在两处位置一致」比「少一项」重要，用户靠位置记忆。
+        // 组 1 · 选区：没有选区时置灰（禁用 = 该项此刻不可用，不是隐藏）。
         wxMenuItem* miCopy = menu->Append(idCopy, tr_label("menu.ctx.copy"));
         miCopy->Enable(text_selection_active() || !g_host.active->selection.empty());
         menu->AppendSeparator();
+        // 组 2 · 导航：目录（勾选态与菜单栏同源）+ 跳转到页。
         wxMenuItem* miToc = menu->AppendCheckItem(idToc, tr_label("menu.view.toc"));
         miToc->Check(g_cfg.displayTOC);
-        wxMenuItem* miSmooth = menu->AppendCheckItem(idSmooth, tr_label("menu.reading.smooth_scroll"));
-        miSmooth->Check(g_cfg.enableScrollAnimation);
-        wxMenuItem* miAuto = menu->AppendCheckItem(idAuto, tr_label("menu.autoscroll"));
-        miAuto->Check(g_cfg.autoscroll_px > 0);
-        miAuto->Enable(inBook);
+        menu->Append(idGoto, menu_label_with_gesture("menu.tools.goto", "goto"));
         menu->AppendSeparator();
-        // 缩放与字号：命令早已存在，改前只藏在菜单栏三级菜单里，右键读的时候够不着。
-        menu->Append(idZoomIn, tr_label("menu.cmd.zoom_up"));
-        menu->Append(idZoomOut, tr_label("menu.cmd.zoom_down"));
-        menu->Append(idZoomReset, tr_label("menu.cmd.zoom_reset"));
+        // 组 3 · 视图：字号 ± / 切换主题。
+        // 「全屏」本屏不列：平台层 ShowFullScreen 今天恒拒（`toggle_fullscreen_bridge`
+        // 记 Unsupported），放进来就是一条点了没反应的项（C15 不许空桩命令）；
+        // 命令本身留在菜单栏，平台落地后再加回本组。
         menu->Append(idFontUp, menu_label_with_gesture("menu.cmd.font_bigger", "font_bigger"));
         menu->Append(idFontDn, menu_label_with_gesture("menu.cmd.font_smaller", "font_smaller"));
+        menu->Append(idTheme, menu_label_with_gesture("palette.cmd.theme_cycle", "theme_cycle"));
         menu->AppendSeparator();
-        wxMenuItem* miFind = menu->Append(idFind, menu_label_with_gesture("menu.find", "find"));
-        wxMenuItem* miFindFull =
-            menu->Append(idFindFull, menu_label_with_gesture("menu.find_full", "find_full"));
-        wxMenuItem* miGoto = menu->Append(idGoto, menu_label_with_gesture("menu.tools.goto", "goto"));
-        miFind->Enable(inBook);
-        miFindFull->Enable(inBook);
-        miGoto->Enable(inBook);
-        menu->AppendSeparator();
-        menu->Append(idOpen,  tr_label("menu.file.open"));
-        menu->Append(idHome,  tr_label("palette.shell.home"));
-        menu->AppendSeparator();
-        wxMenuItem* miInfo = menu->Append(idInfo, tr_label("menu.tools.bookinfo"));
-        miInfo->Enable(inBook);
+        // 组 4 · 文件：打开另一本书。
+        menu->Append(idOpen, tr_label("menu.file.open"));
 
         menu->Bind(wxEVT_MENU, [](wxCommandEvent& ev) {
             switch (ev.GetId()) {
-            case idCopy:     copy_selection_impl(); return;
-            case idOpen:     open_file_dialog();    return;
-            case idHome:     show_homepage();       return;
-            case idToc:      cmds::execute(cmds::Cmd::ToggleToc);
-                             refresh_toc_visibility(); return;
-            case idSmooth:   cmds::execute(cmds::Cmd::ToggleScrollAnimation); return;
-            case idAuto:     cmds::execute(cmds::Cmd::AutoscrollToggle);
-                             reading_features_sync(); return;
-            case idZoomIn:   cmds::execute(cmds::Cmd::ZoomBigger);  return;
-            case idZoomOut:  cmds::execute(cmds::Cmd::ZoomSmaller); return;
-            case idZoomReset: cmds::execute(cmds::Cmd::ZoomReset);  return;
-            case idFontUp:   cmds::execute(cmds::Cmd::FontBigger);  return;
-            case idFontDn:   cmds::execute(cmds::Cmd::FontSmaller); return;
-            case idFind:     open_find_bar();       return;
-            case idFindFull: open_find_full();      return;
-            case idGoto:     goto_open();            return;
-            case idInfo:     show_book_info_page(); return;
+            case idCopy:   copy_selection_impl(); return;
+            case idOpen:   open_file_dialog();    return;
+            case idToc:    cmds::execute(cmds::Cmd::ToggleToc);
+                           refresh_toc_visibility(); return;
+            case idGoto:   goto_open();            return;
+            case idFontUp: cmds::execute(cmds::Cmd::FontBigger);  return;
+            case idFontDn: cmds::execute(cmds::Cmd::FontSmaller); return;
+            case idTheme:  cmds::execute(cmds::Cmd::ThemeCycle);  return;
             }
         });
         uimenu::popup(g_host.canvas, menu,
