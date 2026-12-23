@@ -145,13 +145,15 @@ private:
     static wxColour col(const C& c) { return wxColour(c.r, c.g, c.b, c.a); }
 
     // 窄窗口丢弃顺序（重要性逆序）：时长 → 格式 → 编码 → 文档宽 → 行距 → 字号 → 缩放 →
-    // 明细(均·高·低) → 渲染 → 帧率。明细排在「帧率/渲染整段」之前：宽度不够时先省成短值
-    // （`帧率：60` / `渲染：5.0ms`），只有短值也放不下才丢整段——性能两段是用户点名要看的。
+    // 明细(均·高·低 + 开书四段) → 开书耗时 → 渲染 → 帧率。
+    // 明细排在「整段丢弃」之前：宽度不够时先省成短值（`帧率：60` / `渲染：5.0ms` /
+    // `打开 1.2s`），只有短值也放不下才丢整段——性能两段与开书耗时都是用户点名要看的字段。
+    // 注意：open_time 排在哨兵之后，所以它总是先降级成短值、再考虑整段丢弃（C18）。
     static const std::vector<std::string>& drop_order()
     {
         static const std::vector<std::string> v = {
-            "open_time", "time", "format", "encoding", "doc_width", "line_height", "font_size",
-            "zoom", status_fields::kShedDetail, "render_speed", "frame_rate" };
+            "time", "format", "encoding", "doc_width", "line_height", "font_size",
+            "zoom", status_fields::kShedDetail, "open_time", "render_speed", "frame_rate" };
         return v;
     }
     // 永不丢弃的关键字段。

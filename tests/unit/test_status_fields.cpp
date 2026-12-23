@@ -93,6 +93,19 @@ int main()
     CHECK(noShort.size() == 2);                   // 50+40=90 > 70，但哨兵不丢东西
     CHECK(status_fields::total_width(noShort, measure, 0) == 90);
 
+    // 7) open_time 排在明细哨兵之后：先降级成短值，再考虑整段丢弃（C18）
+    const std::vector<Seg> openSegs = {
+        { "page", "12/49", "" },
+        { "open_time", "O1.20s (u.1 p.3 l.2 f.6)", "O1.20s" },   // 25 字符=250 / 6 字符=60
+    };
+    const std::vector<std::string> openDrop = { status_fields::kShedDetail, "open_time" };
+    const auto openMid = status_fields::fit(openSegs, 200, measure, openDrop, keepPP, 0);
+    CHECK(openMid.size() == 2);                    // 300 > 200：先降级，不丢段
+    CHECK(openMid[1].text == "O1.20s");
+    const auto openTiny = status_fields::fit(openSegs, 80, measure, openDrop, keepPP, 0);
+    CHECK(openTiny.size() == 1);                   // 50+60=110 > 80 ⇒ 才丢 open_time
+    CHECK(openTiny[0].key == "page");
+
     if (g_fail == 0) std::printf("test_status_fields: OK\n");
     return g_fail == 0 ? 0 : 1;
 }
