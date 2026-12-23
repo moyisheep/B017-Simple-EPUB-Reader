@@ -389,10 +389,7 @@ if(SIMPLEADER_BUILD_WX)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform/SdlCompat
     )
     # render：SIMP-73 的 F1 判据要显式调 render::sdl_detail::font_library().release_all()
-<<<<<<< HEAD
     # htmlcore：litehtml 公共头（SdlFont.h 里 include litehtml.h），与 app_wx 同一口径
-=======
->>>>>>> simp73-cpp-hardening
     target_link_libraries(test_sdl_compat_drawstate PRIVATE sdl_compat platform render htmlcore)
     if(WIN32)
         target_link_libraries(test_sdl_compat_drawstate PRIVATE dwmapi)
