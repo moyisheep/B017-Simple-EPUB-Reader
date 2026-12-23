@@ -58,15 +58,15 @@ Expect expect_for(int id)
     };
     switch (id) {
     case theme::SEPIA:
-        return Expect{ rgb(138, 125, 102), rgb(158, 47, 34), rgb(122, 84, 16), rgb(44, 99, 64) };
+        return Expect{ rgb(107, 95, 77), rgb(158, 47, 34), rgb(122, 84, 16), rgb(44, 99, 64) };
     case theme::DARK:
-        return Expect{ rgb(140, 135, 126), rgb(224, 147, 138), rgb(214, 168, 94), rgb(134, 188, 150) };
+        return Expect{ rgb(143, 143, 143), rgb(224, 147, 138), rgb(214, 168, 94), rgb(134, 188, 150) };
     case theme::GREEN:
-        return Expect{ rgb(110, 124, 110), rgb(150, 48, 31), rgb(110, 76, 14), rgb(53, 102, 63) };
+        return Expect{ rgb(86, 97, 74), rgb(150, 48, 31), rgb(110, 76, 14), rgb(53, 102, 63) };
     case theme::CONTRAST:
-        return Expect{ rgb(89, 89, 89), rgb(163, 51, 39), rgb(122, 84, 16), rgb(44, 99, 64) };
+        return Expect{ rgb(168, 168, 168), rgb(163, 51, 39), rgb(122, 84, 16), rgb(44, 99, 64) };
     default:
-        return Expect{ rgb(117, 117, 117), rgb(163, 51, 39), rgb(122, 84, 16), rgb(44, 99, 64) };
+        return Expect{ rgb(110, 110, 110), rgb(163, 51, 39), rgb(122, 84, 16), rgb(44, 99, 64) };
     }
 }
 

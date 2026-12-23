@@ -37,7 +37,7 @@ ThemeTokens make_light()
     t.find_popup_focus = rgb(60, 60, 60);
     t.status_bg = rgb(250, 250, 250);
     t.content_bg = Color4F{ 1.f, 1.f, 1.f, 1.f };
-    t.text_muted = rgb(117, 117, 117);
+    t.text_muted = rgb(110, 110, 110);   // ink3 #6E6E6E（spec §20.4 校准值，对比度 ≥4.5）
     t.danger = rgb(163, 51, 39);
     t.warning = rgb(122, 84, 16);
     t.success = rgb(44, 99, 64);
@@ -69,7 +69,7 @@ ThemeTokens make_sepia()
     t.find_popup_focus = rgb(140, 90, 36);
     t.status_bg = rgb(234, 225, 204);
     t.content_bg = Color4F{ 247.f / 255.f, 241.f / 255.f, 227.f / 255.f, 1.f };
-    t.text_muted = rgb(138, 125, 102);
+    t.text_muted = rgb(107, 95, 77);      // ink3 #6B5F4D（spec §20.4 校准值，对比度 ≥4.5）
     // v4：Sepia 的抬升面按 spec §1 surface 口径（#FBF6EC），叠色取黑。
     t.bg_elevated = rgb(251, 246, 236);
     t.bg_row_active = rgb(223, 215, 198);
@@ -101,7 +101,7 @@ ThemeTokens make_dark()
     t.find_popup_focus = rgb(201, 160, 99);
     t.status_bg = rgb(26, 27, 29);
     t.content_bg = Color4F{ 28.f / 255.f, 29.f / 255.f, 32.f / 255.f, 1.f };
-    t.text_muted = rgb(140, 135, 126);
+    t.text_muted = rgb(143, 143, 143);   // ink3 #8F8F8F（spec §20.4 校准值）
     // v4：Ink 的抬升面比 surface 再抬一层（#242424），叠色取白。
     t.bg_elevated = rgb(36, 36, 36);
     t.bg_row_active = rgb(51, 51, 51);      // #333333
@@ -133,7 +133,7 @@ ThemeTokens make_green()
     t.find_popup_focus = rgb(79, 94, 58);
     t.status_bg = rgb(223, 229, 215);
     t.content_bg = Color4F{ 237.f / 255.f, 240.f / 255.f, 230.f / 255.f, 1.f };
-    t.text_muted = rgb(110, 124, 110);
+    t.text_muted = rgb(86, 97, 74);      // ink3 #56614A（spec §20.4 校准值）
     // v4：Green 的抬升面 = 亮一档的抹茶底，叠色取黑。
     t.bg_elevated = rgb(237, 240, 230);
     t.bg_row_active = rgb(211, 215, 205);
@@ -165,7 +165,7 @@ ThemeTokens make_contrast()
     t.find_popup_focus = rgb(255, 200, 0);
     t.status_bg = rgb(20, 20, 20);
     t.content_bg = Color4F{ 0.f, 0.f, 0.f, 1.f };
-    t.text_muted = rgb(89, 89, 89);
+    t.text_muted = rgb(168, 168, 168);   // ink3 #A8A8A8（spec §20.4 校准值）
     // v4：高对比主题抬升面仍要「离纯黑一步」（#101010），叠色取白。
     t.bg_elevated = rgb(16, 16, 16);
     t.bg_row_active = rgb(41, 41, 41);
