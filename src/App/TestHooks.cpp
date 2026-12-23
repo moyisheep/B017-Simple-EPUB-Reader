@@ -1365,12 +1365,6 @@ static void poll_test_hooks_body()
         }
     }
     {
-        if (std::filesystem::exists(dir + "sr_test_image.txt")) {
-            std::filesystem::remove(dir + "sr_test_image.txt", hookEc);
-            show_image_dialog();
-        }
-    }
-    {
         if (std::filesystem::exists(dir + "sr_test_csv.txt")) {
             std::filesystem::remove(dir + "sr_test_csv.txt", hookEc);
             StatsData sd;
