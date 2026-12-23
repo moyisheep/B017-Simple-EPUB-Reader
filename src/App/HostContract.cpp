@@ -4865,9 +4865,11 @@ void frame_rate_on_timer() {
     const uint64_t df = frames - g_host.frameRateLastPaint;
     const float fps = static_cast<float>(
         static_cast<double>(df) * 1000000.0 / static_cast<double>(dt));
-    g_host.frameRateValue = fps;
+    // 未满一个「有重绘」的采样窗就不出数：空闲窗算出 0 帧会被读成「真的 0 帧」，
+    // 状态栏显示 `--` 才诚实（frameRateValue 保持 -1 即渲染成 `--`）。
     // 仅统计有重绘的窗口：空闲时窗口不计入均值/极值，避免最小帧率被 0 拉垮。
     if (df > 0) {
+        g_host.frameRateValue = fps;
         ++g_host.frameRateSamples;
         g_host.frameRateSum += static_cast<double>(fps);
         g_host.frameRateAvg = static_cast<float>(
