@@ -55,6 +55,8 @@ ThemeTokens make_light()
     // 规范里「区块边线」就是 borderHi：派生值 mix(bg, ink, 16%) = #D8D8D8 差 4 级，
     // 按规范钉死。
     t.rule_strong = rgb(212, 212, 212);
+    // 别名口径（v4）：强描边与弹层边线是同一个语义，只留 rule_strong 一份值。
+    t.find_popup_border = t.rule_strong;
     return t;
 }
 
@@ -71,7 +73,6 @@ ThemeTokens make_sepia()
     t.hover_bg = rgb(235, 226, 206);
     t.selection_bg = rgb(232, 220, 196);
     t.find_popup_bg = rgb(247, 241, 227);
-    t.find_popup_border = rgb(216, 203, 176);
     t.find_popup_focus = rgb(140, 90, 36);
     t.status_bg = rgb(234, 225, 204);
     t.content_bg = Color4F{ 247.f / 255.f, 241.f / 255.f, 227.f / 255.f, 1.f };
@@ -89,6 +90,8 @@ ThemeTokens make_sepia()
     // 就地填满：预设不允许留空字段，读 token 的一方不必假设「先 derive 再用」。
     derive_surface_tokens(t);
     t.rule_strong = rgb(199, 191, 169);       // borderHi（规范值）
+    // 别名口径（v4）：强描边与弹层边线是同一个语义，只留 rule_strong 一份值。
+    t.find_popup_border = t.rule_strong;
     return t;
 }
 
@@ -107,7 +110,6 @@ ThemeTokens make_dark()
     t.hover_bg = rgb(35, 36, 39);
     t.selection_bg = rgb(56, 48, 36);
     t.find_popup_bg = rgb(30, 31, 34);
-    t.find_popup_border = rgb(57, 58, 63);
     t.find_popup_focus = rgb(201, 160, 99);
     t.status_bg = rgb(26, 27, 29);
     t.content_bg = Color4F{ 28.f / 255.f, 29.f / 255.f, 32.f / 255.f, 1.f };
@@ -125,6 +127,8 @@ ThemeTokens make_dark()
     // 就地填满：预设不允许留空字段，读 token 的一方不必假设「先 derive 再用」。
     derive_surface_tokens(t);
     t.rule_strong = rgb(66, 66, 66);          // borderHi（规范值）
+    // 别名口径（v4）：强描边与弹层边线是同一个语义，只留 rule_strong 一份值。
+    t.find_popup_border = t.rule_strong;
     return t;
 }
 
@@ -140,7 +144,6 @@ ThemeTokens make_green()
     t.hover_bg = rgb(224, 230, 216);
     t.selection_bg = rgb(217, 224, 207);
     t.find_popup_bg = rgb(237, 240, 230);
-    t.find_popup_border = rgb(198, 208, 187);
     t.find_popup_focus = rgb(79, 94, 58);
     t.status_bg = rgb(223, 229, 215);
     t.content_bg = Color4F{ 237.f / 255.f, 240.f / 255.f, 230.f / 255.f, 1.f };
@@ -157,6 +160,8 @@ ThemeTokens make_green()
     // 派生面（accent_soft / track_bg / selection_bg / rule_strong / surface_sunken）
     // 就地填满：预设不允许留空字段，读 token 的一方不必假设「先 derive 再用」。
     derive_surface_tokens(t);
+    // 别名口径（v4）：强描边与弹层边线是同一个语义，只留 rule_strong 一份值。
+    t.find_popup_border = t.rule_strong;
     return t;
 }
 
@@ -172,7 +177,6 @@ ThemeTokens make_contrast()
     t.hover_bg = rgb(40, 40, 40);
     t.selection_bg = rgb(120, 90, 20);
     t.find_popup_bg = rgb(0, 0, 0);
-    t.find_popup_border = rgb(192, 192, 192);
     t.find_popup_focus = rgb(255, 200, 0);
     t.status_bg = rgb(20, 20, 20);
     t.content_bg = Color4F{ 0.f, 0.f, 0.f, 1.f };
@@ -189,6 +193,8 @@ ThemeTokens make_contrast()
     // 派生面（accent_soft / track_bg / selection_bg / rule_strong / surface_sunken）
     // 就地填满：预设不允许留空字段，读 token 的一方不必假设「先 derive 再用」。
     derive_surface_tokens(t);
+    // 别名口径（v4）：强描边与弹层边线是同一个语义，只留 rule_strong 一份值。
+    t.find_popup_border = t.rule_strong;
     return t;
 }
 
