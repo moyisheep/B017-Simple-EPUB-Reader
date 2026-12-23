@@ -460,6 +460,61 @@ public:
         return log + "\n";
     }
 
+    // SIMP-79 判据：横扫 rows 行书目行时，悬停路径实际发出多少次重绘。
+    std::string RunHoverSweepTest(int rows)
+    {
+        if (rows <= 0) rows = 20;
+        SetPage(kBooks);
+        const wxSize sz(1000, 740);
+        wxBitmap bmp(sz.x, sz.y, 24);
+        { wxMemoryDC mdc(bmp); RenderForDump(mdc, 0); }
+        hoverRow_ = -1;
+        repaintRequests_ = 0;
+        const int count = std::min<int>(rows, static_cast<int>(bookRows_.size()));
+        int changes = 0;
+        const auto began = std::chrono::steady_clock::now();
+        for (int i = 0; i < count; ++i) {
+            const wxRect& r = bookRows_[static_cast<std::size_t>(i)];
+            const int before = hoverRow_;
+            UpdateHover(wxPoint(r.x + S(4), r.y + S(4)));
+            if (hoverRow_ != before) ++changes;
+        }
+        const int64_t elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - began).count();
+        char buf[256];
+        std::snprintf(buf, sizeof(buf),
+                      "rows=%d hover_changes=%d refresh_calls=%lld elapsed_ms=%lld\n",
+                      count, changes, static_cast<long long>(repaintRequests_),
+                      static_cast<long long>(elapsed));
+        return buf;
+    }
+
+    // SIMP-79 判据：书目页连续 frames 帧里，书名回填的全库比较次数。
+    std::string RunTitleMapTest(int frames)
+    {
+        if (frames <= 0) frames = 1;
+        SetPage(kBooks);
+        const wxSize sz(1000, 740);
+        wxBitmap bmp(sz.x, sz.y, 24);
+        const std::size_t rowsBefore = bookRows_.size();
+        int perFrame = 0;
+        titleLookups_ = 0;
+        titleMetaComparisons_ = 0;
+        for (int i = 0; i < frames; ++i) {
+            wxMemoryDC mdc(bmp);
+            RenderForDump(mdc, 0);
+            if (i == 0)
+                perFrame = static_cast<int>(bookRows_.size() - rowsBefore);
+        }
+        char buf[512];
+        std::snprintf(buf, sizeof(buf),
+                      "frames=%d books=%d rows=%d lookups=%lld meta_comparisons=%lld\n",
+                      frames, static_cast<int>(stats_.meta.books.size()), perFrame,
+                      static_cast<long long>(titleLookups_),
+                      static_cast<long long>(titleMetaComparisons_));
+        return buf;
+    }
+
     bool RenderForDump(wxDC& dc, int scroll_y)
     {
         dumpMode_ = true;
@@ -1296,7 +1351,9 @@ private:
 
     std::string BookTitle(const std::string& key) const
     {
+        ++titleLookups_;
         for (const auto& b : stats_.meta.books) {
+            ++titleMetaComparisons_;   // SIMP-79 只读插桩：全库线性扫的比较次数
             if (b.path == key && !b.title.empty()) return b.title;
         }
         const std::size_t slash = key.find_last_of("/\\");
@@ -2111,7 +2168,10 @@ private:
         hoverHour_ = hour;
         SetHand(nav >= 0 || btn != BtnNone || sortCol >= 0 || row >= 0 || sb || cal >= 0 ||
                 hour >= 0);
-        if (changed) Refresh(false);
+        if (changed) {
+            ++repaintRequests_;   // SIMP-79 只读插桩：悬停路径发出的重绘请求数
+            Refresh(false);
+        }
     }
 
     // ---------------- 事件 ----------------
@@ -2484,6 +2544,11 @@ private:
     bool dragThumb_ = false;
     int dragGrabDy_ = 0;
 
+    // SIMP-79 只读插桩：书名回填的调用次数与全库比较次数（判据用，不参与绘制）。
+    mutable int64_t titleLookups_ = 0;
+    mutable int64_t titleMetaComparisons_ = 0;
+    mutable int64_t repaintRequests_ = 0;   // 悬停路径发出的重绘请求数
+
     // 异步装载（SIMP-18 S1）：alive_ 供工作线程判断面板是否还在。
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
     bool loading_ = false;
@@ -2613,6 +2678,62 @@ bool render_page_png(const std::string& path_utf8, int scroll_y, int page,
     }
     wxImage img = bmp.ConvertToImage();
     return img.IsOk() && img.SaveFile(U8(path_utf8), wxBITMAP_TYPE_PNG);
+}
+
+// SIMP-79：书名回填插桩入口（frames 帧书目页渲染，回读比较次数）。
+std::string title_map_selftest(int frames)
+{
+    wxFrame frame(nullptr, wxID_ANY, wxT("stats-title"), wxDefaultPosition, wxSize(1000, 740));
+    frame.Hide();
+    StatsPanel panel(&frame, 1);
+    panel.SetSize(wxSize(1000, 740));
+    panel.EnableSyncLoad();
+    return panel.RunTitleMapTest(frames);
+}
+
+// SIMP-79：导出报表装配成本入口（合成 books 本书的 StatsPage，量 build_csv_report）。
+std::string export_build_selftest(int books)
+{
+    if (books <= 0) books = 1;
+    StatsPage page;
+    page.days = 30;
+    page.meta.books.reserve(static_cast<std::size_t>(books));
+    page.perBook.books.reserve(static_cast<std::size_t>(books));
+    for (int i = 0; i < books; ++i) {
+        stats_model::BookStat b;
+        b.path = "C:/books/book_" + std::to_string(i) + ".epub";
+        b.title = "书 " + std::to_string(i);
+        b.author = "作者 " + std::to_string(i);
+        b.openCount = i % 5;
+        b.totalWords = 1000 * i;
+        page.meta.books.push_back(std::move(b));
+        readstats::BookTotals t;
+        t.book_key = "C:/books/book_" + std::to_string(i) + ".epub";
+        t.us = static_cast<int64_t>(books - i) * 1000000;
+        t.sessions = 1 + i % 3;
+        t.first_us = 1766000000000000LL;
+        t.last_us = 1766000000000000LL;
+        page.perBook.books.push_back(std::move(t));
+    }
+    const auto began = std::chrono::steady_clock::now();
+    const stats_csv::Report rep = ui_portable::build_csv_report(page);
+    const int64_t us = std::chrono::duration_cast<std::chrono::microseconds>(
+                           std::chrono::steady_clock::now() - began).count();
+    char buf[256];
+    std::snprintf(buf, sizeof(buf), "books=%d rows=%d report_build_us=%lld\n",
+                  books, static_cast<int>(rep.books.size()), static_cast<long long>(us));
+    return buf;
+}
+
+// SIMP-79：悬停重绘合并入口（横扫 rows 行，回读重绘请求数）。
+std::string hover_sweep_selftest(int rows)
+{
+    wxFrame frame(nullptr, wxID_ANY, wxT("stats-hover"), wxDefaultPosition, wxSize(1000, 740));
+    frame.Hide();
+    StatsPanel panel(&frame, 1);
+    panel.SetSize(wxSize(1000, 740));
+    panel.EnableSyncLoad();
+    return panel.RunHoverSweepTest(rows);
 }
 
 } // namespace stats_win
