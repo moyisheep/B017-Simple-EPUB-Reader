@@ -365,14 +365,9 @@ int main()
         CHECK(six.nodes[4].depth == 4 && six.nodes[5].depth == 5);
         CHECK(six.nodes[6].depth == 5 && six.nodes[7].depth == 4);
 
-        // 缩进阶梯与封顶。
-        CHECK(toc_model::depth_indent(0) == 0);
-        CHECK(toc_model::depth_indent(1) == 12);
-        CHECK(toc_model::depth_indent(2) == 24);
-        CHECK(toc_model::depth_indent(3) == 36);
-        CHECK(toc_model::depth_indent(4) == 36);    // L4 封顶
-        CHECK(toc_model::depth_indent(5) == 36);
-        CHECK(toc_model::depth_indent(9) == 36);
+        // v10（设计系统 §5，用户硬约束「目录不用缩进」）：缩进阶梯已归零，
+        // 所有层级同一左边界；阶梯常量与函数保留只为不打断历史调用点。
+        for (int d = 0; d <= 9; ++d) CHECK(toc_model::depth_indent(d) == 0);
 
         // C19（2026-12-23）：编号列与 row_ink() 已删除——层级不再靠编号/缩进表达，
         // 标题一律起在左内边距。这里只剩缩进阶梯（截断率对照用）。
