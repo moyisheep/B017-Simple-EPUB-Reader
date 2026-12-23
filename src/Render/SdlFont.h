@@ -232,6 +232,32 @@ GlyphCacheStats take_glyph_cache_stats();
 struct GlyphRasterStats { double ms = 0.0; long long count = 0; };
 GlyphRasterStats take_glyph_raster_stats();
 
+// ---- SIMP-50：首帧 text 段分段计时（SR_TEXT_PROF=1，只读取证，默认零开销）----
+// 只统计「绘制线程在 draw_text 内部」发生的调用（thread_local 作用域），排版 worker
+// 的同类调用不计入，否则分段和无法与 text_ms 对上。
+struct TextPathStats {
+    long long cover_n = 0;          // covering_face 调用次数
+    double cover_ms = 0.0;          // covering_face 总耗时
+    double cover_lock_ms = 0.0;     // 其中 g_ft_mtx 等待
+    long long cover_fc = 0;         // 落到 fontconfig 匹配的次数（缓存未命中）
+    long long lease_n = 0;          // thread_face 取锁次数
+    double lease_lock_ms = 0.0;     // 其中 g_ft_mtx 等待
+    long long glyph_n = 0;          // get_glyph 调用次数
+    long long glyph_hit = 0;
+    long long glyph_miss = 0;
+    long long raster_n = 0;
+    double raster_ms = 0.0;
+};
+TextPathStats take_text_path_stats();
+bool text_path_prof_on();
+// draw_text 入口拿一个作用域，之后的 SdlFont 内部调用才会计入 TextPathStats。
+struct TextDrawScope {
+    bool prev;
+    TextDrawScope();
+    ~TextDrawScope();
+};
+
+
 // 已登记的字面数（canonical 面个数）。用于验证「字面去重是否真的少建了面」：
 // 内嵌字体去重前后这个数应当基本不变或变小，变大说明去重把本同一个面拆成了两个。
 std::size_t face_registry_count();
