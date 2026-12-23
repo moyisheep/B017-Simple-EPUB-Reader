@@ -279,7 +279,10 @@ RowLayout row_layout(int width, int pad, int right_pad)
 
 int depth_indent(int depth)
 {
-    return kIndentStepDip * std::clamp(depth, 0, kIndentCapLevel);
+    // 零缩进是既定裁决：只保留接口（单测据此锁死「没有任何一层缩进」），
+    // 值恒 0；层级由字号/字重/灰度/上距表达。
+    (void)depth;
+    return 0;
 }
 
 

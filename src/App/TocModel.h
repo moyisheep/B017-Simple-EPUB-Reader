@@ -128,16 +128,14 @@ RowLayout row_layout(int width, int pad, int right_pad);
 
 int row_of_node(const std::vector<Row>& rows, int node);
 
-// ---- 行栅格：只留缩进阶梯（单位 DIP）----------------------------------------
-// C19（2026-12-23）取消了前置编号列与编号绘制：层级由字号/字重/灰度/上距表达，
-// 标题一律起在左内边距。原先给「编号列 / 编号并入标题 / 编号隐藏」用的常数与
-// row_ink()/inline_prefix()/label_has_number() 已随之删除——留着它们就会在第二个
+// ---- 行栅格：零缩进 --------------------------------------------------------
+// C19（2026-12-23）+ C3：层级只由字号/字重/灰度/上距表达，标题一律起在左内边距，
+// 缩进阶梯彻底废掉（240 DIP 侧栏里缩进会截断中文长标题）。编号列相关常数与
+// row_ink()/inline_prefix()/label_has_number() 也一并删除——留着就会在第二个
 // 绘制点（本轮是 L1 吸顶行）把编号又画回来。
-inline constexpr int kIndentStepDip = 12;
-inline constexpr int kIndentCapLevel = 3;    // 缩进封顶层级（L4 起不再加）
-
-// 层级缩进（DIP）。v9 起不再用于绘制（零缩进），只服务于截断率对照。
-int depth_indent(int depth);
+// 「有缩进 vs 无缩进」的截断率对照需要的那组数（12 DIP/级、封顶 3 级）现在只活在
+// TocListView::ProbeTruncation() 的对照臂里，不再参与布局。
+int depth_indent(int depth);   // 恒 0（对外口径：零缩进）
 
 // ---- v7：目录内过滤（面板顶部过滤框）---------------------------------------
 // 匹配口径：不区分大小写的子串（只折叠 ASCII 大小写；UTF-8 多字节原样比较，

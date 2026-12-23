@@ -1105,7 +1105,8 @@ std::string TocListView::ProbeTruncation()
         const int tri = n.children.empty() ? 0 : triW0 + 4;
         // 无缩进（spec §12）：四级同一标题列。
         const int roomFlat = std::max(0, titleMaxX - TitleColX() - tri);
-        // 有缩进（旧口径）：12 DIP/级、封顶 3 级（toc_model::kIndentStepDip / kIndentCapLevel）。
+        // 有缩进（旧口径对照臂）：12 DIP/级、封顶 3 级。只为回答「缩进会不会更糟」，
+        // 不参与布局（C19 后产品是零缩进）。
         const int indent = static_cast<int>(std::lround(
             12.0 * std::clamp(r.depth, 0, 3) * DpiS()));
         const int roomIndent = std::max(0, titleMaxX - TitleColX() - indent - tri);
