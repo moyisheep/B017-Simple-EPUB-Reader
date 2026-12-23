@@ -48,19 +48,21 @@ void poll_hooks_part4(const std::string& dir)
         // wheel=1 时在提示带中心派发一次滚轮事件，用来证明「提示带不吃事件」。
         if (std::filesystem::exists(dir + "sr_test_toast.txt")) {
             std::string text = "probe toast message";
-            int wheel = 0;
+            int wheel = 0, asErr = 0;
             {
                 std::ifstream f(dir + "sr_test_toast.txt");
                 if (f) {
                     std::getline(f, text);
                     f >> wheel;
+                    f >> asErr;              // 第 3 行（可缺省）= 1 ⇒ 走错误档
                 }
             }
             std::filesystem::remove(dir + "sr_test_toast.txt", hookEc);
             while (!text.empty() && (text.back() == 13 || text.back() == 10)) text.pop_back();
             if (text.empty()) text = "probe toast message";
             std::ofstream rf(dir + "sr_test_toast_result.txt", std::ios::trunc);
-            set_status_text(text);   // 走公共入口：反臂开关 SR_TOAST_TO_STATUS=1 时才写状态栏
+            // 走公共入口：反臂开关 SR_TOAST_TO_STATUS=1 时才写状态栏
+            if (asErr) set_status_error(text); else set_status_text(text);
             if (wxTheApp) wxTheApp->Yield(true);
             if (g_host.canvas) {
                 g_host.canvas->Refresh(false);
@@ -90,6 +92,8 @@ void poll_hooks_part4(const std::string& dir)
                << " rect=" << toast_band_x() << "," << toast_band_y() << ","
                << toast_band_w() << "," << toast_band_h()
                << " px=" << (toast_band_w() * toast_band_h())
+               << " remain=" << toast_remaining_ms()
+               << " err=" << (toast_is_error() ? 1 : 0)
                << " wheelSent=" << wheelSent
                << " scrollBefore=" << scrollBefore << " scrollAfter=" << scrollAfter
                << " spineBefore=" << spineBefore << " spineAfter=" << spineAfter

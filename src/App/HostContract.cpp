@@ -467,7 +467,7 @@ static bool toggle_fullscreen_bridge()
     if (!frame) return false;
     const bool want = !frame->IsFullScreen();
     if (g_fsCapability == FsCapability::Unsupported) {
-        set_status_text("fullscreen: platform unsupported (SIMP-17)");
+        set_status_error("fullscreen: platform unsupported (SIMP-17)");
         return false;
     }
     if (frame->ShowFullScreen(want, 0)) {
@@ -478,7 +478,7 @@ static bool toggle_fullscreen_bridge()
     g_fsCapability = FsCapability::Unsupported;
     obs::crumb("fs", "ShowFullScreen refused; marked unsupported");
     obs::log(1, "[fs] platform refused ShowFullScreen (stub); fullscreen marked unsupported");
-    set_status_text("fullscreen: platform unsupported (SIMP-17)");
+    set_status_error("fullscreen: platform unsupported (SIMP-17)");
     return false;
 }
 
@@ -507,7 +507,7 @@ static bool esc_chain()
         if (frame->IsFullScreen()) {
             obs::crumb("fs", "exit failed");
             obs::log(1, "[fs] exit failed (still fullscreen after Esc)");
-            set_status_text("fullscreen: exit failed");
+            set_status_error("fullscreen: exit failed");
         }
         return true;
     }
@@ -1568,7 +1568,7 @@ void register_portable_contract()
         g_host.active->homeActive = false;
         if (g_recorder) g_recorder->flushAsync();
         render_current_chapter();
-        set_status_text(g_host.active->lastError);
+        set_status_error(g_host.active->lastError);   // 错误档 3500 ms，单写者
     };
 
     // B5：标签实例 API 契约面 → Linux 快照式标签存储（路径 + 位置 + 已载标记）。
@@ -2145,7 +2145,7 @@ wxWindow* create_host(wxWindow* parent) {
             // S1：坏库归档只在发生的那一次启动提示一次（状态栏），不反复弹。
             if (const DbRecoveryInfo rec = last_db_recovery(); rec.hit) {
                 if (rec.mode == DbRecoveryMode::Unavailable) {
-                    set_status_text(std::string(lang::tr("status.db_unavailable")));
+                    set_status_error(std::string(lang::tr("status.db_unavailable")));
                 } else {
                     std::string notice(lang::tr("status.db_recovered"));
                     const std::size_t pos = notice.find("%s");
@@ -2153,7 +2153,7 @@ wxWindow* create_host(wxWindow* parent) {
                     set_status_text(notice);
                 }
             }
-            if (fellBack) set_status_text(std::string(lang::tr("dlg.prefs.data_dir_invalid")));
+            if (fellBack) set_status_error(std::string(lang::tr("dlg.prefs.data_dir_invalid")));
         }
     }
     // batch25：根面板 + 竖向 sizer——顶部标签条（单标签时隐藏）+ 下部分栏宿主。
@@ -2186,6 +2186,14 @@ wxWindow* create_host(wxWindow* parent) {
     g_host.statusRow->Bind(wxEVT_ENTER_WINDOW, [](wxMouseEvent& e) {
         hide_tooltip();
         e.Skip();
+    });
+    // 告警槽点击：把最近一条开书错误按「错误档」重新弹一次（3500 ms）。
+    // 只做复查入口，不把错误文本写回常驻字段（单写者）。
+    g_host.statusRow->SetAlertClickHandler([] {
+        if (!g_host.active || g_host.active->lastError.empty()) return;
+        if (g_host.active->book) return;             // 书内不动阅读态
+        g_host.active->homeActive = false;           // 错误页（HostPaint 以 lastError 判定）
+        render_current_chapter();
     });
     // 状态栏右键菜单：静墨 IA——「字段」二级子菜单（逐字段勾选显隐）+
     // 「隐藏状态栏」；菜单只列本行实际渲染的字段（持久化键集 = AppSettings.cpp
@@ -2503,6 +2511,17 @@ wxWindow* create_host(wxWindow* parent) {
         // 双击的第二下也要派发 DOWN（wx 顺序 DOWN → UP → DCLICK → UP），不能在这里把
         // 双击例外复位掉：否则 DCLICK 选中的词会被紧随的抬起抹掉（「闪一下就没」）。
         // 平台层给这一下带 clickCount=2，据此区分「新的单击」与「双击的第二下」。
+        // 提示带可点（brief C11）：错误档的带子被点中 ⇒ 收起并回到错误页。
+        if (toast_active() && toast_is_error() && !g_host.active->homeActive) {
+            const int cx = e.GetX(), cy = e.GetY();
+            if (cx >= toast_band_x() && cx < toast_band_x() + toast_band_w() &&
+                cy >= toast_band_y() && cy < toast_band_y() + toast_band_h()) {
+                toast_dismiss();
+                render_current_chapter();
+                e.Skip();
+                return;
+            }
+        }
         if (e.GetClickCount() < 2) selKeepAfterUp = false;
         hide_tooltip();
         if (g_host.active->homeActive) {
@@ -2959,7 +2978,7 @@ wxWindow* create_host(wxWindow* parent) {
     };
     // B5：目录悬停 → 状态栏章节名 + tooltip 延迟弹层（#4/#11 通道接线）。
     g_host.toc->OnHover = [](const std::string& label, const wxPoint& screenPos) {
-        set_status_text(label);
+        // 单写者：目录悬停只有 tooltip 一条通道（SIMP-74 实测旧版同时写提示带 ⇒ 重复）。
         schedule_tooltip(label, screenPos);
     };
     g_host.toc->OnLeave = []() { hide_tooltip(); };
@@ -3509,21 +3528,12 @@ void update_status_context()
     std::vector<status_fields::Seg> segs;   // 窄窗口自适应丢弃由 StatusBarView 负责
     float lineProgress = 0.0f;              // 顶边进度线（与 progress 字段同源口径）
     const bool inBook = g_host.active->book && !g_host.active->homeActive;
-    // 错误态可辨识（2026-12-22）：开书失败与「主页无书」在状态栏上原本完全一样
-    // （book=0、章名空、只剩帧率/渲染），用户无从判断是没开还是没打开成功。
-    // 失败时补一个独立字段键 open_failed（主页没有这个字段），文案带文件名。
-    if (!inBook && g_host.active && !g_host.active->lastError.empty()) {
-        std::string leaf = g_host.active->path.empty() ? std::string()
-                                                       : fs_filename_u8(g_host.active->path);
-        // 用已有键（data/lang 不在版本库里，新键在别人机器上会澄成原键名）。
-        std::string txt = std::string(lang::tr("status.open_failed"));
-        if (!leaf.empty()) txt += leaf + "  ";
-        txt += g_host.active->lastError;
-        chapter = wxString::FromUTF8(txt.c_str());
-        segs.push_back({"open_failed", wxString::FromUTF8(txt.c_str()).utf8_string()});
-    }
+    // 单写者（SIMP-75，spec §22）：开书失败**不进常驻字段**——错误文本长度不可控
+    // （实测 60+ 字符会把整行挤爆），且它不是常驻参考。错误只走三条通道：
+    // 错误页（已有）、提示带 3500 ms（on_book_load_error → set_status_error）、
+    // 左端 16 DIP 告警槽（仅一个可复查入口，见文末 SetAlert）。
     if (inBook) {
-        if (g_cfg.status_item_visible("current")) {
+        {
             const int n = static_cast<int>(g_host.active->book->get_spine().size());
             // 章名与目录高亮同源：优先取当前视口锚点所在项的顶级章标题，
             // 取不到再回退 Book 的 spine→章名映射（修复状态栏与正文/目录不一致）。
@@ -3545,7 +3555,8 @@ void update_status_context()
                 const int cur = std::clamp(g_host.active->cur_spine + 1, 1, nsec);
                 segs.push_back({"section",
                     (wxString::FromUTF8(std::string(lang::tr("status.section")).c_str()) +
-                     wxString::Format(wxT("%d/%d"), cur, nsec)).utf8_string()});
+                     wxString::Format(wxT("%d/%d"), cur, nsec)).utf8_string(),
+                    {}, {}, wxString::Format(wxT("%d/%d"), cur, nsec).utf8_string()});
             }
         }
         // meta 字段顺序按重要性排列：页码 → 总进度 → 缩放 → 字号 → 行距 →
@@ -3567,7 +3578,8 @@ void update_status_context()
                 const wxString num = pl > pf
                     ? wxString::Format(wxT("%d-%d/%d"), pf, pl, pt)
                     : wxString::Format(wxT("%d/%d"), pf, pt);
-                segs.push_back({"page", (wxString::FromUTF8(std::string(lang::tr("status.page")).c_str()) + num).utf8_string()});
+                segs.push_back({"page", (wxString::FromUTF8(std::string(lang::tr("status.page")).c_str()) + num).utf8_string(),
+                                {}, {}, num.utf8_string()});
             }
         }
         // 全书进度：无论 progress 字段是否勾选都先算出来——顶边进度线始终用它。
@@ -3598,7 +3610,8 @@ void update_status_context()
             if (g_cfg.status_item_visible("progress")) {
                 // 一位小数：整数刻度下 1% 常常等于两屏多滚动，读数看着像死值。
                 segs.push_back({"progress",
-                    wxString::Format(wxT("%.1f%%"), lineProgress * 100.0f).utf8_string()});
+                    wxString::Format(wxT("%.1f%%"), lineProgress * 100.0f).utf8_string(),
+                    {}, {}, wxString::Format(wxT("%.1f%%"), lineProgress * 100.0f).utf8_string()});
             }
         }
         // 当前格式与版本（如 "MOBI v7" / "EPUB v3"）：数据源 Book::format_info()
@@ -3680,7 +3693,8 @@ void update_status_context()
                     labAvg, g_host.frameRateAvg, labMax, g_host.frameRateMax,
                     labMin, g_host.frameRateMin);
             }
-            segs.push_back({"frame_rate", text.utf8_string(), base.utf8_string()});
+            segs.push_back({"frame_rate", text.utf8_string(), base.utf8_string(),
+                            val.utf8_string(), val.utf8_string()});
         }
         if (g_cfg.status_item_visible("render_speed")) {
             const wxString val = g_host.renderMsLast >= 0.0f
@@ -3693,7 +3707,8 @@ void update_status_context()
                     labAvg, g_host.renderMsAvg, labMax, g_host.renderMsMax,
                     labMin, g_host.renderMsMin);
             }
-            segs.push_back({"render_speed", text.utf8_string(), base.utf8_string()});
+            segs.push_back({"render_speed", text.utf8_string(), base.utf8_string(),
+                            val.utf8_string(), val.utf8_string()});
         }
     }
     // Ctrl+hover 悬浮兜底：任何时候可查看完整字段列表（裁剪由视图按实测宽度决定）。
@@ -3705,8 +3720,11 @@ void update_status_context()
     const std::string full = fullMeta.empty()
         ? std::string()
         : std::string(lang::tr("status.full_fields")) + "\n" + fullMeta;
-    if (g_host.statusRow)
+    if (g_host.statusRow) {
         g_host.statusRow->SetContent(std::string(chapter.utf8_str()), segs, lineProgress, full);
+        // 告警槽只表达「有没有未读错误」，文本仍只在提示带/错误页（单写者）。
+        g_host.statusRow->SetAlert(g_host.active && !g_host.active->lastError.empty());
+    }
     apply_status_visibility();
 }
 
@@ -4237,7 +4255,7 @@ void screenshot_to_file()
     if (bmp.SaveFile(wxString::FromUTF8(path.c_str()), wxBITMAP_TYPE_PNG))
         set_status_text("screenshot: " + path);
     else
-        set_status_text("screenshot failed");
+        set_status_error("screenshot failed");
 }
 
 // ---- moved from wx_portable_host.cpp line 5748 ----

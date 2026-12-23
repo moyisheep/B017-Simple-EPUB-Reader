@@ -180,12 +180,14 @@ namespace {
     // [statusbar] 键集：与 Constants.h kStatusItems 的 ini_key 一致（ASCII）
     // open_time = 开书四段耗时（解包/解析/排版/首帧）。C18（2026-12-23）起测量常开，
     // 只在本次开书真的闭合后才有值；没开过书时该段不渲染。
+    // SIMP-75 删掉四个死键（Captain 裁决 3）：info / current / font_name / hover_text ——
+    // 全仓没有任何渲染或写入点，只在键集里制造「勾了没反应」的假开关。
     const char* const kStatusKeys[] = {
-        "page", "info", "progress", "current", "time", "font_name", "font_size",
+        "page", "progress", "time", "font_size",
         "line_height", "doc_width", "zoom", "format", "encoding", "frame_rate", "render_speed",
-        // C17（2026-12-23 用户裁定）：性能两段的「明细（均·高·低）」是独立开关，默认开。
+        // C17（2026-12-23 用户裁定）：性能两段的「明细（均·高·低）」是独立开关。
         "perf_detail",
-        "hover_text", "open_time",
+        "open_time",
         // 2026-12-22：新增的「第 N/M 节」字段必须登记，否则 status_item_visible 恒真、
         // 右键菜单里也没有它的开关——「有字段但不可控」。
         "section" };

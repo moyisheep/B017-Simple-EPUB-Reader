@@ -212,7 +212,7 @@ void export_report_csv(const stats_csv::Report& rep)
 
     const std::string path8(dlg.GetPath().utf8_str());
     FILE* f = plat::fopen_utf8(path8, "wb");
-    if (!f) { set_status_text(std::string(lang::tr("stats.export.csv.fail"))); return; }
+    if (!f) { set_status_error(std::string(lang::tr("stats.export.csv.fail"))); return; }
     const std::string csv = stats_csv::build_report(rep);
     const bool ok = std::fwrite(csv.data(), 1, csv.size(), f) == csv.size();
     std::fclose(f);
@@ -225,7 +225,7 @@ void export_report_csv(const stats_csv::Report& rep)
         std::snprintf(msg, sizeof(msg), "%s", t.c_str());
         set_status_text(msg);
     } else {
-        set_status_text(std::string(lang::tr("stats.export.csv.fail")));
+        set_status_error(std::string(lang::tr("stats.export.csv.fail")));
     }
 }
 
@@ -255,7 +255,7 @@ void export_report_markdown(const stats_csv::Report& rep)
 
     const std::string path8(dlg.GetPath().utf8_str());
     FILE* f = plat::fopen_utf8(path8, "wb");
-    if (!f) { set_status_text(std::string(lang::tr_or("stats.export.md.fail", "Markdown 导出失败：无法写入文件"))); return; }
+    if (!f) { set_status_error(std::string(lang::tr_or("stats.export.md.fail", "Markdown 导出失败：无法写入文件"))); return; }
     const std::string md = stats_markdown::build_report(rep);
     const bool ok = std::fwrite(md.data(), 1, md.size(), f) == md.size();
     std::fclose(f);
@@ -268,7 +268,7 @@ void export_report_markdown(const stats_csv::Report& rep)
         std::snprintf(msg, sizeof(msg), "%s", t.c_str());
         set_status_text(msg);
     } else {
-        set_status_text(std::string(lang::tr_or("stats.export.md.fail", "Markdown 导出失败：写入不完整")));
+        set_status_error(std::string(lang::tr_or("stats.export.md.fail", "Markdown 导出失败：写入不完整")));
     }
 }
 
