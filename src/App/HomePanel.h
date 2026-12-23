@@ -161,6 +161,7 @@ private:
     int m_mastRuleY = 0;
     wxRect m_card;
     wxRect m_continueHit, m_title, m_meta, m_go, m_pct;
+    bool m_titleTwoLines = false;   // 书名是否已在版式里换成两行（评审 1）
     // 续读卡书名折行结果（Layout 里按当前宽度算好，Draw 直接画，避免两处测量不一致）。
     wxRect m_summary, m_openLink;          // 按钮下方摘要行 / 次要入口「打开文件」
     wxRect m_progress;                     // 已读进度行

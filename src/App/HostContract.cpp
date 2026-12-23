@@ -3694,8 +3694,9 @@ wxWindow* create_host(wxWindow* parent) {
             const std::string skey(key);
             if (skey == "frame_rate" || skey == "render_speed") {
                 // 性能字段总开关跟随状态栏字段显隐（View 菜单项已移除）。
-                const bool want = g_cfg.status_item_visible("frame_rate") ||
-                                  g_cfg.status_item_visible("render_speed");
+                const bool want = std::getenv("SR_DEBUG") != nullptr &&
+                                  (g_cfg.status_item_visible("frame_rate") ||
+                                   g_cfg.status_item_visible("render_speed"));
                 g_cfg.displayFrameRate = want;
                 g_cfg.save_global();   // setting.toml .tmp+rename 原子写
                 if (want != g_host.frameRateEnabled) set_frame_rate_monitoring(want);
@@ -4824,8 +4825,11 @@ wxWindow* create_host(wxWindow* parent) {
     }, g_host.frameRateTimer->GetId());
     // 状态栏字段显隐为准驱动性能采样（View 菜单「帧率与渲染速度」项已移除）。
     {
-        const bool perfVisible = g_cfg.status_item_visible("frame_rate") ||
-                                 g_cfg.status_item_visible("render_speed");
+        // 开发遥测（帧率/渲染速度）挂 SR_DEBUG：发布态一律不显示、不采样（评审 2）。
+        const bool perfAllowed = std::getenv("SR_DEBUG") != nullptr;
+        const bool perfVisible = perfAllowed &&
+                                 (g_cfg.status_item_visible("frame_rate") ||
+                                  g_cfg.status_item_visible("render_speed"));
         g_cfg.displayFrameRate = perfVisible;
         if (perfVisible) set_frame_rate_monitoring(true);
     }
@@ -5130,8 +5134,9 @@ void update_status_context()
         segs.push_back({"open_time", open_time_text().utf8_string()});
     // 性能指标（帧率 + 渲染速度）：不依赖是否在书内，首页/书内都显示；
     // 以状态栏右键「字段」逐项显隐为唯一开关（displayFrameRate 仅作兼容同步）。
-    if (g_cfg.status_item_visible("frame_rate") ||
-        g_cfg.status_item_visible("render_speed")) {
+    if (std::getenv("SR_DEBUG") != nullptr &&
+        (g_cfg.status_item_visible("frame_rate") ||
+         g_cfg.status_item_visible("render_speed"))) {
         auto metricName = [](const char* key, const char* def) {
             return wxString::FromUTF8(std::string(lang::tr_or(key, def)).c_str());
         };
