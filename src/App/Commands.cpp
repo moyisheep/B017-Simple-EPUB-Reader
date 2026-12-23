@@ -59,6 +59,22 @@ bool execute_impl(Cmd c)
         return true;
     }
 
+    case Cmd::ThemeCycle: {
+        // 设计系统 v2 裁决：三套主题循环（Paper → Sepia → Ink → Paper）。
+        // 顺序按 spec §1 表：LIGHT / SEPIA / DARK；其它预设（护眼绿/高对比）落到 Paper 起步。
+        int next = theme::LIGHT;
+        switch (theme::id()) {
+        case theme::LIGHT: next = theme::SEPIA; break;
+        case theme::SEPIA: next = theme::DARK; break;
+        default:           next = theme::LIGHT; break;
+        }
+        g_cfg.theme_mode = 0;          // 手动切入点：循环后不再跟随系统
+        app_theme::apply_preset(next);
+        g_cfg.save_global();
+        if (s_ui.after_theme_change) s_ui.after_theme_change();
+        return true;
+    }
+
     // ---------- 显示/漫画 ----------
     case Cmd::ComicRtl:      g_cfg.comic_rtl = !g_cfg.comic_rtl;        g_cfg.save_global(); return true;
     case Cmd::ComicFitWidth: g_cfg.comic_fit_width = !g_cfg.comic_fit_width; g_cfg.save_global(); return true;

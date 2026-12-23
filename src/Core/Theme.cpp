@@ -22,80 +22,91 @@ inline ColorRGBA8 rgb(int r, int g, int b)
 
 ThemeTokens make_light()
 {
-    // 纯白：白色主面 + 石墨墨色。期刊式层级靠字号/留白/1px 细线建立，
-    // accent 用中性石墨（非彩色），只做进度/选中/焦点；与多数白底书页无缝衔接。
+    // Paper（设计系统 v2 §1，Gemini Helium 定稿，唯一数值来源：
+    // docs/design-spec-v1.md）：bg #FFFFFF / surface #FAFAFA / border #E6E6E6 /
+    // borderHi #D4D4D4 / ink #171717 / ink2 #5C5C5C / ink3 #858585 / accent #1F1F1F。
+    // 禁彩色强调：accent 只做进度/选中/按钮底。
     ThemeTokens t;
-    t.window_bg = rgb(255, 255, 255);
-    t.text_primary = rgb(24, 24, 24);
-    t.text_secondary = rgb(89, 89, 89);
-    t.accent = rgb(60, 60, 60);
-    t.border = rgb(229, 229, 229);
-    t.hover_bg = rgb(246, 246, 246);
-    t.selection_bg = rgb(232, 232, 232);
-    t.find_popup_bg = rgb(255, 255, 255);
-    t.find_popup_border = rgb(222, 222, 222);
-    t.find_popup_focus = rgb(60, 60, 60);
-    t.status_bg = rgb(250, 250, 250);
+    t.window_bg = rgb(255, 255, 255);         // bg
+    t.text_primary = rgb(23, 23, 23);         // ink
+    t.text_secondary = rgb(92, 92, 92);       // ink2
+    t.accent = rgb(31, 31, 31);               // accent
+    t.border = rgb(230, 230, 230);            // border
+    t.hover_bg = rgb(247, 247, 247);          // mix(bg, ink, 3.5%)，非规范色
+    t.selection_bg = rgb(232, 232, 232);      // derive 覆盖为 accent_soft
+    t.find_popup_bg = rgb(250, 250, 250);     // surface
+    t.find_popup_border = rgb(212, 212, 212); // borderHi
+    t.find_popup_focus = rgb(31, 31, 31);
+    t.status_bg = rgb(250, 250, 250);         // surface
     t.content_bg = Color4F{ 1.f, 1.f, 1.f, 1.f };
-    t.text_muted = rgb(117, 117, 117);
+    t.text_muted = rgb(133, 133, 133);        // ink3
     t.danger = rgb(163, 51, 39);
     t.warning = rgb(122, 84, 16);
     t.success = rgb(44, 99, 64);
     // 派生面（accent_soft / track_bg / selection_bg / rule_strong / surface_sunken）
     // 就地填满：预设不允许留空字段，读 token 的一方不必假设「先 derive 再用」。
     derive_surface_tokens(t);
+    // 规范里「区块边线」就是 borderHi：派生值 mix(bg, ink, 16%) = #D8D8D8 差 4 级，
+    // 按规范钉死。
+    t.rule_strong = rgb(212, 212, 212);
     return t;
 }
 
 ThemeTokens make_sepia()
 {
-    // 羊皮纸：保留暖调身份，强调色用焦糖褐，保证 5:1 以上对比。
+    // Sepia（设计系统 v2 §1）：bg #F4EDE0 / surface #EBE2D1 / border #D6CBB8 /
+    // borderHi #C7BFA9 / ink #2B241B / ink2 #63594B / ink3 #8C8272 / accent #3A3125。
     ThemeTokens t;
-    t.window_bg = rgb(241, 233, 216);
-    t.text_primary = rgb(59, 50, 38);
-    t.text_secondary = rgb(122, 108, 85);
-    t.accent = rgb(140, 90, 36);
-    t.border = rgb(222, 211, 188);
-    t.hover_bg = rgb(235, 226, 206);
-    t.selection_bg = rgb(232, 220, 196);
-    t.find_popup_bg = rgb(247, 241, 227);
-    t.find_popup_border = rgb(216, 203, 176);
-    t.find_popup_focus = rgb(140, 90, 36);
-    t.status_bg = rgb(234, 225, 204);
-    t.content_bg = Color4F{ 247.f / 255.f, 241.f / 255.f, 227.f / 255.f, 1.f };
-    t.text_muted = rgb(138, 125, 102);
+    t.window_bg = rgb(244, 237, 224);         // bg
+    t.text_primary = rgb(43, 36, 27);         // ink
+    t.text_secondary = rgb(99, 89, 75);       // ink2
+    t.accent = rgb(58, 49, 37);               // accent
+    t.border = rgb(214, 203, 184);            // border
+    t.hover_bg = rgb(237, 230, 217);          // mix(bg, ink, 3.5%)
+    t.selection_bg = rgb(235, 226, 209);      // derive 覆盖为 accent_soft
+    t.find_popup_bg = rgb(235, 226, 209);     // surface
+    t.find_popup_border = rgb(199, 191, 169); // borderHi
+    t.find_popup_focus = rgb(58, 49, 37);
+    t.status_bg = rgb(235, 226, 209);         // surface
+    t.content_bg = Color4F{ 244.f / 255.f, 237.f / 255.f, 224.f / 255.f, 1.f };
+    t.text_muted = rgb(140, 130, 114);        // ink3
     t.danger = rgb(158, 47, 34);
     t.warning = rgb(122, 84, 16);
     t.success = rgb(44, 99, 64);
     // 派生面（accent_soft / track_bg / selection_bg / rule_strong / surface_sunken）
     // 就地填满：预设不允许留空字段，读 token 的一方不必假设「先 derive 再用」。
     derive_surface_tokens(t);
+    t.rule_strong = rgb(199, 191, 169);       // borderHi（规范值）
     return t;
 }
 
 ThemeTokens make_dark()
 {
-    // 墨夜：非纯黑的中性深灰 + 古铜强调，夜间阅读不刺眼。
+    // Ink（设计系统 v2 §1）：bg #121212 / surface #1D1D1D / border #2D2D2D /
+    // borderHi #424242 / ink #EDEDED / ink2 #A3A3A3 / ink3 #737373 / accent #E5E5E5。
+    // accent 在中性暗色里是**浅色**（反色文字取 bg），所以「accent 底 + 文字」一律
+    // 用 bg 当字色，不能按「浅 accent 配深字」另算一套。
     ThemeTokens t;
-    t.window_bg = rgb(22, 23, 25);
-    t.text_primary = rgb(231, 228, 222);
-    t.text_secondary = rgb(183, 178, 168);
-    t.accent = rgb(201, 160, 99);
-    t.border = rgb(43, 44, 48);
-    t.hover_bg = rgb(35, 36, 39);
-    t.selection_bg = rgb(56, 48, 36);
-    t.find_popup_bg = rgb(30, 31, 34);
-    t.find_popup_border = rgb(57, 58, 63);
-    t.find_popup_focus = rgb(201, 160, 99);
-    t.status_bg = rgb(26, 27, 29);
-    t.content_bg = Color4F{ 28.f / 255.f, 29.f / 255.f, 32.f / 255.f, 1.f };
-    t.text_muted = rgb(140, 135, 126);
+    t.window_bg = rgb(18, 18, 18);            // bg
+    t.text_primary = rgb(237, 237, 237);      // ink
+    t.text_secondary = rgb(163, 163, 163);    // ink2
+    t.accent = rgb(229, 229, 229);            // accent
+    t.border = rgb(45, 45, 45);               // border
+    t.hover_bg = rgb(26, 26, 26);             // mix(bg, ink, 3.5%)
+    t.selection_bg = rgb(29, 29, 29);         // derive 覆盖为 accent_soft
+    t.find_popup_bg = rgb(29, 29, 29);        // surface
+    t.find_popup_border = rgb(66, 66, 66);    // borderHi
+    t.find_popup_focus = rgb(229, 229, 229);
+    t.status_bg = rgb(29, 29, 29);            // surface
+    t.content_bg = Color4F{ 18.f / 255.f, 18.f / 255.f, 18.f / 255.f, 1.f };
+    t.text_muted = rgb(115, 115, 115);        // ink3
     t.danger = rgb(224, 147, 138);
     t.warning = rgb(214, 168, 94);
     t.success = rgb(134, 188, 150);
     // 派生面（accent_soft / track_bg / selection_bg / rule_strong / surface_sunken）
     // 就地填满：预设不允许留空字段，读 token 的一方不必假设「先 derive 再用」。
     derive_surface_tokens(t);
+    t.rule_strong = rgb(66, 66, 66);          // borderHi（规范值）
     return t;
 }
 

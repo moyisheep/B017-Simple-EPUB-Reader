@@ -66,6 +66,9 @@ const std::vector<Binding>& table()
         //   改成 RunCommand（见 KeyMap.h 的说明）。
         { Scope::Reading, g_(cmds::Key_F11), Action::ToggleFullscreen, false, cmds::Cmd::Reload, "toggle_fullscreen" },
 
+        // — 主题循环：Ctrl+T（设计系统 v2 裁决，右键菜单「切换主题」同一命令）。
+        { Scope::Reading, g_('T', true), Action::RunCommand, true, cmds::Cmd::ThemeCycle, "theme_cycle" },
+
         // — 目录显隐：Tab（Ctrl+B 走 accel 表，两处落到同一条命令体）。
         //   菜单栏(Ctrl+M)与状态栏(Ctrl+J)只由 accel 表绑定，这里刻意不重复登记。
         { Scope::Reading, g_(cmds::Key_Tab), Action::RunCommand, true, cmds::Cmd::ToggleToc, "toggle_toc" },

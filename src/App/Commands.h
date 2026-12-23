@@ -52,6 +52,9 @@ enum class Cmd {
     BackgroundDefault, BackgroundBeige,
     // 全局
     LangAuto, LangZh, LangEn, ResetAll,
+    // 设计系统 v2：Ctrl+T / 右键菜单「切换主题」循环 Paper → Sepia → Ink → Paper。
+    // 追加在表尾（不改动既有枚举值：快捷键表/菜单按编号对照）。
+    ThemeCycle,
 };
 
 // 壳侧回调：命令体改完状态/落盘后经 Ui 通知平台层刷新。壳启动时 set_ui 注册；

@@ -17,6 +17,7 @@
 #include "UiKit.h"          // 统一应用图标
 
 #include "../App/AppSettings.h"
+#include "../Core/SystemAppearance.h"
 #include "../Book/ReadingRecorder.h"
 #include "../App/Commands.h"       // B2：命令语义层（菜单事件 → cmds::execute）
 #include "../App/PaletteCatalog.h" // A1-2：命令面板中性目录模型
@@ -490,6 +491,12 @@ public:
                 g_cfg.theme_mode = 0;
                 g_cfg.theme_id = theme::LIGHT;
             }
+        }
+        // 设计系统 v2（2026-12-23 裁决）：默认跟随 Windows 深浅色 ——
+        // 亮色 → Paper（LIGHT），暗色 → Ink（DARK）；Sepia 不参与自动跟随。
+        // 模式 0（手动）仍用持久化 theme_id，模式 2（自定义）下面单独派生。
+        if (g_cfg.theme_mode == 1) {
+            g_cfg.theme_id = system_appearance::is_dark() ? theme::DARK : theme::LIGHT;
         }
         app_theme::apply_preset(g_cfg.theme_id);
         // F7：自定义模式在首帧绘制前先派生三色 token，避免首页/书内缓冲先按预设

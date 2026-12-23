@@ -67,7 +67,8 @@ int main()
             check(shells == palette::shell_count(), "shell_count matches entry kinds");
             check(semantic == palette::cmd_count(), "cmd_count matches entry kinds");
         }
-        check(palette::cmd_count() == 31, "semantic commands = 31");
+        // 2026-12-23 SIMP-40：新增 cmd.theme_cycle（Ctrl+T 三套主题循环）⇒ 31 → 32。
+        check(palette::cmd_count() == 32, "semantic commands = 32");
 
         std::set<std::string> ids;
         bool fieldsOk = true, shellOk = true, cmdOk = true;
@@ -96,7 +97,7 @@ int main()
             "cmd.width_up", "cmd.width_down", "cmd.width_reset",
             "cmd.zoom_up", "cmd.zoom_down", "cmd.zoom_reset",
             "cmd.reload", "cmd.night",
-            "cmd.theme_light", "cmd.theme_sepia", "cmd.theme_dark",
+            "cmd.theme_cycle", "cmd.theme_light", "cmd.theme_sepia", "cmd.theme_dark",
             "cmd.theme_green", "cmd.theme_contrast",
             "cmd.lang_auto", "cmd.lang_zh", "cmd.lang_en",
             "cmd.toggle_toc", "cmd.toggle_statusbar",
