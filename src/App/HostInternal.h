@@ -450,6 +450,10 @@ void apply_panel_theme();   // 目录树/画布容器底色随主题刷新
 void apply_image_dim();
 int image_dim_gain();
 void apply_toc_visibility();
+// 目录三态（SIMP-42）：收起 / <680 DIP 整宽覆盖正文 / ≥680 并排。幂等。
+void apply_toc_layout(bool show);
+// 覆盖态下目录尺寸跟随内容区（非覆盖态无操作）。幂等，可由布局入口每帧调用。
+void toc_sync_overlay_geometry();
 void update_status_context();
 // 帧率采样监控启停（壳层 framerate_timer 钩子 / 启动按配置恢复）。
 void set_frame_rate_monitoring(bool enabled);
