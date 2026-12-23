@@ -1337,10 +1337,9 @@ int TocListView::WrapLinesFor(const wxString& label, int room, int depth) const
     const int textW = dc.GetTextExtent(label).x;
     const int lines = (textW <= room) ? 1 : 2;
     if (wrap_dbg_on()) {
-        std::fprintf(stderr, "wrap: room=%.1f textW=%.1f lines=%d rebuild_w=%.1f depth=%d
-",
+        std::fprintf(stderr, "wrap: room=%.1f textW=%.1f lines=%d rebuild_w=%.1f depth=%d%c",
                      static_cast<double>(room), static_cast<double>(textW), lines,
-                     static_cast<double>(m_dbgRebuildW), depth);
+                     static_cast<double>(m_dbgRebuildW), depth, 10);
         std::fflush(stderr);
     }
     return lines;
@@ -1376,9 +1375,8 @@ void TocListView::RebuildHeights()
 {
     m_dbgRebuildW = GetClientSize().x;
     if (wrap_dbg_on()) {
-        std::fprintf(stderr, "wrap-rebuild: client_w=%.1f rows=%d
-",
-                     static_cast<double>(m_dbgRebuildW), static_cast<int>(m_rows.size()));
+        std::fprintf(stderr, "wrap-rebuild: client_w=%.1f rows=%d%c",
+                     static_cast<double>(m_dbgRebuildW), static_cast<int>(m_rows.size()), 10);
         std::fflush(stderr);
     }
     m_rowTop.assign(m_rows.size() + 1, 0);
