@@ -743,6 +743,9 @@ public:
             const int hitRow9 = RowAt(cp9);
             const int dataSpine9 = ChapterSpineAtRow(hitRow9);
             jumpReqRow_ = -1; jumpReqSpine_ = -1; jumpCalls_ = 0;
+            jumpOk_ = 0;
+            jumpFail_ = 0;
+            const int hitEnabled9 = ChapterLocatable(hitRow9) ? 1 : 0;
             {
                 wxMouseEvent cev9(wxEVT_LEFT_UP);
                 cev9.SetPosition(cp9);
@@ -751,6 +754,8 @@ public:
             const int reqRow9 = jumpReqRow_;
             const int reqSpine9 = jumpReqSpine_;
             const int calls9 = jumpCalls_;
+            const int ok9 = jumpOk_;
+            const int fail9 = jumpFail_;
             pump(400);
             int spineAfter9 = -1;
             if (ui_portable::g_host.active) spineAfter9 = ui_portable::g_host.active->cur_spine;
@@ -779,12 +784,13 @@ public:
             }
             // 决定性对照：找一行「spineId < 本书 spine 数」的章节，同一条点击路径再走一次。
             int lowRow9 = -1, lowSpine9 = -1, lowAfter9 = -1;
-            if (activeSpines9 > 0) {
+            int lowOk9 = 0, lowFail9 = 0;
+            {
+                // 对照行：一行「可定位」的章（判定与绘制/命中同一函数），验证跳转本身没坏。
                 for (int i = 0; i < chRows; ++i) {
-                    const int sp = ChapterSpineAtRow(i);
-                    if (sp >= 0 && sp < activeSpines9) {
+                    if (ChapterLocatable(i)) {
                         lowRow9 = i;
-                        lowSpine9 = sp;
+                        lowSpine9 = ChapterSpineAtRow(i);
                         break;
                     }
                 }
@@ -792,9 +798,13 @@ public:
                     const wxPoint lp(ContentX() + S(60),
                                      ContentTop() + S(4) + lowRow9 * ChapterRowH() +
                                          ChapterRowH() / 2);
+                    jumpOk_ = 0;
+                    jumpFail_ = 0;
                     wxMouseEvent lev(wxEVT_LEFT_UP);
                     lev.SetPosition(lp);
                     OnLeftUp(lev);
+                    lowOk9 = jumpOk_;
+                    lowFail9 = jumpFail_;
                     pump(600);
                     if (ui_portable::g_host.active) lowAfter9 = ui_portable::g_host.active->cur_spine;
                 }
@@ -807,6 +817,9 @@ public:
                    " chclick_calls=" + std::to_string(calls9) +
                    " chclick_spine_before=" + std::to_string(spineBefore9) +
                    " chclick_spine_after=" + std::to_string(spineAfter9) +
+                   " chclick_hit_enabled=" + std::to_string(hitEnabled9) +
+                   " chclick_jump_ok=" + std::to_string(ok9) +
+                   " chclick_jump_fail=" + std::to_string(fail9) +
                    " chclick_book_on_disk=" +
                    std::to_string(std::filesystem::exists(plat::fs_path_from_utf8(selectedPath_), fec) ? 1 : 0) +
                    " chclick2_hit=" + std::to_string(hitRow9b) +
@@ -816,7 +829,10 @@ public:
                    " chclick_active_is_target=" + std::to_string(activeIsTarget ? 1 : 0) +
                    " chclick_low_row=" + std::to_string(lowRow9) +
                    " chclick_low_data_spine=" + std::to_string(lowSpine9) +
-                   " chclick_low_spine_after=" + std::to_string(lowAfter9) + " ";
+                   " chclick_low_spine_after=" + std::to_string(lowAfter9) +
+                   " chclick_low_hit_enabled=" + std::to_string(lowRow9 >= 0 ? 1 : 0) +
+                   " chclick_low_jump_ok=" + std::to_string(lowOk9) +
+                   " chclick_low_jump_fail=" + std::to_string(lowFail9) + " ";
             log += "chfocus_row=" + std::to_string(frow) +
                    " cursor_req=" + std::to_string(cursorReqRow) + ":" +
                    std::to_string(cursorReqSpine) +
@@ -1150,8 +1166,7 @@ private:
             // 焦点顺序 = 返回键(0) + 章节行(1..n)。停在章节行上 Enter 与行光标 Enter 是同一个动作（跳章），
             // 只有停在返回键上才回概览页——原先一律回概览，键盘根本到不了章。
             if (focusIdx_ >= 1 && !stats_bug_old()) {
-                cursorChRow_ = focusIdx_ - 1;
-                JumpToChapter(cursorChRow_);
+                ActivateChapterRow(focusIdx_ - 1);
                 return;
             }
             SetPage(kOverview);
@@ -2598,8 +2613,11 @@ private:
             if (focusIdx_ >= 1 && i == focusIdx_ - 1)
                 DrawRowFocusRing(cv, wxRect(rowCx, rowTop + S(1), rowCw, rowH - S(3)), S(8), t);
             const int cy = rowTop + rowH / 2;
+            // 禁用态：记录里的章与当前书结构对不上时，标题降一档灰（点了不会跳，别装成可点）。
+            const bool locatable = ChapterLocatable(i);
             cv.Text(uikit::Ellipsize(cv, U8(ChapterTitle(ch)), titleF, cc.c[0].w), cc.c[0].x,
-                    TextTop(cv, cy, titleF), titleF, Col(t.text_primary));
+                    TextTop(cv, cy, titleF), titleF,
+                    Col(locatable ? t.text_primary : t.text_muted));
             // 占比 = 占本书（本范围内各章之和）。原先按「最长章」为分母，同一个
             // 词在书目页是「占范围总时长」、在这页是「占最长章」，读起来是矛盾的。
             const int pct = chaptersTotalSec_ > 0
@@ -2915,8 +2933,7 @@ private:
         const int r = RowAt(p);
         if (r >= 0) {
             if (pageId_ == kChapters) {
-                cursorChRow_ = r;
-                JumpToChapter(r);
+                ActivateChapterRow(r);
                 return;
             }
             if (r < std::min<int>(PerBookRows(), static_cast<int>(order_.size()))) {
@@ -3009,6 +3026,40 @@ private:
     }
 
     // 章节页一行 → 打开那本书并落到该章章首（与目录点同一落点口径：nav_go_anchor）。
+    // 这一章能不能定位：记录里的 spineId 必须落在「本书 spine 数」之内。
+    // spineCount <= 0 = 记录里没有章数（旧数据）⇒ 未知，放行，真开书后由下面那道权威校验兜底。
+    bool ChapterLocatable(int orderIdx) const
+    {
+        const int spine = ChapterSpineAtRow(orderIdx);
+        if (spine < 0) return false;
+        int known = -1;
+        if (ui_portable::g_host.active && ui_portable::g_host.active->book &&
+            ui_portable::g_host.active->book->get_book_path() == selectedPath_) {
+            known = static_cast<int>(ui_portable::g_host.active->book->get_spine().size());
+        } else if (selectedBook_ >= 0 &&
+                   selectedBook_ < static_cast<int>(stats_.meta.books.size())) {
+            known = stats_.meta.books[static_cast<std::size_t>(selectedBook_)].spineCount;
+        }
+        if (known <= 0) return true;
+        return spine < known;
+    }
+
+    // 点 / Enter 一行章节：能定位就跳；不能定位就只选中并说明原因（不写「已跳到」——那句会说谎）。
+    void ActivateChapterRow(int row)
+    {
+        if (row < 0 || row >= static_cast<int>(chapterOrder_.size())) return;
+        cursorChRow_ = row;
+        if (!ChapterLocatable(row)) {
+            jumpFail_ += 1;
+            ui_portable::status_text(
+                Tr("stats.chapters.unlocatable", "该书记录的章节与当前结构不一致，无法定位"));
+            RecalcLayout();
+            Refresh(false);
+            return;
+        }
+        JumpToChapter(row);
+    }
+
     void JumpToChapter(int orderIdx)
     {
         if (orderIdx < 0 || orderIdx >= static_cast<int>(chapterOrder_.size())) return;
@@ -3023,7 +3074,19 @@ private:
         const bool same = ui_portable::g_host.active && ui_portable::g_host.active->book &&
                           ui_portable::g_host.active->book->get_book_path() == path;
         if (!same && !ui_portable::open_book(path)) return;
+        // 权威校验：这本书**现在**有多少章。越界就不跳，也绝不写「已跳到该章」。
+        const int spineCount = (ui_portable::g_host.active && ui_portable::g_host.active->book)
+                                   ? static_cast<int>(ui_portable::g_host.active->book->get_spine().size())
+                                   : 0;
+        if (spineCount > 0 && ch.spineId >= spineCount) {
+            jumpFail_ += 1;
+            ui_portable::status_text(
+                Tr("stats.chapters.unlocatable", "该书记录的章节与当前结构不一致，无法定位"));
+            Refresh(false);
+            return;
+        }
         ui_portable::nav_go_anchor(ch.spineId, 0.0);
+        jumpOk_ += 1;
         ui_portable::status_text(Tr("stats.chapters.jumped", "已跳到该章"));
         if (!testNoClose_) {
             if (wxTopLevelWindow* tlw = wxDynamicCast(wxGetTopLevelParent(this), wxTopLevelWindow))
@@ -3103,7 +3166,7 @@ private:
             return true;
         case WXK_RETURN:
             // 行光标优先：焦点环是 Tab 导航，行光标是「表内选择」，两者入口不同。
-            if (pageId_ == kChapters && cursorChRow_ >= 0) { JumpToChapter(cursorChRow_); return true; }
+            if (pageId_ == kChapters && cursorChRow_ >= 0) { ActivateChapterRow(cursorChRow_); return true; }
             if (pageId_ == kBooks && cursorBookRow_ >= 0) {
                 if (cursorBookRow_ < PerBookRows()) {
                     const int meta = RowMetaIndex(cursorBookRow_);
@@ -3182,6 +3245,8 @@ private:
     int jumpReqRow_ = -1;       // 自测只读：最后一次被请求跳转的章（显示行 / spineId）
     int jumpReqSpine_ = -1;
     int jumpCalls_ = 0;
+    int jumpOk_ = 0;            // 自测只读：真的跳到（nav_go_anchor 交付）的次数
+    int jumpFail_ = 0;          // 自测只读：因记录与当前结构不一致被拒的次数
     wxRect bookHdrRects_[3];    // 书目页表头命中区（书名/占比/时长）
     static constexpr int bookSortCols_[3] = { ColTitle, ColPct, ColDur };
     wxRect rangeRects_[3];      // 范围芯片命中区
