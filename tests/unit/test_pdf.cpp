@@ -47,6 +47,10 @@ bool pdfium_unavailable(const std::string& err) {
 
 int main(int argc, char** argv) {
     const std::string td = testdata_dir(argc, argv);
+    // 「样本缺失 / pdfium 未部署」= 跳过：CTest 必须显示 skipped，不是 passed。
+    // 未跑 app_wx_deploy 的树里 pdfium.dll 不在测试 exe 旁 ⇒ 旧写法（return 0）
+    // 让 PDF 两条用例静默全绿（SIMP-73 F1）。
+    bool skipped = false;
 
     // 有效样本（若存在且 pdfium 可用）
     const std::string good = find_first(td, "sample1.pdf");
@@ -55,7 +59,7 @@ int main(int argc, char** argv) {
         const bool ok = book.load(good);
         if (!ok && pdfium_unavailable(book.get_error())) {
             std::printf("test_pdf: SKIP (pdfium unavailable: %s)\n", book.get_error().c_str());
-            return 0;
+            return kSkipExit;
         }
         check(ok, "sample1.pdf loads");
         if (ok) {
@@ -69,6 +73,7 @@ int main(int argc, char** argv) {
         }
     } else {
         std::printf("test_pdf: SKIP (sample1.pdf absent under %s)\n", td.c_str());
+        skipped = true;
     }
 
     // 损坏样本：无论 pdfium 是否可用，都必须干净失败
@@ -79,6 +84,7 @@ int main(int argc, char** argv) {
     }
 
     if (g_fail) { std::printf("test_pdf: %d FAILED\n", g_fail); return 1; }
+    if (skipped) return kSkipExit;
     std::printf("test_pdf: %d checks passed\n", g_pass);
     return 0;
 }

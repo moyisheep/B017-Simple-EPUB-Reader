@@ -61,7 +61,7 @@ int main(int argc, char** argv) {
     const std::string sample = find_first(td, ".chm");
     if (sample.empty()) {
         std::printf("test_chm: SKIP (no .chm sample under %s)\n", td.c_str());
-        return 0;
+        return kSkipExit;   // CTest SKIP_RETURN_CODE：跳过错列，不算通过
     }
     std::printf("test_chm: using %s\n", sample.c_str());
 

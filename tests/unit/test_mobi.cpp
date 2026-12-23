@@ -148,7 +148,7 @@ int main(int argc, char** argv) {
     const auto samples = find_all(td, {".mobi", ".azw3", ".azw"});
     if (samples.empty()) {
         std::printf("test_mobi: SKIP (no mobi/azw sample under %s)\n", td.c_str());
-        return 0;
+        return kSkipExit;   // CTest SKIP_RETURN_CODE：跳过错列，不算通过
     }
 
     bool any = false;
@@ -156,7 +156,11 @@ int main(int argc, char** argv) {
         std::printf("test_mobi: using %s\n", samples[i].path.c_str());
         if (run_sample(samples[i], "mobi")) any = true;
     }
-    if (!any) { std::printf("test_mobi: WARN no loadable fixture\n"); }
+    // 夹具在盘上却一本都打不开 = 真失败（旧写法只打 WARN 就返回 0，属假绿）。
+    if (!any) {
+        std::printf("FAIL test_mobi: %zu 个夹具在盘上但没有一本能打开\n", samples.size());
+        return 1;
+    }
 
     // 截断样本：必须干净返回 false，不得崩溃
     namespace fs = std::filesystem;

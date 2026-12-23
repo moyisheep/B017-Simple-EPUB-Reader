@@ -56,6 +56,8 @@ namespace {
 int g_fail = 0;
 int g_pass = 0;
 int g_skip = 0;
+// CTest SKIP_RETURN_CODE：整个用例没样本可跑时以 77 退出（跳过 ≠ 通过）。
+constexpr int kSkipExit = 77;
 
 void check(bool ok, const std::string& what) {
     if (ok) { std::printf("[PASS] %s\n", what.c_str()); ++g_pass; }
@@ -459,7 +461,7 @@ int main(int argc, char** argv) {
     if (samples_run == 0) {
         std::printf("[SKIP] %s 下没有任何 RAR 样本\n", td.c_str());
         std::printf("test_rar_golden: SKIP (no samples)\n");
-        return 0;
+        return kSkipExit;
     }
 
     // 241MB PPMd/LZ 交替样本：默认跳过（解码与内存代价大），SR_RAR_SLOW=1 时纳入。
