@@ -109,10 +109,17 @@ void toc_enter_split() {
 }
 
 void toc_enter_hidden() {
-    if (g_host.splitter->IsSplit() && g_host.toc->GetParent() == g_host.splitter)
+    if (g_host.splitter->IsSplit() && g_host.toc->GetParent() == g_host.splitter) {
         g_host.splitter->Unsplit(g_host.toc);   // Unsplit 连带把窗隐藏
-    if (g_host.toc->GetParent() == static_cast<wxWindow*>(g_host.canvasWrap))
-        g_host.toc->Hide();                     // 覆盖态不搬回去，收起只是隐藏
+    } else if (!g_host.splitter->IsSplit() &&
+               g_host.toc->GetParent() == static_cast<wxWindow*>(g_host.splitter)) {
+        // 建界面期从未分栏：分栏没登记过任何一子窗，Layout 只排 win1_/win2_，画布不会
+        // 自己铺满。让画布独占整幅，目录退回「未登记的子窗 + 隐藏」（SIMP-51）。
+        g_host.splitter->Initialize(g_host.canvasWrap);
+    }
+    // 覆盖态不搬回去，收起只是隐藏；未分栏/失步时同样要把这条子窗压掉，
+    // 否则它按陈旧矩形继续参与绘制（子窗绘制沿 parent_ 链递归）。
+    g_host.toc->Hide();
     g_tocMode = TocMode::Hidden;
 }
 
@@ -157,6 +164,14 @@ void apply_toc_layout(bool show) {
         else toc_enter_hidden();
         // 切态后立刻把两窗几何落地：本次 SIZE 可能就来自「分栏替目录铺满」那一步，
         // 不主动排一次，画布会停在上一态的宽（SIZE 不会再自己来一遍）。
+        if (g_host.splitter) g_host.splitter->Layout();
+    } else if (want == TocMode::Hidden &&
+               (g_host.toc->IsShown() || g_host.splitter->IsSplit())) {
+        // 模式与真实窗口失步：有入口绕过三态机直接把目录分栏/显示过（SIMP-51 的
+        // 「首页仍有一条 220 DIP 空目录栏」就是历史 create_host 直调 SplitVertically
+        // 留下的——模式变量停在默认 Hidden，这里便以为「已经收起」而跳过）。
+        // 模式自报「已收起」不算数，按真实状态纠偏一次（幂等）。
+        toc_enter_hidden();
         if (g_host.splitter) g_host.splitter->Layout();
     }
     g_tocLayoutBusy = false;

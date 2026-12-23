@@ -3350,12 +3350,11 @@ wxWindow* create_host(wxWindow* parent) {
         if (perfVisible) set_frame_rate_monitoring(true);
     }
 
-    if (g_cfg.displayTOC) {
-        g_host.splitter->SplitVertically(g_host.toc, g_host.canvasWrap, 220);
-    } else {
-        g_host.toc->Hide();
-        g_host.splitter->Initialize(g_host.canvasWrap);
-    }
+    // 目录初始化走三态机（apply_toc_visibility）：直接 SplitVertically 只动窗口、
+    // 不更新 g_tocMode，之后首页的 apply_toc_layout(false) 会因「模式已是 Hidden」而跳过，
+    // 空目录栏留在屏幕上（SIMP-51）。先让画布独占整幅，再由三态机按「有书 + displayTOC」定态。
+    g_host.splitter->Initialize(g_host.canvasWrap);
+    apply_toc_visibility();
     // 仅在已显示且画布尺寸有效时首排；否则留给 OnInit 在 Show 前/后统一首排，
     // 避免冷启动先按未布局小画布画出窄版首页再闪换（见 WxMainPortable OnInit）。
     if (parent && parent->IsShown())
