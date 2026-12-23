@@ -290,6 +290,8 @@ float contrast_ratio(const ColorRGBA8& a, const ColorRGBA8& b)
     return (hi + 0.05f) / (lo + 0.05f);
 }
 
+ColorRGBA8 derive_accent_hit(const ThemeTokens& t);   // 定义见下（命中字色反解）
+
 // 目录三级文字栈 + 发丝线（决策表 C 组）：五套预设锁定值按 window_bg 识别，
 // 自定义主题按 bg_row_active 的对比度二分夹紧——不允许「预设档色配自定义底」。
 void derive_toc_tiers(ThemeTokens& t)
@@ -318,6 +320,7 @@ void derive_toc_tiers(ThemeTokens& t)
             t.ink_2 = k.ink2;
             t.ink_3 = k.ink3;
             t.rule_hairline = k.hair;
+            t.accent_hit = derive_accent_hit(t);
             return;
         }
     }
@@ -337,6 +340,28 @@ void derive_toc_tiers(ThemeTokens& t)
     t.ink_2 = clamp_to(5.2f);
     t.ink_3 = clamp_to(4.6f);
     t.rule_hairline = mix(t.window_bg, t.text_primary, 0.26f);
+    t.accent_hit = derive_accent_hit(t);
+}
+
+// 命中文字色：k 用**反解**（solve CR(mix(accent,text_primary,k), accent_soft) ≥ 4.8），
+// 不手挑常数——自定义主题自派 accent 时手挑值会静默破线（与发丝线 α 同型坑）。
+ColorRGBA8 derive_accent_hit(const ThemeTokens& t)
+{
+    auto mix = [](const ColorRGBA8& a, const ColorRGBA8& b, float k) -> ColorRGBA8 {
+        auto ch = [k](int x, int y) -> std::uint8_t {
+            const float v = static_cast<float>(x) + (static_cast<float>(y) - static_cast<float>(x)) * k;
+            return static_cast<std::uint8_t>(v < 0.0f ? 0.0f : (v > 255.0f ? 255.0f : v + 0.5f));
+        };
+        return ColorRGBA8{ 255, ch(a.r, b.r), ch(a.g, b.g), ch(a.b, b.b) };
+    };
+    if (contrast_ratio(t.accent, t.accent_soft) >= 4.8f) return ColorRGBA8{ 255, t.accent.r, t.accent.g, t.accent.b };
+    float lo = 0.0f, hi = 1.0f;
+    for (int i = 0; i < 30; ++i) {
+        const float mid = (lo + hi) / 2.0f;
+        if (contrast_ratio(mix(t.accent, t.text_primary, mid), t.accent_soft) >= 4.8f) hi = mid;
+        else lo = mid;
+    }
+    return mix(t.accent, t.text_primary, hi);
 }
 
 ColorRGBA8 blend_hit_over(const ColorRGBA8& base, const ThemeTokens& t)

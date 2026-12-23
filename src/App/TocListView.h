@@ -238,7 +238,6 @@ private:
     // 被省略号截断的行在悬浮/键盘选中后于原位置展开全名（浮层覆盖邻行，不重排布局）。
     void OnHoverTimer(wxTimerEvent&);
     void SetExpandedRow(int row);
-    void DrawExpandedOverlay(wxDC& dc);
     void ShowHoverTip(int row);
     // 键盘聚焦行的全名揭示（被截断时才弹浮层）。
     void RevealFocusedTitle();
@@ -282,6 +281,9 @@ private:
     bool m_tipOverlayActive = false;
     wxRect m_tipOverlayRect;
     std::string m_tipOverlayText;
+    std::vector<wxString> m_tipOverlayLines;   // 浮层多行文本（≤6 行，按词折行）
+    int m_tipOverlayLineH = 0;
+    int m_tipOverlayPad = 8;
     wxFont m_tipOverlayFont;
     wxColour m_tipOverlayInk;
     int m_tipPaintCount = 0;

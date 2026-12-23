@@ -651,7 +651,7 @@ void TocListView::HideTipOverlay()
 // 坐标：目录面板的客户区原点对应到画布客户区的偏移，由调用方给。
 void TocListView::PaintTipOverlay(wxDC& dc, const wxPoint& offset)
 {
-    if (!m_tipOverlayActive || m_tipOverlayText.empty()) return;
+    if (!m_tipOverlayActive || m_tipOverlayLines.empty()) return;
     const theme::ThemeTokens& tk = theme::current();
     wxRect r = m_tipOverlayRect;
     r.x += offset.x;
@@ -661,8 +661,11 @@ void TocListView::PaintTipOverlay(wxDC& dc, const wxPoint& offset)
     dc.DrawRectangle(r);
     dc.SetFont(m_tipOverlayFont);
     dc.SetTextForeground(m_tipOverlayInk);
-    dc.DrawText(wxString::FromUTF8(m_tipOverlayText.c_str()), r.x + 8,
-                r.y + std::max(0, (r.height - dc.GetCharHeight()) / 2));
+    int ty = r.y + m_tipOverlayPad;
+    for (const wxString& ln : m_tipOverlayLines) {
+        dc.DrawText(ln, r.x + m_tipOverlayPad, ty);
+        ty += m_tipOverlayLineH;
+    }
     ++m_tipPaintCount;
 }
 
@@ -760,22 +763,48 @@ void TocListView::ShowHoverTip(int row)
         while (w && w->GetParent()) w = w->GetParent();
         if (w) winW = static_cast<int>(std::lround(w->GetClientSize().x / DpiS()));
     }
+    // 决策表 `toc_popup_size`：最宽 320 DIP、最多 6 行、**按词折行**（「不能两行」只约束
+    // 列表行，浮层里必须能读全）。宽度再被窗口宽 − 32 夹一次，永不盖到半屏。
     const int capW = std::max(120, winW > 0 ? winW - 32 : 0);
+    const int maxBoxW = std::min(static_cast<int>(std::lround(320 * DpiS())),
+                                 static_cast<int>(std::lround(capW * DpiS())));
+    const int pad = std::max(8, static_cast<int>(std::lround(8 * DpiS())));
     const wxString full = wxString::FromUTF8(n.label.c_str());
-    const int fullW = dc.GetTextExtent(full).x;
-    // 截断走 toc_model 的纯函数（单测覆盖）：只把 dc 当量尺传进去。
-    const std::string shownUtf8 = toc_model::ellipsize_tail(
-        n.label, static_cast<int>(std::lround(capW * DpiS())),
-        dc.GetTextExtent(wxString::FromUTF8("\xE2\x80\xA6")).x,
-        [&dc](const std::string& t) { return dc.GetTextExtent(wxString::FromUTF8(t.c_str())).x; });
-    const wxString shown = wxString::FromUTF8(shownUtf8.c_str());
-    const int textW = dc.GetTextExtent(shown).x;
-    m_tipOverlayText = shown.utf8_string();
+    const int lineH = std::max(1, dc.GetCharHeight() + static_cast<int>(std::lround(2 * DpiS())));
+    const int textRoom = std::max(40, maxBoxW - 2 * pad);
+    std::vector<wxString> lines;
+    {
+        wxString rest = full;
+        while (!rest.empty() && static_cast<int>(lines.size()) < kExpandMaxLines) {
+            if (dc.GetTextExtent(rest).x <= textRoom) { lines.push_back(rest); break; }
+            const size_t bp = BreakPointFor(dc, rest, textRoom);
+            if (bp == 0) break;
+            lines.push_back(rest.Left(bp));
+            rest = rest.Mid(bp);
+            while (!rest.empty() && rest[0] == wxT(' ')) rest = rest.Mid(1);
+        }
+        if (!rest.empty()) {
+            // 超过 6 行：末行收口 + 省略号（不缩字号、不裁字）。
+            if (lines.empty()) lines.push_back(rest);
+            wxString& last = lines.back();
+            while (last.length() > 1 &&
+                   dc.GetTextExtent(last + EllipsisMark()).x > textRoom)
+                last.RemoveLast();
+            last += EllipsisMark();
+        }
+    }
+    int boxW = 0;
+    for (const wxString& ln : lines) boxW = std::max(boxW, dc.GetTextExtent(ln).x);
+    boxW = std::min(maxBoxW, boxW + 2 * pad);
+    const int boxH = static_cast<int>(lines.size()) * lineH + 2 * pad;
+    m_tipOverlayLines = lines;
+    m_tipOverlayLineH = lineH;
+    m_tipOverlayPad = pad;
     m_tipOverlayFont = font;
     m_tipOverlayInk = tipV9 ? DepthInk(tk, TierOf(r.depth)) : col(ink);
-    const int boxW = std::min(static_cast<int>(std::lround(capW * DpiS())), textW + 2 * padX);
+    m_tipOverlayText = full.utf8_string();
     m_tipOverlayRect = wxRect(GetClientSize().x + std::max(12, static_cast<int>(16 * DpiS())),
-                             RowTopOf(row), boxW, RowHeightAt(row));
+                             RowTopOf(row), boxW, boxH);
     m_tipOverlayActive = true;
     m_tipPaintCount = 0;
     (void)bandH; (void)minW; (void)anchor;
@@ -996,60 +1025,6 @@ std::vector<wxString> TocListView::WrapLabel(wxDC& dc, const wxString& text, int
     return lines;
 }
 
-void TocListView::DrawExpandedOverlay(wxDC& dc)
-{
-    const int row = m_expandRow;
-    if (row < 0 || row >= static_cast<int>(m_rows.size())) return;
-    if (row < m_top || row >= m_top + VisRows()) return;   // 滚出视口就不再画浮层
-    const int node = m_rows[static_cast<size_t>(row)].node;
-    if (node < 0 || node >= static_cast<int>(m_model.nodes.size())) return;
-    const toc_model::Node& n = m_model.nodes[static_cast<size_t>(node)];
-    const wxString label = wxString::FromUTF8(n.label.c_str());
-    if (label.empty()) return;
-
-    const theme::ThemeTokens& tk = theme::current();
-    wxFont font = GetFont();
-    if (!n.children.empty()) font.MakeBold();
-    dc.SetFont(font);
-
-    const wxSize sz = GetClientSize();
-    const int margin = std::max(4, Em() / 3);
-    const int pad = std::max(6, Em() / 2);
-    const int lineH = dc.GetCharHeight() + Em() / 4;
-    // spec §23：浮层最大宽 320 DIP（栏宽 220，320 允许探出栏外看全标题）。
-    const int maxBoxW = std::min(static_cast<int>(std::lround(320 * DpiS())),
-                                 std::max(Em() * 4, sz.x - margin * 2 * 0));
-    const int fullW = dc.GetTextExtent(label).x;
-    const int boxW = std::min(maxBoxW, fullW + pad * 2);
-    const std::vector<wxString> lines =
-        WrapLabel(dc, label, std::max(Em() * 3, boxW - pad * 2), kExpandMaxLines);
-    if (lines.empty()) return;
-    const int boxH = pad * 2 + static_cast<int>(lines.size() - 1) * lineH + dc.GetCharHeight();
-
-    // 横向：从原标签起点展开；右边放不下就左移，左边越界就贴边。
-    const ColumnAxis axis = Axis();
-    int x = axis.title_x - pad;
-    if (x + boxW > sz.x - margin) x = sz.x - margin - boxW;
-    x = std::max(margin, x);
-
-    // 纵向：默认向下覆盖邻行；靠近栏底时向上展开，保证整块可见。
-    const int rowTop = RowTopOf(row);
-    int y = rowTop - pad;
-    if (y + boxH > sz.y - margin) y = rowTop + RowHeightAt(row) + pad - boxH;
-    y = std::clamp(y, ListTop() + margin, std::max(ListTop() + margin, sz.y - margin - boxH));
-
-    dc.SetPen(*wxTRANSPARENT_PEN);
-    dc.SetBrush(wxBrush(col(tk.hover_bg)));
-    dc.DrawRectangle(x, y, boxW, boxH);
-    // 1px 描边把它从面板上分出来（暗色模式下比投影可靠）。
-    dc.SetPen(wxPen(col(tk.border), 1));
-    dc.SetBrush(*wxTRANSPARENT_BRUSH);
-    dc.DrawRectangle(x, y, boxW - 1, boxH - 1);
-
-    dc.SetTextForeground(col(tk.text_primary));
-    for (std::size_t i = 0; i < lines.size(); ++i)
-        dc.DrawText(lines[i], x + pad, y + pad + static_cast<int>(i) * lineH);
-}
 
 int TocListView::RowHeight(RowKind kind) const
 {
@@ -1757,6 +1732,14 @@ void TocListView::OnPaint(wxPaintEvent&)
             dc.DrawRoundedRectangle(bx, y, bw, std::max(1, rowH - 1), brad);
         }
 
+        // 焦点环（决策表：2 DIP 厚 + 外扩 1 DIP，面积 912/896 px² 达 SC 2.4.13；
+        // 0 ms 硬切，环先画字后画——T3 行净空只有 0.25 DIP，反序会在字顶粘灰边）。
+        if (r.node == m_sel && HasFocus()) {
+            dc.SetBrush(*wxTRANSPARENT_BRUSH);
+            dc.SetPen(wxPen(col(tk.focus_ring), std::max(1, static_cast<int>(std::lround(2 * DpiS())))));
+            dc.DrawRoundedRectangle(bx - 1, y - 1, bw + 2, rowH + 1, brad + 1);
+        }
+
         // 结构发丝线（决策表 `toc_hairline`）：只出现在**跨组回退**处，1 整像素矩形
         // （不用 DrawLine：1 DIP 线在 100% 会整条消失/半灰），满宽无圆角，
         // 且只画在 window_bg 上（本行既非选中也非悬停）。
@@ -1832,7 +1815,8 @@ void TocListView::OnPaint(wxPaintEvent&)
             dc.SetBrush(wxBrush(col(tk.accent_soft)));
             dc.DrawRectangle(labelEndX - hp, textY - hp, hm.x + hp * 2,
                              std::max(hm.y, dc.GetCharHeight()) + hp * 2);
-            dc.SetTextForeground(col(tk.accent));
+            // 命中字色用 accent_hit（反解值），不用 accent 直画：accent 在 Sepia 只有 4.03。
+            dc.SetTextForeground(col(tk.accent_hit));
             dc.DrawText(wMatched, labelEndX, textY);
             labelEndX += hm.x;
             dc.SetFont(rowFont);
@@ -1950,7 +1934,8 @@ void TocListView::OnPaint(wxPaintEvent&)
     }
 
     // 全名浮层也裁剪在行区内（贴着过滤框的行向上展开时不会盖住过滤框）。
-    if (m_expandRow >= 0) DrawExpandedOverlay(dc);
+    // 旧「栏内原位展开两行」叠加层已删除：长标题只有一套揭示路径——右侧多行浮层
+    // （决策表 toc_popup_size：320 宽 / 6 行 / 按词折行）。
     dc.DestroyClippingRegion();
 
     // 自绘细滚动条（仅内容超出时出现）。
