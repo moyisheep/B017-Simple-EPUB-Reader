@@ -101,6 +101,13 @@ void check_alive(const theme::ThemeTokens& t, const char* who)
         { "bg_row_active", &t.bg_row_active },
         { "focus_ring", &t.focus_ring },
         { "shadow_rgb", &t.shadow_rgb },
+        // v5 目录三级文字栈 + 发丝线 + 命中字色（SIMP-43；kFieldCount 25→30）。
+        // 只校验「非空 + 对比度达标」：值一律取自 derive_toc_tiers() 单源，测试里不抄第二份 hex。
+        { "ink_1", &t.ink_1 },
+        { "ink_2", &t.ink_2 },
+        { "ink_3", &t.ink_3 },
+        { "rule_hairline", &t.rule_hairline },
+        { "accent_hit", &t.accent_hit },
     };
     for (const Field& f : fields) {
         if (f.c->a == 0) {
@@ -112,6 +119,27 @@ void check_alive(const theme::ThemeTokens& t, const char* who)
     if (!(t.content_bg.a > 0.0f)) {
         std::printf("FAIL %s: content_bg 的 alpha 为 0\n", who);
         ++g_fail;
+    }
+    // 目录三级文字栈 / 发丝线 / 命中字色的硬判据（决策表 C 组）。
+    // 敏感常量：发丝线是编译期常量、余量只有 0.05，改主题必须复算这几条期望值。
+    struct CrCheck { const char* name; ColorRGBA8 fg; ColorRGBA8 bg; float min; };
+    const CrCheck checks[] = {
+        { "ink_1/bg_row_active", t.ink_1, t.bg_row_active, 4.5f },
+        { "ink_2/bg_row_active", t.ink_2, t.bg_row_active, 4.5f },
+        { "ink_3/bg_row_active", t.ink_3, t.bg_row_active, 4.5f },  // 当前行填充后仍须 ≥4.5
+        { "ink_1/window_bg", t.ink_1, t.window_bg, 6.0f },
+        { "rule_hairline/window_bg", t.rule_hairline, t.window_bg, 1.70f },
+        { "rule_hairline/bg_row_active", t.rule_hairline, t.bg_row_active, 1.15f },
+        { "accent_hit/accent_soft", t.accent_hit, t.accent_soft, 4.5f },
+        { "accent_hit/window_bg", t.accent_hit, t.window_bg, 4.5f },
+    };
+    for (const CrCheck& c : checks) {
+        const float v = theme::contrast_ratio(c.fg, c.bg);
+        if (v < c.min) {
+            std::printf("FAIL %s: CR(%s)=%.2f < %.2f\n", who, c.name, static_cast<double>(v),
+                        static_cast<double>(c.min));
+            ++g_fail;
+        }
     }
 }
 
