@@ -33,6 +33,7 @@
 #include <ctime>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <numeric>
 #include <string>
@@ -82,6 +83,17 @@ int range_for_days(int days)
 std::string Tr(const char* key, const char* fallback)
 {
     return std::string(lang::tr_or(key, fallback));
+}
+
+// 反臂开关（只用于取证）：SR_STATS_BUGS_OLD=1 把本批修好的六处行为还原成旧版，
+// 同一二进制里跑「关闸＝旧缺陷复现 / 开闸＝不复发」两臂。默认关，正式行为不变。
+bool stats_bug_old()
+{
+    static const bool old = [] {
+        const char* v = std::getenv("SR_STATS_BUGS_OLD");
+        return v != nullptr && *v != '\0' && *v != '0';
+    }();
+    return old;
 }
 
 // 图表灰阶：非交互图形只用「背景 ↔ 正文色」的灰阶混合表达量级（越满越深），
@@ -254,6 +266,8 @@ public:
         if (page == kChapters) EnsureSelectedBook();
         // 页面切换不改范围：范围由右上角控件单独驱动（见 SetRange）。
         pageId_ = page;
+        // 换页后焦点位可能落到新页站数之外（例如从旧的 442 行口径过来）。
+        if (focusIdx_ >= focus_count()) focusIdx_ = focus_count() - 1;
         scroll_ = 0;
         cursorChRow_ = -1;
         cursorBookRow_ = -1;
@@ -283,8 +297,8 @@ public:
 
     void OpenBookForTest(int orderIndex)
     {
-        if (orderIndex < 0 || orderIndex >= static_cast<int>(order_.size())) return;
-        SelectBook(order_[static_cast<std::size_t>(orderIndex)], true);
+        const int meta = RowMetaIndex(orderIndex);
+        if (meta >= 0) SelectBook(meta, true);
     }
 
     // 钩子自测：连续切范围（走异步装配），停一会儿后回读「停在哪档 + 显示的是不是那档」。
@@ -319,6 +333,349 @@ public:
 
     // 钩子自测：焦点环（Tab 序列 + Enter 激活）与 hover 命中（日历格 / 时段柱）。
     // 先真画一遍拿到命中区，再驱动与真实事件同一份逻辑（HandleKey / UpdateHover）。
+    // 钩子自测：本批五处缺陷的判据。每个数字都能失败（旧行为见报告的反臂）。
+    std::string RunBugTest()
+    {
+        std::string log;
+        auto render = [&](int scroll_y) {
+            wxBitmap bmp(1000, 740, 24);
+            wxMemoryDC mdc(bmp);
+            RenderForDump(mdc, scroll_y);
+        };
+
+        // ---- 缺陷 1：命中表按帧重建（120 帧后必须仍等于可见行数）----
+        SetPage(kBooks);
+        for (int i = 0; i < 120; ++i) render(0);
+        int visibleRows = 0;
+        for (int i = 0; i < PerBookRows(); ++i) {
+            const int t = BookRowTop(i);
+            if (t + BookRowH() > ContentTop() && t < ContentTop() + ViewH()) ++visibleRows;
+        }
+        log += "books=" + std::to_string(stats_.perBook.books.size()) +
+               " bookrows_size=" + std::to_string(bookRows_.size()) +
+               " bookrows_expected=" + std::to_string(visibleRows) + " ";
+        // 滚动后命中的必须是「这一帧画在指针下的那一行」：短窗口下书目页才滚得动。
+        SetSize(wxSize(1000, 560));
+        render(0);
+        const int maxScroll = MaxScroll();
+        render(BookRowH() * 2);
+        const wxPoint rowPt(ContentX() + S(8), BookRowTop(0) + BookRowH() / 2);
+        const int hitRow = RowAt(rowPt);
+        log += "bookrows_maxscroll=" + std::to_string(maxScroll) +
+               " rowhit=" + std::to_string(hitRow) + " rowhit_expected=0 ";
+        SetSize(wxSize(1000, 740));
+
+        // ---- 缺陷 6：438 本也滚得到底（虚拟化 + 滚动条）----
+        render(0);
+        const int total6 = static_cast<int>(order_.size());
+        const int ms6 = MaxScroll();
+        log += "books_total=" + std::to_string(total6) +
+               " books_maxscroll=" + std::to_string(ms6) + " ";
+        render(ms6);
+        const int lastDrawn =
+            bookRows_.empty() ? -1
+                              : RowAt(wxPoint(ContentX() + S(8),
+                                              bookRows_.back().y + BookRowH() / 2));
+        log += "books_last_row=" + std::to_string(lastDrawn) +
+               " books_last_expected=" + std::to_string(total6 - 1) +
+               " books_rows_drawn=" + std::to_string(bookRows_.size()) + " ";
+        render(0);
+
+        // ---- 缺陷 10：书目页焦点站数 / 列表站行为 ----
+        SetPage(kBooks);
+        render(0);
+        const int bookFocusCount = focus_count();
+        focusIdx_ = kNavCount - 1;                 // 停在最后一个导航站
+        HandleKey(WXK_TAB, false, false);          // → 表头站
+        const int tabHeader = focusIdx_;
+        HandleKey(WXK_TAB, false, false);          // → 列表站
+        const int tabList = focusIdx_;
+        const int cursorOnTab = cursorBookRow_;
+        std::string downSeq;
+        for (int k = 0; k < 3; ++k) {
+            HandleKey(WXK_DOWN, false, false);
+            if (!downSeq.empty()) downSeq += ",";
+            downSeq += std::to_string(cursorBookRow_);
+        }
+        HandleKey(WXK_END, false, false);
+        const int cursorEnd = cursorBookRow_;
+        HandleKey(WXK_HOME, false, false);
+        const int cursorHome = cursorBookRow_;
+        HandleKey(WXK_PAGEDOWN, false, false);
+        const int cursorPage = cursorBookRow_;
+        log += "bookfocus_count=" + std::to_string(bookFocusCount) +
+               " tab_header=" + std::to_string(tabHeader) +
+               " tab_list=" + std::to_string(tabList) +
+               " list_cursor_tab=" + std::to_string(cursorOnTab) +
+               " list_down3=" + downSeq +
+               " list_end=" + std::to_string(cursorEnd) +
+               " list_home=" + std::to_string(cursorHome) +
+               " list_pagedown=" + std::to_string(cursorPage) + " ";
+
+        // ---- 缺陷 11：行焦点环的像素证据（环色 = focus_ring token；厚度与外扩按像素量）----
+        struct RingStat { int px; int thick; int top_dy; };
+        auto ring_measure = [&](int focus, bool chapters) -> RingStat {
+            wxBitmap bmp(1000, 740, 24);
+            {
+                wxMemoryDC mdc(bmp);
+                focusIdx_ = focus;
+                RenderForDump(mdc, 0);
+            }
+            wxImage img = bmp.ConvertToImage();
+            const int rowH = chapters ? ChapterRowH() : BookRowH();
+            const int rowTop = chapters ? ContentTop() + S(4) : BookRowTop(0);
+            const int rx0 = std::max(0, ContentX() - S(3));
+            const int rx1 = std::min(1000, ContentX() + ContentW() + S(3));
+            const int ry0 = std::max(0, rowTop - S(3));
+            const int ry1 = std::min(740, rowTop + rowH + S(3));
+            const wxColour ring = Col(theme::current().focus_ring);
+            const unsigned char* pix = img.GetData();   // 兼容层 wxImage：RGB 三字节平铺
+            const int iw = img.GetWidth();
+            auto isRing = [&](int x, int y) {
+                if (!pix) return false;
+                const unsigned char* q = pix + (static_cast<std::size_t>(y) * iw + x) * 3;
+                return std::abs(static_cast<int>(q[0]) - ring.Red()) <= 8 &&
+                       std::abs(static_cast<int>(q[1]) - ring.Green()) <= 8 &&
+                       std::abs(static_cast<int>(q[2]) - ring.Blue()) <= 8;
+            };
+            RingStat st{0, 0, 999};
+            const int xc = ContentX() + ContentW() / 2;
+            int run = 0;
+            for (int y = ry0; y < ry1; ++y) {
+                for (int x = rx0; x < rx1; ++x) {
+                    if (isRing(x, y)) {
+                        ++st.px;
+                        if (st.top_dy == 999) st.top_dy = y - rowTop;
+                    }
+                }
+                if (xc > rx0 && xc < rx1) {
+                    run = isRing(xc, y) ? run + 1 : 0;
+                    st.thick = std::max(st.thick, run);
+                }
+            }
+            return st;
+        };
+        SetPage(kChapters);
+        render(0);
+        const RingStat chapRingOn = ring_measure(1, true);
+        const RingStat chapRingOff = ring_measure(-1, true);
+        SetPage(kBooks);
+        render(0);
+        const RingStat bookRingOn = ring_measure(kNavCount + 1, false);
+        const RingStat bookRingOff = ring_measure(-1, false);
+        log += "chap_ring_px_on=" + std::to_string(chapRingOn.px) +
+               " chap_ring_px_off=" + std::to_string(chapRingOff.px) +
+               " chap_ring_thick=" + std::to_string(chapRingOn.thick) +
+               " chap_ring_top_dy=" + std::to_string(chapRingOn.top_dy) +
+               " book_ring_px_on=" + std::to_string(bookRingOn.px) +
+               " book_ring_px_off=" + std::to_string(bookRingOff.px) +
+               " book_ring_thick=" + std::to_string(bookRingOn.thick) +
+               " book_ring_top_dy=" + std::to_string(bookRingOn.top_dy) + " ";
+
+        // ---- 缺陷 8：柱顶数值的抽稀计划（与绘制同一变量，窄窗不得整排消失）----
+        {
+            wxBitmap bmp(1000, 740, 24);
+            wxMemoryDC mdc(bmp);
+            RenderForDump(mdc, 0);   // 概览页：把 hourBars_ 与柱宽算出来
+        }
+        const int hourW = ContentW();
+        const int bw8 = std::max(S(4), (hourW - 23 * S(4)) / 24);
+        const int pitch8 = bw8 + S(4);
+        log += "hour_bar_pitch=" + std::to_string(pitch8) + " ";
+
+        // ---- 缺陷 4：点「时长」表头必须真的换首行（行序变了，不只是箭头）----
+        render(0);
+        const std::string firstA = BookKeyAtRow(0);
+        int64_t minUs = -1, maxUs = -1;
+        for (const auto& b : stats_.perBook.books) {
+            if (minUs < 0 || b.us < minUs) minUs = b.us;
+            if (b.us > maxUs) maxUs = b.us;
+        }
+        wxMouseEvent dev(wxEVT_LEFT_UP);
+        dev.SetPosition(wxPoint(bookHdrRects_[2].x + S(2), bookHdrRects_[2].y + S(2)));
+        OnLeftUp(dev);
+        render(0);
+        const std::string firstB = BookKeyAtRow(0);
+        const int bi0 = order_.empty() ? -1 : order_[0];
+        const int64_t firstUs = bi0 >= 0 ? stats_.perBook.books[static_cast<std::size_t>(bi0)].us : -1;
+        log += "sort_first_changed=" + std::to_string(firstA != firstB ? 1 : 0) +
+               " sort_asc=" + std::to_string(sortDesc_ ? 0 : 1) +
+               " sort_first_us=" + std::to_string(firstUs) +
+               " sort_min_us=" + std::to_string(minUs) +
+               " sort_max_us=" + std::to_string(maxUs) + " ";
+
+        // ---- 缺陷 5：排序后行光标与选中书都不许跳行 ----
+        if (!order_.empty()) {
+            const int meta3 = RowMetaIndex(std::min<int>(3, static_cast<int>(order_.size()) - 1));
+            if (meta3 >= 0) SelectBook(meta3, false);
+            SetPage(kBooks);
+            render(0);
+            cursorBookRow_ = std::min<int>(3, static_cast<int>(order_.size()) - 1);
+            const std::string cursorKeyBefore = BookKeyAtRow(cursorBookRow_);
+            const std::string selBefore = selectedPath_;
+            dev.SetPosition(wxPoint(bookHdrRects_[2].x + S(2), bookHdrRects_[2].y + S(2)));
+            OnLeftUp(dev);
+            render(0);
+            const std::string cursorKeyAfter = BookKeyAtRow(cursorBookRow_);
+            log += "sort_cursor_row=" + std::to_string(cursorBookRow_) +
+                   " sort_cursor_same=" + std::to_string(cursorKeyBefore == cursorKeyAfter ? 1 : 0) +
+                   " sort_selected_same=" + std::to_string(selBefore == selectedPath_ ? 1 : 0) + " ";
+        }
+
+        // ---- 进章节页：挑一本有章节记录的书 ----
+        testNoClose_ = true;
+        int chRows = 0;
+        for (int r = 0; r < std::min<int>(5, static_cast<int>(order_.size())) && chRows == 0; ++r) {
+            const int meta = RowMetaIndex(r);
+            if (meta < 0) continue;
+            SelectBook(meta, true);      // 切页 + 同步装章节
+            chRows = static_cast<int>(chapterOrder_.size());
+        }
+        log += "ch_rows=" + std::to_string(chRows) + " ";
+
+        if (chRows > 1) {
+            const int target = std::min(30, std::max(2, chRows / 3));
+            // ---- 缺陷 3：滚到第 N 行后排序，排序前视口首行那章必须仍在视野内、且仍被选中 ----
+            cursorChRow_ = -1;
+            render(target * ChapterRowH());
+            const int anchorRow = ChapterFirstVisibleRow();
+            const int anchorSpine = ChapterSpineAtRow(anchorRow);
+            wxMouseEvent cev(wxEVT_LEFT_UP);
+            cev.SetPosition(wxPoint(chCols_.c[1].x + S(10), HeaderH() + TableHeaderH() / 2));
+            OnLeftUp(cev);
+            render(scroll_);
+            int newRow = -1;
+            for (int i = 0; i < chRows; ++i) {
+                if (ChapterSpineAtRow(i) == anchorSpine) { newRow = i; break; }
+            }
+            const int top = ContentTop() + S(4) + newRow * ChapterRowH() - scroll_;
+            const bool inView = newRow >= 0 && top >= ContentTop() &&
+                                top + ChapterRowH() <= ContentTop() + ViewH();
+            log += "ch_anchor_spine=" + std::to_string(anchorSpine) +
+                   " ch_anchor_row_before=" + std::to_string(anchorRow) +
+                   " ch_anchor_row_after=" + std::to_string(newRow) +
+                   " ch_anchor_in_view=" + std::to_string(inView ? 1 : 0) +
+                   " ch_anchor_selected=" + std::to_string(cursorChRow_ == newRow ? 1 : 0) + " ";
+
+            // ---- 缺陷 2：Tab 到章节行 Enter 与行光标 Enter 必须跳到同一章 ----
+            const int frow = std::min(target, chRows - 1);
+            cursorChRow_ = frow;
+            jumpReqRow_ = -1; jumpReqSpine_ = -1; jumpCalls_ = 0;
+            HandleKey(WXK_RETURN, false, false);
+            const int cursorReqRow = jumpReqRow_;
+            const int cursorReqSpine = jumpReqSpine_;
+            const int cursorCalls = jumpCalls_;
+            cursorChRow_ = -1;
+            focusIdx_ = 1 + frow;              // 焦点顺序：0=返回键，1+i=第 i 章
+            jumpReqRow_ = -1; jumpReqSpine_ = -1; jumpCalls_ = 0;
+            HandleKey(WXK_RETURN, false, false);
+            const int focusReqRow = jumpReqRow_;
+            const int focusReqSpine = jumpReqSpine_;
+            const int focusCalls = jumpCalls_;
+            const bool same = focusCalls == 1 && cursorCalls == 1 && focusReqRow == cursorReqRow &&
+                              focusReqSpine == cursorReqSpine;
+            // ---- 缺陷 9：点行跳章四步链（命中行 → 行数据里的章 → 跳转实参 → 真实落点）----
+            render(0);
+            auto pump = [](int ms) {
+                const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+                do {
+                    wxYield();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                } while (std::chrono::steady_clock::now() < until);
+            };
+            int spineBefore9 = -1;
+            if (ui_portable::g_host.active) spineBefore9 = ui_portable::g_host.active->cur_spine;
+            const int probeRow9 = std::min(11, chRows - 1);
+            const wxPoint cp9(ContentX() + S(60),
+                              ContentTop() + S(4) + probeRow9 * ChapterRowH() + ChapterRowH() / 2);
+            const int hitRow9 = RowAt(cp9);
+            const int dataSpine9 = ChapterSpineAtRow(hitRow9);
+            jumpReqRow_ = -1; jumpReqSpine_ = -1; jumpCalls_ = 0;
+            {
+                wxMouseEvent cev9(wxEVT_LEFT_UP);
+                cev9.SetPosition(cp9);
+                OnLeftUp(cev9);
+            }
+            const int reqRow9 = jumpReqRow_;
+            const int reqSpine9 = jumpReqSpine_;
+            const int calls9 = jumpCalls_;
+            pump(400);
+            int spineAfter9 = -1;
+            if (ui_portable::g_host.active) spineAfter9 = ui_portable::g_host.active->cur_spine;
+            // 第二次点击（此时目标书已开）：若这次落点正确，说明丢在「开书与锚点的时序」，
+            // 而不是命中 / 章索引映射。同一点同一行，唯一变量是「书是不是已经开着」。
+            const int hitRow9b = RowAt(cp9);
+            jumpReqRow_ = -1; jumpReqSpine_ = -1; jumpCalls_ = 0;
+            {
+                wxMouseEvent cev9b(wxEVT_LEFT_UP);
+                cev9b.SetPosition(cp9);
+                OnLeftUp(cev9b);
+            }
+            const int reqSpine9b = jumpReqSpine_;
+            pump(600);
+            int spineAfter9b = -1;
+            int activeSpines9 = -1;
+            bool activeIsTarget = false;
+            if (ui_portable::g_host.active) {
+                spineAfter9b = ui_portable::g_host.active->cur_spine;
+                if (ui_portable::g_host.active->book) {
+                    activeSpines9 =
+                        static_cast<int>(ui_portable::g_host.active->book->get_spine().size());
+                    activeIsTarget =
+                        ui_portable::g_host.active->book->get_book_path() == selectedPath_;
+                }
+            }
+            // 决定性对照：找一行「spineId < 本书 spine 数」的章节，同一条点击路径再走一次。
+            int lowRow9 = -1, lowSpine9 = -1, lowAfter9 = -1;
+            if (activeSpines9 > 0) {
+                for (int i = 0; i < chRows; ++i) {
+                    const int sp = ChapterSpineAtRow(i);
+                    if (sp >= 0 && sp < activeSpines9) {
+                        lowRow9 = i;
+                        lowSpine9 = sp;
+                        break;
+                    }
+                }
+                if (lowRow9 >= 0 && lowRow9 * ChapterRowH() < ViewH() - S(8)) {
+                    const wxPoint lp(ContentX() + S(60),
+                                     ContentTop() + S(4) + lowRow9 * ChapterRowH() +
+                                         ChapterRowH() / 2);
+                    wxMouseEvent lev(wxEVT_LEFT_UP);
+                    lev.SetPosition(lp);
+                    OnLeftUp(lev);
+                    pump(600);
+                    if (ui_portable::g_host.active) lowAfter9 = ui_portable::g_host.active->cur_spine;
+                }
+            }
+            std::error_code fec;
+            log += "chclick_row=" + std::to_string(probeRow9) +
+                   " chclick_hit=" + std::to_string(hitRow9) +
+                   " chclick_data_spine=" + std::to_string(dataSpine9) +
+                   " chclick_req=" + std::to_string(reqRow9) + ":" + std::to_string(reqSpine9) +
+                   " chclick_calls=" + std::to_string(calls9) +
+                   " chclick_spine_before=" + std::to_string(spineBefore9) +
+                   " chclick_spine_after=" + std::to_string(spineAfter9) +
+                   " chclick_book_on_disk=" +
+                   std::to_string(std::filesystem::exists(plat::fs_path_from_utf8(selectedPath_), fec) ? 1 : 0) +
+                   " chclick2_hit=" + std::to_string(hitRow9b) +
+                   " chclick2_req_spine=" + std::to_string(reqSpine9b) +
+                   " chclick2_spine_after=" + std::to_string(spineAfter9b) +
+                   " chclick_active_spines=" + std::to_string(activeSpines9) +
+                   " chclick_active_is_target=" + std::to_string(activeIsTarget ? 1 : 0) +
+                   " chclick_low_row=" + std::to_string(lowRow9) +
+                   " chclick_low_data_spine=" + std::to_string(lowSpine9) +
+                   " chclick_low_spine_after=" + std::to_string(lowAfter9) + " ";
+            log += "chfocus_row=" + std::to_string(frow) +
+                   " cursor_req=" + std::to_string(cursorReqRow) + ":" +
+                   std::to_string(cursorReqSpine) +
+                   " focus_req=" + std::to_string(focusReqRow) + ":" +
+                   std::to_string(focusReqSpine) +
+                   " focus_page=" + std::to_string(pageId_) +
+                   " chfocus_same=" + std::to_string(same ? 1 : 0) + " ";
+        }
+        return log + "\n";
+    }
+
     std::string RunInputTest()
     {
         wxBitmap bmp(1000, 740, 24);
@@ -360,7 +717,10 @@ public:
         }
         // ---- 章节页：键盘行光标 / 列头排序 / 点行跳到阅读位置 ----
         SetPage(kBooks);
-        if (!order_.empty()) SelectBook(order_[0], true);
+        {
+            const int meta0 = RowMetaIndex(0);
+            if (meta0 >= 0) SelectBook(meta0, true);
+        }
         {
             wxBitmap b2(1000, 740, 24);
             { wxMemoryDC mdc(b2); RenderForDump(mdc, 0); }
@@ -528,8 +888,22 @@ private:
     int HeaderH() const { return S(60); }          // design-spec §3：顶栏高 60
     int NavStripH() const { return Narrow() ? S(48) : 0; }
     int TableHeaderH() const { return S(36); }
-    int BookRowH() const { return S(58); }
+    int BookRowH() const { return S(34); }   // 书目单册行高：绘制 / 命中 / 自测共用一处
     int ChapterRowH() const { return S(44); }
+    // 章节页首行（与 DrawChapters 的 first 同一算式）：排序锚点时用它取「视口首行」。
+    int ChapterFirstVisibleRow() const
+    {
+        const int rowH = ChapterRowH();
+        return rowH > 0 ? std::max(0, (scroll_ - S(4)) / rowH) : 0;
+    }
+    // 章节页显示行 → 章标识（spineId）；越界 / 空表返回 -1。
+    int ChapterSpineAtRow(int row) const
+    {
+        if (row < 0 || row >= static_cast<int>(chapterOrder_.size())) return -1;
+        const int ci = chapterOrder_[static_cast<std::size_t>(row)];
+        if (ci < 0 || ci >= static_cast<int>(chapters_.size())) return -1;
+        return chapters_[static_cast<std::size_t>(ci)].spineId;
+    }
     int ContentX() const { return Narrow() ? S(20) : SidebarW() + S(34); }
     int ContentW() const
     {
@@ -572,6 +946,12 @@ private:
                 navRects_[i] = wxRect(S(14), navTop + i * S(42), SidebarW() - S(28), S(38));
             }
         }
+        // 空库没有可滚内容：判据是「空库帧里滚动条区与底色逐像素相同」。
+        if (stats_.empty && !stats_bug_old()) {
+            contentH_ = 0;
+            scroll_ = 0;
+            return;
+        }
         switch (pageId_) {
         case kOverview:
             contentH_ = OverviewHeight();
@@ -597,17 +977,30 @@ private:
     }
 
     // ---------------- 数据 ----------------
-    // 键盘焦点顺序 = 视觉顺序：范围切换 → 单册行（章节页则是返回键 + 章节行）。
+    // 键盘焦点顺序 = 视觉顺序。书目页的列表整体只占一个 Tab 站（438 本时逐行给站
+    // 意味着键盘用户按 442 次才出表）；表头另占一个站，Enter 换列 / Shift+Enter 翻转方向。
+    // 概览 / 节律页没有行级可点元素，只留导航站（原先按 PerBookRows() 给了 8 个死站）。
     int focus_count() const
     {
-        return pageId_ == kChapters ? 1 + static_cast<int>(chapterOrder_.size())
-                                    : kNavCount + PerBookRows();
+        if (pageId_ == kChapters) return 1 + static_cast<int>(chapterOrder_.size());
+        if (pageId_ == kBooks) return kNavCount + 2;   // 导航 + 表头站 + 列表站
+        return kNavCount;
     }
+
+    // 列表站 = 书目的最后一个焦点位，承载 ↑↓ / Home / End / PageUp / PageDown。
+    bool ListStationFocused() const { return pageId_ == kBooks && focusIdx_ == kNavCount + 1; }
 
     void ActivateFocus()
     {
         if (focusIdx_ < 0) return;
         if (pageId_ == kChapters) {
+            // 焦点顺序 = 返回键(0) + 章节行(1..n)。停在章节行上 Enter 与行光标 Enter 是同一个动作（跳章），
+            // 只有停在返回键上才回概览页——原先一律回概览，键盘根本到不了章。
+            if (focusIdx_ >= 1 && !stats_bug_old()) {
+                cursorChRow_ = focusIdx_ - 1;
+                JumpToChapter(cursorChRow_);
+                return;
+            }
             SetPage(kOverview);
             return;
         }
@@ -615,11 +1008,19 @@ private:
             SetPage(kNavOrder[focusIdx_]);
             return;
         }
-        const int r = focusIdx_ - kNavCount;
-        const int n = static_cast<int>(stats_.perBook.books.size());
-        if (r >= 0 && r < n) {
-            const int meta = MetaIndexFor(stats_.perBook.books[static_cast<std::size_t>(r)].book_key);
-            if (meta >= 0) SelectBook(meta, true);
+        if (pageId_ != kBooks) return;
+        if (focusIdx_ == kNavCount) {
+            // 表头站：Enter 换下一列（与点表头同一条路径，方向默认降序）。
+            const int cur = sortCol_ == ColTitle ? 0 : (sortCol_ == ColPct ? 1 : 2);
+            SortBooksBy(bookSortCols_[(cur + 1) % 3]);
+            return;
+        }
+        // 列表站：Enter 下钻行光标所在的书；没有行光标就落到第一行。
+        const int row = cursorBookRow_ >= 0 ? cursorBookRow_ : 0;
+        const int meta = RowMetaIndex(row);
+        if (meta >= 0) {
+            cursorBookRow_ = row;
+            SelectBook(meta, true);
         }
     }
 
@@ -631,25 +1032,48 @@ private:
         return -1;
     }
 
+    // 显示行 → 该行那本书的标识（book_key）；越界返回空串。
+    std::string BookKeyAtRow(int row) const
+    {
+        if (row < 0 || row >= static_cast<int>(order_.size())) return {};
+        const int bi = order_[static_cast<std::size_t>(row)];
+        if (bi < 0 || bi >= static_cast<int>(stats_.perBook.books.size())) return {};
+        return stats_.perBook.books[static_cast<std::size_t>(bi)].book_key;
+    }
+
+    // 显示行 → meta 索引（下钻 / 章节页都要它）。这一行没有 meta 记录时返回 -1。
+    int RowMetaIndex(int row) const
+    {
+        const std::string key = BookKeyAtRow(row);
+        return key.empty() ? -1 : MetaIndexFor(key);
+    }
+
+    // 显示行序：order_[显示行] = stats_.perBook.books 下标。绘制与命中共用这一份；
+    // 原先排序写 order_（meta 表）、书目页却直接遍历 perBook.books ⇒ 点表头只有箭头动。
     void BuildBookOrder()
     {
-        order_.resize(stats_.meta.books.size());
+        const auto& books = stats_.perBook.books;
+        order_.resize(books.size());
         std::iota(order_.begin(), order_.end(), 0);
         auto cmpInt64 = [](int64_t a, int64_t b) { return a < b ? -1 : (a > b ? 1 : 0); };
         std::sort(order_.begin(), order_.end(), [&](int ia, int ib) {
-            const stats_model::BookStat& a = stats_.meta.books[static_cast<std::size_t>(ia)];
-            const stats_model::BookStat& b = stats_.meta.books[static_cast<std::size_t>(ib)];
+            const readstats::BookTotals& a = books[static_cast<std::size_t>(ia)];
+            const readstats::BookTotals& b = books[static_cast<std::size_t>(ib)];
             int c = 0;
             switch (sortCol_) {
             case ColTitle:
-                c = wxString::FromUTF8(a.title).CmpNoCase(wxString::FromUTF8(b.title));
+                c = wxString::FromUTF8(BookTitle(a.book_key))
+                        .CmpNoCase(wxString::FromUTF8(BookTitle(b.book_key)));
                 break;
             case ColPct:
-            case ColDur:   c = cmpInt64(a.totalSec, b.totalSec); break;
-            case ColOpens: c = (a.openCount > b.openCount) - (a.openCount < b.openCount); break;
-            case ColAvg:   c = cmpInt64(a.avgSessionSec, b.avgSessionSec); break;
-            case ColLast:  c = cmpInt64(a.lastOpenUs, b.lastOpenUs); break;
-            default:       c = cmpInt64(a.totalSec, b.totalSec); break;
+            case ColDur:   c = cmpInt64(a.us, b.us); break;
+            case ColOpens: c = (a.sessions > b.sessions) - (a.sessions < b.sessions); break;
+            case ColAvg:
+                c = cmpInt64(a.sessions > 0 ? a.us / a.sessions : 0,
+                             b.sessions > 0 ? b.us / b.sessions : 0);
+                break;
+            case ColLast:  c = cmpInt64(a.last_us, b.last_us); break;
+            default:       c = cmpInt64(a.us, b.us); break;
             }
             if (c == 0) return ia < ib;
             return sortDesc_ ? c > 0 : c < 0;
@@ -753,7 +1177,7 @@ private:
                 }
             }
         }
-        if (found < 0 && !order_.empty()) found = order_[0];
+        if (found < 0) found = RowMetaIndex(0);
         if (found < 0) found = 0;
         selectedBook_ = found;
         const std::string path = stats_.meta.books[static_cast<std::size_t>(found)].path;
@@ -784,7 +1208,11 @@ private:
         if (col < ColTitle || col > ColLast) return;
         if (sortCol_ == col) sortDesc_ = !sortDesc_;
         else { sortCol_ = col; sortDesc_ = (col != ColTitle); }
+        // 锚点按「书标识」记，不按行号：排序后把同一本书滚回视野顶部，行光标跟着它走。
+        const int anchorRow = cursorBookRow_ >= 0 ? cursorBookRow_ : BookFirstVisibleRow();
+        const std::string anchorKey = BookKeyAtRow(anchorRow);
         BuildBookOrder();
+        RecalcLayout();
         selectedBook_ = -1;
         if (!selectedPath_.empty()) {
             for (std::size_t i = 0; i < stats_.meta.books.size(); ++i) {
@@ -792,7 +1220,18 @@ private:
             }
         }
         if (selectedBook_ < 0) selectedPath_.clear();
-        scroll_ = 0;
+        if (stats_bug_old()) {
+            scroll_ = 0;   // 反臂：排序即回顶部（视口首行那本书被换成别的书）
+        } else {
+            for (int i = 0; i < static_cast<int>(order_.size()); ++i) {
+                if (BookKeyAtRow(i) == anchorKey) {
+                    cursorBookRow_ = i;
+                    scroll_ = std::clamp(BooksFirstRowY() - ContentTop() + i * BookRowH(), 0,
+                                         MaxScroll());
+                    break;
+                }
+            }
+        }
         hoverRow_ = -1;
         Refresh(false);
     }
@@ -802,8 +1241,22 @@ private:
         if (col < 0 || col > 3) return;
         if (chSortCol_ == col) chSortDesc_ = !chSortDesc_;
         else { chSortCol_ = col; chSortDesc_ = (col != 0); }
+        // 与书目页同一套：按章节标识（spineId）锚定，排序后回到视野顶部并保持选中。
+        const int anchorRow = cursorChRow_ >= 0 ? cursorChRow_ : ChapterFirstVisibleRow();
+        const int anchorSpine = ChapterSpineAtRow(anchorRow);
         BuildChapterOrder();
-        scroll_ = 0;
+        RecalcLayout();
+        if (stats_bug_old()) {
+            scroll_ = 0;   // 反臂：排序即回顶部
+        } else {
+            for (int i = 0; i < static_cast<int>(chapterOrder_.size()); ++i) {
+                if (ChapterSpineAtRow(i) == anchorSpine) {
+                    cursorChRow_ = i;
+                    scroll_ = std::clamp(i * ChapterRowH(), 0, MaxScroll());
+                    break;
+                }
+            }
+        }
         hoverChRow_ = -1;
         Refresh(false);
     }
@@ -1255,6 +1708,15 @@ private:
     }
 
     // ---------------- 概览 ----------------
+    // 行焦点环：与目录同一套几何（2 DIP 厚 + 外扩 1 DIP、focus_ring token、0 ms 硬切、
+    // 环先画字后画）。书目行与章节行共用这一份，不写第二份。
+    void DrawRowFocusRing(uikit::Canvas& cv, const wxRect& rr, int radius,
+                          const theme::ThemeTokens& t) const
+    {
+        cv.RoundStroke(wxRect(rr.x - S(1), rr.y - S(1), rr.width + S(2), rr.height + S(1)),
+                       radius + S(1), Col(t.focus_ring), 2.0);
+    }
+
     void DrawBar(uikit::Canvas& cv, int cx, int baseline, int bw, int h, const wxColour& fill)
     {
         if (h <= 0) return;
@@ -1347,10 +1809,27 @@ private:
 
     int PerBookRows() const
     {
-        return std::min<int>(8, static_cast<int>(stats_.perBook.books.size()));
+        const int n = static_cast<int>(stats_.perBook.books.size());   // 全量行（438 本也滚得到底）
+        return stats_bug_old() ? std::min(8, n) : n;                   // 反臂：只给前 8 行
     }
 
-    int BooksH() const { return PerBookRows() * S(34); }
+    // 书目页第一行顶（内容坐标，未减 scroll_）：标题区 → 段标题 → 列头 24。
+    int BooksFirstRowY() const { return HeaderH() + NavStripH() + S(8) + SecTitleH() + S(24); }
+    int BookRowTop(int i) const { return BooksFirstRowY() + i * BookRowH() - scroll_; }
+    int BookFirstVisibleRow() const
+    {
+        const int rel = scroll_ - (BooksFirstRowY() - ContentTop());
+        if (rel <= 0) return 0;
+        return std::min(std::max(0, PerBookRows() - 1), rel / BookRowH());
+    }
+    // 视口最后一行（与 DrawChapters 的 last 同一套：多留一行防半行）。
+    int BookLastVisibleRow() const
+    {
+        const int rel = scroll_ - (BooksFirstRowY() - ContentTop());
+        const int last = (rel + ViewH()) / BookRowH() + 1;
+        return std::min(std::max(0, PerBookRows() - 1), last);
+    }
+    int BooksH() const { return PerBookRows() * BookRowH(); }
 
     // 整页高度：与各页 Draw* 的推进顺序逐项对应（滚动范围靠它）。
     // KPI 网格的列/行/卡高：概览页排版与整页高度必须用同一组数，否则滚动范围对不上。
@@ -1700,7 +2179,6 @@ private:
             int64_t maxUs = 1;
             for (int64_t v : stats_.hours.us) maxUs = std::max(maxUs, v);
             const int bw = std::max(S(4), (w - 23 * S(4)) / 24);
-            const bool barLabels = bw >= S(28);   // 柱顶数值：柱宽放不下就整排不标，不逐根挤
             hourBars_.clear();
             if (hoverHour_ >= 0) {
                 char hb[64]{};
@@ -1711,6 +2189,12 @@ private:
                           Col(t.text_primary));
             }
             const wxFont lf = uikit::Font(8.25);   // 柱顶标 11 号
+            // 柱顶数值按柱距抽稀（stride = ceil(标签宽 / 柱距)）：窄窗永不整排消失，
+            // 相邻标签中心距 ≥ 标签宽 ⇒ 互不相交。
+            const int barPitch = bw + S(4);
+            const int labelW = cv.Measure(wxT("00"), lf).x + S(6);
+            const int labelStride =
+                std::max(1, (labelW + barPitch - 1) / std::max(1, barPitch));
             for (int i = 0; i < 24; ++i) {
                 const int bh = static_cast<int>(stats_.hours.us[i] * h / maxUs);
                 const int bx = x + i * (bw + S(4));
@@ -1721,7 +2205,8 @@ private:
                 if (bar.height > S(3))
                     cv.Rect(wxRect(bar.x, bar.y + bar.height - S(3), bar.width, S(3)),
                             step >= 0 ? ChartStep(t, step) : Col(t.track_bg));
-                if (barLabels && step >= 0) {
+                if (step >= 0 &&
+                    (stats_bug_old() ? bw >= S(28) : (i % labelStride) == 0)) {
                     const wxString lab = U8(std::to_string(
                         static_cast<int>((stats_.hours.us[i] + 30000000) / 60000000)));
                     const int lw = cv.Measure(lab, lf).x;
@@ -1739,6 +2224,8 @@ private:
     // 书目页：单册时长（占比 = 占总时长）+ 完成情况。沿用旧版的卡片与行高节奏。
     void DrawBooksPage(uikit::Canvas& cv, const theme::ThemeTokens& t)
     {
+        // 命中表按帧重建：不 clear 会跨帧累积（每帧 +8 个矩形 ⇒ 内存单调涨，且命中停在旧滚动位）。
+        if (!stats_bug_old()) bookRows_.clear();
         int x = ContentX();
         int w = ContentW();
         int y = HeaderH() + NavStripH() + S(8) - scroll_;
@@ -1768,29 +2255,44 @@ private:
             hdr(U8(Tr("stats.book.col.title", "书名")), x + S(2), true, 0, ColTitle);
             hdr(U8(Tr("stats.book.col.pct", "占比")), x + w - S(150), false, 1, ColPct);
             hdr(U8(Tr("stats.book.col.dur", "时长")), x + w - S(2), false, 2, ColDur);
+            // 表头站：环画在当前排序列的列头上（键盘用户要知道 Enter 会改哪一列）。
+            if (focusIdx_ == kNavCount) {
+                const int slot = sortCol_ == ColTitle ? 0 : (sortCol_ == ColPct ? 1 : 2);
+                DrawRowFocusRing(cv, bookHdrRects_[slot], S(4), t);
+            }
         }
         y += S(24);
         {
             const auto& books = stats_.perBook.books;
             const int64_t total = std::max<int64_t>(1, stats_.perBook.total_us);
-            const int rows = PerBookRows();
+            const int rows = static_cast<int>(order_.size());
             const wxFont tf = uikit::Font(10);
             const wxFont vf = MonoFont(10, true);
             std::vector<statnum::Parts> pctCol, durCol;
+            pctCol.reserve(static_cast<std::size_t>(rows));
+            durCol.reserve(static_cast<std::size_t>(rows));
             for (int i = 0; i < rows; ++i) {
-                const auto& b = books[static_cast<std::size_t>(i)];
+                const auto& b = books[static_cast<std::size_t>(
+                    stats_bug_old() ? i : order_[static_cast<std::size_t>(i)])];
                 pctCol.push_back(statnum::format_percent(static_cast<double>(b.us) / total));
                 durCol.push_back(statnum::format_duration(b.us));
             }
             const int pctField = IntFieldPx(cv, pctCol, vf);
             const int durField = IntFieldPx(cv, durCol, vf);
-            for (int i = 0; i < rows; ++i) {
-                const wxRect rr(x, y + i * S(34), w, S(34));
-                bookRows_.push_back(rr);
+            // 虚拟化：只画视口里的行（整表高 = 行数 × 行高，438 本时 ≈ 14 900 DIP）。
+            const int firstRow = BookFirstVisibleRow();
+            const int lastRow = BookLastVisibleRow();
+            for (int i = firstRow; i <= lastRow && i < rows; ++i) {
+                const wxRect rr(x, BookRowTop(i), w, BookRowH());
+                // 只记与本视口相交的行：命中表大小恒等于「这一帧看得见的行数」。
+                if (rr.GetBottom() > ContentTop() && rr.GetTop() < ContentTop() + ViewH())
+                    bookRows_.push_back(rr);
                 if (i == cursorBookRow_) cv.Round(rr, S(6), Col(t.selection_bg));
                 if (i == hoverRow_) cv.Round(rr, S(6), Col(t.hover_bg));
-                if (focusIdx_ == kNavCount + i) cv.RoundStroke(rr, S(6), Col(t.accent), 1.5);
-                const auto& b = books[static_cast<std::size_t>(i)];
+                if (ListStationFocused() && i == (cursorBookRow_ >= 0 ? cursorBookRow_ : 0))
+                    DrawRowFocusRing(cv, rr, S(6), t);
+                const auto& b = books[static_cast<std::size_t>(
+                    stats_bug_old() ? i : order_[static_cast<std::size_t>(i)])];
                 cv.Text(uikit::Ellipsize(cv, U8(BookTitle(b.book_key)), tf, w - S(200)),
                         rr.x + S(2), rr.y + S(4), tf, Col(t.text_primary));
                 DrawNumber(cv, pctCol[static_cast<std::size_t>(i)], rr.x + w - S(150),
@@ -1922,6 +2424,8 @@ private:
             if (i == hoverChRow_) {
                 cv.Round(wxRect(rowCx, rowTop + S(1), rowCw, rowH - S(3)), S(8), Col(t.hover_bg));
             }
+            if (focusIdx_ >= 1 && i == focusIdx_ - 1)
+                DrawRowFocusRing(cv, wxRect(rowCx, rowTop + S(1), rowCw, rowH - S(3)), S(8), t);
             const int cy = rowTop + rowH / 2;
             cv.Text(uikit::Ellipsize(cv, U8(ChapterTitle(ch)), titleF, cc.c[0].w), cc.c[0].x,
                     TextTop(cv, cy, titleF), titleF, Col(t.text_primary));
@@ -2032,6 +2536,13 @@ private:
         if (pageId_ == kChapters) {
             const int idx = (p.y - ContentTop() + scroll_ - S(4)) / ChapterRowH();
             if (idx >= 0 && idx < static_cast<int>(chapterOrder_.size())) return idx;
+        } else if (pageId_ == kBooks && !stats_bug_old()) {
+            // 书目页：与章节页同一套算术命中（读本帧几何，不读矩形表）。
+            const int rel = p.y - BookRowTop(0);
+            if (rel >= 0) {
+                const int idx = rel / BookRowH();
+                if (idx < std::min<int>(PerBookRows(), static_cast<int>(order_.size()))) return idx;
+            }
         } else {
             // 概览页：单册行是下钻入口（点击行 → 该书章节时长）。
             for (std::size_t i = 0; i < bookRows_.size(); ++i)
@@ -2235,10 +2746,9 @@ private:
                 JumpToChapter(r);
                 return;
             }
-            const int n = static_cast<int>(stats_.perBook.books.size());
-            if (r < n) {
+            if (r < std::min<int>(PerBookRows(), static_cast<int>(order_.size()))) {
                 cursorBookRow_ = r;
-                const int meta = MetaIndexFor(stats_.perBook.books[static_cast<std::size_t>(r)].book_key);
+                const int meta = RowMetaIndex(r);   // 显示行 → 模型索引（同一份 order_）
                 if (meta >= 0) SelectBook(meta, true);
             }
         }
@@ -2267,11 +2777,39 @@ private:
         return true;
     }
 
+    // Home / End：列表站上跳首末行（其它情形返回 false，保留原来的整页滚动语义）。
+    bool MoveRowCursorEdge(bool last)
+    {
+        if (!ListStationFocused()) return false;
+        const int n = static_cast<int>(order_.size());
+        if (n <= 0) return false;
+        cursorBookRow_ = last ? n - 1 : 0;
+        EnsureRowVisible();
+        RecalcLayout();
+        Refresh(false);
+        return true;
+    }
+
+    // PageUp / PageDown：列表站上按一屏行数移动行光标。
+    bool MoveRowCursorPage(int delta)
+    {
+        if (!ListStationFocused()) return false;
+        const int n = static_cast<int>(order_.size());
+        if (n <= 0) return false;
+        const int step = std::max(1, ViewH() / BookRowH());
+        const int from = cursorBookRow_ < 0 ? 0 : cursorBookRow_;
+        cursorBookRow_ = std::clamp(from + delta * step, 0, n - 1);
+        EnsureRowVisible();
+        RecalcLayout();
+        Refresh(false);
+        return true;
+    }
+
     // 行是否落在可视区（自测判据：↑/↓ 之后选中行必须看得见）。
     bool RowVisible(int idx) const
     {
         if (idx < 0) return false;
-        const int rowH = (pageId_ == kChapters) ? ChapterRowH() : S(34);
+        const int rowH = (pageId_ == kChapters) ? ChapterRowH() : BookRowH();
         const int top = ContentTop();
         const int rowTop = top + S(4) + idx * rowH - scroll_;
         return rowTop >= top && rowTop + rowH <= top + ViewH();
@@ -2292,10 +2830,8 @@ private:
             const int rowH = ChapterRowH();
             const int rowTop = top + S(4) + cursorChRow_ * rowH - scroll_;
             scroll_into(rowTop, rowH);
-        } else if (pageId_ == kBooks && cursorBookRow_ >= 0 &&
-                   cursorBookRow_ < static_cast<int>(bookRows_.size())) {
-            const wxRect& rr = bookRows_[static_cast<std::size_t>(cursorBookRow_)];
-            scroll_into(rr.y + scroll_, rr.height);
+        } else if (pageId_ == kBooks && cursorBookRow_ >= 0) {
+            scroll_into(BookRowTop(cursorBookRow_), BookRowH());
         }
     }
 
@@ -2304,6 +2840,11 @@ private:
     {
         if (orderIdx < 0 || orderIdx >= static_cast<int>(chapterOrder_.size())) return;
         const auto& ch = chapters_[static_cast<std::size_t>(chapterOrder_[static_cast<std::size_t>(orderIdx)])];
+        // 自测只读：记下「被请求跳到的章」。没有宿主 / 书不在盘上时真实跳转会静默失败，
+        // 所以「焦点 Enter 与行光标 Enter 是否同一动作」用请求目标比，不能用落点比。
+        jumpReqRow_ = orderIdx;
+        jumpReqSpine_ = ch.spineId;
+        ++jumpCalls_;
         const std::string path = selectedPath_;
         if (path.empty() || ch.spineId < 0) return;
         const bool same = ui_portable::g_host.active && ui_portable::g_host.active->book &&
@@ -2364,15 +2905,19 @@ private:
             if (pageId_ == kChapters) { SetPage(kOverview); return true; }
             break;
         case WXK_PAGEUP:
+            if (MoveRowCursorPage(-1)) return true;
             ScrollTo(scroll_ - std::max(S(40), ViewH() - S(48)));
             return true;
         case WXK_PAGEDOWN:
+            if (MoveRowCursorPage(1)) return true;
             ScrollTo(scroll_ + std::max(S(40), ViewH() - S(48)));
             return true;
         case WXK_HOME:
+            if (MoveRowCursorEdge(false)) return true;
             ScrollTo(0);
             return true;
         case WXK_END:
+            if (MoveRowCursorEdge(true)) return true;
             ScrollTo(MaxScroll());
             return true;
         case WXK_UP:
@@ -2387,19 +2932,24 @@ private:
             // 行光标优先：焦点环是 Tab 导航，行光标是「表内选择」，两者入口不同。
             if (pageId_ == kChapters && cursorChRow_ >= 0) { JumpToChapter(cursorChRow_); return true; }
             if (pageId_ == kBooks && cursorBookRow_ >= 0) {
-                const int n = PerBookRows();
-                if (cursorBookRow_ < n) {
-                    const int meta = MetaIndexFor(
-                        stats_.perBook.books[static_cast<std::size_t>(cursorBookRow_)].book_key);
+                if (cursorBookRow_ < PerBookRows()) {
+                    const int meta = RowMetaIndex(cursorBookRow_);
                     if (meta >= 0) SelectBook(meta, true);
                 }
                 return true;
             }
+            if (pageId_ == kBooks && focusIdx_ == kNavCount) {
+                if (shift) {
+                    SortBooksBy(sortCol_);   // 同列再点一次 = 翻转方向
+                } else {
+                    const int cur = sortCol_ == ColTitle ? 0 : (sortCol_ == ColPct ? 1 : 2);
+                    SortBooksBy(bookSortCols_[(cur + 1) % 3]);
+                }
+                return true;
+            }
             if (focusIdx_ >= 0) { ActivateFocus(); return true; }
-            if (pageId_ != kChapters && hoverRow_ >= 0 &&
-                hoverRow_ < static_cast<int>(stats_.perBook.books.size())) {
-                const int meta = MetaIndexFor(
-                    stats_.perBook.books[static_cast<std::size_t>(hoverRow_)].book_key);
+            if (pageId_ != kChapters && hoverRow_ >= 0) {
+                const int meta = RowMetaIndex(hoverRow_);
                 if (meta >= 0) SelectBook(meta, true);
                 return true;
             }
@@ -2411,6 +2961,8 @@ private:
             const bool back = shift;
             if (focusIdx_ < 0) focusIdx_ = back ? count - 1 : 0;
             else focusIdx_ = (focusIdx_ + (back ? -1 : 1) + count) % count;
+            if (ListStationFocused() && cursorBookRow_ < 0 && !order_.empty())
+                cursorBookRow_ = 0;
             RecalcLayout();
             Refresh(false);
             return true;
@@ -2453,7 +3005,10 @@ private:
     std::string testBookPath_;  // 出图钩子注入的「当前打开的书」
     bool testNoClose_ = false;  // 自测里跳转后不关窗（否则 this 会在测试中途被销毁）
     int cursorChRow_ = -1;      // 章节页行光标（↑/↓ 移动，Enter/点击落到阅读位置）
-    int cursorBookRow_ = -1;    // 书目页行光标
+    int cursorBookRow_ = -1;    // 书目页行光标（显示行号，映射到模型索引要过 order_）
+    int jumpReqRow_ = -1;       // 自测只读：最后一次被请求跳转的章（显示行 / spineId）
+    int jumpReqSpine_ = -1;
+    int jumpCalls_ = 0;
     wxRect bookHdrRects_[3];    // 书目页表头命中区（书名/占比/时长）
     static constexpr int bookSortCols_[3] = { ColTitle, ColPct, ColDur };
     wxRect rangeRects_[3];      // 范围芯片命中区
@@ -2582,6 +3137,17 @@ std::string switch_selftest(const std::vector<int>& pages, int settle_ms)
     StatsPanel panel(&frame, 0);
     panel.SetSize(wxSize(1000, 740));
     return panel.RunSwitchTest(pages, settle_ms);
+}
+
+std::string bug_selftest()
+{
+    wxFrame frame(nullptr, wxID_ANY, wxT("stats-bug-selftest"), wxDefaultPosition,
+                  wxSize(1000, 740));
+    frame.Hide();
+    StatsPanel panel(&frame, 1);
+    panel.SetSize(wxSize(1000, 740));
+    panel.EnableSyncLoad();
+    return panel.RunBugTest();
 }
 
 bool render_page_png(const std::string& path_utf8, int scroll_y, int page,

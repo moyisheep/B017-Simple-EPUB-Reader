@@ -279,7 +279,7 @@ void poll_hooks_part1(const std::string& dir)
         }
     }
     {
-        // 统计页 PNG：第 1 行输出路径，第 2 行滚动偏移，第 3 行页码（0 概览/1 书目/2 节律/3 章节），
+        // 统计页 PNG：第 1 行输出路径，第 2 行滚动偏移，第 3 行页码（0 概览/1 书目/2 章节/3 节律），
         // 第 4..6 行可选：书目序号（>=0 打开章节页）/ 排序列（1 标题 2 占比 3 时长 4 开书 5 均单次 6 最后）/ 1 降序 0 升序。
         if (std::filesystem::exists(dir + "sr_test_statspage.txt")) {
             std::string out, scroll, page, bookIdx, sortCol, sortDesc, curBook, winW, winH, curRow;
@@ -311,6 +311,20 @@ void poll_hooks_part1(const std::string& dir)
             std::filesystem::remove(dir + "sr_test_statsinput.txt", hookEc);
             const std::string line = stats_win::input_selftest();
             if (FILE* f = plat::fopen_utf8(dir + "sr_test_statsinput_done.txt", "wb")) {
+                std::fwrite(line.data(), 1, line.size(), f);
+                std::fclose(f);
+            }
+            std::printf("%s", line.c_str());
+            std::fflush(stdout);
+        }
+    }
+    {
+        // 统计页缺陷批（SIMP-78）：书目行表 / 排序行序与命中 / 排序锚点 / 章节键盘焦点。
+        // 无参数，存在即触发；结果写 sr_test_statsbugs_done.txt。
+        if (std::filesystem::exists(dir + "sr_test_statsbugs.txt")) {
+            std::filesystem::remove(dir + "sr_test_statsbugs.txt", hookEc);
+            const std::string line = stats_win::bug_selftest();
+            if (FILE* f = plat::fopen_utf8(dir + "sr_test_statsbugs_done.txt", "wb")) {
                 std::fwrite(line.data(), 1, line.size(), f);
                 std::fclose(f);
             }
