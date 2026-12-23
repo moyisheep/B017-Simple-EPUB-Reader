@@ -472,9 +472,10 @@ void Panel::Layout(uikit::Canvas& cv, int width, int height, double draw_scale,
     const int gapTitleMeta = narrow ? 8 : 10;    // 规范：meta 上距 10（窄窗原型 8）
     const int gapMetaBtn = narrow ? 20 : 24;
     const int metaH = rec ? lhMeta : lhBody;
-    // 书名与书脊组的最小间隔 24（评审 1）：不够时先把书名换成两行，两行仍放不下才省略。
+    // 书名与书脊组的最小间隔 32（SIMP-45 裁决：24 偏紧，长/短书名统一 32）：
+    // 不够时先把书名换成两行，两行仍放不下才省略。间隔由 kSpineW(41) 等常量算出，不写魔数。
     const bool wideShelf = showShelf && !narrow;
-    const int titleShelfGap = 24;
+    const int titleShelfGap = 32;
     const int shelfGroupW = 3 * kSpineW + 2 * kSpineGapWide;
     const int titleW = wideShelf ? innerW - kShelfSlack - shelfGroupW - titleShelfGap : innerW;
     int titleLines = 1;
@@ -788,14 +789,22 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
                                               : s.ink3;
             const wxRect r = R(br);
             const int rad = W(kSpineRadius);
-            cv.Round(r, rad, fill);
-            cv.RoundStroke(r, rad, borderC, W(1));
-            // 顶圆角 3、底 0：Round/RoundStroke 会把底角也抹圆。做法是先画整圈，
-            // 再用填充盖掉底部那条弧，最后把左右两条边拉直到基线上（底边由基线给）。
+            const int bw = W(1);   // 1 DIP 描边 → 1.25× 取整后的设备像素
+            // 描边用「填充差分」而不是 RoundStroke：RoundStroke 把路径内缩半线宽
+            // （0.5 设备像素），1.25× 下路径顶边落在 r.y+0.5，GDI+ 整数取整推到 r.y+1，
+            // 于是顶边描边落进填充区中间（SIMP-46 像素复核：顶行 fill、次行描边色、再下行 fill）。
+            // 外圈描边色圆角矩形 + 内圈 fill 色内缩 1 DIP ⇒ 描边严格贴最外一行/列。
+            cv.Round(r, rad, borderC);
+            const wxRect inner(r.x + bw, r.y + bw, r.width - 2 * bw, r.height - bw);
+            if (inner.width > 0 && inner.height > 0) {
+                cv.Round(inner, std::max(0, rad - bw), fill);
+            }
+            // 顶圆角 3、底 0：整圈会把底角也抹圆。底部 rad 行整宽填 fill 方化底角，
+            // 再把左右两侧描边拉直到基线上（底边由书架基线给）。
             if (r.height > 2 * rad) {
                 cv.Rect(wxRect(r.x, r.y + r.height - rad, r.width, rad), fill);
                 cv.Line(r.x, r.y + rad, r.x, r.y + r.height, borderC, W(1));
-                cv.Line(r.x + r.width - W(1), r.y + rad, r.x + r.width - W(1), r.y + r.height,
+                cv.Line(r.x + r.width - bw, r.y + rad, r.x + r.width - bw, r.y + r.height,
                         borderC, W(1));
             }
             m_coverFill[i] = br;
