@@ -474,6 +474,15 @@ private:
         items_.push_back(std::move(it));
     }
 
+    // 中文字体当前档位文案（与下拉项一一对应）。
+    static std::string CjkFontLabel()
+    {
+        const int i = ui_portable::cjk_font_index(g_cfg.cjk_font_name);
+        if (i == 1) return uikit::ToU8(Tr("dlg.prefs.cjk_font_song", "思源宋体"));
+        if (i == 2) return uikit::ToU8(Tr("dlg.prefs.cjk_font_system", "系统衬线"));
+        return uikit::ToU8(Tr("dlg.prefs.cjk_font_yahei", "雅黑"));
+    }
+
     static std::string F2(double v)
     {
         char b[32];
@@ -590,6 +599,7 @@ private:
                  "dlg.prefs.override_font", "忽略书内字体");
         AddKv("dlg.prefs.font_family", "字体族", g_cfg.font_name,
               { { "font", Tr("dlg.prefs.choose_family", "选择字体…") } });
+        AddCycle("cjkFont", "dlg.prefs.cjk_font", "中文字体", CjkFontLabel());
         AddHint("dlg.prefs.font_name_hint",
                 "部分书籍自带字体设置，勾选上面「忽略书内字体」后以你的选择为准；"
                 "未勾选时书内字体优先。");
@@ -1304,6 +1314,10 @@ private:
             out = { U8(Tr("dlg.prefs.bg_mode_tile", "平铺")),
                     U8(Tr("dlg.prefs.bg_mode_stretch", "拉伸")),
                     U8(Tr("dlg.prefs.bg_mode_center", "居中")) };
+        } else if (id == "cjkFont") {
+            out = { U8(Tr("dlg.prefs.cjk_font_yahei", "雅黑")),
+                    U8(Tr("dlg.prefs.cjk_font_song", "思源宋体")),
+                    U8(Tr("dlg.prefs.cjk_font_system", "系统衬线")) };
         } else if (id == "imageDim") {
             out = { U8(Tr("dlg.prefs.image_dim_off", "原样")),
                     U8(Tr("dlg.prefs.image_dim_dim", "调暗")),
@@ -1319,6 +1333,7 @@ private:
         if (id == "widthMode") return g_cfg.width_mode ? 1 : 0;
         if (id == "bgMode") return std::clamp(g_cfg.bg_image_mode, 0, 2);
         if (id == "imageDim") return std::clamp(g_cfg.image_dim, 0, 2);
+        if (id == "cjkFont") return ui_portable::cjk_font_index(g_cfg.cjk_font_name);
         return 0;
     }
 

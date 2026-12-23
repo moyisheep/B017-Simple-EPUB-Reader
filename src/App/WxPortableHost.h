@@ -98,6 +98,9 @@ int settings_reading_avail_width();
 int on_settings_cycle(const std::string& id);
 // 下拉菜单直选：落到指定下标；返回效果位。
 int on_settings_cycle_set(const std::string& id, int index);
+// 中文字面档位：0=雅黑 / 1=思源宋体 / 2=跟随系统（空串 = 旧行为，交给西文族的通用族）。
+int cjk_font_index(const std::string& family);
+std::string cjk_font_name_of(int index);
 // 设置页动作项：数据目录（含可写探测与记录文件迁移）与背景图。
 std::string settings_effective_data_dir();
 bool on_settings_data_dir(const std::string& dir8);

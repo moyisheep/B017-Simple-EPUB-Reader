@@ -151,7 +151,8 @@ StateMask ReadingValues::diff(const ReadingValues& o) const
         m |= field_bit(StateField::LineHeight);
     if (document_width != o.document_width) m |= field_bit(StateField::DocumentWidth);
     if (width_mode != o.width_mode) m |= field_bit(StateField::WidthMode);
-    if (font_family != o.font_family) m |= field_bit(StateField::FontFamily);
+    if (font_family != o.font_family || cjk_font != o.cjk_font)
+        m |= field_bit(StateField::FontFamily);
     if (size_override != o.size_override) m |= field_bit(StateField::SizeOverride);
     if (family_override != o.family_override) m |= field_bit(StateField::FamilyOverride);
     if (para_spacing_px != o.para_spacing_px) m |= field_bit(StateField::ParaSpacing);
@@ -185,6 +186,7 @@ std::string layout_canonical(const ReadingValues& v)
     s += "|dw=" + std::to_string(v.document_width);
     s += "|wm=" + std::to_string(v.width_mode);
     s += "|ff=" + v.font_family;
+    s += "|cf=" + v.cjk_font;
     s += "|so=" + std::string(v.size_override ? "1" : "0");
     s += "|fo=" + std::string(v.family_override ? "1" : "0");
     s += "|ps=" + std::to_string(v.para_spacing_px);
@@ -317,11 +319,35 @@ std::string build_typography_css(const ReadingValues& v, const std::string& body
     std::string css = "body{font-size:" + std::to_string(v.font_size) +
                       "px;line-height:" + line_h_css +
                       "px;margin:" + body_margin + ";";
-    if (!v.font_family.empty())
-        css += "font-family:\"" + css_quote(v.font_family) + "\",serif;";
+    // 家族串 = 西文族 → 中文字族 → 通用族（SIMP-19 口径）。拉丁字符命中第一族，
+    // CJK 缺字自然落到第二族：这样「英文保持用户的 Georgia、中文用雅黑」不需要在
+    // 渲染层做区段判断。行高口径取 SIMP-41 的 line_h_css（整设备像素取整后折回）。
+    if (!v.font_family.empty() || !v.cjk_font.empty()) {
+        css += "font-family:";
+        bool first = true;
+        auto add = [&](const std::string& fam) {
+            if (fam.empty()) return;
+            if (!first) css += ",";
+            css += "\"" + css_quote(fam) + "\"";
+            first = false;
+        };
+        add(v.font_family);
+        if (v.cjk_font != v.font_family) add(v.cjk_font);
+        css += ",serif;";
+    }
     css += "}";
-    if (v.family_override && !v.font_family.empty())
-        css += "body,p,li,div,span{font-family:'" + css_quote(v.font_family) + "' !important;}";
+    if (v.family_override && (!v.font_family.empty() || !v.cjk_font.empty())) {
+        // 强制覆盖时也要带上中文字族，否则「忽略书内字体」会把中文打回系统衬线。
+        css += "body,p,li,div,span{font-family:";
+        bool first = true;
+        for (const std::string& fam : { v.font_family, v.cjk_font }) {
+            if (fam.empty() || (!first && fam == v.font_family)) continue;
+            if (!first) css += ",";
+            css += "'" + css_quote(fam) + "'";
+            first = false;
+        }
+        css += " !important;}";
+    }
     if (v.size_override)
         css += "body,p,li,div,span{font-size:" + std::to_string(v.font_size) + "px !important;}";
     // 段距与首行缩进互斥：中文排版两种分段手段只用一种。开了段距就不缩进
