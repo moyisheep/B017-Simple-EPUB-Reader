@@ -277,6 +277,11 @@ bool open_book(const std::string& path) {
     const uint64_t gen = g_host.openGeneration.next();
     g_host.openBookBusy = true;
     g_host.openPendingPath = path;
+    // D7：开书是异步的——新书就绪（apply_open_book → toc_rebuild_tree）之前，
+    // 目录面板还挂着上一本的 TOC。开书一开始就清空，加载期目录面板保持空白，
+    // 新书落地后 toc_rebuild_tree 再装新目录。反臂开关 SR_TOC_KEEP_OLD_OPEN=1。
+    if (g_host.toc && std::getenv("SR_TOC_KEEP_OLD_OPEN") == nullptr)
+        g_host.toc->SetModel(toc_model::Model{});
     const std::string path8 = path;
     {
         const std::string leaf = fs_filename_u8(path8);
