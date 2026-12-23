@@ -128,6 +128,8 @@ const std::vector<Entry>& table()
             cmds::Cmd::ThemeGreen,      "",      "theme green"),
         cmd("cmd.theme_contrast","palette.cmd.theme_contrast","palette.cat.theme",
             cmds::Cmd::ThemeContrast,   "",      "theme contrast high"),
+        cmd("cmd.theme_cycle",   "palette.cmd.theme_cycle",   "palette.cat.theme",
+            cmds::Cmd::ThemeCycle,      "Ctrl+T", "theme cycle switch paper sepia ink"),
         cmd("cmd.lang_auto",      "palette.cmd.lang_auto",     "palette.cat.lang",
             cmds::Cmd::LangAuto,        "",      "language auto system"),
         cmd("cmd.lang_zh",        "palette.cmd.lang_zh",      "palette.cat.lang",

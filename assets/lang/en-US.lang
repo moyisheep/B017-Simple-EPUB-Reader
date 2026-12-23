@@ -199,8 +199,10 @@ status.paged_prefix|Page:
 status.page_unit|
 status.chapter_prefix|Chapter: 
 status.chapter_unit|
+theme.paper|Paper
 theme.light|Light
 theme.sepia|Sepia
+theme.ink|Ink
 theme.dark|Dark
 theme.green|Green
 theme.contrast|Contrast
@@ -516,6 +518,7 @@ palette.cmd.zoom_down|Zoom Out
 palette.cmd.zoom_reset|Reset Zoom
 palette.cmd.reload|Relayout
 palette.cmd.night|Night Mode
+palette.cmd.theme_cycle|Switch Theme
 palette.cmd.theme_light|Light Theme
 palette.cmd.theme_sepia|Sepia Theme
 palette.cmd.theme_dark|Dark Theme

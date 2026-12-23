@@ -538,7 +538,9 @@ namespace {
         if (s.theme_id < 0) s.theme_id = (s.night_mode ? 2 : 0);
         s.theme_id = std::clamp(s.theme_id, 0, 4);   // 预设上界 CONTRAST；越界值不得留在内存里驱动后续 apply
         // F7：主题模式（0 手动 / 1 跟随系统 / 2 自定义）与自定义三色。
-        s.theme_mode = std::clamp(theme["mode"].value_or<int>(0), 0, 2);
+        // 新装/旧配置没有 [theme] mode 时默认「跟随系统深浅色」（设计系统 v2 裁决：
+        // 首次启动不能把暗色用户闪瞎）。写过这个键的用户保持原值。
+        s.theme_mode = std::clamp(theme["mode"].value_or<int>(1), 0, 2);
         s.custom_bg = theme["custom_bg"].value_or<std::string>("");
         s.custom_fg = theme["custom_fg"].value_or<std::string>("");
         s.custom_accent = theme["custom_accent"].value_or<std::string>("");

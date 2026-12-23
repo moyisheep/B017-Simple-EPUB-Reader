@@ -615,12 +615,13 @@ private:
     {
         AddSection("dlg.prefs.section.theme", "主题");
         const bool manual = g_cfg.theme_mode == 0;
+        // 设计系统 v2（Gemini Helium 定稿）：只保留 spec §1 的三套主题。
+        // 护眼绿/高对比不再出现在选择器里（预设 token 仍在 Core/Theme.cpp，
+        // 旧配置读到 3/4 会在下次手动选择时归位到三套之一）。
         std::vector<std::pair<std::string, std::string>> themes = {
-            { "theme_light", Tr("theme.light", "浅色") },
-            { "theme_sepia", Tr("theme.sepia", "米黄") },
-            { "theme_dark", Tr("theme.dark", "深色") },
-            { "theme_green", Tr("theme.green", "护眼绿") },
-            { "theme_contrast", Tr("theme.contrast", "高对比") },
+            { "theme_light", Tr("theme.paper", "Paper") },
+            { "theme_sepia", Tr("theme.sepia", "Sepia") },
+            { "theme_dark", Tr("theme.ink", "Ink") },
         };
         AddRadio("theme", "dlg.prefs.theme", "配色", std::move(themes),
                  manual ? std::clamp(g_cfg.theme_id, 0, 4) : -1);

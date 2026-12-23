@@ -187,7 +187,7 @@ struct AppSettings {
 
     // F7：主题模式（[theme] mode）：0=手动预设（theme_id）；1=跟随 Windows 深浅色；
     // 2=自定义三色（custom_bg/fg/accent，hex）。auto 模式轮询系统外观并切换预设。
-    int theme_mode = 0;
+    int theme_mode = 1;   // 0 手动 / 1 跟随系统 / 2 自定义（默认跟随系统，见 [theme] mode）
     std::string custom_bg;      // 自定义背景色 #rrggbb（空=未设置）
     std::string custom_fg;      // 自定义前景（正文/主文字）色
     std::string custom_accent;  // 自定义强调色
