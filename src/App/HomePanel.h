@@ -1,11 +1,12 @@
-// HomePanel.h —— 主页自绘面板（v5 定稿版式，零 HTML/零 litehtml）。
+// HomePanel.h —— 主页自绘面板（设计系统 v2，零 HTML/零 litehtml）。
 //
-// 口径（docs/design/ui-style.md §10.3，契约 handoffs/SIMP-17/home-page-contract.md）：
-//   1. 内容宽 780 居中，内边距 上22/左右32/下22；报头下 1px 发丝线；
-//   2. 继续阅读与阅读统计同处一个面板（radius 10），中间 1px 竖线，右列固定 330；
-//   3. 最近阅读行高 42、编号列 38、末行不画线；页脚 1px 顶线；
-//   4. 进度百分比有数据才画，缺数据整块省略（不画占位 0%）；
-//   5. 全部颜色取自 theme token，字号/间距按设计像素（96dpi 基准，绘制时按 DPI 缩放）。
+// 口径（数值唯一来源 `docs/design-spec-v1.md` §3 §4，Gemini Helium 定稿）：
+//   1. 版心 880（含左右 48）/ 窄窗 480（含左右 20）；报头 60 高、下 1 DIP hairline；
+//   2. 单焦点卡（左文右脊）：卡内边距 44/48/60（窄窗 24/24/52）、圆角 12、描边 1；
+//   3. 书脊条宽 41、条高 132/168/146（窄窗 96/120/106）、间距 14（窄窗 12）；
+//      基线只覆盖书脊组所在的 171 盒子（宽窗）/ 整行（窄窗）；
+//   4. 进度条：左右内缩 12、距卡底 15、高 3、轨道 border、填充 ink2；无数据不画；
+//   5. 全部颜色取自 theme token（三套主题见 spec §1），字号/间距按设计像素。
 //
 // 数据由 load_data() 从既有统计链（stats_load / stats_fmt_* / home_meta_line）聚合，
 // 与 HTML 模板版（Panels.cpp compose_homepage_html）同源，仅呈现端不同。
@@ -108,8 +109,8 @@ public:
 
     // 量版式并返回内容总高（设计像素）。尺寸/缩放不变时复用上次结果。
     int Measure(int width, int height, double scale);
-    // 绘制到 dc：area 为客户端区域（物理像素），scale 为 DPI 缩放（dsf），
-    // scroll 为纵向滚动量（设计像素）。
+    // 绘制到 dc：窗口 DC 的 area 是设计 DIP（本后端画布 DC 已按 DPI 缩放），
+    // 离屏物理位图则 area 是物理像素、scale 是折算倍率；scroll 为纵向滚动量（DIP）。
     void Paint(wxDC& dc, const wxRect& area, float scroll, double scale);
     int ContentHeight() const { return m_contentH; }
 
@@ -120,7 +121,7 @@ public:
     const wxRect& geom_meta() const { return m_meta; }
     const wxRect& geom_summary() const { return m_summary; }
     wxRect geom_row(int i) const { return (i >= 0 && i < 8) ? m_rows[i] : wxRect(); }
-    const wxRect& geom_card() const { return m_data.hasContinue ? m_panel : m_empty; }
+    const wxRect& geom_card() const { return m_card; }
     const wxRect& geom_shelf_rule() const { return m_sideFootRule; }
     const wxRect& geom_progress() const { return m_progress; }
     // 书脊两排文字（书名 / 作者·时长）的矩形，供钩子断言"矩形在书脊内且互不重叠"。
@@ -138,7 +139,8 @@ public:
     int StepSelection(int step) const;
 
 private:
-    void Layout(uikit::Canvas& cv, int width, int height, double scale);
+    void Layout(uikit::Canvas& cv, int width, int height, double draw_scale,
+                double metrics_scale);
     void Draw(uikit::Canvas& cv, int dx, int dy) const;
 
     Data m_data;
@@ -155,17 +157,17 @@ private:
 
     // 版式盒（设计像素、未含滚动）。
     wxRect m_mark, m_wordmark, m_tagline;
-    wxRect m_pill, m_nav[3];
+    wxRect m_nav[4];
     int m_mastRuleY = 0;
-    wxRect m_panel;
-    wxRect m_eyeLeft, m_continueHit, m_title, m_meta, m_go, m_pct;
+    wxRect m_card;
+    wxRect m_continueHit, m_title, m_meta, m_go, m_pct;
     // 续读卡书名折行结果（Layout 里按当前宽度算好，Draw 直接画，避免两处测量不一致）。
     wxRect m_summary, m_openLink;          // 按钮下方摘要行 / 次要入口「打开文件」
     wxRect m_progress;                     // 已读进度行
-    wxRect m_eyeSide, m_sideFootRule, m_sideFoot;   // 右列眉题与页脚
+    wxRect m_sideFootRule;   // 书架基线
     wxRect m_rows[8];                      // 右列「最近阅读」书名行（点击直接打开）
     wxRect m_pageFootRule, m_pageFoot;
-    wxRect m_empty, m_emptyCta;
+    wxRect m_emptyCta;
     // 书脊两排文字 + 填充区（Draw 是 const，绘制时顺手记下来给钩子取证）。
     mutable wxRect m_coverName[4], m_coverMeta[4], m_coverFill[4];
 };
