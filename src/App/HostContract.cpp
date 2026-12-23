@@ -3654,12 +3654,11 @@ wxWindow* create_host(wxWindow* parent) {
     static const char* const kStatusMenuKeys[] = {
         // 常驻左区取消后 "current"（章名）不再有对应字段，从菜单里移除，
         // 避免出现"勾了没反应"的死开关；"encoding" 补进来（C17 起默认可见、可勾选）。
-        // open_time 也在这个名单外：它只有 SR_TRACE=open 诊断态才有数据，正常模式勾了
-        // 看不到任何东西（死开关）；键与数据通道保留，只是不给用户一个假开关。
-        // perf_detail = 性能两段的「明细（均·高·低）」，默认开；13 项（菜单宽度随项数走，
-        // 弹层宽度由 uimenu 按最长标签算）。
+        // open_time 从 C18（2026-12-23）起进名单：开书四段耗时是常驻测量（不再只存在于
+        // SR_TRACE=open），所以它是一个真实可勾选的字段。
+        // perf_detail = 性能两段的「明细（均·高·低）」，默认开。共 14 项。
         "section", "page", "progress", "format", "font_size", "line_height", "encoding",
-        "time", "zoom", "doc_width", "frame_rate", "render_speed", "perf_detail" };
+        "time", "zoom", "doc_width", "frame_rate", "render_speed", "perf_detail", "open_time" };
     auto status_context_menu = []() {
         static constexpr int kMenuIdBase = wxID_HIGHEST + 100;
         static constexpr int kHideId = wxID_HIGHEST + 120;
@@ -5128,10 +5127,14 @@ void update_status_context()
                 wxString::FromUTF8(homepage::format_total_time(sec, !en))).utf8_string()});
         }
     }
-    // 开书四段耗时（SR_TRACE=open 诊断）：只有本次开书真的打了点才出现，
-    // 正常模式没有数据 → 整段不显示，状态栏不多一行。
-    if (g_host.openTotalMs >= 0.0f && g_cfg.status_item_visible("open_time"))
-        segs.push_back({"open_time", open_time_text().utf8_string()});
+    // 开书四段耗时（C18 常开测量）：本次开书真的闭合了才出现（未开书 / 开书中途为 -1）；
+    // 行内默认给四段（用户要看的是分段耗时），宽度不够时由 fit() 降级成短值「打开 1.2s」。
+    if (g_host.openTotalMs >= 0.0f && g_cfg.status_item_visible("open_time")) {
+        const wxString shortText = wxString::Format(
+            wxString::FromUTF8(std::string(lang::tr("status.open_time_short")).c_str()),
+            open_time_value(g_host.openTotalMs));
+        segs.push_back({"open_time", open_time_text().utf8_string(), shortText.utf8_string()});
+    }
     // 性能指标（帧率 + 渲染速度）：不依赖是否在书内，首页/书内都显示；
     // 以状态栏右键「字段」逐项显隐为唯一开关（displayFrameRate 仅作兼容同步）。
     if (g_cfg.status_item_visible("frame_rate") ||

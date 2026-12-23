@@ -178,8 +178,8 @@ namespace {
     }
 
     // [statusbar] 键集：与 Constants.h kStatusItems 的 ini_key 一致（ASCII）
-    // open_time 只对 SR_TRACE=open 诊断模式下的「打开 Xs（解包/解析/排版/首帧）」
-    // 一行生效：无诊断数据时该段整段不渲染，键存在与否都不产生噪音。
+    // open_time = 开书四段耗时（解包/解析/排版/首帧）。C18（2026-12-23）起测量常开，
+    // 只在本次开书真的闭合后才有值；没开过书时该段不渲染。
     const char* const kStatusKeys[] = {
         "page", "info", "progress", "current", "time", "font_name", "font_size",
         "line_height", "doc_width", "zoom", "format", "encoding", "frame_rate", "render_speed",
@@ -571,7 +571,7 @@ namespace {
         if (migrate) {
             static const char* const kC17Fields[] = { "frame_rate", "render_speed", "zoom",
                                                       "doc_width", "encoding", "time",
-                                                      "perf_detail" };
+                                                      "perf_detail", "open_time" };
             for (const char* k : kC17Fields) {
                 if (statusbar[k].value_or<int>(1) != 0) continue;   // 只翻文件里显式写的 0
                 if (auto it = s.statusbar_items.find(k); it != s.statusbar_items.end())

@@ -48,7 +48,7 @@ CONSTRUCTED_KEY_PREFIXES = {
     "status.item.": [
         "page", "progress", "section", "format", "font_size", "line_height",
         "encoding", "time", "zoom", "doc_width", "frame_rate", "render_speed",
-        "perf_detail",
+        "perf_detail", "open_time",
     ],
 }
 

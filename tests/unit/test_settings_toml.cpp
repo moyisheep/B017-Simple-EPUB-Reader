@@ -403,12 +403,14 @@ zoom = 0
 doc_width = 0
 encoding = 0
 time = 0
+open_time = 0
 page = 0
 )";
         }
         AppSettings a;
         a.load_global();
-        for (const char* k : { "frame_rate", "render_speed", "zoom", "doc_width", "encoding", "time" })
+        for (const char* k : { "frame_rate", "render_speed", "zoom", "doc_width", "encoding", "time",
+                              "open_time" })
             CHECK(a.status_item_visible(k));      // 旧默认的 0 被翻成可见
         CHECK(!a.status_item_visible("page"));    // 不在迁移名单里的显式 0 原样保留
         CHECK(a.statusbar_schema == 2);
@@ -431,11 +433,13 @@ page = 0
             f << R"([statusbar]
 schema = 2
 frame_rate = 0
+open_time = 0
 )";
         }
         AppSettings a;
         a.load_global();
         CHECK(!a.status_item_visible("frame_rate"));  // 新语义下的显式 0 = 用户真的关了
+        CHECK(!a.status_item_visible("open_time"));
         CHECK(a.status_item_visible("render_speed"));
     }
     {
