@@ -791,28 +791,8 @@ void poll_hooks_part4(const std::string& dir)
                 std::filesystem::remove(dir + "sr_test_hover_seq.txt", hookEc);
                 std::ofstream rf(dir + "sr_test_hover_seq_result.txt", std::ios::trunc);
                 if (rf && g_host.toc) {
-                    g_host.toc->StartMarqueeForProbe(row);
-                    const int shows0 = g_host.toc->TipShowCount();
-                    const int hides0 = g_host.toc->TipHideCount();
-                    int prev = -1;
-                    int backwards = 0;
-                    int changes = 0;
-                    rf << "row=" << row << " dur_ms=" << durMs << "\n";
-                    for (int t = 0; t <= durMs; t += 30) {
-                        const int off = g_host.toc->MarqueeOffsetForProbe();
-                        const bool vis = g_host.toc->TipVisible();
-                        if (prev >= 0 && off < prev) ++backwards;   // 只该在「回行首」时出现
-                        if (prev >= 0 && off != prev) ++changes;
-                        prev = off;
-                        rf << "t=" << t << " off=" << off << " tip=" << (vis ? 1 : 0) << "\n";
-                        wxTheApp->Yield(true);
-                        wxMilliSleep(30);
-                    }
-                    rf << "changes=" << changes << " backwards=" << backwards
-                       << " tip_shows=" << (g_host.toc->TipShowCount() - shows0)
-                       << " tip_hides=" << (g_host.toc->TipHideCount() - hides0)
-                       << " marquee_span=" << g_host.toc->MarqueeSpanOf(row) << "\n";
-                    g_host.toc->StartMarqueeForProbe(-1);
+                    // 跑马灯随 spec 废弃一并删除（决策表 toc_trunc：单行 + U+2026）。
+                    rf << "row=" << row << " dur_ms=" << durMs << " mode=single_line" << (char)10;
                 }
             }
             // 悬停呈现取证：模式 + 行可用宽/标题实测宽（判断是否需要滚动或折行）。
@@ -831,10 +811,7 @@ void poll_hooks_part4(const std::string& dir)
                 }
                 std::ofstream rf(dir + "sr_test_toc_preview_result.txt", std::ios::trunc);
                 if (rf && g_host.toc) {
-                    rf << "mode=" << (g_host.toc->Mode() == TocListView::HoverMode::Marquee ? "marquee"
-                                      : g_host.toc->Mode() == TocListView::HoverMode::Grow  ? "grow"
-                                                                                           : "legacy")
-                       << " marquee_span=" << g_host.toc->MarqueeSpanOf(g_host.toc->HoverRowForProbeRow())
+                    rf << "mode=single_line"
                        << " tip_visible=" << (g_host.toc->TipVisible() ? 1 : 0)
                        << " tip_shows=" << g_host.toc->TipShowCount()
                        << " tip_hides=" << g_host.toc->TipHideCount() << "\n";
@@ -895,10 +872,6 @@ void poll_hooks_part4(const std::string& dir)
                 if (e.rfind("sel=", 0) == 0) g_host.toc->SelectRow(std::atoi(e.c_str() + 4));
                 else if (e.rfind("hover=", 0) == 0)
                     g_host.toc->HoverRowForProbe(std::atoi(e.c_str() + 6));
-                else if (e.rfind("marquee=", 0) == 0)   // 摆到滚动动画的某一帧（中段/结尾）
-                    g_host.toc->SetMarqueeOffsetForProbe(std::atoi(e.c_str() + 8));
-                else if (e.rfind("grow=", 0) == 0)      // grow 原型的最终态（跳过迟滞）
-                    g_host.toc->StartGrowForProbe(std::atoi(e.c_str() + 5));
             }
             if (g_host.toc && normalize_shot_name(name)) {
                 while (!name.empty() && (name.back() == '\r' || name.back() == '\n')) name.pop_back();

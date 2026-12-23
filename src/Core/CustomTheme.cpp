@@ -107,6 +107,9 @@ ThemeTokens build(const ColorRGBA8& bg, const ColorRGBA8& fg, const ColorRGBA8& 
     t.is_dark = lum < 0.5;
     // v4：hover 底改中性叠色（不向 accent 混），强调色只留给选中与焦点环。
     t.hover_bg = mix(bg, fg, lum < 0.5 ? 0.08f : 0.05f);
+    // 目录三级文字栈 + 发丝线：按**本主题自己的 window_bg / bg_row_active** 单源派生，
+    // 不读全局预设（否则自定义浅色主题会拿 Paper 档色配自己的底，实测 CR 3.86）。
+    theme::derive_toc_tiers(t);
     return t;
 }
 

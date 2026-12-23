@@ -54,6 +54,14 @@ struct ThemeTokens {
     ColorRGBA8 warning;        // 警告、截断提示
     ColorRGBA8 success;        // 完成、校验通过
 
+    // v5（SIMP-43 目录批，决策表 C 组）：目录三级文字栈 + 发丝线。
+    // 命名按语义级别（不出现控件名，遵守本文件的命名禁令），值由 derive_toc_tiers()
+    // **单源**算出：五套预设走锁定 hex，自定义主题按 bg_row_active 的 CR 二分夹紧。
+    ColorRGBA8 ink_1;          // 一级文字（T1，depth 0）
+    ColorRGBA8 ink_2;          // 二级文字（T2，depth 1）
+    ColorRGBA8 ink_3;          // 三级文字（T3，depth ≥2；L4/L5 同档）
+    ColorRGBA8 rule_hairline;  // 1 设备像素发丝线（写实色，运行期不做 α）
+
     // v4（C6「设计从长远看」）：系统级语义 token，纯新增、不改既有字段名。
     // 命名只按「类别_级别」，**不出现任何控件名**——加了 menu_hover 就会一路长出
     // toc_hover / btn_hover / tab_active，每个控件各漂一点，第四套主题要重挑几十个值。
@@ -69,7 +77,7 @@ struct ThemeTokens {
     // 编译失败——v3 加 token 时五套预设的聚合初始化没跟上，导致 text_muted 变
     // (0,0,0,0) 整片不可见，这条守卫就是为那次事故加的。
     // v4：末尾多了 bool is_dark（结构体按 4 字节对齐补齐，故 +sizeof(int)）。
-    static constexpr int kFieldCount = 25;
+    static constexpr int kFieldCount = 29;
 };
 
 static_assert(sizeof(ThemeTokens) ==
@@ -102,6 +110,8 @@ ThemeTokens preset_tokens(int preset_id);
 // 填充派生 token（accent_soft / track_bg / hit_bg / …）。预设与自定义主题统一走
 // 此函数，保证「单一强调色 + 细轨」在各主题下的一致性。
 void derive_surface_tokens(ThemeTokens& t);
+// 目录三级文字栈 + 发丝线（单源；derive_surface_tokens 末尾调用）。
+void derive_toc_tiers(ThemeTokens& t);
 
 // ---- 命中底的三块纯计算 ----------------------------------------------------
 // 渲染（NavSelection 的正文像素混合）与回归测试共用这一份实现：命中底该是什么
