@@ -104,9 +104,14 @@ void check_alive(const theme::ThemeTokens& t, const char* who)
     };
     // F6：kFieldCount 只锁「字段数」，锁不住「顺序与取值」。新增 token 时若忘了登记进
     // 这张表，它的 alpha 就没人查（空 token 又会静默变黑）——这里让漏登记直接编不过。
-    static_assert(sizeof(fields) / sizeof(fields[0]) ==
-                      static_cast<std::size_t>(theme::ThemeTokens::kFieldCount - 1),
-                  "新增 token 必须登记到 check_alive 的字段表（否则 alpha=0 无人查）");
+    const std::size_t n_fields = sizeof(fields) / sizeof(fields[0]);
+    const std::size_t k_colors = static_cast<std::size_t>(theme::ThemeTokens::kFieldCount - 1);
+    if (n_fields != k_colors) {
+        std::printf("FAIL %s: 字段表 %zu 项，kFieldCount 要求 %zu 个颜色字段"
+                    "（新增 token 必须登记进本表，否则 alpha=0 无人查）\n",
+                    who, n_fields, k_colors);
+        ++g_fail;
+    }
     for (const Field& f : fields) {
         if (f.c->a == 0) {
             std::printf("FAIL %s: 字段 %s 的 alpha 为 0（空 token）\n", who, f.name);

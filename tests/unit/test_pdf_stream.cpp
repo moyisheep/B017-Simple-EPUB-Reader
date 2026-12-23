@@ -103,6 +103,10 @@ bool pdfium_unavailable(const std::string& err) {
 }
 } // namespace
 
+// CTest SKIP_RETURN_CODE（SIMP-73 F1）：缺夹具 / pdfium 未部署 = 跳过。
+// 以前这里 return 0，CTest 记 passed ⇒ 没部署的树里 PDF 两条静默全绿。
+constexpr int kSkipExit = 77;
+
 int main(int argc, char** argv) {
     const std::string td = testdata_dir(argc, argv);
     namespace fs = std::filesystem;
