@@ -128,7 +128,7 @@ public:
     //   marquee（默认）：被截断的行在**它自己那一行内**横向缓慢滚动，把尾部滚出来；
     //   grow：该行原地长高到两行折行（带迟滞）；
     //   legacy：旧的悬浮覆盖窗（SR_TOC_HOVER_MODE=legacy 或 SR_TOC_HOVER_TIP=1 回退）。
-    enum class HoverMode { Marquee, Grow, Legacy };
+    enum class HoverMode { Wrap, Marquee, Grow, Legacy };
     HoverMode Mode() const;
     int MarqueeSpanOf(int row) const;
     int HoverRowForProbeRow() const { return m_hover; }
@@ -181,7 +181,11 @@ private:
     // 否则过滤框会压住第一行、滚动条拇指也会错位。
     // 吸顶过滤框：32 DIP（Captain 2026-12-20 定稿），本面板内部预留这 32，
     // 外部（目录布局）不要再重复留白。
-    int FilterH() const { return std::max(28, static_cast<int>(32 * DpiS())); }
+    // 表头（Q-37，spec §23）：上 12 + 行高 21 + 下 10 + 1px 细线 + 细线到首行 10 = 54 DIP。
+    // 把「细线到首行 10」并进列表顶（而不是做成首行上距），这样行顶、命中、滚动、
+    // 吸顶四处用的是同一个 ListTop()，不会出现绘制与命中的 10 DIP 错位。
+    int FilterH() const { return std::max(28, static_cast<int>(54 * DpiS())); }
+    int HeaderHairlineY() const { return std::max(0, ListTop() - static_cast<int>(std::lround(11 * DpiS()))); }
     int ListTop() const { return FilterH(); }
     int FieldH() const { return std::max(20, static_cast<int>(24 * DpiS())); }
     wxRect FilterRect() const;
@@ -208,6 +212,9 @@ private:
 
     // v9：层级颜色阶梯（一级主色 / 二级 70% / 三级 50% / 四级以下 40%，向底色混）。
     wxColour DepthInk(const theme::ThemeTokens& tk, int depth) const;
+    int LineHeightDip(int depth) const;                              // spec §23 文本行高
+    int WrapLinesFor(const wxString& label, int room, int depth) const;   // 1 或 2 行
+    std::string HeaderTitle() const;   // 表头文案：书名 → 文件名 → 本地化「目录」
     // v9：统一的左侧起点（含竖条槽位，>= 12 DIP）；所有层级都从它起算缩进。
     int TextOriginX() const;
     int TotalHeight() const { return m_totalH; }
@@ -223,7 +230,9 @@ private:
     wxRect TriSlot(int row) const;
     wxColour TriInk(const theme::ThemeTokens& tk) const;
     int PadX() const { return static_cast<int>(10 * DpiS()); }
-    int RightPad() const { return static_cast<int>(24 * DpiS()); }   // 右内边距（含滚动条留白）
+    // 右内边距 12（spec §23：可用宽 196 = 220 − 左右各 12）。旧值 24 让标题可用宽
+    // 只有 170–184，正是「196 vs 172」那笔差；细滚动条现在画在这 12 DIP 里。
+    int RightPad() const { return static_cast<int>(12 * DpiS()); }
 
     // 被省略号截断的行在悬浮/键盘选中后于原位置展开全名（浮层覆盖邻行，不重排布局）。
     void OnHoverTimer(wxTimerEvent&);
@@ -258,6 +267,7 @@ private:
     std::vector<int> m_numberForm;     // 下标 = 节点：该编号实际采用的段数形式
     bool m_axisStale = true;
     std::vector<bool> m_truncated;     // 下标 = 可见行号：标签是否被省略号截断
+    bool m_headerTruncated = false;    // 表头书名是否被省略号截断（Q-37：仅在截断时弹浮层）
     wxTimer m_hoverTimer;              // 悬浮展开延迟
     int m_expandRow = -1;              // 当前展开全名的可见行号（-1 = 无）
     int m_sel = -1;
