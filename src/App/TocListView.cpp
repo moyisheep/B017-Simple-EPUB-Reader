@@ -877,15 +877,19 @@ int TocListView::RowHeight(RowKind kind) const
 int TocListView::RowTopGapAt(int row) const
 {
     if (row <= 0 || row >= static_cast<int>(m_rows.size())) return 0;
-    if (m_rows[static_cast<size_t>(row)].depth != 0) return 0;
-    return static_cast<int>(std::lround(12 * DpiS()));
+    const int depth = m_rows[static_cast<size_t>(row)].depth;
+    // SIMP-45：L1 上距 12（组与组之间的唯一留白），L2 上距 4（篇起头略抬）。
+    if (depth == 0) return static_cast<int>(std::lround(12 * DpiS()));
+    if (depth == 1) return static_cast<int>(std::lround(4 * DpiS()));
+    return 0;
 }
 
 // 层级字号阶梯（spec §12）：L1 13 SemiBold / L2 12 Medium / L3 12 Regular /
 // L4+ 11.5 Regular。11.5 在 100% 缩放下量化到 12（与 L3 同尺寸），L4 靠 ink3 区分。
 wxFont TocListView::RowFont(int depth) const
 {
-    const double px = depth <= 0 ? 13.0 : depth == 1 ? 12.0 : depth == 2 ? 12.0 : 11.5;
+    // SIMP-45：L1 13/18·600、L2 12/18·500、L3 12/17·400、L4–L5 11/16·400。
+    const double px = depth <= 0 ? 13.0 : depth <= 2 ? 12.0 : 11.0;
     const int weight = depth <= 0 ? 600 : depth == 1 ? 500 : 400;
     wxFont f = GetFont();
     f.SetPixelSize(wxSize(0, std::max(9, static_cast<int>(std::lround(px * DpiS())))));
@@ -902,15 +906,16 @@ wxFont TocListView::NumberFont() const
     return f;
 }
 
-int TocListView::NumberColWidth() const { return static_cast<int>(std::lround(52 * DpiS())); }
-
-int TocListView::NumberColRightX() const { return PadX() + NumberColWidth(); }
-
-int TocListView::TitleColX() const
+// SIMP-45 裁决（覆盖 §12 的 52/10 两值）：编号列收口在 x=78、标题列 x=85。
+// 两者都是**客户区绝对 DIP**，四级同列（C3「目录不用缩进」）。
+int TocListView::NumberColRightX() const
 {
-    // 编号列右缘 + 10（spec §12：与标题间距 10）。四级同一列 —— C3「目录不用缩进」。
-    return NumberColRightX() + static_cast<int>(std::lround(10 * DpiS()));
+    return std::max(PadX() + 8, static_cast<int>(std::lround(78 * DpiS())));
 }
+
+int TocListView::NumberColWidth() const { return NumberColRightX() - PadX(); }
+
+int TocListView::TitleColX() const { return static_cast<int>(std::lround(85 * DpiS())); }
 
 // v9 垂直节奏只有行高一个值（2.0em = 24 DIP），**不设组间留白**：
 // 220 DIP 的窄栏里任何额外间隔都会读成视觉断档（用户原话「那么大的间隔不好看」）。
@@ -1209,8 +1214,21 @@ wxColour TocListView::DepthInk(const theme::ThemeTokens& tk, int depth) const
     // spec §12：L1/L2 主文字、L3 ink2（text_secondary）、L4+ ink3（text_muted）。
     // 灰度不再用「向底色混百分比」算——那套在不同主题下的落点不可预期；
     // 直接取主题的三级文字 token，五套主题自动一致。
-    if (depth <= 1) return wxColour(tk.text_primary.r, tk.text_primary.g, tk.text_primary.b);
+    // SIMP-45 灰度阶梯：L1 → L5 单调递降，锚点取主题的三级文字 token
+    // （L1 text_primary、L3 text_secondary=ink2、L5 text_muted=ink3），
+    // L2/L4 取相邻锚点的中点 —— 不用固定百分比向底色混（那在不同主题下不可预期）。
+    const auto lerp = [](const ColorRGBA8& a, const ColorRGBA8& b, float k) {
+        const auto ch = [k](unsigned char x, unsigned char y) {
+            return static_cast<unsigned char>(static_cast<float>(x) +
+                                              (static_cast<float>(y) - static_cast<float>(x)) * k +
+                                              0.5f);
+        };
+        return wxColour(ch(a.r, b.r), ch(a.g, b.g), ch(a.b, b.b));
+    };
+    if (depth <= 0) return wxColour(tk.text_primary.r, tk.text_primary.g, tk.text_primary.b);
+    if (depth == 1) return lerp(tk.text_primary, tk.text_secondary, 0.5f);
     if (depth == 2) return wxColour(tk.text_secondary.r, tk.text_secondary.g, tk.text_secondary.b);
+    if (depth == 3) return lerp(tk.text_secondary, tk.text_muted, 0.5f);
     return wxColour(tk.text_muted.r, tk.text_muted.g, tk.text_muted.b);
 }
 
@@ -1562,9 +1580,16 @@ void TocListView::OnPaint(wxPaintEvent&)
         const bool group = !n.children.empty() && r.depth == 0;
 
         if (selected) {
+            // SIMP-45 裁决：当前项 = **整行圆角底块**（不再用左侧竖条）。
+            // 几何：左缘 8、右缘 sz.x − 8（220 宽面板上即 8..212、宽 204）、
+            // 高 30 行内垂直居中、圆角 4；行号列与标题都落在块内。
+            const int blockH = std::min(rowH, static_cast<int>(std::lround(30 * DpiS())));
+            const int bx = static_cast<int>(std::lround(8 * DpiS()));
+            const int bw = std::max(0, sz.x - bx * 2);
             dc.SetPen(*wxTRANSPARENT_PEN);
-            dc.SetBrush(wxBrush(col(tk.accent_soft)));
-            dc.DrawRectangle(0, y, sz.x, rowH);
+            dc.SetBrush(wxBrush(col(tk.bg_row_active)));
+            dc.DrawRoundedRectangle(bx, y + (rowH - blockH) / 2, bw, blockH,
+                                    static_cast<int>(std::lround(4 * DpiS())));
         } else if (row == m_hover) {
             dc.SetPen(*wxTRANSPARENT_PEN);
             dc.SetBrush(wxBrush(col(tk.hover_bg)));
@@ -1574,15 +1599,7 @@ void TocListView::OnPaint(wxPaintEvent&)
         // spec §12：**所有 L1 组之间的分隔线全部删除**——行与行靠留白、字号与
         // 灰度阶梯区分；全表只有表头下方那 1 根（见 DrawHeaderIdle）。
 
-        // 当前项：左侧 2 DIP 竖条，长度 = 行高 60%、垂直居中（旧值只有 42% 且偏上，
-        // 看起来像一根文本光标）；颜色 = 主题 accent，不是纯黑。
-        if (selected) {
-            const int markH = std::max(6, static_cast<int>(std::lround(rowH * 0.6)));
-            dc.SetPen(*wxTRANSPARENT_PEN);
-            dc.SetBrush(wxBrush(col(tk.accent)));
-            dc.DrawRectangle(static_cast<int>(4 * DpiS()), y + (rowH - markH) / 2,
-                             std::max(2, static_cast<int>(2 * DpiS())), markH);
-        }
+        // 当前项不再画左侧竖条（SIMP-45：整行底块已足够，一块区域只留一种边界手段）。
 
         dc.SetFont(RowFont(r.depth));
         const int textH = dc.GetCharHeight();

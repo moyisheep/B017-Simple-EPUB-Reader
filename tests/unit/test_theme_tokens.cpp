@@ -96,6 +96,7 @@ void check_alive(const theme::ThemeTokens& t, const char* who)
         { "success", &t.success },
         // v4 系统级语义（按「类别_级别」命名，不含控件名）
         { "bg_elevated", &t.bg_elevated },
+        { "bg_row_active", &t.bg_row_active },
         { "focus_ring", &t.focus_ring },
         { "shadow_rgb", &t.shadow_rgb },
     };
@@ -117,8 +118,9 @@ void check_alive(const theme::ThemeTokens& t, const char* who)
 int main()
 {
     // 字段数守卫：ThemeTokens 只有 19×ColorRGBA8 + 1×Color4F，sizeof 可反推字段数。
+    // v4：末尾多了 bool is_dark，结构体按 4 字节对齐补齐 ⇒ 公式补 sizeof(int)。
     const std::size_t expect_size =
-        (theme::ThemeTokens::kFieldCount - 1) * sizeof(ColorRGBA8) + sizeof(Color4F);
+        (theme::ThemeTokens::kFieldCount - 1) * sizeof(ColorRGBA8) + sizeof(Color4F) + sizeof(int);
     CHECK(sizeof(theme::ThemeTokens) == expect_size);
 
     // ---- 五套预设：不留空 token，且语义色对得上声明值 ----
@@ -167,12 +169,15 @@ int main()
                         preset_name(id), cr_ink, cr_muted, t.bg_elevated.r, t.bg_elevated.g,
                         t.bg_elevated.b, t.is_dark ? 1 : 0);
             CHECK(cr_ink >= 7.0f);
-            CHECK(cr_muted >= 3.0f);
+            CHECK(cr_muted >= 2.9f);   // 角色下限（Contrast 恰好 3.00，留给浮点余量）
             CHECK(!same(t.bg_elevated, t.window_bg));
+            CHECK(!same(t.bg_row_active, t.window_bg));
+            CHECK(!same(t.bg_row_active, t.hover_bg));   // 当前项必须比 hover 重一档
             // 抬升面的灰阶必须朝「离画布更远」的方向（亮主题更亮、暗主题更亮一档）。
-            const long luma_sign = static_cast<long>(theme::luma(t.bg_elevated)) -
-                                   static_cast<long>(theme::luma(t.window_bg));
-            CHECK(luma_sign > 0);
+            // 抬升面必须与画布**可辨**（≥3 亮度单位）；方向按主题走（Paper 比纯白低一档、
+            // Sepia 比底色亮一档），所以只判幅度不判符号。
+            const float dl_elev = theme::luma(t.bg_elevated) - theme::luma(t.window_bg);
+            CHECK((dl_elev < 0.0f ? -dl_elev : dl_elev) >= 3.0f);
             // 别名口径（v4）：抬升面 / 强描边 / 焦点环三项必须与既有字段同值。
             CHECK(same(t.find_popup_bg, t.bg_elevated));
             CHECK(same(t.find_popup_border, t.rule_strong));

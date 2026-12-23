@@ -428,10 +428,9 @@ private:
                                          std::max(shortW, dip(24))) : 0;
         m_width = padX * 2 + iconW + gap + textW +
                   (m_shortW > 0 ? shortGap + m_shortW : 0) + arrowW;
-        // spec §9：容器宽 232（最小 220）。超长条目（最近书目里的文件名）按省略号截断，
-        // 不把弹层撑成一条横幅——弹层宽度是「尺度」的一部分，宽度自由会毁掉一致性。
-        m_width = std::max(m_width, dip(220));
-        m_width = std::min(m_width, dip(232));
+        // spec §9：容器宽 **232**（最小 220）。弹层宽度是「尺度」的一部分：固定 232、
+        // 超长条目（最近书目里的文件名）按省略号截断，不把弹层撑成一条横幅。
+        m_width = dip(232);
 
         int y = dip(chrome_metrics::popup_pad_y_dip);
         for (Row& r : m_rows) {
@@ -602,6 +601,11 @@ private:
         // 容器走 Elevation::Overlay（spec §9）：底 bg_elevated、描边 1 DIP border_strong
         // （= token rule_strong）、圆角 8。色值全部来自主题 token，绘制点没有裸 hex。
         const theme::SurfaceSpec spec = theme::surface_spec(tk, theme::Elevation::Overlay);
+        // 圆角外的四个角：弹层是主窗内的子窗口，不铺底就会留下未绘制的纯黑像素
+        // （SIMP-44 实测：四角 RGB 0,0,0）。先用**画布底色**铺满整块，再画圆角抬升面。
+        dc.SetPen(*wxTRANSPARENT_PEN);
+        dc.SetBrush(wxBrush(rgba(tk.window_bg)));
+        dc.DrawRectangle(0, 0, sz.x, sz.y);
         dc.SetPen(wxPen(rgba(spec.border)));
         dc.SetBrush(wxBrush(rgba(spec.fill)));
         dc.DrawRoundedRectangle(0, 0, sz.x, sz.y, dip(kPopupCornerDip));

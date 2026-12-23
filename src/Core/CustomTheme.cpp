@@ -101,6 +101,7 @@ ThemeTokens build(const ColorRGBA8& bg, const ColorRGBA8& fg, const ColorRGBA8& 
     // v4 系统级语义：抬升面从自定义底色向正文色抬一小步（不套预设的绝对色），
     // 叠色按明暗取反，焦点环取自定义 accent。
     t.bg_elevated = mix(bg, fg, 0.06f);
+    t.bg_row_active = mix(bg, fg, t.is_dark ? 0.16f : 0.07f);
     t.focus_ring = accent;
     t.shadow_rgb = ColorRGBA8{ 255, 0, 0, 0 };
     t.is_dark = lum < 0.5;

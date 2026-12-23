@@ -43,6 +43,7 @@ ThemeTokens make_light()
     t.success = rgb(44, 99, 64);
     // v4 系统级语义（Paper = spec §1）：抬升面比白底低一档，叠色取黑。
     t.bg_elevated = rgb(250, 250, 250);
+    t.bg_row_active = rgb(239, 239, 239);   // #EFEFEF（spec：当前项整行底）
     t.focus_ring = rgb(60, 60, 60);
     t.shadow_rgb = rgb(0, 0, 0);
     t.is_dark = false;
@@ -71,6 +72,7 @@ ThemeTokens make_sepia()
     t.text_muted = rgb(138, 125, 102);
     // v4：Sepia 的抬升面按 spec §1 surface 口径（#FBF6EC），叠色取黑。
     t.bg_elevated = rgb(251, 246, 236);
+    t.bg_row_active = rgb(223, 215, 198);
     t.focus_ring = rgb(140, 90, 36);
     t.shadow_rgb = rgb(0, 0, 0);
     t.is_dark = false;
@@ -102,6 +104,7 @@ ThemeTokens make_dark()
     t.text_muted = rgb(140, 135, 126);
     // v4：Ink 的抬升面比 surface 再抬一层（#242424），叠色取白。
     t.bg_elevated = rgb(36, 36, 36);
+    t.bg_row_active = rgb(51, 51, 51);      // #333333
     t.focus_ring = rgb(201, 160, 99);
     t.shadow_rgb = rgb(0, 0, 0);
     t.is_dark = true;
@@ -133,6 +136,7 @@ ThemeTokens make_green()
     t.text_muted = rgb(110, 124, 110);
     // v4：Green 的抬升面 = 亮一档的抹茶底，叠色取黑。
     t.bg_elevated = rgb(237, 240, 230);
+    t.bg_row_active = rgb(211, 215, 205);
     t.focus_ring = rgb(79, 94, 58);
     t.shadow_rgb = rgb(0, 0, 0);
     t.is_dark = false;
@@ -164,6 +168,7 @@ ThemeTokens make_contrast()
     t.text_muted = rgb(89, 89, 89);
     // v4：高对比主题抬升面仍要「离纯黑一步」（#101010），叠色取白。
     t.bg_elevated = rgb(16, 16, 16);
+    t.bg_row_active = rgb(41, 41, 41);
     t.focus_ring = rgb(255, 200, 0);
     t.shadow_rgb = rgb(0, 0, 0);
     t.is_dark = true;
