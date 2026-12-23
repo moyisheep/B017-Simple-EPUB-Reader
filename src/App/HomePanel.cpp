@@ -472,7 +472,23 @@ void Panel::Layout(uikit::Canvas& cv, int width, int height, double draw_scale,
     const int gapTitleMeta = narrow ? 8 : 10;    // 规范：meta 上距 10（窄窗原型 8）
     const int gapMetaBtn = narrow ? 20 : 24;
     const int metaH = rec ? lhMeta : lhBody;
-    int leftH = lhTitle + gapTitleMeta + metaH + gapMetaBtn + btnH;
+    // 书名与书脊组的最小间隔 24（评审 1）：不够时先把书名换成两行，两行仍放不下才省略。
+    const bool wideShelf = showShelf && !narrow;
+    const int titleShelfGap = 24;
+    const int shelfGroupW = 3 * kSpineW + 2 * kSpineGapWide;
+    const int titleW = wideShelf ? innerW - kShelfSlack - shelfGroupW - titleShelfGap : innerW;
+    int titleLines = 1;
+    {
+        const std::string full = rec ? m_data.bookTitle : m_data.emptyTitle;
+        if (wideShelf && !full.empty()) {
+            const int fullW =
+                static_cast<int>(std::lround(cv.Measure(uikit::U8(full), titleF).x / sc));
+            if (fullW > titleW) titleLines = 2;
+        }
+    }
+    m_titleTwoLines = titleLines > 1;
+    const int titleH = titleLines * lhTitle;
+    int leftH = titleH + gapTitleMeta + metaH + gapMetaBtn + btnH;
     if (rec && !narrow) leftH += 12 + lhStat;     // 页脚小字（窄窗按收缩优先级省略）
 
     // 窄窗：书脊整行落到按钮下方（上距 24），所以卡片体高 = 左栏 + 24 + 最高书脊；
@@ -525,11 +541,11 @@ void Panel::Layout(uikit::Canvas& cv, int width, int height, double draw_scale,
     const int cardTop = m_mastRuleY + cardGap;
     m_card = wxRect(pageX, cardTop, contentW, cardH);
     const int innerX = pageX + cardPadX;
-    const int leftW = (showShelf && !narrow) ? innerW - kShelfBoxW : innerW;
+    const int leftW = titleW;
 
     int ly = cardTop + cardPadTop;
-    m_title = wxRect(innerX, ly, leftW, lhTitle);
-    ly += lhTitle + gapTitleMeta;
+    m_title = wxRect(innerX, ly, leftW, titleH);
+    ly += titleH + gapTitleMeta;
     m_meta = wxRect(innerX, ly, leftW, metaH);
     ly += metaH + gapMetaBtn;
     // 主按钮宽度在这里按文本算好（Draw 只按矩形画）：空态整卡只有一个命中区，
@@ -594,7 +610,10 @@ void Panel::Layout(uikit::Canvas& cv, int width, int height, double draw_scale,
     // ---- 页脚 ----
     const int footRuleY = cardTop + cardH + footGap;
     m_pageFootRule = wxRect(pageX, footRuleY, contentW, 1);
-    m_pageFoot = wxRect(pageX, footRuleY + 1 + footPad, contentW, footLines * lhFoot);
+    // 窄窗页脚两段（格式列表 / 提示）之间留 4 竖向间隔（评审 6）。
+    const int footRowGap = narrow ? 4 : 0;
+    m_pageFoot = wxRect(pageX, footRuleY + 1 + footPad, contentW,
+                        footLines * lhFoot + (narrow ? footRowGap : 0));
 
     // 内容装得下时 doc_h 就取视口高：宽窗是垂直居中的，若按「最后一个元素底 + 24」
     // 报高会凭空多出滚动条（居中留白被算成可滚动内容）。
@@ -637,6 +656,22 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
                        const wxRect& r, int align) {
         const wxString view = uikit::Ellipsize(cv, uikit::U8(t), fo, W(r.width));
         put(view, fo, c, r, align);
+    };
+    // 两行书名：按宽度贪心断行（CJK 无空格按字断），第二行放不下才省略。
+    auto put_wrap2 = [&](const std::string& t, const wxFont& fo, const wxColour& c,
+                         const wxRect& r) {
+        const wxString full = uikit::U8(t);
+        const int maxW = W(r.width);
+        size_t cut = full.length();
+        for (size_t i = 1; i <= full.length(); ++i) {
+            if (cv.Measure(full.Left(static_cast<int>(i)), fo).x > maxW) { cut = i - 1; break; }
+        }
+        if (cut == 0) cut = 1;
+        const wxString line1 = full.Left(static_cast<int>(cut));
+        const wxString line2 = uikit::Ellipsize(cv, full.Mid(static_cast<int>(cut)), fo, maxW);
+        const int h = r.height / 2;
+        put(line1, fo, c, wxRect(r.x, r.y, r.width, h), 0);
+        put(line2, fo, c, wxRect(r.x, r.y + h, r.width, h), 0);
     };
 
     // ---- 报头 ----
@@ -689,10 +724,12 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
             metaLine += "  ·  第 " + std::to_string(d.spineNo) + "/" +
                         std::to_string(d.spineTotal) + " 章";
         }
-        put_ell(d.bookTitle, titleF, s.ink1, m_title, 0);
+        if (m_titleTwoLines) put_wrap2(d.bookTitle, titleF, s.ink1, m_title);
+        else put_ell(d.bookTitle, titleF, s.ink1, m_title, 0);
         put_ell(metaLine, f.meta, s.ink2, m_meta, 0);
     } else {
-        put_ell(d.emptyTitle, titleF, s.ink1, m_title, 0);
+        if (m_titleTwoLines) put_wrap2(d.emptyTitle, titleF, s.ink1, m_title);
+        else put_ell(d.emptyTitle, titleF, s.ink1, m_title, 0);
         put_ell(d.emptyText, f.body, s.ink2, m_meta, 0);
     }
 
@@ -822,7 +859,8 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
         wxString::FromUTF8("EPUB \xC2\xB7 MOBI \xC2\xB7 AZW3 \xC2\xB7 PDF \xC2\xB7 DjVu \xC2\xB7 "
                            "CHM \xC2\xB7 CBZ \xC2\xB7 CBR \xC2\xB7 TXT \xC2\xB7 HTML \xC2\xB7 MD");
     const wxString hint = uikit::U8(d.hint);
-    const int halfH = m_pageFoot.height / (narrow ? 2 : 1);
+    // 窄窗两行页脚：盒高 = 2 行 + 4 间隔，故每行步进 = (高 + 4) / 2。
+    const int halfH = narrow ? (m_pageFoot.height + 4) / 2 : m_pageFoot.height;
     if (narrow) {
         const wxString cut = uikit::Ellipsize(cv, formats, footF, W(m_pageFoot.width));
         cv.Text(cut, X(m_pageFoot.x), Y(m_pageFoot.y), footF, s.ink3);
