@@ -1136,6 +1136,23 @@ static bool stream_strip_try_present(wxDC& dc, int w, int h, int w_phys, int h_p
     }
     const auto tEnd = std::chrono::steady_clock::now();
     auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
+    // 行栅格取证（SR_ROWGRID_DBG=1，只读）：记「真实 model 位置（分数）」与「本帧实际
+    // 显示的位置（整设备行量化后）」，用来判「行抖动」到底是量化卡顿还是来回跳。
+    {
+        static const bool rowDbg = std::getenv("SR_ROWGRID_DBG") != nullptr;
+        if (rowDbg) {
+            static FILE* rf = plat::fopen_utf8(settings_dir() + "row_grid.txt", "wb");
+            if (rf) {
+                const double trueY = static_cast<double>(a->scroll_y);
+                const double dispY = static_cast<double>(a->baseFrameScrollY) -
+                                     static_cast<double>(d) / static_cast<double>(scale);
+                std::fprintf(rf, "t=%.1f true=%.3f disp=%.3f err=%.3f d=%d rows=%d",
+                             smooth_now_ms(), trueY, dispY, dispY - trueY, d, stripRows);
+                std::fputc(10, rf);
+                std::fflush(rf);
+            }
+        }
+    }
     // B 类「白屏」逐帧计数（SR_STRIP_WHITE_DBG=1，只读）：本帧新露出的 |d| 行里，
     // 有多少行是「整行等于正文底色」。行数超过阈值即记一次并（可选）抓该帧窗口图。
     // 说明：窗口底色填充 fill_uncovered_blocks 是另一回事，不作为本条判据。
