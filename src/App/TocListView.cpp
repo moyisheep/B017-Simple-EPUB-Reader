@@ -1335,7 +1335,9 @@ int TocListView::LineHeightDip(int depth) const
 {
     // spec §12/§23 定稿：节距 36/30/26/22/22 = 行高 22/20/18/18/18 + 上距 14/10/8/4/4
     // （两行折行时 0 间距，行高 ×2）。
-    static constexpr int kLineDip[5] = { 22, 20, 18, 18, 18 };
+    // L1 22 → 24（Captain 11:50：blockH=rowH 时 22 只给文字留 2–3 px；节距 36 → 38，
+    // 其余级不动，一屏仍 19–20 条）。
+    static constexpr int kLineDip[5] = { 24, 20, 18, 18, 18 };
     return kLineDip[std::clamp(depth, 0, 4)];
 }
 
@@ -1963,6 +1965,36 @@ void TocListView::OnPaint(wxPaintEvent&)
             dc.SetPen(wxPen(col(tk.border), 1));
             dc.DrawLine(padX, listTop + h, titleRight, listTop + h);
         }
+    }
+
+    // 空态（Captain 11:50 / spec 要求）：0 条 → 居中 16 px 标题 + 14 px 说明；
+    // 只有 1 条 → 该条下方 28 DIP 处一行 14 px 轻提示（text_muted）。
+    if (m_rows.empty() && m_filter.empty()) {
+        const wxFont titleFont = RowFont(0);
+        const wxFont hintFont = RowFont(2);
+        const wxString t1 = wxString::FromUTF8(std::string(lang::tr("ui.toc.empty")).c_str());
+        const wxString t2 = wxString::FromUTF8(std::string(lang::tr("ui.toc.empty_hint")).c_str());
+        dc.SetFont(titleFont);
+        const int w1 = dc.GetTextExtent(t1).x;
+        dc.SetFont(hintFont);
+        const int w2 = dc.GetTextExtent(t2).x;
+        const int cy = ListTop() + std::max(24, (sz.y - ListTop()) / 3);
+        dc.SetFont(titleFont);
+        dc.SetTextForeground(uikit::Col(tk.text_secondary));
+        dc.DrawText(t1, std::max(12, (sz.x - w1) / 2), cy);
+        dc.SetFont(hintFont);
+        dc.SetTextForeground(uikit::Col(tk.text_muted));
+        dc.DrawText(t2, std::max(12, (sz.x - w2) / 2), cy + dc.GetCharHeight() + 8);
+        m_truncated.assign(m_rows.size(), false);
+    }
+    if (m_rows.size() == 1) {
+        const wxFont hintFont = RowFont(2);
+        dc.SetFont(hintFont);
+        dc.SetTextForeground(uikit::Col(tk.text_muted));
+        const wxString tip =
+            wxString::FromUTF8(std::string(lang::tr("ui.toc.single_hint")).c_str());
+        const int yTip = RowTopOf(0) + RowHeightAt(0) + static_cast<int>(std::lround(28 * DpiS()));
+        dc.DrawText(tip, TitleColX(), yTip);
     }
 
     // 过滤后一行都没有：给一句明确空态（否则是一整片空白，看不出是"无匹配"还是"没目录"）。

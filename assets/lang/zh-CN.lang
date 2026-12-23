@@ -723,6 +723,9 @@ dlg.prefs.keys.autoscroll_slower|滚屏减速
 msg.err.copied|错误信息已复制
 palette.cmd.toggle_fullscreen|切换全屏
 ui.toc.header|目录
+ui.toc.empty|暂无目录
+ui.toc.empty_hint|本书没有提供目录
+ui.toc.single_hint|本书只有这一个章节
 ui.toc.filter_hint|过滤目录
 ui.toc.filter_count|%d 条
 ui.toc.filter_none|没有匹配的章节

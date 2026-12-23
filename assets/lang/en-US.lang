@@ -723,6 +723,9 @@ dlg.prefs.keys.autoscroll_slower|Auto-scroll slower
 msg.err.copied|Error info copied
 palette.cmd.toggle_fullscreen|Toggle full screen
 ui.toc.header|Contents
+ui.toc.empty|No contents
+ui.toc.empty_hint|This book has no table of contents
+ui.toc.single_hint|This book has only this one section
 ui.toc.filter_hint|Filter contents
 ui.toc.filter_count|%d items
 ui.toc.filter_none|No matching sections
