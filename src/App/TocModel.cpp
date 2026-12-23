@@ -279,8 +279,8 @@ RowLayout row_layout(int width, int pad, int right_pad)
 
 int depth_indent(int depth)
 {
-    // v10（设计系统 §5，用户硬约束「目录不用缩进」）：所有层级同一左边界，
-    // 层级改由字号/字重/灰度表达。保留函数是为了让绘制与命中继续走同一处口径。
+    // 零缩进是既定裁决：只保留接口（单测据此锁死「没有任何一层缩进」），
+    // 值恒 0；层级由字号/字重/灰度/上距表达。
     (void)depth;
     return 0;
 }

@@ -873,14 +873,15 @@ int TocListView::RowHeight(RowKind kind) const
     return std::max(20, static_cast<int>(std::lround(px * DpiS())));
 }
 
-// spec §12：L1 前上距 12（第一行除外）。放进累积高度前缀和，滚动/过滤都自动正确。
+// 行上距（DIP）：L1 12（组与组之间唯一留白）、L2 8、其余 0；首行 8
+// （Q-33：表头细线到首行太贴，留出一点空气）。放进累积高度前缀和，滚动/过滤自动正确。
 int TocListView::RowTopGapAt(int row) const
 {
-    if (row <= 0 || row >= static_cast<int>(m_rows.size())) return 0;
+    if (row < 0 || row >= static_cast<int>(m_rows.size())) return 0;
+    if (row == 0) return static_cast<int>(std::lround(8 * DpiS()));
     const int depth = m_rows[static_cast<size_t>(row)].depth;
-    // SIMP-45：L1 上距 12（组与组之间的唯一留白），L2 上距 4（篇起头略抬）。
     if (depth == 0) return static_cast<int>(std::lround(12 * DpiS()));
-    if (depth == 1) return static_cast<int>(std::lround(4 * DpiS()));
+    if (depth == 1) return static_cast<int>(std::lround(8 * DpiS()));   // Q-34：4 → 8
     return 0;
 }
 
@@ -898,9 +899,11 @@ wxFont TocListView::RowFont(int depth) const
 }
 
 // C19（用户 08:01「目录前面的这些自己家的数字是不必要的，白白浪费了空间」）：
-// 前置编号整列取消，标题直接起在左内边距——68 列宽 + 7 间距共 75 DIP 全部还给标题。
+// 前置编号整列取消，68 列宽 + 7 间距共 75 DIP 全部还给标题。
 // 层级只剩四个杠杆：字号、字重、灰度、上距（C3：不缩进）。
-int TocListView::TitleColX() const { return PadX(); }
+// Gemini 2026-12-23：去掉编号后标题直接压左内边距（10）显得贴边，标题列改 12 DIP，
+// 给正文区一个视觉左边界；底块同时放宽到 6..214，标题在块内左右各留 6。
+int TocListView::TitleColX() const { return static_cast<int>(std::lround(12 * DpiS())); }
 
 // v9 垂直节奏只有行高一个值（2.0em = 24 DIP），**不设组间留白**：
 // 220 DIP 的窄栏里任何额外间隔都会读成视觉断档（用户原话「那么大的间隔不好看」）。
@@ -1117,7 +1120,8 @@ std::string TocListView::ProbeTruncation()
         const int tri = n.children.empty() ? 0 : triW0 + 4;
         // 无缩进（spec §12）：四级同一标题列。
         const int roomFlat = std::max(0, titleMaxX - TitleColX() - tri);
-        // 有缩进（旧口径）：12 DIP/级、封顶 3 级（toc_model::kIndentStepDip / kIndentCapLevel）。
+        // 有缩进（旧口径对照臂）：12 DIP/级、封顶 3 级。只为回答「缩进会不会更糟」，
+        // 不参与布局（C19 后产品是零缩进）。
         const int indent = static_cast<int>(std::lround(
             12.0 * std::clamp(r.depth, 0, 3) * DpiS()));
         const int roomIndent = std::max(0, titleMaxX - TitleColX() - indent - tri);
@@ -1588,11 +1592,11 @@ void TocListView::OnPaint(wxPaintEvent&)
         const int rowH = RowHeightAt(row);
 
         if (selected) {
-            // SIMP-45 裁决：当前项 = **整行圆角底块**（不再用左侧竖条）。
-            // 几何：左缘 8、右缘 sz.x − 8（220 宽面板上即 8..212、宽 204）、
-            // 高 30 行内垂直居中、圆角 4；行号列与标题都落在块内。
+            // SIMP-45 + Gemini 2026-12-23：当前项 = **整行圆角底块**（不用左侧竖条）。
+            // 几何：左缘 6、右缘 sz.x − 6（220 宽面板上即 6..214、宽 208），比标题区
+            // 宽出一点把行「包住」；高 30 行内垂直居中、圆角 4；标题在块内左右各留 6。
             const int blockH = std::min(rowH, static_cast<int>(std::lround(30 * DpiS())));
-            const int bx = static_cast<int>(std::lround(8 * DpiS()));
+            const int bx = static_cast<int>(std::lround(6 * DpiS()));
             const int bw = std::max(0, sz.x - bx * 2);
             dc.SetPen(*wxTRANSPARENT_PEN);
             dc.SetBrush(wxBrush(col(tk.bg_row_active)));
