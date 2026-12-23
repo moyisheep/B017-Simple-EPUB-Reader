@@ -1071,9 +1071,10 @@ MnSplit split_mnemonic(const wxString& raw)
         if (raw[i] != wxT('(') || raw[i + 1] != wxT('&') || raw[i + 3] != wxT(')')) continue;
         const wxChar c = raw[i + 2];
         if (c >= 128 || !std::isalpha(static_cast<int>(c))) continue;
+        // 助记态去掉 '&'：原生外观是「文件(F)」+ F 下划线，不是「文件(&F)」。
         out.plain = raw.Left(i);
-        out.withMn = raw;
-        out.mnIndex = static_cast<int>(i) + 2;
+        out.withMn = raw.Left(i) + wxT("(") + wxString(c) + wxT(")");
+        out.mnIndex = static_cast<int>(i) + 1;
         return out;
     }
     // 形态二："&File" —— 去掉 '&'，下划线落在该字母上。
