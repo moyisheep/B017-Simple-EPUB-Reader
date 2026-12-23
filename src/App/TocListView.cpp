@@ -873,13 +873,13 @@ int TocListView::RowHeight(RowKind kind) const
     return std::max(20, static_cast<int>(std::lround(px * DpiS())));
 }
 
-// 行上距阶梯（DIP）：L1–L5 = 16 / 10 / 6 / 4 / 3（Q-32，Gemini 2026-12-23）。
-// 首行按本层取值（表头细线下方因此得 16，不再是 0）；这一处替代了先前
-// 「工程师判断」的「首行 8 / L2 8」。放进累积高度前缀和，滚动/过滤自动正确。
+// 行上距阶梯（DIP）：L1–L5 = 14 / 10 / 5 / 3 / 2（Q-32 任务态答案，Gemini 2026-12-23）。
+// 首行按本层取值（表头细线下方因此得 14，不再是 0）。放进累积高度前缀和，
+// 滚动/过滤自动正确。
 int TocListView::RowTopGapAt(int row) const
 {
     if (row < 0 || row >= static_cast<int>(m_rows.size())) return 0;
-    static constexpr int kGapDip[5] = { 16, 10, 6, 4, 3 };
+    static constexpr int kGapDip[5] = { 14, 10, 5, 3, 2 };
     const int lvl = std::clamp(m_rows[static_cast<size_t>(row)].depth, 0, 4);
     return static_cast<int>(std::lround(kGapDip[lvl] * DpiS()));
 }
@@ -891,11 +891,10 @@ wxFont TocListView::RowFont(int depth) const
     // Q-32（Gemini 2026-12-23）：层级黏连靠「字号 + 字重」一起拉开——
     // 字号 13 / 12.5 / 11.5 / 10.5 / 10 px，字重 600 / 550 / 400 / 400 / 400
     // （单位是 GetPixelSize 的像素字号，与 spec 的 DIP 口径一致，不再二次换算）。
-    // 整数梯（Captain 10:55 裁决）：原表 13/12.5/11.5/10.5/10 在 100% 缩放就被
-    // SetPixelSize 的 lround 舍成 13/13/12/11/10 —— 五级在基准缩放下已经塌成四级。
-    // 取整数 13/12/11/10/9：100%=13/12/11/10/9、125%=16/15/14/13/11、
-    // 150%=20/18/17/15/14、175%=23/21/19/18/16，四档缩放全部五级可辨。
-    static constexpr double kPx[5] = { 13.0, 12.0, 11.0, 10.0, 9.0 };
+    // 任务态答案（Gemini 2026-12-23 11:0x，推翻对话态那版）：字号 14 / 13 / 12 / 11 / 11。
+    // L4 与 L5 同尺寸——它明确否决 9 px：中文在 100% 缩放下糊成色块，且「L4/L5 拉 1 px」
+    // 的收益低于损失；这两级改由灰度 + 上距（3 vs 2）区分。
+    static constexpr double kPx[5] = { 14.0, 13.0, 12.0, 11.0, 11.0 };
     static constexpr int kWeight[5] = { 600, 550, 400, 400, 400 };
     const int lvl = std::clamp(depth, 0, 4);
     const double px = kPx[lvl];
@@ -1210,12 +1209,9 @@ std::string TocListView::ProbeHoverLoop()
 
 wxColour TocListView::DepthInk(const theme::ThemeTokens& tk, int depth) const
 {
-    // spec §12：L1/L2 主文字、L3 ink2（text_secondary）、L4+ ink3（text_muted）。
-    // 灰度不再用「向底色混百分比」算——那套在不同主题下的落点不可预期；
-    // 直接取主题的三级文字 token，五套主题自动一致。
-    // SIMP-45 灰度阶梯：L1 → L5 单调递降，锚点取主题的三级文字 token
-    // （L1 text_primary、L3 text_secondary=ink2、L5 text_muted=ink3），
-    // L2/L4 取相邻锚点的中点 —— 不用固定百分比向底色混（那在不同主题下不可预期）。
+    // 目录五级灰度：L1 → L5 单调递降。锚点仍取主题的 text_primary 与 window_bg，
+    // 每级是这两端之间的一段比例（比例来自 Paper / Ink 的定稿值），因此五套主题
+    // 自动保持一致，而不会像「写死 hex」那样在某套主题上消失。
     const auto lerp = [](const ColorRGBA8& a, const ColorRGBA8& b, float k) {
         const auto ch = [k](unsigned char x, unsigned char y) {
             return static_cast<unsigned char>(static_cast<float>(x) +
@@ -1224,17 +1220,36 @@ wxColour TocListView::DepthInk(const theme::ThemeTokens& tk, int depth) const
         };
         return wxColour(ch(a.r, b.r), ch(a.g, b.g), ch(a.b, b.b));
     };
-    // Q-32（Gemini 2026-12-23）五级灰度：#171717 / #262626 / #525252 / #6E6E6E / #858585
-    // 是 **Paper** 的值。其余主题按同一「相对位置」推：把每一级看成 text_primary →
-    // window_bg 之间的一段比例（Paper 的比例是 0 / 6.5% / 25.4% / 37.5% / 47.4%），
-    // 在别的主题上按同样的比例落点，保证五套主题的层级差同构。推得值待审。
-    // Paper 五级取 #171717 / #262626 / #525252 / #6E6E6E / **#767676**（Captain 10:55：
-    // Gemini 的 #858585 只有 3.69:1，破 ink3 ≥4.5 的硬判据；spec 的 #737373 与 L4 只差
-    // 5 灰阶、正是 Q-32 要治的黏连；#767676 ≈4.5:1、与 L4 拉开 8 灰阶）。
-    static constexpr float kStep[5] = { 0.0f, 0.065f, 0.254f, 0.375f, 0.4095f };
+    // Q-32 五级灰度（Gemini 任务态答案，2026-12-23）：
+    //   Paper：#171717 / #262626 / #525252 / **#595959** / **#737373**（L5 = 4.74:1，暖白底 4.50）
+    //   Ink  ：#EDEDED / #DFDFDF / #B6B7B7 / **#9E9E9E** / **#838383**（L5 = 4.59:1）
+    // 4.5:1 是硬判据、不为层级让步——对比度必须按**该主题自己的底色**算（暖白 ≠ 纯白，
+    // #767676 在 Sepia 底上只有 4.31:1）。其余三套按同一「相对位置」从 text_primary
+    // 向 window_bg 落点（推得值，待审）。
+    static constexpr float kStepPaper[5] = { 0.0f, 0.0647f, 0.2543f, 0.2845f, 0.3966f };
+    static constexpr float kStepInk[5]   = { 0.0f, 0.0651f, 0.2558f, 0.3672f, 0.4936f };
     const int lvl = std::clamp(depth, 0, 4);
     if (lvl == 0) return wxColour(tk.text_primary.r, tk.text_primary.g, tk.text_primary.b);
-    return lerp(tk.text_primary, tk.window_bg, kStep[lvl]);
+    const auto to_rgba = [](const wxColour& c) {
+        return ColorRGBA8{ 255, c.Red(), c.Green(), c.Blue() };
+    };
+    wxColour out = lerp(tk.text_primary, tk.window_bg, tk.is_dark ? kStepInk[lvl] : kStepPaper[lvl]);
+    // 4.5:1 是硬判据，且要按**该主题自己的底色**算：Sepia/Green 的暖白底比纯白浅一档，
+    // 同比例落点会掉到 3.9 —— 这类主题把这一级往 text_primary 方向收，直到守住 4.5。
+    if (theme::contrast_ratio(to_rgba(out), tk.window_bg) < 4.5f) {
+        float lo = 0.0f;
+        float hi = tk.is_dark ? kStepInk[lvl] : kStepPaper[lvl];
+        // 对比度随 k 单调下降：要「离底色最远但不破 4.5」的那一点，所以
+        // ratio ≥ 4.52 时把下界抬上来（还能更浅一层），否则压低上界。
+        for (int i = 0; i < 14; ++i) {
+            const float mid = (lo + hi) / 2;
+            const wxColour probe = lerp(tk.text_primary, tk.window_bg, mid);
+            if (theme::contrast_ratio(to_rgba(probe), tk.window_bg) >= 4.52f) lo = mid;
+            else hi = mid;
+        }
+        out = lerp(tk.text_primary, tk.window_bg, lo);
+    }
+    return out;
 }
 
 TocListView::RowKind TocListView::RowKindOf(int row) const
