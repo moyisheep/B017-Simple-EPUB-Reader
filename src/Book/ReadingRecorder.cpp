@@ -730,6 +730,16 @@ void ReadingRecorder::checkpointWalIfDue()
 /* ---------- 打开书 ---------- */
 void ReadingRecorder::openBook(const std::string absolutePath,
                                const std::string identityKey) {
+    loadBookRecord(absolutePath, identityKey, true);
+}
+
+void ReadingRecorder::rebindBook(const std::string absolutePath,
+                                 const std::string identityKey) {
+    loadBookRecord(absolutePath, identityKey, false);
+}
+
+void ReadingRecorder::loadBookRecord(const std::string& absolutePath,
+                                     const std::string& identityKey, bool markOpen) {
     // batch26/F-1：A→B→A 往返时，该书可能仍有未落盘的切换快照（flushAsync 投递）。
     // 直接在内存里取回其记录与碎片，避免为此在切换路径上做 SQLite 写盘/读盘。
     // 取回后从队列移除——下次后台 flush() 会把当前 m_book_record 重新写入 DB。
@@ -870,8 +880,8 @@ void ReadingRecorder::openBook(const std::string absolutePath,
     }
     if (found && !identityKey.empty()) rec.identityKey = identityKey;
 
-    // 更新打开次数 & 最后打开时间
-    {
+    // 更新打开次数 & 最后打开时间（切标签换绑不增计数：那不是一次打开）
+    if (markOpen) {
         const char* update = "UPDATE books SET open_count=open_count+1, last_open_us=? WHERE id=?;";
         srutil::SqliteStmt upd;
         if (upd.prepare(m_dbBook.get(), update)) {

@@ -231,6 +231,18 @@ int toast_band_h();
 void toast_band_clear();
 void toast_dismiss();         // 立即收起（切书/退出时用）
 void snapshot_save_active();
+// SIMP-81：阅读会话快照——recorder 绑定（books.id）与 active 标签的**同一份**视图。
+// 切标签/开书/关标签时由宿主换绑；on_record_tick 只信这份快照，不再分别读
+// g_host.active 与 m_book_record.id（那正是「B 书章名写进 A 书 id」的来源）。
+struct ReadingSession {
+    std::int64_t bookId = -1;       // 绑定的 books.id；-1 = 未绑定
+    const TabState* tab = nullptr;  // 绑定时确认过的 active 标签
+    std::uint64_t epoch = 0;        // 换绑序号（诊断/取证用）
+};
+ReadingSession reading_session_snapshot();
+void reading_session_rebind();      // 切标签换绑：重载目标书记录并以当前 active 重绑
+void reading_session_bind_loaded(); // 开书已装载记录后只绑会话（不再重读记录）
+void reading_session_clear();       // 解绑（在销毁正在记录的标签之前调用）
 bool foreground_active();
 void update_anchor_record();
 // 把当前 live 位置写进记录并同步落盘：关窗/失焦/切书时调用。

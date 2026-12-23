@@ -110,6 +110,12 @@ public:
     // 不同路径写法；旧调用/测试不传时行为与旧版完全一致（按 path）。
     void openBook(const std::string absolutePath,
                   const std::string identityKey = std::string()); // 返回记录（读或建）
+    // SIMP-81：切标签的换绑——与 openBook 同一条记录装载（含待落盘的切换快照），
+    // 但不计 open_count、不写 last_open_us（切标签不是一次「打开」，统计口径不能
+    // 因此虚增）。窗口内 active 书与 m_book_record.id 必须同源，见 HostState 的
+    // reading_session_*。m_book_record.id 仍 <0 表示记录库不可用。
+    void rebindBook(const std::string absolutePath,
+                    const std::string identityKey = std::string());
     // SIMP-18 S1：写盘与合并探测一律在工作线程完成，UI 线程只投递快照。
     // flush() = 投递并等待落盘完成（退出 / 测试 / 需要"写完再看"的场景）；
     // flushAsync() = 只投递立即返回（切书 / 30s 定时器）。
@@ -148,6 +154,10 @@ public:
     std::vector<timeFragment> m_time_frag;
 private:
     void initDB(std::filesystem::path dbPath);
+    // openBook/rebindBook 的公共实现。markOpen=false 时跳过 open_count/last_open_us
+    // 的 UPDATE（切标签换绑），其余语义完全一致。
+    void loadBookRecord(const std::string& absolutePath, const std::string& identityKey,
+                        bool markOpen);
 
     // S1：坏库检测与归档。base = Time.db / Books.db 的主库路径；
     // table = 用来做「读一行」探针的表名。返回 true 表示本次发生过归档重建。

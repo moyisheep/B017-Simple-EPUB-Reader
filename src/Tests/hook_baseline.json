@@ -168,7 +168,11 @@
   "sr_test_palette",
   "sr_test_crash",
   "sr_test_crash_armed",
-  "sr_test_tabs_selftest"
+  "sr_test_tabs_selftest",
+  "sr_test_recstate",
+  "sr_test_recstate_result",
+  "sr_test_recflush",
+  "sr_test_recflush_done"
  ],
  "labels": [
   "_ms=",
@@ -602,7 +606,23 @@
   "grow=",
   "reason=",
   "blank=",
-  "armed="
+  "armed=",
+  "legacyEnv=",
+  "rec_id=",
+  "rec_book=",
+  "rec_total=",
+  "rec_spine=",
+  "sess_id=",
+  "sess_epoch=",
+  "sess_tab_idx=",
+  "sess_tab_active=",
+  "active_idx=",
+  "active_book=",
+  "cur_spine=",
+  "spine_count=",
+  "active_chapter=",
+  "fg=",
+  "last_tick_us="
  ],
  "hook_mentions": {
   "TestHooks.cpp": 342
