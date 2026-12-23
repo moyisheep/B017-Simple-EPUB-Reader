@@ -45,6 +45,78 @@ void poll_hooks_part1(const std::string& dir)
         if (consumed) std::filesystem::remove(dir + "sr_test_open.txt", hookEc);
     }
     {
+        // SIMP-83 取证钩子：按「统计页点章行」的调用序走一遍——open_book(路径) 之后
+        // 立刻 nav_go_anchor(目标章)，再等书就绪，报落点。第 1 行 = 书路径，第 2 行 =
+        // 目标 spine（-1 = 只开书不跳，作「继续阅读仍恢复上次位置」的对照臂），
+        // 第 3 行 = 等待毫秒（默认 3000）。结果写 sr_test_openjump_done.txt。
+        if (std::filesystem::exists(dir + "sr_test_openjump.txt")) {
+            std::string path, spineTok, settleTok;
+            {
+                std::ifstream f(dir + "sr_test_openjump.txt");
+                std::getline(f, path);
+                std::getline(f, spineTok);
+                std::getline(f, settleTok);
+            }
+            for (std::string* s : { &path, &spineTok, &settleTok })
+                while (!s->empty() && (s->back() == '\r' || s->back() == '\n')) s->pop_back();
+            std::filesystem::remove(dir + "sr_test_openjump.txt", hookEc);
+            if (!path.empty()) {
+                const int req = spineTok.empty() ? -1 : std::atoi(spineTok.c_str());
+                const int settleMs = settleTok.empty() ? 3000 : std::atoi(settleTok.c_str());
+                const int curBefore = g_host.active ? g_host.active->cur_spine : -2;
+                const bool hadBook = g_host.active && g_host.active->book != nullptr;
+                const auto t0 = std::chrono::steady_clock::now();
+                const bool accepted = open_book(path);
+                const double openRetMs = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - t0).count();
+                if (req >= 0) nav_go_anchor(req, 0.0);
+                const bool deferred = g_host.pendingNavJump.valid;
+                const int curAtNav = g_host.active ? g_host.active->cur_spine : -2;
+                double readyMs = -1.0;
+                const auto tReady0 = std::chrono::steady_clock::now();
+                for (int i = 0; i < settleMs / 10 && wxTheApp; ++i) {
+                    wxTheApp->Yield(true);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    if (g_host.active && g_host.active->book && !g_host.openBookBusy &&
+                        g_host.active->doc_h > 1.0f) {
+                        readyMs = std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - tReady0).count();
+                        break;
+                    }
+                }
+                // 就绪后再走一小段：排版采纳与锚点恢复都可能晚一拍。
+                for (int i = 0; i < 40 && wxTheApp; ++i) {
+                    wxTheApp->Yield(true);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+                int curAfter = -2, spineCount = -1;
+                double scroll = -1.0, docH = -1.0;
+                bool isTarget = false;
+                if (g_host.active) {
+                    curAfter = g_host.active->cur_spine;
+                    scroll = static_cast<double>(g_host.active->scroll_y);
+                    docH = static_cast<double>(g_host.active->doc_h);
+                    if (g_host.active->book) {
+                        spineCount = static_cast<int>(g_host.active->book->get_spine().size());
+                        isTarget = book_identity_key(g_host.active->book->get_book_path()) ==
+                                   book_identity_key(path);
+                    }
+                }
+                if (FILE* f = plat::fopen_utf8(dir + "sr_test_openjump_done.txt", "wb")) {
+                    std::fprintf(f,
+                                 "req=%d cur_before=%d had_book=%d accepted=%d open_ret_ms=%.1f "
+                                 "deferred=%d cur_at_nav=%d ready_ms=%.1f cur_after=%d "
+                                 "spine_count=%d scroll=%.1f doc_h=%.1f is_target=%d pending_left=%d\n",
+                                 req, curBefore, hadBook ? 1 : 0, accepted ? 1 : 0, openRetMs,
+                                 deferred ? 1 : 0, curAtNav, readyMs, curAfter, spineCount,
+                                 scroll, docH, isTarget ? 1 : 0,
+                                 g_host.pendingNavJump.valid ? 1 : 0);
+                    std::fclose(f);
+                }
+            }
+        }
+    }
+    {
         std::ifstream f(dir + "sr_test_switch.txt");
         if (f) {
             int target = -1;

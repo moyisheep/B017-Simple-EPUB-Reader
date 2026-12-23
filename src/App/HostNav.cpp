@@ -407,6 +407,25 @@ void nav_go_anchor(int spine, double local_doc)
     a->navTargetValid = true;
     a->navTargetSpine = spine;
     a->navTargetLocal = local_doc;
+    // SIMP-83：书未就绪（正在开书）时这一跳没有落点。挂起到开书完成之后，由
+    // apply_open_book 在恢复上次位置之后再应用一次——否则会被那次恢复盖掉。
+    const bool targetAlreadyLive =
+        a->book && !g_host.openPendingPath.empty() &&
+        book_identity_key(g_host.openPendingPath) == book_identity_key(a->book->get_book_path());
+    if (!navjump_old() && spine >= 0 && g_host.openBookBusy && !targetAlreadyLive) {
+        g_host.pendingNavJump.valid = true;
+        g_host.pendingNavJump.spine = spine;
+        g_host.pendingNavJump.local = local_doc;
+        g_host.pendingNavJump.path = g_host.openPendingPath;
+        if (open_trace_on()) {
+            open_trace_line("[nav] defer spine=" + std::to_string(spine) +
+                            " local=" + std::to_string(local_doc) +
+                            " cur=" + std::to_string(a->cur_spine) +
+                            " book=" + (a->book ? "1" : "0") + " busy=1 t=" +
+                            std::to_string(nav_trace_ms()));
+        }
+        return;
+    }
     if (!book_metrics_active()) {
         // 全书高度表未就绪（无章册/测量中）：退化为章内定位，口径与 flow 一致。
         if (a->book && spine >= 0 && spine < static_cast<int>(a->book->get_spine().size())) {
