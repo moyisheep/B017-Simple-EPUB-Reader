@@ -1179,6 +1179,60 @@ MathFontSet& math_font_set()
 
 bool math_font_available() { return math_font_set().loaded; }
 
+// 文本墨迹包围盒：逐码点取该字面（含 CSS 回退链，与绘制同源）的字形 ink box，
+// 按 advance 累加笔位后并集。**这是数学排版里「盒 ≠ 墨迹」的唯一出口**：
+// 数学间隔/根号顶线右端/重音贴合都必须按墨迹量（SIMP-52 实测按 ascent 量时
+// √x 与 √A 的间隙差 0.300em）。
+bool text_ink_box(litehtml::uint_ptr font, const char* text, float /*px*/,
+                  float* left, float* top, float* right, float* bottom)
+{
+    if (!left || !top || !right || !bottom) return false;
+    const std::shared_ptr<const SdlFontRec> rec = lookup_font(font);
+    if (!rec || !text || !*text) return false;
+    const float em = rec->size;
+    if (em <= 0.0f) return false;
+
+    const std::size_t n = std::strlen(text);
+    auto segs = plan_segments(*rec, text, n);
+    bool any = false;
+    float pen = 0.0f;
+    float l = 0.0f, t = 0.0f, r = 0.0f, b = 0.0f;
+
+    auto accumulate = [&](FT_Face face, const char* seg_text, std::size_t seg_len) {
+        if (!face) return;
+        for (std::size_t i = 0; i < seg_len;) {
+            std::uint32_t cp = 0;
+            const std::size_t adv = utf8_next_cp(seg_text, seg_len, i, &cp);
+            const FT_UInt gi = char_index(face, cp);
+            float kl = 0, kt = 0, kr = 0, kb = 0;
+            const bool has_ink = gi != 0 &&
+                glyph_ink_box(face, gi, em, &kl, &kt, &kr, &kb);
+            if (has_ink) {
+                // glyph_ink_box 的 y 向下为正、相对基线；笔位偏移后并入并集
+                const float gl = pen + kl, gr = pen + kr;
+                const float gt = kt, gb = kb;
+                if (!any) { l = gl; r = gr; t = gt; b = gb; any = true; }
+                else {
+                    l = std::min(l, gl); r = std::max(r, gr);
+                    t = std::min(t, gt); b = std::max(b, gb);
+                }
+            }
+            pen += rec->advance_css(cp);
+            i += adv;
+        }
+    };
+
+    if (segs.empty()) {
+        accumulate(rec->base, text, n);
+    } else {
+        for (const auto& seg : segs)
+            accumulate(seg.face ? seg.face : rec->base, text + seg.begin, seg.end - seg.begin);
+    }
+    if (!any) return false;
+    *left = l; *top = t; *right = r; *bottom = b;
+    return true;
+}
+
 FT_Face math_face(bool bold, bool italic)
 {
     MathFontSet& s = math_font_set();

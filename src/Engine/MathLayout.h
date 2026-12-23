@@ -41,6 +41,11 @@ struct MathOp {
     bool bold = false;      // 文本粗体（mathvariant bold 类）
     bool italic = false;    // 文本斜体（mi 单字符默认 / mathvariant italic）
     std::uint32_t color = 0; // mathcolor：0xAARRGGBB；0 = 继承元素颜色
+    // 墨迹盒（仅 Text；相对 x 与基线，y 向下为正；无度量时 ink_known=false）。
+    // 数学间隔必须按墨迹量：STIX 的 ∫ 墨迹比 advance 多 0.180em，x 的墨迹顶只有
+    // 0.450em 而 A 是 0.674em ⇒ 按 ascent 量同一间隙会差 0.300em（SIMP-59 §0.3）。
+    int ink_l = 0, ink_r = 0, ink_t = 0, ink_b = 0;
+    bool ink_known = false;
     std::string text;
 };
 
@@ -60,6 +65,9 @@ struct TextMetrics {
     std::function<int(const std::string& text, int fs, bool bold, bool italic)> width;
     std::function<int(int fs, bool bold, bool italic)> ascent;
     std::function<int(int fs, bool bold, bool italic)> descent;
+    // 文本墨迹盒（px，相对笔位/基线、y 向下为正）。空 = 退化成 advance/ascent 口径。
+    std::function<bool(const std::string& text, int fs, bool bold, bool italic,
+                       int* l, int* t, int* r, int* b)> ink_bbox;
     // 度量身份标记（族名/字面代际的哈希）：只有相同的度量才能共用排版缓存。
     // 0 = 未知，表示用内置估算或调用方无法保证身份 —— 此时不进缓存。
     std::uint64_t tag = 0;
