@@ -194,19 +194,27 @@ void case_measure_retries_missing_family()
 {
     wxBitmap bmp(80, 60, 24);
     wxMemoryDC dc(bmp);
+    // 基线必须与比较端**同一个字体对象**：wxMemoryDC 的初始字体是 plat::system_ui_font()
+    // （本机 Segoe UI 9pt ≈ 12 px），而下面显式建的是 13pt（17.3 px）且 face 为空 ⇒
+    // 拿初始字体当基线会把「字号/字面不同」的差算进判据里（实测 55 vs 90）。
+    wxFont base(13, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL);
+    dc.SetFont(base);
     const wxSize good = dc.GetTextExtent(wxString(L"Hello 123"));
+    std::printf("[drawstate] f3 base: face='%s' pt=%.1f px=%d width=%d\n",
+                wxString(base.GetFaceName()).utf8_string().c_str(), base.GetPointSize(),
+                base.GetPixelSize().y, good.x);
 
-    wxFont missing(13, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL);
+    wxFont missing = base;
     missing.face_ = L"SR No Such Family 9f3a";
     dc.SetFont(missing);
     const wxSize miss1 = dc.GetTextExtent(wxString(L"Hello 123"));
     const wxSize miss2 = dc.GetTextExtent(wxString(L"Hello 123"));
+    std::printf("[drawstate] f3 missing-family widths: %d / %d\n", miss1.x, miss2.x);
     check(miss1.x == miss2.x, "missing_family_stable", miss2.x, miss1.x);
 
-    wxFont back(13, wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL);
-    dc.SetFont(back);
-    check(dc.GetTextExtent(wxString(L"Hello 123")).x == good.x, "family_recovers_after_failure",
-          dc.GetTextExtent(wxString(L"Hello 123")).x, good.x);
+    dc.SetFont(base);
+    const int back = dc.GetTextExtent(wxString(L"Hello 123")).x;
+    check(back == good.x, "family_recovers_after_failure", back, good.x);
     dc.SelectObject(wxNullBitmap);
 }
 

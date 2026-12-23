@@ -101,6 +101,13 @@ void check_alive(const theme::ThemeTokens& t, const char* who)
         { "bg_row_active", &t.bg_row_active },
         { "focus_ring", &t.focus_ring },
         { "shadow_rgb", &t.shadow_rgb },
+        // 目录批新增（43 的 derive_toc_tiers）：单源派生，值由主题表算好存起来。
+        // 不登记进来这条守卫就会红——这正是它存在的意义（新增 token 的 alpha 必须有人查）。
+        { "ink_1", &t.ink_1 },
+        { "ink_2", &t.ink_2 },
+        { "ink_3", &t.ink_3 },
+        { "rule_hairline", &t.rule_hairline },
+        { "accent_hit", &t.accent_hit },
     };
     // F6：kFieldCount 只锁「字段数」，锁不住「顺序与取值」。新增 token 时若忘了登记进
     // 这张表，它的 alpha 就没人查（空 token 又会静默变黑）——这里让漏登记直接编不过。
