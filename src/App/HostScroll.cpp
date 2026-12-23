@@ -767,6 +767,22 @@ void on_scroll_anim_tick() {
         stepDev = (stepDev > 0 ? capDev : -capDev);
         g_stepCarry = 0.0;               // 被预算截断时不留残差（下一步重新算）
     }
+    // 落点帧不许越过 p1：曲线已到点（ended）时 llround 会在落点附近跨过 0.5，
+    // 把位置画到落点之外最多半个设备行，下一帧再退回 1 设备像素——观感就是收尾抖一下。
+    // 判据（SR_ARRIVE_DBG 实测）：wantRaw=+1.541 → step=+2 越过 p1 0.46 设备行，
+    // 下一帧 wantRaw=−1.109 → step=−1 退回。单向钳制到不越过 p1 即可消除。
+    if (ended) {
+        const double exactDev = (wantPos - cur) * zoom;   // 不含 carry 的真实剩余
+        int clamped = stepDev;
+        if (exactDev >= 0.0 && stepDev > exactDev)
+            clamped = static_cast<int>(std::floor(exactDev));
+        if (exactDev <= 0.0 && stepDev < exactDev)
+            clamped = static_cast<int>(std::ceil(exactDev));
+        if (clamped != stepDev) {
+            stepDev = clamped;
+            g_stepCarry = 0.0;           // 钳制后残差无意义，落点帧不留 carry
+        }
+    }
 
     int moved = 0;
     if (stepDev != 0) {

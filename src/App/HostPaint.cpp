@@ -1043,9 +1043,18 @@ static bool stream_strip_try_present(wxDC& dc, int w, int h, int w_phys, int h_p
     // 条带绘制目标容量按 64 设备行分桶（桶数很少 → 表面极少重建），只画实际露出量级。
     const int kStripMax = std::min(h_phys, 384);
     // 基帧顶（baseFrameScrollY）→ 新顶（scroll_y）：向下滚动 scroll_y 增大 → d<0 内容上移。
-    const double dExact =
-        static_cast<double>(a->baseFrameScrollY - a->scroll_y) * scale + a->stripShiftCarry;
-    const int d = static_cast<int>(std::llround(dExact));
+    // 条带的拷贝位移与整帧重画的绘制偏移必须落在**同一条设备行网格**上：
+    // 整帧走 snap_doc_y(-scroll_y)（按 zoom×dsf 取整到整设备行），条带若用
+    // 「精确位移 + 亚行容差 carry」就会与之差 1 设备行——实测同一位置两条路径的
+    // 若干整行文字相差正好 1 device row（行剖面相关 1.0000），滚动中一旦某帧走整帧，
+    // 这些行就整体跳 1 px，观感是「文字闪一下」。
+    // 因此这里也先把两端 scroll 吸附到同一网格，再取整行差。
+    const int baseDev =
+        static_cast<int>(std::llround(static_cast<double>(snap_doc_y(a->baseFrameScrollY)) * scale));
+    const int curDev =
+        static_cast<int>(std::llround(static_cast<double>(snap_doc_y(a->scroll_y)) * scale));
+    const double dExact = static_cast<double>(baseDev - curDev);
+    const int d = baseDev - curDev;
     const int ad = std::abs(d);
     if (d == 0 || ad >= h_phys || ad > kStripMax) {
         if (stripTrace) std::fprintf(stderr, "[strip] d=%d ad=%d h=%d max=%d scroll=%.2f baseScroll=%.2f baseValid=%d\n",
