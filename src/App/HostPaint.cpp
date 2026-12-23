@@ -1136,6 +1136,24 @@ static bool stream_strip_try_present(wxDC& dc, int w, int h, int w_phys, int h_p
     }
     const auto tEnd = std::chrono::steady_clock::now();
     auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
+    // 条带帧取证：几何（d / stripRows）连同帧序记进取证环，供把差异行对齐条带边界。
+    scroll_trace_record(2, static_cast<float>(a->scroll_y), d, stripRows);
+    // 抓「运动中」的条带帧（SR_STRIP_SNAP=<目录前缀>）：只抓前 3 帧，纯旁路不改绘制。
+    // 用途：① 削字只能在运动中复现，而抓图钩子在滚动中会被饿死，只能在这里就地读表面。
+    {
+        static const char* snapDir = std::getenv("SR_STRIP_SNAP");
+        if (snapDir) {
+            static int snapIdx = 0;
+            if (snapIdx < 3 && g_host.canvas) {
+                const std::string path = std::string(snapDir) + "strip_frame_" +
+                                         std::to_string(snapIdx) + ".png";
+                if (plat::dump_window_png(g_host.canvas, path)) {
+                    scroll_trace_record(4, static_cast<float>(a->scroll_y), snapIdx, d);
+                    ++snapIdx;
+                }
+            }
+        }
+    }
     paint_stats_log(ms(tRender - tStart), 0.0, scene.begin_ms, scene.bg_ms, scene.draw_ms,
                     ms(tCopy - tRender), ms(tEnd - tCopy), 3);
     return true;
@@ -1417,7 +1435,6 @@ void on_paint_impl(wxPaintEvent&) {
     // ---- 连续文本流滚动条带复用：只重绘新露出的像素带 ----
     if (stream_strip_try_present(dc, w, h, w_phys, h_phys, dsf)) {
         g_paintStrip.fetch_add(1, std::memory_order_relaxed);
-        if (g_host.active) scroll_trace_record(2, static_cast<float>(g_host.active->scroll_y), 1, 0);
         maybe_start_paged_prefetch();
         return;
     }
