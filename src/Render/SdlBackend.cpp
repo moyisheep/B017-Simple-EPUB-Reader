@@ -52,9 +52,6 @@ struct TextProfAccum {
     double getglyph_ms = 0.0;
     double step_ms = 0.0;
     double blend_ms = 0.0;
-    double prologue_ms = 0.0;
-    double between_ms = 0.0;
-    double tail_ms = 0.0;
     std::unordered_map<std::string, long long> strings;
     std::unordered_map<std::uint32_t, long long> cps;
 };
@@ -68,9 +65,7 @@ void text_prof_dump()
     const sdl_detail::TextPathStats tp = sdl_detail::take_text_path_stats();
     double prep = g_sdl_prof.text_ms - (g_text_prof.plan_ms + g_text_prof.setface_ms +
                                        g_text_prof.charidx_ms + g_text_prof.getglyph_ms +
-                                       g_text_prof.step_ms + g_text_prof.blend_ms +
-                                       g_text_prof.prologue_ms + g_text_prof.between_ms +
-                                       g_text_prof.tail_ms);
+                                       g_text_prof.step_ms + g_text_prof.blend_ms);
     if (prep < 0.0) prep = 0.0;
     FILE* fp = std::fopen(path, "ab");
     if (!fp) return;
@@ -84,11 +79,6 @@ void text_prof_dump()
                  g_text_prof.blend_ms, prep,
                  tp.cover_ms, tp.cover_n, tp.cover_lock_ms, tp.cover_fc,
                  tp.lease_lock_ms, tp.lease_n, tp.raster_ms, tp.raster_n);
-    std::fprintf(fp, "R raster=%.1f(n=%lld) set=%.1f load=%.1f copy=%.1f pre_raster=%.1f(n=%lld)\n",
-                 tp.raster_ms, tp.raster_n, tp.raster_set_ms, tp.raster_load_ms,
-                 tp.raster_copy_ms, tp.pre_raster_ms, tp.pre_raster_n);
-    std::fprintf(fp, "S prologue=%.1f between=%.1f tail=%.1f\n",
-                 g_text_prof.prologue_ms, g_text_prof.between_ms, g_text_prof.tail_ms);
     auto top_write = [fp](const char* tag,
                           const std::vector<std::pair<long long, std::string>>& v) {
         std::fprintf(fp, "TOP%s", tag);
@@ -244,13 +234,11 @@ void SdlRenderTarget::present() {}
 void SdlRenderTarget::set_transform_scale(float sx, float sy, float ox, float oy)
 {
     sx_ = sx; sy_ = sy; ox_ = ox; oy_ = oy;
-    sdl_detail::note_draw_scale(sy_ * rsy_);   // 预取用的设备倍率（排版早于首帧）
 }
 void SdlRenderTarget::set_raster_scale(float sx, float sy)
 {
     rsx_ = sx > 0 ? sx : 1.0f;
     rsy_ = sy > 0 ? sy : 1.0f;
-    sdl_detail::note_draw_scale(sy_ * rsy_);
 }
 
 void SdlRenderTarget::set_cjk_latin_spacing(float css_px)
@@ -492,7 +480,6 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
     }
     const float kx = sx_ * rsx_, ky = sy_ * rsy_;
     const float px = rec->size * ky;                 // 物理像素字号
-    sdl_detail::note_draw_scale(ky);                 // 预取按同一设备倍率栅格化
     // 隔离层内绘制需记录实际触碰区域（pop 时只合成这一块）；按文本盒粗记。
     layer_touch(static_cast<int>(std::floor((pos.x - ox_) * kx)),
                 static_cast<int>(std::floor((pos.y - oy_) * ky)),
@@ -510,7 +497,6 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
     }
 
     const std::size_t n = std::strlen(text);
-    tpAdd(g_text_prof.prologue_ms, profT0);
     auto tPlan0 = tpMark();
     auto segs = sdl_detail::plan_segments(*rec, text, n);
     tpAdd(g_text_prof.plan_ms, tPlan0);
@@ -585,8 +571,6 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
         penx += step;
     };
 
-    tpAdd(g_text_prof.between_ms, tPlan0);
-    tpAdd(g_text_prof.between_ms, tPlan0);
     if (segs.empty()) {
         if (rec->base) {
             auto tsf0 = tpMark();
@@ -625,8 +609,6 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
             }
         }
     }
-    auto tTail0 = tpMark();
-    tpAdd(g_text_prof.tail_ms, tTail0);
     // 记录本段末尾，供下一次 draw_text 判断是否紧邻（跨词元的 CJK↔Latin 边界）。
     last_text_cp_    = prevCp;
     last_text_end_x_ = penx;

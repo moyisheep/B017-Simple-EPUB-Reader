@@ -46,8 +46,6 @@ struct TpCounters {
     TpAtom cover_n, cover_ns, cover_lock_ns, cover_fc;
     TpAtom lease_n, lease_lock_ns;
     TpAtom glyph_n, glyph_hit, glyph_miss, raster_n, raster_ns;
-    TpAtom raster_set_ns, raster_load_ns, raster_copy_ns;
-    TpAtom pre_raster_n, pre_raster_ns;   // draw_text 作用域之外的栅格化（预排版预取）
 };
 TpCounters g_tpc;
 thread_local bool t_in_text_draw = false;
@@ -87,11 +85,6 @@ TextPathStats take_text_path_stats()
     s.glyph_miss = g_tpc.glyph_miss.v.exchange(0);
     s.raster_n = g_tpc.raster_n.v.exchange(0);
     s.raster_ms = double(g_tpc.raster_ns.v.exchange(0)) / 1.0e6;
-    s.raster_set_ms = double(g_tpc.raster_set_ns.v.exchange(0)) / 1.0e6;
-    s.raster_load_ms = double(g_tpc.raster_load_ns.v.exchange(0)) / 1.0e6;
-    s.raster_copy_ms = double(g_tpc.raster_copy_ns.v.exchange(0)) / 1.0e6;
-    s.pre_raster_n = g_tpc.pre_raster_n.v.exchange(0);
-    s.pre_raster_ms = double(g_tpc.pre_raster_ns.v.exchange(0)) / 1.0e6;
     return s;
 }
 
@@ -982,19 +975,10 @@ std::atomic<long long> g_glyph_raster_n{0};
 CachedGlyphPtr rasterize(FT_Face face, FT_UInt glyph, float px)
 {
     const auto t0 = std::chrono::steady_clock::now();
-    const bool tp = text_path_prof_on();
+    const bool tp = tp_counting();
     struct TpRaster { bool on; std::chrono::steady_clock::time_point t0;
-        ~TpRaster() {
-            if (!on) return;
-            const long long d = ns_since(t0);
-            g_tpc.raster_ns.add(d);
-            if (t_in_text_draw) {
-                g_tpc.raster_n.add(1);
-            } else {
-                g_tpc.pre_raster_ns.add(d);
-                g_tpc.pre_raster_n.add(1);
-            }
-        } } tp_raster{tp, t0};
+        ~TpRaster() { if (on) { g_tpc.raster_ns.add(ns_since(t0)); g_tpc.raster_n.add(1); } } }
+        tp_raster{tp, t0};
     struct ScopedAdd {
         std::atomic<long long>& us;
         std::atomic<long long>& n;
@@ -1007,13 +991,9 @@ CachedGlyphPtr rasterize(FT_Face face, FT_UInt glyph, float px)
         }
     } scoped{ g_glyph_raster_us, g_glyph_raster_n, t0 };
     auto cg = std::make_shared<CachedGlyph>();
-    auto ts0 = tp ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     set_size(face, px);
-    if (tp) g_tpc.raster_set_ns.add(ns_since(ts0));
-    auto tl0 = tp ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     FT_Error gerr = FT_Load_Glyph(face, glyph, kGlyphLoadFlags);
     if (gerr != 0) gerr = FT_Load_Glyph(face, glyph, FT_LOAD_RENDER);
-    if (tp) g_tpc.raster_load_ns.add(ns_since(tl0));
     if (gerr != 0) return cg;   // valid=false 也缓存：失败的字形不得每帧重试
     FT_GlyphSlot g = face->glyph;
     cg->width = g->bitmap.width;
@@ -1021,9 +1001,6 @@ CachedGlyphPtr rasterize(FT_Face face, FT_UInt glyph, float px)
     cg->bitmap_left = g->bitmap_left;
     cg->bitmap_top = g->bitmap_top;
     cg->advance_x = static_cast<float>(g->advance.x) / 64.0f;
-    auto tc0 = tp ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    struct TpCopy { bool on; std::chrono::steady_clock::time_point t0;
-        ~TpCopy() { if (on) g_tpc.raster_copy_ns.add(ns_since(t0)); } } tp_copy{tp, tc0};
     if (g->bitmap.buffer && cg->rows > 0 && cg->width > 0) {
         cg->pitch = cg->width;
         cg->bitmap.resize(static_cast<std::size_t>(cg->rows) * cg->width);
@@ -1149,35 +1126,6 @@ CachedGlyphPtr get_glyph(FT_Face face, FT_UInt glyph, float px)
     CachedGlyphPtr made = rasterize(lease.face, glyph, px);
     glyph_cache().put(key, made, glyph_bytes_of(*made));
     return made;
-}
-
-// ---- SIMP-50：首帧字形预取 ----
-namespace {
-std::atomic<float> g_draw_ky{0.0f};
-}
-
-void note_draw_scale(float ky)
-{
-    const float v = ky > 0.0f ? ky : 0.0f;
-    if (std::fabs(g_draw_ky.load(std::memory_order_relaxed) - v) > 1.0e-6f)
-        g_draw_ky.store(v, std::memory_order_relaxed);
-}
-
-bool glyph_prefetch_on()
-{
-    static const bool on = [] {
-        const char* v = std::getenv("SR_TEXT_PREFETCH");
-        return !(v && *v && std::strcmp(v, "0") == 0);
-    }();
-    return on;
-}
-
-void prefetch_glyph(FT_Face face, FT_UInt glyph, float css_px)
-{
-    if (!face || glyph == 0 || !(css_px > 0.0f)) return;
-    const float ky = g_draw_ky.load(std::memory_order_relaxed);
-    if (!(ky > 0.0f)) return;
-    (void)get_glyph(face, glyph, css_px * ky);
 }
 
 // ---- 数学字面（STIX General）----
@@ -1357,7 +1305,6 @@ float advance_sum_css(FT_Face face, const char* text, std::size_t n, float px,
 {
     if (!face || !text || n == 0 || px <= 0.0f) return 0.0f;
     set_face_size(face, px);
-    const bool prefetch_on = glyph_prefetch_on();
     float total = 0.0f;
     std::size_t i = 0;
     while (i < n) {
@@ -1379,10 +1326,8 @@ float advance_sum_css(FT_Face face, const char* text, std::size_t n, float px,
                 adv = 4;
             }
         }
-        const FT_UInt gi = char_index(face, cp);
-        total += glyph_step_css(face, gi, px, letter_spacing, prev_cp, cp,
+        total += glyph_step_css(face, char_index(face, cp), px, letter_spacing, prev_cp, cp,
                                 g_cjk_latin_gap_px);
-        if (prefetch_on) prefetch_glyph(face, gi, px);
         prev_cp = cp;
         i += adv;
     }
