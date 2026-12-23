@@ -6,6 +6,7 @@
 #include "StatsWindow.h"
 
 #include "HostInternal.h"
+#include "ScrollBarPaint.h"     // spec §16：与阅读视图共用的滚动条几何/绘制/命中
 #include "StatsLoadGate.h"
 #include "StatNumberFormat.h"   // 数字四段排版（§7.2）
 #include "UiKit.h"
@@ -1946,33 +1947,46 @@ private:
 
     // ---------------- 阅读节律 ----------------
     // ---------------- 滚动条 ----------------
+    // 全套走 scrollbar:: 共用实现（spec §16）：轨 4 / 滑块 4 / 圆角 2 / 右缩 4 / 上下留 4
+    // / 滑块最小 28 / 四档 mix(bg,ink) 0.10·0.36·0.52·0.68（不用 accent）。
+    // 统计页只关两个阅读专属开关：showTicks=false、拖动章名提示带（这里本就不画）。
+    // 可滚区 = 内容区（页头之下到窗口底），与正文列右缘留出净空判据要用的 gap。
     bool ScrollbarVisible() const { return MaxScroll() > 0; }
-    wxRect TrackRect() const
+    scrollbar::Rect ScrollArea() const
     {
         const wxSize sz = GetClientSize();
-        const int top = ContentTop() + S(8);
-        const int bottom = sz.y - S(10);
-        return wxRect(sz.x - S(13), top, S(6), std::max(0, bottom - top));
+        return scrollbar::Rect{0, ContentTop(), sz.x, std::max(0, sz.y - ContentTop())};
     }
-    wxRect ThumbRect() const
+    // 净空 = 轨道左缘 → 正文列右缘。轨道位置按**未降级**档先算一次再定档，避免自引。
+    int ScrollGutter() const
     {
-        const wxRect tr = TrackRect();
-        if (!ScrollbarVisible() || tr.height <= 0) return wxRect();
-        const int ms = MaxScroll();
-        const int thumbH = std::min(tr.height,
-            std::max(S(32), static_cast<int>(std::lround(tr.height * static_cast<double>(ViewH()) /
-                                                         std::max(1, contentH_)))));
-        const int travel = std::max(0, tr.height - thumbH);
-        const int ty = tr.y + (ms > 0 ? static_cast<int>(std::lround(static_cast<double>(scroll_) / ms * travel)) : 0);
-        return wxRect(tr.x, ty, tr.width, thumbH);
+        const scrollbar::Metrics base;
+        const scrollbar::Rect area = ScrollArea();
+        const int trackX = area.right() - base.rightInset - base.trackW;
+        return trackX - (ContentX() + ContentW());
+    }
+    scrollbar::Metrics ScrollMetrics() const { return scrollbar::metrics_for(ScrollGutter()); }
+    scrollbar::Range ScrollRange() const
+    {
+        return scrollbar::Range{scroll_, ViewH(), std::max(1, contentH_)};
+    }
+    scrollbar::Geometry ScrollGeom() const
+    {
+        return scrollbar::layout(ScrollArea(), ScrollRange(), ScrollMetrics());
+    }
+    // 命中热区（与阅读视图同一函数）：左扩 min(8, 净空−2)、右吃满 rightInset，
+    // 与正文墨迹相交面积恒为 0。
+    bool InScrollZone(const wxPoint& p) const
+    {
+        return scrollbar::hit_test(ScrollGeom(), ScrollArea(), ScrollMetrics(),
+                                   ContentX() + ContentW(), p.x, p.y);
     }
     void DrawScrollbar(uikit::Canvas& cv, const theme::ThemeTokens& t)
     {
-        if (!ScrollbarVisible()) return;
-        const wxRect tr = TrackRect();
-        const wxRect th = ThumbRect();
-        cv.Round(tr, S(3), Col(t.track_bg));
-        cv.Round(th, S(3), (dragThumb_ || hoverScrollbar_) ? Col(t.accent) : Col(t.border));
+        const scrollbar::Geometry g = ScrollGeom();
+        if (!g.visible) return;
+        scrollbar::draw(cv, g, scrollbar::State{hoverScrollbar_, dragThumb_},
+                        scrollbar::palette(t), std::vector<scrollmarks::Mark>{}, false);
     }
 
     // ---------------- 命中检测 ----------------
@@ -2055,8 +2069,7 @@ private:
         int nav = -1, btn = BtnNone, sortCol = -1, row = -1, chRow = -1;
         bool sb = false;
         int cal = -1, hour = -1;
-        const wxSize sz = GetClientSize();
-        const bool inSb = ScrollbarVisible() && p.x >= sz.x - S(18) && p.y >= ContentTop();
+        const bool inSb = ScrollbarVisible() && InScrollZone(p);
         if (inSb) {
             sb = true;
         } else {
@@ -2123,18 +2136,13 @@ private:
     {
         const wxPoint p = e.GetPosition();
         if (dragThumb_) {
-            const wxRect tr = TrackRect();
-            const int thH = ThumbRect().height;
-            const int travel = std::max(0, tr.height - thH);
-            if (travel > 0) {
-                const int ny = std::clamp(p.y - dragGrabDy_ - tr.y, 0, travel);
-                const int ns = static_cast<int>(std::lround(static_cast<double>(ny) / travel * MaxScroll()));
-                if (ns != scroll_) {
-                    scroll_ = std::clamp(ns, 0, MaxScroll());
-                    hoverRow_ = -1;
-                    hoverChRow_ = -1;
-                    Refresh(false);
-                }
+            // 与阅读视图同一条换算（抓取偏移 → 轨道内位置 → 滚动量）。
+            const int ns = scrollbar::pos_from_y(ScrollGeom(), ScrollRange(), p.y, dragGrabDy_);
+            if (ns != scroll_) {
+                scroll_ = std::clamp(ns, 0, MaxScroll());
+                hoverRow_ = -1;
+                hoverChRow_ = -1;
+                Refresh(false);
             }
             return;
         }
@@ -2158,28 +2166,23 @@ private:
     {
         SetFocus();
         const wxPoint p = e.GetPosition();
-        if (ScrollbarVisible()) {
-            const wxSize sz = GetClientSize();
-            if (p.x >= sz.x - S(18) && p.y >= ContentTop()) {
-                const wxRect tr = TrackRect();
-                wxRect th = ThumbRect();
-                if (!th.Contains(p)) {
-                    const int travel = std::max(0, tr.height - th.height);
-                    if (travel > 0) {
-                        const int ty = std::clamp(p.y - th.height / 2, tr.y, tr.y + travel);
-                        const int ns = static_cast<int>(std::lround(
-                            static_cast<double>(ty - tr.y) / travel * MaxScroll()));
-                        scroll_ = std::clamp(ns, 0, MaxScroll());
-                        th = ThumbRect();
-                        Refresh(false);
-                    }
+        if (ScrollbarVisible() && InScrollZone(p)) {
+            const scrollbar::Geometry g = ScrollGeom();
+            if (!g.thumb.contains(p.x, p.y)) {
+                const int travel = std::max(0, g.track.h - g.thumb.h);
+                if (travel > 0) {
+                    const int ty = std::clamp(p.y - g.thumb.h / 2, g.track.y, g.track.y + travel);
+                    const int ns = static_cast<int>(std::lround(
+                        static_cast<double>(ty - g.track.y) / travel * MaxScroll()));
+                    scroll_ = std::clamp(ns, 0, MaxScroll());
+                    Refresh(false);
                 }
-                dragThumb_ = true;
-                dragGrabDy_ = p.y - th.y;
-                if (!HasCapture()) CaptureMouse();
-                Refresh(false);
-                return;
             }
+            dragThumb_ = true;
+            dragGrabDy_ = p.y - ScrollGeom().thumb.y;
+            if (!HasCapture()) CaptureMouse();
+            Refresh(false);
+            return;
         }
         e.Skip();
     }
