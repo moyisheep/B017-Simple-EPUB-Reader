@@ -365,8 +365,6 @@ int settings_reading_avail_width()
     return avail > 0.0f ? static_cast<int>(avail) : 0;
 }
 
-namespace {
-
 // 界面缩放下拉的取值序列：0 = 跟随系统，其余为替换系统缩放的绝对倍率。
 static const int kUiScalePercent[6] = { 0, 100, 125, 150, 175, 200 };
 
@@ -471,8 +469,6 @@ int apply_cycle_index(const std::string& id, int index)
     }
     return eff;
 }
-
-} // namespace
 
 int on_settings_cycle(const std::string& id)
 {
