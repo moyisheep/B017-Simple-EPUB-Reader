@@ -77,6 +77,7 @@ wxString menu_label_with_gesture(const char* langKey, const char* actionKey)
 
 #if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
 static void poll_scrollbar_probe();   // 滚动条悬浮浮层探针（定义在本文件末）
+static void poll_scrollbar_geo_probe();   // 滚动条几何/命中探针（同上）
 #endif
 
 void frame_rate_on_timer();
@@ -3744,24 +3745,30 @@ wxWindow* create_host(wxWindow* parent) {
         if (!g_host.active || !g_host.active->book) return std::string();
         return g_host.active->book->get_chapter_name_by_id(spine);
     });
-    // hover 带只许落在正文列右缘之外（判据：与正文墨迹相交面积为 0），宽度上限取
-    // 「净空」与「画布宽 − 32」的较小者；不够就折行（最多两行），不按剩余宽度砍标题。
-    // 版心宽与居中偏移由阅读管线单一出口给出，这里只做坐标换算，不另建一套列几何。
-    g_host.vscroll->SetHintMaxWidth([]() -> int {
-        if (!g_host.canvas || !g_host.vscroll || !g_host.active) return 0;
+    // 正文列右缘 → 滚动条轨道左缘的净空（DIP）：热区左扩（spec §16 的 `min(8, 净空−2)`）
+    // 与悬停带宽度共用这一处换算，避免两份公式各自漂移。版心宽与居中偏移由阅读管线
+    // 单一出口给出，这里只做坐标换算，不另建一套列几何。
+    auto vscroll_gutter = []() -> int {
+        if (!g_host.canvas || !g_host.vscroll || !g_host.active) return 1024;   // 无书：不降级
         wxWindow* top = wxGetTopLevelParent(g_host.vscroll);
-        if (!top) return 0;
+        if (!top) return 1024;
         const int cvw = g_host.canvas->GetSize().GetWidth();
-        if (cvw <= 0) return 0;
+        if (cvw <= 0) return 1024;
         const int colw = reading_text_layout_w(cvw);
         const float off = reading_offset_x_doc(colw, static_cast<float>(cvw));
         const float zoom = g_host.active->zoom > 0.0f ? g_host.active->zoom : 1.0f;
         const int cvx = top->ScreenToClient(g_host.canvas->ClientToScreen(wxPoint(0, 0))).x;
         const int inkRight = cvx + static_cast<int>(std::lround((off + static_cast<float>(colw)) * zoom));
         const int sbX = top->ScreenToClient(g_host.vscroll->ClientToScreen(wxPoint(0, 0))).x;
-        const int gutter = (sbX - 4 - 4) - inkRight;      // 净空（右侧留 4、左侧留 4）
-        const int caption = std::max(0, cvw - 32);        // 上限：画布宽 − 32 DIP
-        return std::min(gutter, caption);
+        return std::max(0, (sbX - 4 - 4) - inkRight);     // 净空（右侧留 4、左侧留 4）
+    };
+    g_host.vscroll->SetGutterRight(vscroll_gutter);
+    // hover 带只许落在正文列右缘之外（判据：与正文墨迹相交面积为 0），宽度上限取
+    // 「净空」与「画布宽 − 32」的较小者；不够就折行（最多两行），不按剩余宽度砍标题。
+    g_host.vscroll->SetHintMaxWidth([vscroll_gutter]() -> int {
+        if (!g_host.canvas) return 0;
+        const int caption = std::max(0, g_host.canvas->GetSize().GetWidth() - 32);   // 画布宽 − 32
+        return std::min(vscroll_gutter(), caption);
     });
     auto* wrapSizer = new wxBoxSizer(wxHORIZONTAL);
     wrapSizer->Add(g_host.canvas, 1, wxEXPAND);
@@ -4794,7 +4801,7 @@ wxWindow* create_host(wxWindow* parent) {
     g_host.flushTimer->Start(g_cfg.record_flush_interval_ms > 0 ? g_cfg.record_flush_interval_ms : 30000);
 #if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
     g_host.hookTimer = new wxTimer(g_host.canvas);
-    g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) { run_timer_guarded("hookTimer", []{ poll_test_hooks(); poll_scrollbar_probe(); }); },
+    g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) { run_timer_guarded("hookTimer", []{ poll_test_hooks(); poll_scrollbar_probe(); poll_scrollbar_geo_probe(); }); },
                         g_host.hookTimer->GetId());
     g_host.hookTimer->Start(500);
 #endif
@@ -5198,9 +5205,9 @@ void sync_vscroll()
         static int lastTotal = -1;
         static int lastTrack = -1;
         const int units = g_host.active->bookMetrics.count();
-        const int trackPx = g_host.vscroll->GetClientSize().GetHeight();
+        const int trackPx = g_host.vscroll->TrackSpan();   // 轨道像素长（已扣上下内缩）
         const int totalRounded = static_cast<int>(std::llround(total));
-        if (units != lastUnits || totalRounded != lastTotal || trackPx != lastTrack) {
+        if (trackPx > 0 && (units != lastUnits || totalRounded != lastTotal || trackPx != lastTrack)) {
             lastUnits = units;
             lastTotal = totalRounded;
             lastTrack = trackPx;
@@ -6321,6 +6328,56 @@ static void poll_scrollbar_probe()
     std::ofstream out(bookutil::os_path(dir + "sr_test_sbar_hover_dump.txt"),
                       std::ios::out | std::ios::app);
     if (out) out << "y=" << y << " text=" << text << " " << diag << " " << cv << "\n";
+}
+// 滚动条几何/命中探针（spec §16 判据）：sr_test_sbar_geo.txt 是**多行**文本——
+//   首行可选 "state none|hover|drag"（强制 hover / 拖动档以便取色），
+//   其余每行 "x y" = **顶层客户坐标 DIP** 的探针点。
+// 结果**追加**写 sr_test_sbar_geo_dump.txt：bar（顶层坐标）/几何/净空/降级档 + 逐点命中。
+// 「轨宽 5 设备 px」由 sr_test_window_png(key=vscroll) 的像素算，
+// 「行尾最后一字仍属正文」由这里对其坐标的命中结果算，两条通道互相印证。
+static void poll_scrollbar_geo_probe()
+{
+    const std::string dir = settings_dir();
+    if (dir.empty()) return;
+    std::error_code ec;
+    const std::string hookPath = dir + "sr_test_sbar_geo.txt";
+    if (!std::filesystem::exists(bookutil::os_path(hookPath), ec) || ec) return;
+    std::vector<wxPoint> topPoints;
+    std::string state = "none";
+    {
+        std::ifstream in(bookutil::os_path(hookPath), std::ios::binary);
+        std::string line;
+        while (std::getline(in, line)) {
+            // 行尾控制字符（CR/LF）一并去掉，Windows 文本文件两行都带。
+            while (!line.empty() && static_cast<unsigned char>(line.back()) < 32) line.pop_back();
+            const std::size_t first = line.find_first_not_of(" ");
+            if (first == std::string::npos) continue;
+            line = line.substr(first);
+            if (line.rfind("state", 0) == 0) { state = line.substr(5); continue; }
+            int x = 0, y = 0;
+            if (std::sscanf(line.c_str(), "%d %d", &x, &y) == 2) topPoints.push_back(wxPoint(x, y));
+        }
+    }
+    std::filesystem::remove(bookutil::os_path(hookPath), ec);
+    if (!g_host.vscroll) return;
+    wxWindow* top = wxGetTopLevelParent(g_host.vscroll);
+    if (!top) return;
+    if (state == "hover") g_host.vscroll->probe_set_state(true, false);
+    else if (state == "drag") g_host.vscroll->probe_set_state(false, true);
+    else if (state == "none") g_host.vscroll->probe_set_state(false, false);
+    // 点换算到滚动条本窗客户坐标；本窗在顶层客户坐标里的位置也一并留（脚本要能对上帧）。
+    const wxPoint barTop = top->ScreenToClient(g_host.vscroll->ClientToScreen(wxPoint(0, 0)));
+    std::vector<wxPoint> client;
+    client.reserve(topPoints.size());
+    for (const wxPoint& p : topPoints) client.push_back(p - barTop);
+    const wxSize bs = g_host.vscroll->GetSize();
+    const std::string line = g_host.vscroll->geometry_line(client);
+    std::ofstream out(bookutil::os_path(dir + "sr_test_sbar_geo_dump.txt"),
+                      std::ios::out | std::ios::app);
+    if (out) {
+        out << "state=" << state << " bar=" << barTop.x << "," << barTop.y << " " << bs.GetWidth()
+            << "x" << bs.GetHeight() << " " << line << std::endl;
+    }
 }
 #endif
 
