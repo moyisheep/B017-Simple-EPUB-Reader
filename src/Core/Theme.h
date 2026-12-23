@@ -61,6 +61,7 @@ struct ThemeTokens {
     ColorRGBA8 ink_2;          // 二级文字（T2，depth 1）
     ColorRGBA8 ink_3;          // 三级文字（T3，depth ≥2；L4/L5 同档）
     ColorRGBA8 rule_hairline;  // 1 设备像素发丝线（写实色，运行期不做 α）
+    ColorRGBA8 accent_hit;     // 命中文字色 = mix(accent, text_primary, k)，k 反解到 CR(·, accent_soft) ≥ 4.8
 
     // v4（C6「设计从长远看」）：系统级语义 token，纯新增、不改既有字段名。
     // 命名只按「类别_级别」，**不出现任何控件名**——加了 menu_hover 就会一路长出
@@ -68,7 +69,7 @@ struct ThemeTokens {
     // 状态色在 custom_theme::build()/五套预设里**算好存起来**，绘制点只读、不做逐帧混合。
     ColorRGBA8 bg_elevated;   // 抬升面：菜单/弹层/对话框底（比 window_bg 高一层）
     ColorRGBA8 bg_row_active; // 列表当前项整行底（比 hover 重一档，不含强调色）
-    ColorRGBA8 focus_ring;    // 焦点环（外描边 1.5 DIP、0.75 alpha 由绘制点取）
+    ColorRGBA8 focus_ring;    // 焦点环（独立 token：Paper #3C3C3C ≠ accent #1F1F1F；2 DIP、α=1.0）
     ColorRGBA8 shadow_rgb;    // 弹层阴影色（alpha 由 Elevation 给，不另存 token）
     bool is_dark = false;     // 亮暗标志：阴影强度/叠色方向只读它，不各自判亮度
 
@@ -77,7 +78,7 @@ struct ThemeTokens {
     // 编译失败——v3 加 token 时五套预设的聚合初始化没跟上，导致 text_muted 变
     // (0,0,0,0) 整片不可见，这条守卫就是为那次事故加的。
     // v4：末尾多了 bool is_dark（结构体按 4 字节对齐补齐，故 +sizeof(int)）。
-    static constexpr int kFieldCount = 29;
+    static constexpr int kFieldCount = 30;
 };
 
 static_assert(sizeof(ThemeTokens) ==
