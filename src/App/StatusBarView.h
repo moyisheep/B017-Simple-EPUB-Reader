@@ -189,7 +189,10 @@ private:
     void OnLeftUp(wxMouseEvent& e)
     {
         const wxPoint p = e.GetPosition();
-        if (m_alert && p.x >= kPadX && p.x < kPadX + kAlertSlotW && p.y >= 0 && p.y < kBarHeight) {
+        // 命中区 24×24（WCAG 2.5.8）：视觉 16 DIP 不变，向左借 8 DIP 左内边距、
+        // 向右吃 8 DIP 槽后间距；右缘 28 == 第一个字段的起点，与文字墨迹不相交。
+        const int hx0 = kPadX - kGapAfterAlert, hx1 = hx0 + 24;
+        if (m_alert && p.x >= hx0 && p.x < hx1 && p.y >= 0 && p.y < kBarHeight) {
             if (m_onAlertClick) m_onAlertClick();
             return;
         }
@@ -337,6 +340,8 @@ private:
                      " first_x=" + std::to_string(firstX) +
                      " alert=" + (m_alert ? "1" : "0") +
                      " alert_w=" + std::to_string(kAlertSlotW) +
+                     " alert_hit=" + std::to_string(kPadX - kGapAfterAlert) + "," +
+                     std::to_string(kPadX - kGapAfterAlert + 24) + "x" + std::to_string(kBarHeight) +
                      " group_gap=" + std::to_string(kGroupGap) +
                      " digit_w=" + std::to_string(digitW) +
                      " sep_w=" + std::to_string(sepW) +
@@ -374,6 +379,7 @@ private:
     static constexpr int kFontPx = 12;             // 状态栏字号（行高 16）
     // 告警槽：固定 **16 DIP**（brief A2），不计入 fit() 宽度预算（avail 从槽右侧起算），
     // 字段带整体右移 16。热区 = 16 宽 × 24 高（行高）。
+    static constexpr int kGapAfterAlert = 8;      // 视觉槽左借的余量（热区用）
     static constexpr int kAlertSlotW = 16;
     // 组间间距（位置 | 排版 | 性能），spec §22：组内 19 DIP，组间 32 DIP（比 1.67 ≥ 1.5）。
     static constexpr int kGroupGap = 32;

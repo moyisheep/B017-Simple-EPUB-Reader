@@ -103,6 +103,7 @@ enum {
     IDM_PORT_STATS,
     // B8：字体族选择对话框（启用项；ID 落在 DISABLED_BASE 之下，不走禁用占位段）。
     IDM_PORT_FONT = 19011,
+    IDM_PORT_STATUS_FIELDS = 19022,   // 视图 ▸ 状态栏字段…（键盘可达的字段显隐菜单）
     IDM_PORT_TAB_NEXT = 19012,
     IDM_PORT_TAB_PREV,
     IDM_PORT_TAB_CLOSE,
@@ -928,6 +929,9 @@ private:
         menuView->Append(IDM_PORT_FONT, tr_wx("menu.settings.choose_font"));
         menuView->AppendSeparator();
         menuView->AppendCheckItem(5122, tr_wx("menu.view.statusbar"));
+        menuView->Append(IDM_PORT_STATUS_FIELDS,
+                         wxString::FromUTF8(lang::tr_or("menu.view.status_fields",
+                                                        "状态栏字段…")));
         menuView->AppendCheckItem(5124, tr_wx("menu.view.scrollbar"));
         // 标签页：关闭项已归「文件 ▸ 关闭」，这里只留切换与总开关（不在两处重复）。
         auto* menuTabs = new wxMenu();
@@ -1191,6 +1195,7 @@ private:
             case IDM_PORT_PREFS:  ui_portable::show_preferences_dialog(); return;
             case IDM_PORT_ADVANCED: ui_portable::open_advanced_settings(); return;
             case IDM_PORT_FONT:   ui_portable::show_font_dialog(); return;
+            case IDM_PORT_STATUS_FIELDS: ui_portable::show_status_fields_menu(); return;
             case IDM_PORT_STATS:  ui_portable::show_stats_dialog(); return;
             case IDM_PORT_ABOUT:  ui_portable::show_about_page();   return;
             case IDM_PORT_KEYHELP: ui_portable::show_shortcut_help_dialog(); return;
@@ -1266,6 +1271,7 @@ private:
             case IDM_PORT_SHOT:      ui_portable::screenshot_to_file();   return;
             case IDM_PORT_PREFS:     ui_portable::show_preferences_dialog(); return;
             case IDM_PORT_FONT:      ui_portable::show_font_dialog();      return;
+            case IDM_PORT_STATUS_FIELDS: ui_portable::show_status_fields_menu(); return;
             case IDM_PORT_STATS:     ui_portable::show_stats_dialog();     return;
             case IDM_PORT_ABOUT:     ui_portable::show_about_page();       return;
             case IDM_PORT_KEYHELP:   ui_portable::show_shortcut_help_dialog(); return;

@@ -39,6 +39,7 @@ menu.comic_rtl|Comic Right-to-Left (Manga Direction)
 menu.comic_fit_width|Comic Fit Width
 menu.view|&View
 menu.view.toc|TOC Panel
+menu.view.status_fields|Status Bar Fields…
 menu.view.statusbar|Status Bar
 menu.view.scrollbar|Scroll Bar
 menu.view.menubar|Menu Bar
