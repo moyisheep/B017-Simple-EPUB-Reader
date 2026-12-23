@@ -336,18 +336,21 @@ void derive_toc_tiers(ThemeTokens& t)
         return ColorRGBA8{ 255, ch(a.r, b.r), ch(a.g, b.g), ch(a.b, b.b) };
     };
     struct TierSet {
-        int bg_r, bg_g, bg_b;
+        int bg_r, bg_g, bg_b, fg_r, fg_g, fg_b;
         ColorRGBA8 ink1, ink2, ink3, hair;
     };
+    // 识别一套预设必须同时匹配 (window_bg, text_primary)：自定义暗色主题的 window_bg
+    // 可能正好等于 Ink 预设的 #161719，只按底色匹配会把它当 Ink 用锁定值（实测 CR 1.13）。
     static const TierSet kLocked[5] = {
-        { 255, 255, 255, {255, 23, 23, 23}, {255, 62, 62, 62}, {255, 107, 107, 107}, {255, 195, 195, 195} },
-        { 241, 233, 216, {255, 55, 48, 36}, {255, 76, 69, 57}, {255, 99, 90, 78}, {255, 186, 177, 162} },
-        { 22, 23, 25, {255, 238, 235, 229}, {255, 210, 207, 201}, {255, 182, 178, 174}, {255, 64, 64, 65} },
-        { 230, 234, 223, {255, 44, 48, 36}, {255, 64, 68, 57}, {255, 86, 90, 78}, {255, 175, 179, 167} },
-        { 0, 0, 0, {255, 255, 255, 255}, {255, 213, 213, 213}, {255, 176, 176, 176}, {255, 54, 54, 54} },
+        { 255, 255, 255, 23, 23, 23, {255, 23, 23, 23}, {255, 62, 62, 62}, {255, 107, 107, 107}, {255, 195, 195, 195} },
+        { 241, 233, 216, 59, 50, 38, {255, 55, 48, 36}, {255, 76, 69, 57}, {255, 99, 90, 78}, {255, 186, 177, 162} },
+        { 22, 23, 25, 231, 228, 222, {255, 238, 235, 229}, {255, 210, 207, 201}, {255, 182, 178, 174}, {255, 64, 64, 65} },
+        { 230, 234, 223, 39, 48, 42, {255, 44, 48, 36}, {255, 64, 68, 57}, {255, 86, 90, 78}, {255, 175, 179, 167} },
+        { 0, 0, 0, 255, 255, 255, {255, 255, 255, 255}, {255, 213, 213, 213}, {255, 176, 176, 176}, {255, 54, 54, 54} },
     };
     for (const TierSet& k : kLocked) {
-        if (t.window_bg.r == k.bg_r && t.window_bg.g == k.bg_g && t.window_bg.b == k.bg_b) {
+        if (t.window_bg.r == k.bg_r && t.window_bg.g == k.bg_g && t.window_bg.b == k.bg_b &&
+            t.text_primary.r == k.fg_r && t.text_primary.g == k.fg_g && t.text_primary.b == k.fg_b) {
             t.ink_1 = k.ink1;
             t.ink_2 = k.ink2;
             t.ink_3 = k.ink3;
@@ -371,7 +374,17 @@ void derive_toc_tiers(ThemeTokens& t)
     t.ink_1 = clamp_to(6.5f);
     t.ink_2 = clamp_to(5.2f);
     t.ink_3 = clamp_to(4.6f);
+    // 发丝线：自定义主题按「对 bg_row_active ≥1.17 且对 window_bg ≥1.72」取最小 k
+    // （预设走锁定 hex；这里的余量比预设多 0.02，因为它是算出来的不是锁定的）。
     t.rule_hairline = mix(t.window_bg, t.text_primary, 0.26f);
+    for (int i = 0; i < 40; ++i) {
+        const float k = 0.05f + 0.015f * static_cast<float>(i);
+        const ColorRGBA8 c = mix(t.window_bg, t.text_primary, k);
+        if (contrast_ratio(c, t.bg_row_active) >= 1.17f && contrast_ratio(c, t.window_bg) >= 1.72f) {
+            t.rule_hairline = c;
+            break;
+        }
+    }
     t.accent_hit = derive_accent_hit(t);
 }
 
