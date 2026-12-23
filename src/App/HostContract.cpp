@@ -1027,6 +1027,12 @@ void release_active_document() {
 
 void render_current_chapter() {
     if (!g_host.canvas) return;
+    // 字形预取（SIMP-50）：把「这个文档将来按什么设备倍率绘制」提前告诉渲染层，
+    // 排版测量期就能用**与绘制完全相同的字号**把字形位图放进缓存（键里含字号，
+    // 猜错倍率等于白栅格化）。只在本次排版/绘制口径已知时下发。
+    render::sdl_detail::set_doc_scale(
+        std::max(0.05f, g_host.active ? g_host.active->zoom : 1.0f) *
+        static_cast<float>(g_host.canvas->GetContentScaleFactor()));
     invalidate_base_frame();    // P1：换章 / 重排 / 文档重建 → 基帧与 hover 缓存失效
     invalidate_hover_cache();
     footnoteui::close();        // 文档重建后脚注浮层的目标元素已失效

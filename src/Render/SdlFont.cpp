@@ -49,6 +49,14 @@ struct TpCounters {
 };
 TpCounters g_tpc;
 thread_local bool t_in_text_draw = false;
+std::atomic<float> g_draw_ky{0.0f};    // 最近一次绘制/目标下发的设备倍率（诊断 + 兜底）
+std::atomic<float> g_doc_ky{0.0f};     // 宿主明确下发的「本文档排版将用」的设备倍率
+std::atomic<float> g_pre_px_log{0.0f}; // 第一次预取用的字号（诊断）
+std::atomic<float> g_draw_px_log{0.0f};
+// 每份文档的预取预算：只预取「排版会走到」的前 N 个字形（首屏 843 个左右），
+// 避免为一整章几千个字形白栅格化（那会把排版拖长，属于负收益）。
+constexpr long long kPrefetchBudget = 1200;
+std::atomic<long long> g_prefetch_left{kPrefetchBudget};
 
 inline long long ns_since(std::chrono::steady_clock::time_point t0)
 {
@@ -85,6 +93,14 @@ TextPathStats take_text_path_stats()
     s.glyph_miss = g_tpc.glyph_miss.v.exchange(0);
     s.raster_n = g_tpc.raster_n.v.exchange(0);
     s.raster_ms = double(g_tpc.raster_ns.v.exchange(0)) / 1.0e6;
+    s.raster_set_ms = double(g_tpc.raster_set_ns.v.exchange(0)) / 1.0e6;
+    s.raster_load_ms = double(g_tpc.raster_load_ns.v.exchange(0)) / 1.0e6;
+    s.raster_copy_ms = double(g_tpc.raster_copy_ns.v.exchange(0)) / 1.0e6;
+    s.pre_raster_n = g_tpc.pre_raster_n.v.exchange(0);
+    s.pre_raster_ms = double(g_tpc.pre_raster_ns.v.exchange(0)) / 1.0e6;
+    s.pre_px = g_pre_px_log.exchange(0.0f);
+    s.draw_px = g_draw_px_log.exchange(0.0f);
+    s.doc_scale = g_doc_ky.load(std::memory_order_relaxed);
     return s;
 }
 
@@ -1126,6 +1142,54 @@ CachedGlyphPtr get_glyph(FT_Face face, FT_UInt glyph, float px)
     CachedGlyphPtr made = rasterize(lease.face, glyph, px);
     glyph_cache().put(key, made, glyph_bytes_of(*made));
     return made;
+}
+
+// ---- SIMP-50：首帧字形预取 ----
+void set_doc_scale(float zoom_x_dsf)
+{
+    const float v = zoom_x_dsf > 0.0f ? zoom_x_dsf : 0.0f;
+    g_doc_ky.store(v, std::memory_order_relaxed);
+    g_prefetch_left.store(kPrefetchBudget, std::memory_order_relaxed);
+    note_draw_scale(v);
+}
+
+void note_draw_scale(float ky)
+{
+    const float v = ky > 0.0f ? ky : 0.0f;
+    if (std::fabs(g_draw_ky.load(std::memory_order_relaxed) - v) > 1.0e-6f)
+        g_draw_ky.store(v, std::memory_order_relaxed);
+}
+
+void note_draw_px(float px)
+{
+    if (!(px > 0.0f)) return;
+    if (g_draw_px_log.load(std::memory_order_relaxed) == 0.0f)
+        g_draw_px_log.store(px, std::memory_order_relaxed);
+}
+
+bool glyph_prefetch_on()
+{
+    static const bool on = [] {
+        const char* v = std::getenv("SR_TEXT_PREFETCH");
+        return !(v && *v && std::strcmp(v, "0") == 0);
+    }();
+    return on;
+}
+
+void prefetch_glyph(FT_Face face, FT_UInt glyph, float css_px)
+{
+    if (!face || glyph == 0 || !(css_px > 0.0f)) return;
+    // 只用宿主明确下发的倍率：猜错倍率 = 排一次版白栅格化一整章（键里的字号对不上）。
+    const float ky = g_doc_ky.load(std::memory_order_relaxed);
+    if (!(ky > 0.0f)) return;
+    const float px = css_px * ky;
+    if (g_pre_px_log.load(std::memory_order_relaxed) == 0.0f)
+        g_pre_px_log.store(px, std::memory_order_relaxed);
+    if (g_prefetch_left.fetch_sub(1, std::memory_order_relaxed) <= 0) {
+        g_prefetch_left.store(0, std::memory_order_relaxed);
+        return;
+    }
+    (void)get_glyph(face, glyph, px);
 }
 
 // ---- 数学字面（STIX General）----

@@ -79,6 +79,13 @@ void text_prof_dump()
                  g_text_prof.blend_ms, prep,
                  tp.cover_ms, tp.cover_n, tp.cover_lock_ms, tp.cover_fc,
                  tp.lease_lock_ms, tp.lease_n, tp.raster_ms, tp.raster_n);
+    std::fprintf(fp, "R raster=%.1f(n=%lld) set=%.1f load=%.1f copy=%.1f pre_raster=%.1f(n=%lld)\n",
+                 tp.raster_ms, tp.raster_n, tp.raster_set_ms, tp.raster_load_ms,
+                 tp.raster_copy_ms, tp.pre_raster_ms, tp.pre_raster_n);
+    std::fprintf(fp, "S prologue=%.1f between=%.1f tail=%.1f\n",
+                 g_text_prof.prologue_ms, g_text_prof.between_ms, g_text_prof.tail_ms);
+    std::fprintf(fp, "K pre_px=%.2f draw_px=%.2f doc_scale=%.3f\n",
+                 tp.pre_px, tp.draw_px, tp.doc_scale);
     auto top_write = [fp](const char* tag,
                           const std::vector<std::pair<long long, std::string>>& v) {
         std::fprintf(fp, "TOP%s", tag);
