@@ -254,6 +254,8 @@ stats.db.unavailable|The reading database is temporarily unavailable (your file 
 status.db_unavailable|The reading database is temporarily unavailable; this session will not be recorded
 stats.title|Reading Statistics
 stats.subtitle|Your reading footprint at a glance
+stats.caption|Time counts reading dwell only, excluding layout and first decode
+stats.footer.local|Records stay on this device
 stats.nav.overview|Overview
 stats.nav.books|Books
 stats.nav.rhythm|Reading Rhythm
@@ -735,7 +737,7 @@ ui.find.jump_info|Match %d of %d
 math.tex_source|TeX source
 viewer.image.decode_failed|failed to decode this image
 stats.hint.calendar|One cell per day; darker means longer
-stats.hint.hours|Session time spread across the hours it spans
+stats.hint.hours|Session time spread across the hours it spans, in minutes
 stats.hint.books|Share = of total time in range
 stats.hint.completion|By last position; 30 days unopened counts as dropped (all time)
 stats.hint.trend_day|One bar per day
