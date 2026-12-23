@@ -199,6 +199,13 @@ static void math_golden_check(bool update, const std::string& name, const srmath
     else std::printf("[golden] %s 判定=%s (%dx%d)\n", name.c_str(), report.verdict.label(), w, h);
 }
 
+// golden 尺寸口径（SIMP-52，2026-12-24 重录 sqrt/script 时补）：
+//   打印出来的 dims = 布局尺寸 × 2（MathRaster.cpp: W=(layout.width+2*kRasterPad)*kSS，
+//   kRasterPad=6、kSS=2），报错行 `size=<当前>/<golden>` 的前半才是当前值。
+//   本组用例以 t_metrics=nullptr 调 layout_mathml ⇒ 墨迹回调不执行，SdlFont 的墨迹口径
+//   改动影响不到这些 golden；重录原因是批 2 的数学常量：
+//   rw=lround(0.928·fs)（旧 max(18,fs+6)）、根号 dy=t+gapInk（间隙 0.085/0.170em）、
+//   SpaceAfterScript=lround(0.04·fs)。详见 data/golden-math/<platform>/WHY.md。
 // 六个固定用例（参数固定，跨机器可复现）；limits 取行间公式才有上下限与 1.35× 放大。
 static void run_math_goldens(bool update) {
     struct Case { const char* name; const char* mathml; bool display; };

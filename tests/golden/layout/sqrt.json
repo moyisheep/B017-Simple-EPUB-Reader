@@ -1,12 +1,12 @@
 {
   "sample": "sqrt",
-  "size": [168, 88],
+  "size": [154, 78],
   "line_count": 1,
-  "first_indent_px": 16,
-  "line_height_px": 65,
-  "ink_bbox": [16, 21, 157, 85],
-  "lines": [[21, 16, 157]],
-  "dhash": "013115564a020600",
-  "ahash": "fddd8983b30383ff",
-  "md5": "5295221f76511f91435a767f67257bb4"
+  "first_indent_px": 15,
+  "line_height_px": 60,
+  "ink_bbox": [15, 13, 143, 72],
+  "lines": [[13, 15, 143]],
+  "dhash": "013115574d410300",
+  "ahash": "fffd898175fd01ff",
+  "md5": "41be587289cc3d3e0ea0b313d8a340f7"
 }
