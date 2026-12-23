@@ -1282,8 +1282,8 @@ TocListView::RowKind TocListView::RowKindOf(int row) const
 
 int TocListView::RowHeightAt(int row) const
 {
-    // 行高只含文字行本身：L1 的上距由 RowTopGapAt(12) 给，不再在这里再加一次
-    // kGroupGapDip —— 两处各加一遍会让 L1 变成 34+16=50（合并期留下的垂直双计）。
+    // 行高只含文字行本身：层级上距由 RowTopGapAt 一处给，不再在这里再加一次
+    // 组间上距常量 —— 两处各加一遍会让 L1 高出一整档（合并期留下的垂直双计）。
     int base = RowHeight(RowKindOf(row));
     if (Mode() == HoverMode::Grow && row == m_growRow && row >= 0)
         return base + static_cast<int>(std::lround(20 * DpiS()));   // 多出的一行（正文 14 + 行距）
