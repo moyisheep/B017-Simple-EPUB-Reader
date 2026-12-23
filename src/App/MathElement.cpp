@@ -8,6 +8,7 @@
 #include <litehtml/render_item.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <tuple>
@@ -256,6 +257,21 @@ void el_math::measure() {
     };
     tm.ascent = [this](int sz, bool b, bool i) { return font_rec(sz, b, i).asc; };
     tm.descent = [this](int sz, bool b, bool i) { return font_rec(sz, b, i).desc; };
+    // 墨迹盒：间隔/根号顶线右端/重音贴合都按墨迹量（见 MathLayout.h MathOp::ink_*）。
+    tm.ink_bbox = [this](const std::string& t, int sz, bool b, bool i,
+                         int* l, int* top, int* r, int* bottom) -> bool {
+        const FontRec f = font_rec(sz, b, i);
+        if (!f.h) return false;
+        float fl = 0, ft = 0, fr = 0, fb = 0;
+        if (!render::sdl_detail::text_ink_box(f.h, t.c_str(), static_cast<float>(sz),
+                                              &fl, &ft, &fr, &fb))
+            return false;
+        *l = static_cast<int>(std::lround(fl));
+        *top = static_cast<int>(std::lround(ft));
+        *r = static_cast<int>(std::lround(fr));
+        *bottom = static_cast<int>(std::lround(fb));
+        return true;
+    };
     // 度量身份（族名 + 数学字面可用性）：参与排版缓存键，换字体/换书不会串用。
     // 私有字体变更由 PortableContainer::sync_private_fonts 清缓存兜底。
     {
@@ -267,6 +283,9 @@ void el_math::measure() {
             mix(static_cast<unsigned char>(*p));
         mix(render::sdl_detail::math_font_available() ? 1u : 0u);
         mix(static_cast<std::uint64_t>(root_fs_));
+        // 几何口径版本：接入墨迹盒后，同一字体/字号会产出与旧口径不同的排版，
+        // 必须让进程级 LRU 失效（否则重排/缩放回退会命中旧几何）。
+        mix(0x535232303034ULL);   // "SR2004" = SIMP-52 ink-bbox 口径
         tm.tag = tag;
     }
 
@@ -391,13 +410,35 @@ void el_math::draw(litehtml::uint_ptr hdc, litehtml::pixel_t x, litehtml::pixel_
             continue;
         }
         if (op.kind == OpKind::HLine) {
+            // 横/竖线一律**整数 DIP**落位与整数厚度：容器侧 push_clip 用 (int) 截断、
+            // fill_rect 用 lround，两者对 `y − thick/2` 这种半像素相位会算到相邻行而
+            // **交集为空**——奇数厚度（1 DIP）的分式条因此整条消失（SIMP-52 实测，
+            // 24 px 字号下 6 个分式 2 个 0 行；同时刻 thick=2 的条两行满值）。
+            // 改成整数取值后两条路径落在同一行，不再相消。
             const int thick = std::max(1, op.thick);
+            const bool vertical = (op.y2 != op.y1) && (op.x2 == op.x1);
+            const int x1 = static_cast<int>(std::lround(op.x1));
+            const int y1 = static_cast<int>(std::lround(op.y1));
+            const int x2 = static_cast<int>(std::lround(op.x2));
+            const int y2 = static_cast<int>(std::lround(op.y2));
+            litehtml::position box;
+            if (vertical) {
+                // 竖线：宽 thick、高 |y2−y1|（menclose 左右底、长除竖干、msline 竖线）
+                const int top = std::min(y1, y2);
+                box = litehtml::position(pos.x + x1 - thick / 2, pos.y + top,
+                                         litehtml::pixel_t(thick),
+                                         litehtml::pixel_t(std::max(1, std::abs(y2 - y1))));
+            } else {
+                const int left = std::min(x1, x2);
+                const int top = y1 - thick / 2;
+                box = litehtml::position(pos.x + left, pos.y + top,
+                                         litehtml::pixel_t(std::max(1, std::abs(x2 - x1))),
+                                         litehtml::pixel_t(thick));
+            }
             litehtml::background_layer layer;
-            layer.border_box = litehtml::position(
-                pos.x + op.x1, pos.y + op.y1 - litehtml::pixel_t(thick / 2.0f),
-                litehtml::pixel_t(op.x2 - op.x1), litehtml::pixel_t(thick));
-            layer.origin_box = layer.border_box;
-            layer.clip_box = layer.border_box;
+            layer.border_box = box;
+            layer.origin_box = box;
+            layer.clip_box = box;
             layer.repeat = litehtml::background_repeat_no_repeat;
             cont->draw_solid_fill(hdc, layer, op_color(color, op), clip_chain);
         } else if (op.kind == OpKind::Radical) {
@@ -424,11 +465,14 @@ void el_math::draw(litehtml::uint_ptr hdc, litehtml::pixel_t x, litehtml::pixel_
                 glyphW = std::max(glyphW,
                                   static_cast<int>(cont->text_width("\xE2\x88\x9A", f.h)));
             }
+            // 顶线与竖干同厚（RadicalRuleThickness），且与 HLine 一样按整数 DIP 落位：
+            // 半像素相位会被容器 clip/lround 的分歧吃掉（见上面 HLine 分支的注释）。
+            const int rt = std::max(1, op.thick);
             auto fill_h = [&](int x1, int y1, int x2) {
                 litehtml::background_layer layer;
                 layer.border_box = litehtml::position(
-                    pos.x + x1, pos.y + y1, litehtml::pixel_t(std::max(1, x2 - x1)),
-                    litehtml::pixel_t(1));
+                    pos.x + x1, pos.y + y1 - rt / 2, litehtml::pixel_t(std::max(1, x2 - x1)),
+                    litehtml::pixel_t(rt));
                 layer.origin_box = layer.border_box;
                 layer.clip_box = layer.border_box;
                 layer.repeat = litehtml::background_repeat_no_repeat;
@@ -441,7 +485,7 @@ void el_math::draw(litehtml::uint_ptr hdc, litehtml::pixel_t x, litehtml::pixel_
             if (glyphTop > lineY + 2) {
                 litehtml::background_layer layer;
                 layer.border_box = litehtml::position(
-                    pos.x + stemX, pos.y + lineY, litehtml::pixel_t(1),
+                    pos.x + stemX - rt / 2, pos.y + lineY, litehtml::pixel_t(rt),
                     litehtml::pixel_t(glyphTop - lineY));
                 layer.origin_box = layer.border_box;
                 layer.clip_box = layer.border_box;

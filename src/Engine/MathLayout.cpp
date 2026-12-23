@@ -366,6 +366,70 @@ int scaled(int fs, double f) {
     return std::max(9, static_cast<int>(std::lround(static_cast<double>(fs) * f)));
 }
 
+// 数学横线厚度（DIP）：OpenType MATH 的 FractionRuleThickness = RadicalRuleThickness
+// = 0.068em（STIX Two Math 2.13 MATH 表直读 68/1000）。分式条、根号顶线与竖干、
+// menclose 四边、mstack/长除线共用这一个 token；**目录发丝线是另一套口径（恒 1 设备
+// 像素），两套不许互相套用**（SIMP-61）。落到设备像素的取整在绘制端做。
+int math_rule_px(int fs) {
+    return std::max(1, static_cast<int>(std::lround(0.068 * static_cast<double>(fs))));
+}
+
+
+// 盒内墨迹包围盒（相对盒顶/盒左，y 向下为正）。没有墨迹度量的图元按盒边算。
+// 用途：根号顶线到被开方数的间隙、顶线右端、上下限与算子的间隙、重音贴合 —— 一律墨迹口径。
+// 为什么不能沿用盒边：STIX 的 x 墨迹顶只有 0.450em、A 是 0.674em、∫ 墨迹右缘比 advance
+// 多 0.180em ⇒ 同一条规则在不同字形上会差 0.2~0.3em（SIMP-52 实测间隙 0–13 px 漂移）。
+struct BoxInk {
+    bool known = false;
+    int l = 0, t = 0, r = 0, b = 0;
+};
+
+BoxInk ink_of(const Box& box) {
+    BoxInk k;
+    for (const auto& op : box.ops) {
+        int l = 0, t = 0, r = 0, bb = 0;
+        bool ok = false;
+        switch (op.kind) {
+            case OpKind::Text:
+                if (!op.ink_known) break;
+                l = op.x + op.ink_l;
+                r = op.x + op.ink_r;
+                t = op.y - op.ink_t;
+                bb = op.y + op.ink_b;
+                ok = true;
+                break;
+            case OpKind::HLine: {
+                const int half = std::max(1, op.thick) / 2;
+                l = std::min(op.x1, op.x2);
+                r = std::max(op.x1, op.x2);
+                t = std::min(op.y1, op.y2) - half;
+                bb = std::max(op.y1, op.y2) + half;
+                ok = true;
+                break;
+            }
+            case OpKind::Radical:
+                l = op.x; r = op.x2; t = op.y; bb = op.y2;
+                ok = true;
+                break;
+        }
+        if (!ok) continue;
+        if (!k.known) { k.l = l; k.r = r; k.t = t; k.b = bb; k.known = true; }
+        else {
+            k.l = std::min(k.l, l); k.r = std::max(k.r, r);
+            k.t = std::min(k.t, t); k.b = std::max(k.b, bb);
+        }
+    }
+    if (!k.known) { k.l = 0; k.r = box.w; k.t = 0; k.b = box.h; }
+    return k;
+}
+
+// 根号顶线到被开方数的**墨迹**间隙（STIX RadicalVerticalGap / DisplayStyleVerticalGap）。
+// display 由调用方传入（t_displaystyle 在本函数之后才声明）。
+int radical_gap_px(int fs, bool display) {
+    const double em = display ? 0.170 : 0.085;
+    return std::max(1, static_cast<int>(std::lround(em * static_cast<double>(fs))));
+}
+
 int utf8_cp_count(const std::string& s) {
     int n = 0;
     for (unsigned char c : s) if ((c & 0xC0) != 0x80) ++n;
@@ -483,6 +547,16 @@ Box layout_text(const MNode& n, int fs, bool default_italic) {
     op.italic = italic;
     op.color = t_color;
     op.text = n.text;
+    // 墨迹盒：有真实度量就取（这是「盒 ≠ 墨迹」的唯一出口，间隔/顶线右端/重音贴合都用它）
+    if (t_metrics && t_metrics->ink_bbox) {
+        int il = 0, it = 0, ir = 0, ib = 0;
+        if (t_metrics->ink_bbox(n.text, fs, bold, italic, &il, &it, &ir, &ib)) {
+            op.ink_l = il; op.ink_r = ir;
+            op.ink_t = -it;      // ink_t：基线上方为正
+            op.ink_b = ib;       // ink_b：基线下方为正
+            op.ink_known = true;
+        }
+    }
     b.ops.push_back(std::move(op));
     return b;
 }
@@ -809,6 +883,7 @@ Box layout_seq(const std::vector<MNode>& ch, int fs) {
                 MathOp ln;
                 ln.kind = OpKind::HLine;
                 ln.x1 = x; ln.y1 = 0; ln.x2 = x; ln.y2 = d.h - 1;
+                ln.thick = math_rule_px(fs);
                 d.ops.push_back(std::move(ln));
             };
             add_bar(1);
@@ -867,13 +942,19 @@ Box make_delim(const std::string& s, int inner_h, int baseline, int fs) {
     return b;
 }
 
-int bar_thickness(const MNode& n) {
-    const std::string v = lower_tag(attr_val(n, "linethickness", "1"));
+
+// linethickness：MathML Core §3.5.1 只认 length-percentage，缺省/非法一律回落
+// FractionRuleThickness；百分比相对该默认值。thin/medium/thick 是**本引擎扩展**
+// （Core 没有这三个关键字），映射 1/3/5 DIP。
+int bar_thickness(const MNode& n, int fs) {
+    const std::string v = lower_tag(attr_val(n, "linethickness", ""));
+    if (v.empty()) return math_rule_px(fs);
     if (v == "thin") return 1;
-    if (v == "medium") return 2;
-    if (v == "thick") return 4;
+    if (v == "medium") return 3;
+    if (v == "thick") return 5;
     if (v == "0" || v == "0px" || v == "0em") return 0;
-    return std::clamp(parse_len_px(v, FS_MAIN, 1, 1), 0, 8);
+    const int base = math_rule_px(fs);
+    return std::clamp(parse_len_px(v, fs, base, base), 0, 8);
 }
 
 Box layout_frac(const MNode& n, int fs) {
@@ -901,7 +982,7 @@ Box layout_frac(const MNode& n, int fs) {
     Box b;
     Box num = n.ch.size() > 0 ? layout(n.ch[0], fs) : Box{};
     Box den = n.ch.size() > 1 ? layout(n.ch[1], fs) : Box{};
-    const int thick = bar_thickness(n);
+    const int thick = bar_thickness(n, fs);
     const int axis = std::max(2, fs / 4);
     const int clear = std::max(2, fs / 6);
     b.w = std::max(num.w, den.w) + PAD;
@@ -962,13 +1043,18 @@ Box layout_msubsup(const MNode& n, int fs) {
                      parse_len_px(attr_val(n, "superscriptshift"), fs, fs, 0);
     const int drop = std::max(3, fs / 3) +
                      parse_len_px(attr_val(n, "subscriptshift"), fs, fs, 0);
-    b.w = base.w + std::max(sub.w, sup.w);
+    // 脚本起点 = advance + max(0, 墨迹右缘 − advance) + SpaceAfterScript(0.04em)
+    // （∫ 的墨迹比 advance 多 0.180em，按 advance 排会贴着笔画；SIMP-52 实测 0–1 px）
+    const BoxInk baseInk = ink_of(base);
+    const int scriptX = base.w + std::max(0, baseInk.r - base.w)
+        + std::max(1, static_cast<int>(std::lround(0.04 * static_cast<double>(fs))));
+    b.w = scriptX + std::max(sub.w, sup.w);
     const int subBottom = base.base + drop + (sub.h - sub.base);
     const int supBottom = base.base - rise + (sup.h - sup.base);
     b.h = std::max({base.h, subBottom, supBottom});
     b.base = base.base;
-    translate(sup, base.w, base.base - rise - sup.base);
-    translate(sub, base.w, base.base + drop - sub.base);
+    translate(sup, scriptX, base.base - rise - sup.base);
+    translate(sub, scriptX, base.base + drop - sub.base);
     b.content = base.content || sub.content || sup.content;
     for (auto& op : base.ops) b.ops.push_back(std::move(op));
     for (auto& op : sup.ops) b.ops.push_back(std::move(op));
@@ -981,18 +1067,29 @@ Box layout_sqrt(const MNode& n, int fs) {
     // MathML 规范：msqrt 的多个子元素按隐式 mrow 处理（测试页大量使用
     // <msqrt>1+<msqrt>1+x</msqrt></msqrt>），只取首子会丢掉其余内容。
     Box rad = n.ch.empty() ? Box{} : layout_seq(n.ch, fs);
-    const int rw = std::max(18, fs + 6);
-    b.w = rad.w + rw;
-    b.h = rad.h + 8;
-    b.base = rad.base + 6;
+    // √ 的 advance = 0.928em（STIX）；旧值 max(18, fs+6) 在 fs24 下多留 8 px 空白。
+    const int rw = std::max(10, static_cast<int>(std::lround(0.928 * static_cast<double>(fs))));
+    const int t = math_rule_px(fs);
+    const int gapInk = radical_gap_px(fs, t_displaystyle);
+    const int headInset = std::max(1, static_cast<int>(std::lround(0.06 * static_cast<double>(fs))));
+    const int dx = std::max(1, rw - headInset);
+    // 内容下移量：让**被开方体墨迹顶**落在「顶线底边 + gapInk」，而不是按 ascent 顶。
+    const BoxInk radInk = ink_of(rad);
+    const int dy = std::max(1, t + gapInk - radInk.t);
+    b.w = rad.w + dx;
+    b.h = rad.h + dy;
+    b.base = rad.base + dy;
     b.content = rad.content;
     MathOp radical;
     radical.kind = OpKind::Radical;
-    radical.x = 0; radical.y = 4;
-    radical.x2 = b.w; radical.y2 = b.h;
+    radical.x = 0; radical.y = 0;
+    // 顶线右端停在被开方体墨迹右缘 +1（旧值画到盒右缘，实测悬垂 4–5 px）
+    radical.x2 = dx + radInk.r + 1;
+    radical.y2 = b.h;
     radical.size = rw;   // 根号字形预留宽（顶线自此右缘起画）
+    radical.thick = t;   // 顶线与竖干同厚（RadicalRuleThickness）
     b.ops.push_back(std::move(radical));
-    translate(rad, rw - 4, 6);
+    translate(rad, dx, dy);
     for (auto& op : rad.ops) b.ops.push_back(std::move(op));
     return b;
 }
@@ -1002,19 +1099,39 @@ Box layout_root(const MNode& n, int fs) {
     Box b;
     Box rad = n.ch.size() > 0 ? layout(n.ch[0], fs) : Box{};
     Box idx = n.ch.size() > 1 ? layout(n.ch[1], scaled(fs, 0.7)) : Box{};
-    const int rw = std::max(18, fs + 6);
-    b.w = std::max(rad.w + rw, rw + idx.w);
-    b.h = std::max(rad.h + 8, idx.h + 6);
-    b.base = rad.base + 6;
+    const int rw = std::max(10, static_cast<int>(std::lround(0.928 * static_cast<double>(fs))));
+    const int t = math_rule_px(fs);
+    const int gapInk = radical_gap_px(fs, t_displaystyle);
+    const int headInset = std::max(1, static_cast<int>(std::lround(0.06 * static_cast<double>(fs))));
+    const int dx = std::max(1, rw - headInset);
+    const BoxInk radInk = ink_of(rad);
+    const BoxInk idxInk = ink_of(idx);
+    const int dy = std::max(1, t + gapInk - radInk.t);
+    // 根指数放到钩子**左上**（MathML3 §3.5.4 / 所有浏览器口径；旧实现放在右上、被顶线横穿）。
+    // 指数底边 = 根号墨迹底 − 0.55 × 根号墨迹高（STIX RadicalDegreeBottomRaisePercent）；
+    // 整根式向右让位 max(0, degW + 0.065em − 0.335em)（KernBeforeDegree/KernAfterDegree）。
+    const int radInkH = std::max(1, radInk.b - radInk.t);
+    const int idxBottomFromRadTop = radInk.t + static_cast<int>(
+        std::lround(static_cast<double>(radInkH) * 0.55));
+    const int idxTopY = std::max(0, idxBottomFromRadTop - idxInk.b);
+    // 指数整体在根号左侧：让位量 = 指数宽 + KernBeforeDegree（0.065em）
+    const int idxW = idx.w > 0
+        ? idx.w + static_cast<int>(std::lround(0.065 * static_cast<double>(fs))) : 0;
+    b.w = idxW + dx + rad.w;
+    b.h = std::max(dy + rad.h, idxTopY + idx.h);
+    b.base = dy + rad.base;
     b.content = rad.content || idx.content;
     MathOp radical;
     radical.kind = OpKind::Radical;
-    radical.x = 0; radical.y = 4;
-    radical.x2 = rw + rad.w; radical.y2 = b.h;
+    radical.x = idxW; radical.y = 0;
+    // 顶线自钩子竖干起、停在被开方体墨迹右缘 +1（指数在左侧，天然不进指数区）
+    radical.x2 = idxW + dx + radInk.r + 1;
+    radical.y2 = b.h;
     radical.size = rw;   // 与 msqrt 一致：画家按预留头部宽限幅钩子字形
+    radical.thick = t;   // 顶线与竖干同厚（RadicalRuleThickness）
     b.ops.push_back(std::move(radical));
-    translate(rad, rw - 4, 6);
-    translate(idx, b.w - idx.w, 0);
+    translate(rad, idxW + dx, dy);
+    translate(idx, 0, idxTopY);
     for (auto& op : rad.ops) b.ops.push_back(std::move(op));
     for (auto& op : idx.ops) b.ops.push_back(std::move(op));
     return b;
@@ -1039,13 +1156,16 @@ Box layout_inline_limits(const MNode& n, int fs, bool has_under, bool has_over) 
         ? layout(n.ch[has_under ? 2 : 1], scaled(fs, 0.7)) : Box{};
     const int rise = std::max(4, fs * 2 / 5);
     const int drop = std::max(3, fs / 3);
-    b.w = base.w + std::max(under.w, over.w);
+    const BoxInk baseInk = ink_of(base);
+    const int scriptX = base.w + std::max(0, baseInk.r - base.w)
+        + std::max(1, static_cast<int>(std::lround(0.04 * static_cast<double>(fs))));
+    b.w = scriptX + std::max(under.w, over.w);
     const int subBottom = base.base + drop + (under.h - under.base);
     const int supBottom = base.base - rise + (over.h - over.base);
     b.h = std::max({base.h, subBottom, supBottom});
     b.base = base.base;
-    if (over.h > 0) translate(over, base.w, base.base - rise - over.base);
-    if (under.h > 0) translate(under, base.w, base.base + drop - under.base);
+    if (over.h > 0) translate(over, scriptX, base.base - rise - over.base);
+    if (under.h > 0) translate(under, scriptX, base.base + drop - under.base);
     b.content = base.content || under.content || over.content;
     for (auto& op : base.ops) b.ops.push_back(std::move(op));
     for (auto& op : over.ops) b.ops.push_back(std::move(op));
@@ -1061,14 +1181,22 @@ Box layout_underover(const MNode& n, int fs) {
     // 上下限类（∑/∏ 的 limits）按 TeX 口径用小一号字排版。
     Box under = n.ch.size() > 1 ? layout(n.ch[1], scaled(fs, 0.7)) : Box{};
     Box over = n.ch.size() > 2 ? layout(n.ch[2], scaled(fs, 0.7)) : Box{};
-    const int gap = std::max(1, fs / 9);
+    // 上下限间隙 = UpperLimitGapMin/LowerLimitGapMin = 0.135em，且**墨迹到墨迹**
+    // （旧实现 fs/9 且按盒边量，实测 limit 贴死算子的上下尖 = 0 px）。
+    const int gap = std::max(1, static_cast<int>(std::lround(0.135 * static_cast<double>(fs))));
+    const BoxInk opInk = ink_of(op);
+    const BoxInk overInk = ink_of(over);
+    const BoxInk underInk = ink_of(under);
     b.w = std::max({op.w, under.w, over.w}) + PAD;
-    b.h = over.h + gap + op.h + gap + under.h;
-    b.base = over.h + gap + op.base;
+    // over/under 为空时 ink_of 回退盒边（0）；max(0,·) 保证盒顶不被拉负
+    const int opY = std::max(0, overInk.b + gap - opInk.t);          // 上：overInk.b + gap = opInk.t
+    const int underY = std::max(opY, opY + opInk.b + gap - underInk.t);  // 下：opInk.b + gap = underInk.t
+    b.h = std::max(underY + under.h, opY + op.h);
+    b.base = opY + op.base;
     b.content = op.content || under.content || over.content;
     translate(over, (b.w - over.w) / 2, 0);
-    translate(op, (b.w - op.w) / 2, over.h + gap);
-    translate(under, (b.w - under.w) / 2, over.h + gap + op.h + gap);
+    translate(op, (b.w - op.w) / 2, opY);
+    translate(under, (b.w - under.w) / 2, underY);
     for (auto& x : {&over, &op, &under})
         for (auto& op2 : x->ops) b.ops.push_back(std::move(op2));
     return b;
@@ -1373,6 +1501,7 @@ Box layout_enclosed(const MNode& n, int fs) {
         MathOp op;
         op.kind = OpKind::HLine;
         op.x1 = x1; op.y1 = y1; op.x2 = x2; op.y2 = y2;
+        op.thick = math_rule_px(fs);   // 与分式条同一个 token
         b.ops.push_back(std::move(op));
     };
     for (const auto& t : toks) {
@@ -1485,6 +1614,7 @@ Box layout_mstack(const MNode& n, int fs) {
         if (std::find(lineAfter.begin(), lineAfter.end(), static_cast<int>(i)) != lineAfter.end()) {
             MathOp ln; ln.kind = OpKind::HLine;
             ln.x1 = 0; ln.y1 = y; ln.x2 = maxw; ln.y2 = y;
+            ln.thick = math_rule_px(fs);
             out.ops.push_back(ln);
             y += GAP;
         }
@@ -1510,6 +1640,7 @@ Box layout_mlongdiv(const MNode& n, int fs) {
         y += quotient.h + GAP / 2;
         MathOp ln; ln.kind = OpKind::HLine;
         ln.x1 = divisor.w + gap; ln.y1 = y; ln.x2 = divisor.w + gap + bodyW; ln.y2 = y;
+        ln.thick = math_rule_px(fs);
         out.ops.push_back(ln);
         y += GAP / 2;
     }
@@ -1523,6 +1654,7 @@ Box layout_mlongdiv(const MNode& n, int fs) {
     MathOp vl; vl.kind = OpKind::HLine;
     vl.x1 = divisor.w + gap / 2; vl.y1 = bodyTop;
     vl.x2 = divisor.w + gap / 2; vl.y2 = y;
+    vl.thick = math_rule_px(fs);
     out.ops.push_back(vl);
     out.w = w; out.h = y; out.base = bodyTop + dividend.base;
     return out;
