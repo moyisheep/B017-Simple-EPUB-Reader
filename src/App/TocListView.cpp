@@ -317,7 +317,10 @@ void TocListView::DrawHeaderIdle(wxDC& dc)
     dc.SetBrush(wxBrush(uikit::Col(tk.window_bg)));
     dc.DrawRectangle(0, 0, GetClientSize().x, ListTop());
     // spec §23：15 / 600 / 行高 21，颜色不降灰度（主文字色）；上 12 / 下 10 / 左右 12。
-    wxFont f = uikit::Font(15.0);
+    // spec §23 的 15 是**像素**字号；uikit::Font(double) 收的是 pt（15pt ≈ 20px），
+    // 上一版因此把表头画大了约三分之一。这里直接给像素字号。
+    wxFont f = GetFont();
+    f.SetPixelSize(wxSize(0, std::max(9, static_cast<int>(std::lround(15 * DpiS())))));
     f.SetWeight(600);
     dc.SetFont(f);
     const wxString title = wxString::FromUTF8(HeaderTitle().c_str());
@@ -923,7 +926,7 @@ int TocListView::RowTopGapAt(int row) const
 {
     if (row < 0 || row >= static_cast<int>(m_rows.size())) return 0;
     // 「细线到首行 10」由表头高度承担（见 FilterH/HeaderHairlineY），这里只管层间上距。
-    static constexpr int kGapDip[5] = { 14, 10, 5, 3, 2 };
+    static constexpr int kGapDip[5] = { 14, 10, 8, 4, 4 };
     const int lvl = std::clamp(m_rows[static_cast<size_t>(row)].depth, 0, 4);
     return static_cast<int>(std::lround(kGapDip[lvl] * DpiS()));
 }
@@ -1323,8 +1326,9 @@ TocListView::RowKind TocListView::RowKindOf(int row) const
 
 int TocListView::LineHeightDip(int depth) const
 {
-    // spec §23：文本行高 L1 20 / L2 18 / L3 17 / L4–L5 16（两行之间不留额外间距）。
-    static constexpr int kLineDip[5] = { 20, 18, 17, 16, 16 };
+    // spec §12/§23 定稿：节距 36/30/26/22/22 = 行高 22/20/18/18/18 + 上距 14/10/8/4/4
+    // （两行折行时 0 间距，行高 ×2）。
+    static constexpr int kLineDip[5] = { 22, 20, 18, 18, 18 };
     return kLineDip[std::clamp(depth, 0, 4)];
 }
 
@@ -1704,21 +1708,16 @@ void TocListView::OnPaint(wxPaintEvent&)
         // 卷行 = 顶级分组行：小字重600 + 第三档灰度，上方 1px 分隔线（不进滚动条留白）。
         const bool group = !n.children.empty() && r.depth == 0;
 
-        if (selected) {
-            // SIMP-45 + Gemini 2026-12-23：当前项 = **整行圆角底块**（不用左侧竖条）。
-            // 几何：左缘 6、右缘 sz.x − 6（220 宽面板上即 6..214、宽 208），比标题区
-            // 宽出一点把行「包住」；高 30 行内垂直居中、圆角 4；标题在块内左右各留 6。
-            const int blockH = std::min(rowH, static_cast<int>(std::lround(30 * DpiS())));
-            const int bx = static_cast<int>(std::lround(6 * DpiS()));
-            const int bw = std::max(0, sz.x - bx * 2);
+        // 底块（spec §23 定稿）：高 = 行高（上下 0 外扩，L5 只剩 4 DIP 外扩即黏连）、
+        // 左缘 6 / 右缘 sz.x − 6、圆角 3；**悬停块与选中块同边界**（悬停曾整行铺满，
+        // 宽度会跳变）；两行折行时行高已是两行之和，块自然包住两行。
+        const int bx = static_cast<int>(std::lround(6 * DpiS()));
+        const int bw = std::max(0, sz.x - bx * 2);
+        const int brad = static_cast<int>(std::lround(3 * DpiS()));
+        if (selected || row == m_hover) {
             dc.SetPen(*wxTRANSPARENT_PEN);
-            dc.SetBrush(wxBrush(col(tk.bg_row_active)));
-            dc.DrawRoundedRectangle(bx, y + (rowH - blockH) / 2, bw, blockH,
-                                    static_cast<int>(std::lround(4 * DpiS())));
-        } else if (row == m_hover) {
-            dc.SetPen(*wxTRANSPARENT_PEN);
-            dc.SetBrush(wxBrush(col(tk.hover_bg)));
-            dc.DrawRectangle(0, y, sz.x, rowH);
+            dc.SetBrush(wxBrush(col(selected ? tk.bg_row_active : tk.hover_bg)));
+            dc.DrawRoundedRectangle(bx, y, bw, rowH, brad);
         }
 
         // spec §12：**所有 L1 组之间的分隔线全部删除**——行与行靠留白、字号与
