@@ -333,6 +333,13 @@ void TocListView::DrawHeaderIdle(wxDC& dc)
     dc.SetTextForeground(uikit::Col(tk.text_primary));
     const wxString shown = uikit::Ellipsize(dc, title, room);
     m_headerTruncated = (shown != title);
+    if (wrap_dbg_on()) {
+        std::fprintf(stderr, "hdr: room=%.1f textW=%.1f shownW=%.1f trunc=%d client_w=%.1f%c",
+                     static_cast<double>(room), static_cast<double>(dc.GetTextExtent(title).x),
+                     static_cast<double>(dc.GetTextExtent(shown).x), m_headerTruncated ? 1 : 0,
+                     static_cast<double>(GetClientSize().x), 10);
+        std::fflush(stderr);
+    }
     dc.DrawText(shown, padX, top);
     // 全表唯一的分隔线：表头下方 1 根（spec §23；Paper #E5E5E5 / Ink #2E2E2E ≈ 主题 border）。
     dc.SetPen(wxPen(uikit::Col(tk.border), 1));
