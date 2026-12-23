@@ -58,6 +58,9 @@ public:
     // 悬浮全名：单行横向延伸的覆盖窗（栏内只盖本行，越栏后按正文行距网格加高）。
     bool SaveHoverProbe(const std::string& path, std::string* diag = nullptr);
     bool TipVisible() const;
+    bool TipActive() const { return m_tipOverlayActive; }   // Esc 分段：第一段只收浮层
+    // 三态拆分（HostNav sync_nav）：写入计数，用来判「同值不重写」。
+    int SelWriteCount() const { return m_selWrites; }
     // 取证：浮层屏幕矩形（与目录面板矩形同一坐标系：屏幕坐标）。
     wxRect TipScreenRectForProbe() const;
     // 浮层改为**主窗内叠加**（与底部提示带同一套）：不建窗口，由画布 paint 末尾画，
@@ -129,6 +132,10 @@ public:
     // 浮层 dwell：同会话首次 400 ms，其后 0 ms；隐藏后 500 ms 内重入也算 0 ms。
     int TipDwellMs() const;
     static long long TipNowMs();
+    // 当前行填充 90 ms 进 / 0 出（系统「减少动画」时归 0）。
+    void StartSelAnim(int node);
+    void OnAnimTimer(wxTimerEvent&);
+    int RowOfNode(int node) const;
     int TipShowCount() const { return m_tipShows; }
     int TipHideCount() const { return m_tipHides; }
     std::string ProbeHoverLoop();    // 根因取证：覆盖窗与光标/离开事件的闭环
@@ -292,6 +299,15 @@ private:
     std::vector<int> m_paintDepth;
     std::vector<std::string> m_paintLabel;
     // 浮层 dwell 状态（决策表 toc_popup_dwell_ms）。
+    wxTimer m_animTimer;
+    int m_animNode = -1;
+    int m_selWrites = 0;   // SetSelectedNode 实际写入次数（判「同值不重写」）
+    long long m_animStartMs = 0;
+    // 行布局缓存（room）：键 = 面板宽 + 主题快照地址 + 行数。
+    mutable std::vector<int> m_roomCache;
+    mutable int m_roomCacheW = -1;
+    mutable const void* m_roomCacheTheme = nullptr;
+    mutable int m_roomCacheRows = -1;
     bool m_tipEverShown = false;
     long long m_tipHiddenAtMs = 0;
     int m_tipShows = 0;         // 覆盖窗显示/隐藏次数（闪烁 = 同一行反复 show/hide）

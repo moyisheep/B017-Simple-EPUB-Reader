@@ -707,6 +707,7 @@ void poll_hooks_part4(const std::string& dir)
                     else if (k == "home") code = WXK_HOME;
                     else if (k == "end") code = WXK_END;
                     else if (k == "return") code = WXK_RETURN;
+                    else if (k == "esc") code = WXK_ESCAPE;   // Esc 两段判据：第一段只收浮层
                     if (code == WXK_NONE) {
                         if (rf) {
                             rf << "step" << step << " key=" << k << " skipped=1\n";
