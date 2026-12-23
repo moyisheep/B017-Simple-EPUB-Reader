@@ -86,12 +86,12 @@ int main()
     CHECK(tiny[1].key == "frame_rate");
     CHECK(tiny[1].text == "F60");
 
-    // 没有 short_text 的段：明细哨兵是空操作
+    // 没有 short_text 的段：明细哨兵是空操作——只给哨兵时一段都不丢（宁可溢出也不乱丢）
     const auto noShort = status_fields::fit(
         { { "page", "12/49", "" }, { "zoom", "100%", "" } }, 70, measure,
-        { status_fields::kShedDetail, "zoom" }, keepPP, 0);
-    CHECK(noShort.size() == 2);                   // 50+40=90 > 70，但哨兵不丢东西
-    CHECK(status_fields::total_width(noShort, measure, 0) == 90);
+        { status_fields::kShedDetail }, keepPP, 0);
+    CHECK(noShort.size() == 2);
+    CHECK(status_fields::total_width(noShort, measure, 0) == 90);   // 仍 90 > 70：哨兵不丢字段
 
     // 7) open_time 排在明细哨兵之后：先降级成短值，再考虑整段丢弃（C18）
     const std::vector<Seg> openSegs = {
