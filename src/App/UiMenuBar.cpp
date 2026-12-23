@@ -1,7 +1,7 @@
 // UiMenuBar.cpp —— 自绘菜单栏与主题化下拉弹层（见 UiMenuBar.h）。
 //
-// 布局口径（DIP 缩放）：顶栏高 30，条目左右内边距 10；下拉行高 28，分隔 9，
-// 图标列 22，快捷键右对齐（条目标签以 \t 分隔快捷键文本）。
+// 布局口径（DIP，spec §13 顶栏 / §9 下拉）：顶栏高 28、左内边距 6、项内 10；
+// 下拉项高 30、容器内边距 12/6、图标列 16、快捷键列固定 60 右对齐（条目标签以反斜杠 t 分隔快捷键文本）、圆角 8。
 // 绘制元素（勾、单选点、子菜单箭头）全部矢量，不依赖符号字体。
 #include "UiMenuBar.h"
 #include "ChromeMetrics.h"
@@ -91,12 +91,27 @@ constexpr int kPopupCornerDip = chrome_metrics::popup_corner_dip;
 // 菜单文字是 12 DIP，所以勾/单选圈/子菜单三角一律按 16 DIP 的盒子画。
 constexpr int kIconDip = 16;
 
-wxFont menu_text_font(wxWindow* w)
+// 下拉项字号 13/18（spec §9）——顶栏 12/16（spec §13）与下拉项是两个角色：
+// 顶栏是 chrome 带上的标签，下拉项是抬升面上的可点行。
+constexpr int kPopupTextDip = 13;
+
+wxFont menu_text_font(wxWindow* w, int dipPx = kMenuTextDip)
 {
     wxFont f = w ? w->GetFont() : wxFont();
-    const int px = w ? w->FromDIP(kMenuTextDip) : kMenuTextDip;
+    const int px = w ? w->FromDIP(dipPx) : dipPx;
     f.SetPixelSize(wxSize(0, px));
     return f;
+}
+
+// 把 fg 按 alpha 混到 bg 上（本兼容层的文字色不接受 alpha，禁用态靠混色表达）。
+wxColour fade(const wxColour& fg, const wxColour& bg, float alpha)
+{
+    const auto ch = [&](unsigned char a, unsigned char b) {
+        return static_cast<unsigned char>(static_cast<float>(b) +
+                                          (static_cast<float>(a) - static_cast<float>(b)) * alpha +
+                                          0.5f);
+    };
+    return wxColour(ch(fg.Red(), bg.Red()), ch(fg.Green(), bg.Green()), ch(fg.Blue(), bg.Blue()));
 }
 
 } // namespace
@@ -111,7 +126,7 @@ public:
     {
         SetBackgroundStyle(wxBG_STYLE_PAINT);
         SetCornerRadiusDip(kPopupCornerDip);
-        SetFont(menu_text_font(this));
+        SetFont(menu_text_font(this, kPopupTextDip));
         // 注意：这里**故意不 SetBackgroundColour**。设了它，paint_one 的「背景填充」判据
         // 会把弹层整块矩形填成底色（SdlCompatWindow.cpp 的 fillWanted），四角又被涂死，
         // 圆角就成假的了；底色与边框统一由 Render() 的圆角路径画。
@@ -367,11 +382,14 @@ private:
 
     void Build()
     {
-        const int padX = dip(10);
-        const int iconW = dip(22);
-        const int gap = dip(14);
-        const int itemH = dip(kMenuRowDip);
-        const int sepH = dip(9);
+        // 尺寸全部来自 spec §9（见 ChromeMetrics.h）：容器水平内边距 12、图标列 16、
+        // 图标与文字 8、项高 30、分隔线上下各 6、快捷键列固定 60 且与名称最小间隔 24。
+        const int padX = dip(chrome_metrics::popup_pad_x_dip);
+        const int iconW = dip(chrome_metrics::popup_icon_dip);
+        const int gap = dip(chrome_metrics::popup_icon_gap_dip);
+        const int itemH = dip(chrome_metrics::popup_row_dip);
+        const int sepH = dip(chrome_metrics::popup_sep_pad_y_dip * 2 + 1);
+        const int shortGap = dip(chrome_metrics::popup_shortcut_gap_dip);
         wxScreenDC dc;
         dc.SetFont(GetFont());
         int textW = 0, shortW = 0;
@@ -404,16 +422,24 @@ private:
             m_rows.push_back(r);
         }
         const int arrowW = dip(16);
-        m_width = padX * 2 + iconW + textW + gap + shortW + arrowW;
-        m_width = std::max(m_width, dip(160));
+        // 快捷键列固定宽 60（spec §9）——不随最长的组合键伸缩，否则同一个菜单栏下
+        // 每个下拉的右列宽窄不一。
+        m_shortW = shortW > 0 ? std::min(dip(chrome_metrics::popup_shortcut_dip),
+                                         std::max(shortW, dip(24))) : 0;
+        m_width = padX * 2 + iconW + gap + textW +
+                  (m_shortW > 0 ? shortGap + m_shortW : 0) + arrowW;
+        // spec §9：容器宽 232（最小 220）。超长条目（最近书目里的文件名）按省略号截断，
+        // 不把弹层撑成一条横幅——弹层宽度是「尺度」的一部分，宽度自由会毁掉一致性。
+        m_width = std::max(m_width, dip(220));
+        m_width = std::min(m_width, dip(232));
 
-        int y = dip(3);
+        int y = dip(chrome_metrics::popup_pad_y_dip);
         for (Row& r : m_rows) {
             const int h = r.separator ? sepH : itemH;
             r.rect = wxRect(0, y, m_width, h);
             y += h;
         }
-        m_contentH = y + dip(3);
+        m_contentH = y + dip(chrome_metrics::popup_pad_y_dip);
     }
 
     int RowAt(const wxPoint& p) const
@@ -573,21 +599,32 @@ private:
     {
         const theme::ThemeTokens& tk = theme::current();
         const wxSize sz(m_clientW, m_clientH);
-        // 底色与 1 px 边框都走圆角路径：角外像素由平台层（SetCornerRadiusDip）把 alpha
-        // 置 0，于是圆角外面透出的是底下真正的内容，而不是菜单底色涂出来的假角。
-        dc.SetPen(wxPen(rgba(tk.border)));
-        dc.SetBrush(wxBrush(rgba(tk.window_bg)));
+        // 容器走 Elevation::Overlay（spec §9）：底 bg_elevated、描边 1 DIP border_strong
+        // （= token rule_strong）、圆角 8。色值全部来自主题 token，绘制点没有裸 hex。
+        const theme::SurfaceSpec spec = theme::surface_spec(tk, theme::Elevation::Overlay);
+        dc.SetPen(wxPen(rgba(spec.border)));
+        dc.SetBrush(wxBrush(rgba(spec.fill)));
         dc.DrawRoundedRectangle(0, 0, sz.x, sz.y, dip(kPopupCornerDip));
 
         dc.SetFont(GetFont());
-        const int padX = dip(10);
-        const int iconW = dip(22);
-        const int gap = dip(14);
+        const int padX = dip(chrome_metrics::popup_pad_x_dip);
+        const int iconW = dip(chrome_metrics::popup_icon_dip);
+        const int gap = dip(chrome_metrics::popup_icon_gap_dip);
+        const int shortGap = dip(chrome_metrics::popup_shortcut_gap_dip);
         const int arrowW = dip(16);
+        const int sepHalf = dip(chrome_metrics::popup_sep_pad_y_dip);
+        const int sepInset = dip(chrome_metrics::popup_sep_pad_x_dip);
+        const wxColour cBg = rgba(spec.fill);
         const wxColour cText = rgba(tk.text_primary);
-        const wxColour cDim = rgba(tk.text_secondary);
+        const wxColour cDim = rgba(tk.text_muted);
         const wxColour cHot = rgba(tk.hover_bg);
         const wxColour cAccent = rgba(tk.accent);
+        wxFont shortFont = GetFont();
+        shortFont.SetPixelSize(wxSize(0, dip(chrome_metrics::popup_shortcut_text_dip)));
+        const int textX = padX + iconW + gap;
+        const int shortcutRight = sz.x - padX;
+        const int textRightLimit = shortcutRight -
+            (m_shortW > 0 ? shortGap + m_shortW : 0) - (m_shortW > 0 ? 0 : arrowW);
 
         dc.SetClippingRegion(1, 1, sz.x - 2, sz.y - 2);
         for (int i = 0; i < static_cast<int>(m_rows.size()); ++i) {
@@ -595,15 +632,20 @@ private:
             const int top = r.rect.y - m_scroll;
             if (top + r.rect.height < 0 || top > sz.y) continue;
             if (r.separator) {
-                const int y = top + r.rect.height / 2;
+                // 分隔线：高 1、左右内缩 12、上下各 6（行高 = 1 + 12 已由 Build 留出）。
+                const int y = top + sepHalf;
                 dc.SetPen(wxPen(rgba(tk.border)));
-                dc.DrawLine(padX, y, sz.x - padX, y);
+                dc.DrawLine(sepInset, y, sz.x - sepInset, y);
                 continue;
             }
             const bool enabled = r.item && r.item->IsEnabled();
-            if (i == m_hover && enabled)
-                dc.SetPen(*wxTRANSPARENT_PEN), dc.SetBrush(wxBrush(cHot)),
-                dc.DrawRectangle(1, top, sz.x - 2, r.rect.height);
+            if (i == m_hover && enabled) {
+                // 悬停底：圆角 4、水平内缩 4（spec §9），底色取 token hover_bg。
+                dc.SetPen(*wxTRANSPARENT_PEN);
+                dc.SetBrush(wxBrush(cHot));
+                const int inset = dip(4);
+                dc.DrawRoundedRectangle(inset, top, sz.x - inset * 2, r.rect.height, dip(4));
+            }
             // 图标列：勾 / 单选点
             const int iconCx = padX + iconW / 2;
             const int midY = top + r.rect.height / 2;
@@ -622,17 +664,21 @@ private:
                 dc.SetPen(*wxTRANSPARENT_PEN);
                 dc.DrawCircle(iconCx, midY, dip(2));
             }
-            // 文本（超宽截断加省略号，避免长文件名把弹层撑爆）
-            dc.SetTextForeground(enabled ? cText : cDim);
+            // 文本（超宽截断加省略号，避免长文件名把弹层撑爆）。
+            // 禁用态 = 前景 ink3 取 40% 不透明度（spec §9），用混色表达且不参与悬停。
+            dc.SetTextForeground(enabled ? cText : fade(cDim, cBg, theme::disabled_ink_alpha()));
             const int textY = midY - dc.GetCharHeight() / 2;
-            const int rightLimit = sz.x - padX - (r.submenu ? arrowW : 0);
-            const int textMaxW = rightLimit - gap - (padX + iconW);
-            dc.DrawText(Ellipsize(dc, r.text, textMaxW), padX + iconW, textY);
-            // 快捷键（子菜单行向右让出箭头位）
+            const int textMaxW = std::max(0, textRightLimit - textX);
+            dc.DrawText(Ellipsize(dc, r.text, textMaxW), textX, textY);
+            // 快捷键：右对齐到容器右内边距、固定列宽 60、11/16 ink3（spec §9）。
             if (!r.shortcut.empty()) {
+                const wxFont back = dc.GetFont();
+                dc.SetFont(shortFont);
+                dc.SetTextForeground(fade(cDim, cBg, enabled ? 1.0f : theme::disabled_ink_alpha()));
                 const int sw = dc.GetTextExtent(r.shortcut).x;
-                dc.SetTextForeground(cDim);
-                dc.DrawText(r.shortcut, rightLimit - sw, textY);
+                const int sx = shortcutRight - std::max(sw, m_shortW);
+                dc.DrawText(r.shortcut, sx, midY - dc.GetCharHeight() / 2);
+                dc.SetFont(back);
             }
             // 子菜单箭头
             if (r.submenu) {
@@ -758,6 +804,7 @@ private:
     std::function<void(wxChar)> m_mnemonicSink;
     std::vector<Row> m_rows;
     int m_width = 160;
+    int m_shortW = 0;      // Build() 算出的快捷键列宽（固定 60，spec §9）
     int m_clientW = 160;
     int m_clientH = 28;
     int m_contentH = 0;
@@ -973,8 +1020,78 @@ wxSize UiMenuBar::DoGetBestSize() const
 void UiMenuBar::SetModel(wxMenuBar* bar)
 {
     m_bar = bar;
+    // Alt 按下/松开要把顶栏重画成助记态（spec §13）。按键落在焦点窗口上，这里挂在
+    // 顶层窗口上接住冒泡；用弱引用捕获自己，退出顺序里顶栏先于 frame 释放也安全。
+    if (wxWindow* top = wxGetTopLevelParent(this)) {
+        if (m_keyWatch.get() != top) {
+            m_keyWatch = top;
+            wxWeakRef<wxWindow> self(this);
+            const auto sink = [self](wxKeyEvent& e) {
+                e.Skip();
+                if (UiMenuBar* b = wxDynamicCast(self.get(), UiMenuBar)) b->SyncMnemonicVisual();
+            };
+            top->Bind(wxEVT_KEY_DOWN, sink);
+            top->Bind(wxEVT_KEY_UP, sink);
+        }
+    }
     Rebuild();
+    SyncMnemonicVisual();
 }
+
+void UiMenuBar::SyncMnemonicVisual()
+{
+    const bool v = MnemonicVisible();
+    if (v == m_mnShown) return;
+    m_mnShown = v;
+    Refresh(false);
+}
+
+// 顶级标签的两种形态：常态剥掉助记符（"文件"），助记态带上（"文件(F)"）。
+// 宽度按助记态算，两种形态共用同一个矩形——按 Alt 时条目**不跳位**（原生行为会跳，
+// 这里刻意不跳：飘一下的 chrome 比省下的 10 DIP 难看）。
+namespace {
+
+struct MnSplit {
+    wxString plain;
+    wxString withMn;
+    int mnIndex = -1;
+};
+
+MnSplit split_mnemonic(const wxString& raw)
+{
+    MnSplit out;
+    out.plain = raw;
+    out.withMn = raw;
+    // 形态一："文件(&F)" —— 剥掉整个括号组，助记态原样保留。
+    for (size_t i = 0; i + 3 < raw.length(); ++i) {
+        if (raw[i] != wxT('(') || raw[i + 1] != wxT('&') || raw[i + 3] != wxT(')')) continue;
+        const wxChar c = raw[i + 2];
+        if (c >= 128 || !std::isalpha(static_cast<int>(c))) continue;
+        out.plain = raw.Left(i);
+        out.withMn = raw;
+        out.mnIndex = static_cast<int>(i) + 2;
+        return out;
+    }
+    // 形态二："&File" —— 去掉 '&'，下划线落在该字母上。
+    out.plain.clear();
+    out.withMn.clear();
+    out.mnIndex = -1;
+    for (size_t i = 0; i < raw.length(); ++i) {
+        if (raw[i] == wxT('&') && i + 1 < raw.length() && raw[i + 1] != wxT('&')) {
+            out.mnIndex = static_cast<int>(out.plain.length());
+            out.withMn += raw[i + 1];
+            out.plain += raw[i + 1];
+            ++i;
+            continue;
+        }
+        if (raw[i] == wxT('&')) continue;   // "&&" 转义
+        out.withMn += raw[i];
+        out.plain += raw[i];
+    }
+    return out;
+}
+
+} // namespace
 
 void UiMenuBar::Rebuild()
 {
@@ -983,19 +1100,53 @@ void UiMenuBar::Rebuild()
     if (m_bar) {
         wxClientDC dc(this);
         dc.SetFont(GetFont());
-        int x = FromDIP(8);
-        const int pad = FromDIP(10);
+        int x = FromDIP(6);                 // spec §13：左内边距 6
+        const int pad = FromDIP(10);        // 项内水平内边距 10
         for (size_t i = 0; i < m_bar->GetMenuCount(); ++i) {
             Entry e;
-            e.text = m_bar->GetMenuLabelText(i);
+            const MnSplit sp = split_mnemonic(m_bar->GetMenuLabel(i));
+            e.text = sp.plain;
+            e.mnText = sp.withMn;
+            e.mnIndex = sp.mnIndex;
             e.mnemonic = uimenu::mnemonic_of(m_bar->GetMenuLabel(i));
-            const wxSize ts = dc.GetTextExtent(e.text);
+            const wxSize ts = dc.GetTextExtent(e.mnText);
             e.rect = wxRect(x, 0, ts.x + pad * 2, FromDIP(kMenuRowDip));
             x += e.rect.width;
             m_entries.push_back(e);
         }
     }
     Refresh(false);
+}
+
+bool UiMenuBar::MnemonicVisible() const
+{
+    // spec §13：默认隐藏；按住 Alt（SDL 修饰键实读）、顶栏有焦点、菜单已展开时显示。
+    return m_mnForced || HasFocus() || m_open >= 0 || wxGetKeyState(WXK_ALT);
+}
+
+void UiMenuBar::SetMnemonicVisibleForProbe(bool on)
+{
+    m_mnForced = on;
+    Refresh(false);
+}
+
+std::string UiMenuBar::ProbeBar() const
+{
+    std::string out;
+    out += "h_dip=" + std::to_string(FromDIP(kMenuRowDip)) + "\n";
+    out += "h_px=" + std::to_string(GetSize().y) + "\n";
+    out += "text_dip=" + std::to_string(kMenuTextDip) + "\n";
+    out += "font_px=" + std::to_string(GetFont().GetPixelSize().y) + "\n";
+    out += "mn_visible=" + std::string(MnemonicVisible() ? "1" : "0") + "\n";
+    out += "top_count=" + std::to_string(m_entries.size()) + "\n";
+    for (size_t i = 0; i < m_entries.size(); ++i) {
+        const Entry& e = m_entries[i];
+        out += "top" + std::to_string(i) + " plain=[" + std::string(e.text.utf8_str()) +
+               "] mn=[" + std::string(e.mnText.utf8_str()) + "] mn_idx=" +
+               std::to_string(e.mnIndex) + " x=" + std::to_string(e.rect.x) +
+               " w=" + std::to_string(e.rect.width) + "\n";
+    }
+    return out;
 }
 
 void UiMenuBar::OnSize(wxSizeEvent& e)
@@ -1105,29 +1256,41 @@ void UiMenuBar::OnPaint(wxPaintEvent&)
     dc.Clear();
     dc.SetFont(GetFont());
 
-    const wxColour cText = rgba(tk.text_primary);
-    const wxColour cHot = rgba(tk.hover_bg);
-    const wxColour cSoftBg = rgba(tk.accent_soft);
-    const wxColour cAccent = rgba(tk.accent);
+    // spec §13：常态文字 ink2，hover / 打开时 ink；hover 底与打开态底都由
+    // hover_bg / border 都是存好的 token（混合比例在主题模块里算一次），绘制点不挑 hex。
+    const wxColour cIdle = rgba(tk.text_secondary);
+    const wxColour cHotText = rgba(tk.text_primary);
+    // hover 底 = hover_bg（中性叠色，不再混强调色）；打开态底 = border（border_subtle）。
+    const wxColour cHoverBg = rgba(tk.hover_bg);
+    const wxColour cOpenBg = rgba(tk.border);
+    const wxColour cFocus = rgba(tk.focus_ring);
+    const bool showMn = MnemonicVisible();
     const int midY = sz.y / 2;
+    const int pillY = FromDIP(2);                 // 上下内缩 2 → 胶囊高 24（28 - 4）
+    const int pillH = std::max(0, sz.y - FromDIP(4));
     for (int i = 0; i < static_cast<int>(m_entries.size()); ++i) {
         const Entry& e = m_entries[static_cast<size_t>(i)];
         const bool active = (i == m_open);
         const bool hover = (i == m_hover);
-        if (active)
-            dc.SetPen(*wxTRANSPARENT_PEN), dc.SetBrush(wxBrush(cSoftBg)),
-            dc.DrawRectangle(e.rect.x, FromDIP(3), e.rect.width, sz.y - FromDIP(3) - 1);
-        else if (hover)
-            dc.SetPen(*wxTRANSPARENT_PEN), dc.SetBrush(wxBrush(cHot)),
-            dc.DrawRectangle(e.rect.x, FromDIP(3), e.rect.width, sz.y - FromDIP(3) - 1);
-        const int tw = dc.GetTextExtent(e.text).x;
-        dc.SetTextForeground(cText);
-        dc.DrawText(e.text, e.rect.x + (e.rect.width - tw) / 2,
-                    midY - dc.GetCharHeight() / 2);
-        if (active) {
-            dc.SetPen(wxPen(cAccent, FromDIP(2)));
-            dc.DrawLine(e.rect.x + FromDIP(6), sz.y - 1,
-                        e.rect.GetRight() - FromDIP(6), sz.y - 1);
+        if (active || hover) {
+            dc.SetPen(*wxTRANSPARENT_PEN);
+            dc.SetBrush(wxBrush(active ? cOpenBg : cHoverBg));
+            dc.DrawRoundedRectangle(e.rect.x + FromDIP(2), pillY,
+                                    std::max(0, e.rect.width - FromDIP(4)), pillH, FromDIP(4));
+        }
+        const wxString shown = showMn ? e.mnText : e.text;
+        const int tw = dc.GetTextExtent(shown).x;
+        dc.SetTextForeground(active || hover ? cHotText : cIdle);
+        const int tx = e.rect.x + (e.rect.width - tw) / 2;
+        const int ty = midY - dc.GetCharHeight() / 2;
+        dc.DrawText(shown, tx, ty);
+        if (showMn && e.mnIndex >= 0 && e.mnIndex < static_cast<int>(shown.length())) {
+            // 助记字母下划线：用同一份字体量前缀宽，位置与字形同尺（不另设公式）。
+            const int x0 = tx + dc.GetTextExtent(shown.Left(static_cast<size_t>(e.mnIndex))).x;
+            const int x1 = tx + dc.GetTextExtent(shown.Left(static_cast<size_t>(e.mnIndex) + 1)).x;
+            dc.SetPen(wxPen(active || hover ? cHotText : cIdle, 1));
+            dc.DrawLine(x0, ty + dc.GetCharHeight() - 1, std::max(x0 + 1, x1 - 1),
+                        ty + dc.GetCharHeight() - 1);
         }
     }
     // 底部分隔线
@@ -1136,9 +1299,9 @@ void UiMenuBar::OnPaint(wxPaintEvent&)
     // 键盘焦点提示（F10 进入顶栏后）
     if (HasFocus() && m_hover >= 0 && m_hover < static_cast<int>(m_entries.size())) {
         const wxRect& r = m_entries[static_cast<size_t>(m_hover)].rect;
-        dc.SetPen(wxPen(cAccent, 1, wxPENSTYLE_DOT));
+        dc.SetPen(wxPen(cFocus, 1, wxPENSTYLE_DOT));
         dc.SetBrush(*wxTRANSPARENT_BRUSH);
-        dc.DrawRectangle(r.x + FromDIP(2), FromDIP(5), r.width - FromDIP(4), sz.y - FromDIP(9));
+        dc.DrawRectangle(r.x + FromDIP(2), FromDIP(3), r.width - FromDIP(4), sz.y - FromDIP(7));
     }
 }
 

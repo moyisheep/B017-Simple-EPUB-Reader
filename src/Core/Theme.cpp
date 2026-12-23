@@ -41,6 +41,11 @@ ThemeTokens make_light()
     t.danger = rgb(163, 51, 39);
     t.warning = rgb(122, 84, 16);
     t.success = rgb(44, 99, 64);
+    // v4 系统级语义（Paper = spec §1）：抬升面比白底低一档，叠色取黑。
+    t.bg_elevated = rgb(250, 250, 250);
+    t.focus_ring = rgb(60, 60, 60);
+    t.shadow_rgb = rgb(0, 0, 0);
+    t.is_dark = false;
     // 派生面（accent_soft / track_bg / selection_bg / rule_strong / surface_sunken）
     // 就地填满：预设不允许留空字段，读 token 的一方不必假设「先 derive 再用」。
     derive_surface_tokens(t);
@@ -64,6 +69,11 @@ ThemeTokens make_sepia()
     t.status_bg = rgb(234, 225, 204);
     t.content_bg = Color4F{ 247.f / 255.f, 241.f / 255.f, 227.f / 255.f, 1.f };
     t.text_muted = rgb(138, 125, 102);
+    // v4：Sepia 的抬升面按 spec §1 surface 口径（#FBF6EC），叠色取黑。
+    t.bg_elevated = rgb(251, 246, 236);
+    t.focus_ring = rgb(140, 90, 36);
+    t.shadow_rgb = rgb(0, 0, 0);
+    t.is_dark = false;
     t.danger = rgb(158, 47, 34);
     t.warning = rgb(122, 84, 16);
     t.success = rgb(44, 99, 64);
@@ -90,6 +100,11 @@ ThemeTokens make_dark()
     t.status_bg = rgb(26, 27, 29);
     t.content_bg = Color4F{ 28.f / 255.f, 29.f / 255.f, 32.f / 255.f, 1.f };
     t.text_muted = rgb(140, 135, 126);
+    // v4：Ink 的抬升面比 surface 再抬一层（#242424），叠色取白。
+    t.bg_elevated = rgb(36, 36, 36);
+    t.focus_ring = rgb(201, 160, 99);
+    t.shadow_rgb = rgb(0, 0, 0);
+    t.is_dark = true;
     t.danger = rgb(224, 147, 138);
     t.warning = rgb(214, 168, 94);
     t.success = rgb(134, 188, 150);
@@ -116,6 +131,11 @@ ThemeTokens make_green()
     t.status_bg = rgb(223, 229, 215);
     t.content_bg = Color4F{ 237.f / 255.f, 240.f / 255.f, 230.f / 255.f, 1.f };
     t.text_muted = rgb(110, 124, 110);
+    // v4：Green 的抬升面 = 亮一档的抹茶底，叠色取黑。
+    t.bg_elevated = rgb(237, 240, 230);
+    t.focus_ring = rgb(79, 94, 58);
+    t.shadow_rgb = rgb(0, 0, 0);
+    t.is_dark = false;
     t.danger = rgb(150, 48, 31);
     t.warning = rgb(110, 76, 14);
     t.success = rgb(53, 102, 63);
@@ -142,6 +162,11 @@ ThemeTokens make_contrast()
     t.status_bg = rgb(20, 20, 20);
     t.content_bg = Color4F{ 0.f, 0.f, 0.f, 1.f };
     t.text_muted = rgb(89, 89, 89);
+    // v4：高对比主题抬升面仍要「离纯黑一步」（#101010），叠色取白。
+    t.bg_elevated = rgb(16, 16, 16);
+    t.focus_ring = rgb(255, 200, 0);
+    t.shadow_rgb = rgb(0, 0, 0);
+    t.is_dark = true;
     t.danger = rgb(163, 51, 39);
     t.warning = rgb(122, 84, 16);
     t.success = rgb(44, 99, 64);
@@ -181,6 +206,28 @@ void publish()
 
 } // anonymous namespace
 
+SurfaceSpec surface_spec(const ThemeTokens& t, Elevation e)
+{
+    SurfaceSpec s;
+    switch (e) {
+    case Elevation::Raised:
+        s.fill = t.window_bg;
+        s.border = t.border;
+        return s;
+    case Elevation::Overlay:
+        s.fill = t.bg_elevated;
+        // border_strong 角色由 rule_strong 承担（同一语义，不并存两个字段）。
+        s.border = t.rule_strong;
+        // 阴影强度只由亮暗决定（spec §9：亮 8%、暗 35%；暗面更深才有层次）。
+        s.shadow_alpha = t.is_dark ? 0.35f : 0.08f;
+        return s;
+    case Elevation::Flat:
+    default:
+        s.fill = t.window_bg;
+        return s;
+    }
+}
+
 // 派生面色：选中淡底与进度轨只由 window_bg / accent / text_primary 决定，
 // 避免五套预设与自定义主题各写一份而漂移。
 void derive_surface_tokens(ThemeTokens& t)
@@ -205,6 +252,15 @@ void derive_surface_tokens(ThemeTokens& t)
     // v3：下陷块底与强边线也走派生，自定义主题自动正确（规范 §4.3）。
     t.surface_sunken = mix(t.window_bg, t.text_primary, 0.045f);
     t.rule_strong = mix(t.window_bg, t.text_primary, 0.16f);
+    // v4：hover 底改**中性叠色**（向正文色混合），不再向 accent 混。
+    // 旧口径 mix(bg, accent, 0.12) 在彩色主题（青/琥珀）下会把每一行都染上强调色，
+    // 强调色只留给 selection_bg（选中）与 focus_ring（焦点）。
+    t.hover_bg = mix(t.window_bg, t.text_primary, t.is_dark ? 0.08f : 0.05f);
+    // v4 别名（零调用点改动，五条线合完后再统一清理旧名）：
+    //   抬升面 → find_popup_bg、强描边 → find_popup_border、焦点环 → find_popup_focus。
+    t.find_popup_bg = t.bg_elevated;
+    t.find_popup_border = t.rule_strong;
+    t.find_popup_focus = t.focus_ring;
 }
 
 float luma(const ColorRGBA8& c)
