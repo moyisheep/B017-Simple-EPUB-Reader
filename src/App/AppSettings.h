@@ -97,6 +97,10 @@ struct AppSettings {
     float default_line_height = 1.5;
     int default_document_width = 600;   // 与 document_width 初始值一致，否则"重置宽度"会跳到 800
     std::string font_name = "Georgia";
+    // 中文字面与西文字面分开：CJK 区段用这一族，拉丁仍用 font_name。
+    // 空串 = 完全交给 font_name 的族与通用族（旧行为）。默认雅黑：宋体在 16px/1.25
+    // 下笔画只有 1px 宽，墨覆盖率仅 ~8.3%，比雅黑 ~14.9% 少四成，正文会显灰发虚。
+    std::string cjk_font_name = "Microsoft YaHei";
 
     std::string default_font_name = "Microsoft YaHei";
 

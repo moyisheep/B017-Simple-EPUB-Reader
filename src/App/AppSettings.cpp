@@ -314,6 +314,7 @@ namespace {
         typ.insert_or_assign("document_width", s.document_width);
         typ.insert_or_assign("tooltip_width", s.tooltip_width);
         typ.insert_or_assign("font_name", s.font_name);
+        typ.insert_or_assign("cjk_font_name", s.cjk_font_name);
         {
             std::ostringstream bg;
             bg << static_cast<int>(s.background_color.r * 255.0f + 0.5f) << ','
@@ -476,6 +477,7 @@ namespace {
         s.document_width = std::clamp(typ["document_width"].value_or<int>(600), 300, 2000);
         s.tooltip_width  = typ["tooltip_width"].value_or<int>(500);
         s.font_name      = typ["font_name"].value_or<std::string>("Georgia");
+        s.cjk_font_name  = typ["cjk_font_name"].value_or<std::string>("Microsoft YaHei");
         apply_background(s, typ["background"].value_or<std::string>(""));
         s.paragraph_spacing_px  = typ["para_spacing_px"].value_or<int>(0);
         s.first_line_indent_em  = typ["indent_em_x100"].value_or<int>(200) / 100.0f;
@@ -887,6 +889,7 @@ reading::ReadingValues AppSettings::reading_values() const
     v.document_width = std::clamp(document_width, 300, 2000);
     v.width_mode = width_mode ? 1 : 0;
     v.font_family = font_name;
+    v.cjk_font = cjk_font_name;
     v.size_override = body_font_override;
     v.family_override = body_font_family_override;
     v.para_spacing_px = std::max(0, paragraph_spacing_px);

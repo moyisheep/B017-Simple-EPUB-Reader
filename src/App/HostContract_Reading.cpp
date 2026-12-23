@@ -1273,18 +1273,25 @@ bool paint_vertical_reading(int w, int h) {
     const float margin = std::max(18.0f, fs * 0.50f);
     const float colH = std::max(50.0f, static_cast<float>(h) - 2.0f * margin);
 
+    // 竖排正文只有中文：族直接取「中文字体」档位（与横排 CSS 家族串同源），
+    // 未设置时才退回西文族/sans-serif。缓存键必须用这个**实际族名**——用 font_name
+    // 当键会让「切换中文字体」不重建字面，设置看起来没生效。
+    const std::string vertFamily = !g_cfg.cjk_font_name.empty()
+                                       ? g_cfg.cjk_font_name
+                                       : (g_cfg.font_name.empty() ? "sans-serif"
+                                                                  : g_cfg.font_name);
     // 字体句柄按字号/族缓存，变化时重建。
     if (!g_host.active->verticalFont || g_host.active->verticalFontSize != g_cfg.font_size ||
-        g_host.active->verticalFontFamily != g_cfg.font_name) {
+        g_host.active->verticalFontFamily != vertFamily) {
         if (g_host.active->verticalFont) g_host.active->metrics->delete_font(g_host.active->verticalFont);
         litehtml::font_description fd;
-        fd.family = g_cfg.font_name.empty() ? "sans-serif" : g_cfg.font_name;
+        fd.family = vertFamily;
         fd.size = fs;
         fd.weight = 400;
         litehtml::font_metrics fm{};
         g_host.active->verticalFont = g_host.active->metrics->create_font(fd, &fm);
         g_host.active->verticalFontSize = g_cfg.font_size;
-        g_host.active->verticalFontFamily = g_cfg.font_name;
+        g_host.active->verticalFontFamily = vertFamily;
     }
     if (!g_host.active->verticalFont) return false;
 

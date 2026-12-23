@@ -493,10 +493,22 @@ int main(int argc, char** argv)
         const std::string got = reading::build_typography_css(v, "16px");
         const std::string want =
             "body{font-size:16px;line-height:1.500000;margin:16px;"
-            "font-family:\"Georgia\",serif;}"
+            "font-family:\"Georgia\",\"Microsoft YaHei\",serif;}"
             ":where(p){text-indent:2.000000em;}"
             ":where(body,p,li,div){text-align:justify;}";
-        check(got == want, "默认设置生成的正文样式与旧实现逐字节一致");
+        check(got == want, "默认设置生成的正文样式（西文族 + 中文字族 + 通用族）");
+        // 判据：西文仍是请求的族（排第一），中文字族排在其后、通用族之前。
+        check(got.find("font-family:\"Georgia\",\"Microsoft YaHei\",serif;") !=
+                  std::string::npos,
+              "英文仍命中请求的 Georgia，中文落到 Microsoft YaHei");
+        check(got.find("\"Georgia\",serif") == std::string::npos,
+              "不允许把中文打回通用 serif（那正是正文发虚的成因）");
+
+        // 中文字族被清空 ⇒ 回到旧行为（只有西文族 + 通用族）
+        v.cjk_font.clear();
+        const std::string gotCjkEmpty = reading::build_typography_css(v, "16px");
+        check(gotCjkEmpty.find("font-family:\"Georgia\",serif;") != std::string::npos,
+              "中文字族为空时退回「西文族 + 通用族」");
 
         v.font_family.clear();
         v.justify = false;
@@ -510,7 +522,7 @@ int main(int argc, char** argv)
         v.size_override = true;
         v.para_spacing_px = 12;
         const std::string got3 = reading::build_typography_css(v, "16px");
-        check(got3.find("font-family:\"A\\\"B\",serif;") != std::string::npos,
+        check(got3.find("font-family:\"A\\\"B\"") != std::string::npos,
               "字体族里的引号被转义（否则 CSS 语法被破坏）");
         check(got3.find("p{margin-top:12px;}") != std::string::npos, "段距写成 p 的 margin-top");
         check(got3.find("px !important;") != std::string::npos, "覆盖字号带 !important");

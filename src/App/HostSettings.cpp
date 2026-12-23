@@ -367,6 +367,27 @@ namespace {
 // 界面缩放下拉的取值序列：0 = 跟随系统，其余为替换系统缩放的绝对倍率。
 static const int kUiScalePercent[6] = { 0, 100, 125, 150, 175, 200 };
 
+namespace {
+// 中文字族档位的字面名。雅黑是默认：宋体系在 16px/1.25 下笔画只有 1px 宽，
+// 墨覆盖率 ~8.3% vs 雅黑 ~14.9%，正文会显灰发虚（12-23 实测指纹）。
+constexpr const char* kCjkFontYahui = "Microsoft YaHei";
+constexpr const char* kCjkFontSong = "Source Han Serif SC";
+} // namespace
+
+int cjk_font_index(const std::string& family)
+{
+    if (family == kCjkFontYahui) return 0;
+    if (family == kCjkFontSong) return 1;
+    return 2;   // 空串或未知族名 = 跟随系统
+}
+
+std::string cjk_font_name_of(int index)
+{
+    if (index == 0) return kCjkFontYahui;
+    if (index == 1) return kCjkFontSong;
+    return std::string();
+}
+
 int cycle_option_count(const std::string& id)
 {
     if (id == "themeMode") return 3;
@@ -375,6 +396,7 @@ int cycle_option_count(const std::string& id)
     if (id == "bgMode") return 3;
     if (id == "uiScale") return 6;
     if (id == "imageDim") return 3;
+    if (id == "cjkFont") return 3;
     return 0;
 }
 
@@ -390,6 +412,7 @@ int cycle_current_index(const std::string& id)
         return 0;
     }
     if (id == "imageDim") return std::clamp(g_cfg.image_dim, 0, 2);
+    if (id == "cjkFont") return cjk_font_index(g_cfg.cjk_font_name);
     return 0;
 }
 
@@ -416,6 +439,9 @@ int apply_cycle_index(const std::string& id, int index)
         g_cfg.default_layout_mode = std::clamp(index, 0, 3);
     } else if (id == "widthMode") {
         g_cfg.width_mode = index ? 1 : 0;
+        eff |= kSetEffectRelayout;
+    } else if (id == "cjkFont") {
+        g_cfg.cjk_font_name = cjk_font_name_of(std::clamp(index, 0, 2));
         eff |= kSetEffectRelayout;
     } else if (id == "bgMode") {
         g_cfg.bg_image_mode = std::clamp(index, 0, 2);

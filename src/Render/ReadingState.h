@@ -101,6 +101,8 @@ struct ReadingValues {
     int document_width = 600;
     int width_mode = 1;
     std::string font_family = "Georgia";
+    // 中文字面（CJK 区段）：排在西文族之后、通用族之前，拉丁仍命中西文族。
+    std::string cjk_font = "Microsoft YaHei";
     bool size_override = false;
     bool family_override = false;
     int para_spacing_px = 0;
