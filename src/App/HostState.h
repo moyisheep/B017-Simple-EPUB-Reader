@@ -1,7 +1,9 @@
 #pragma once
 // Split from HostInternal.h — BandSlotState, HostState, g_host extern, host_init_active().
 
+#include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <string>
@@ -248,9 +250,38 @@ struct HostState {
         double      lastMs = 0.0;
         float       accum = 0.0f;      // 帧步进取整的亚像素余量（跨帧结转，保持平均速度）
     } smoothScroll;
+
+    // ---- SIMP-83：开书中的挂起跳转锚点（与 pendingAnchor 同一条开书链路）----
+    // open_book 是异步的（worker 解析 → CallAfter apply）。统计页点章行、目录点条目这类
+    // 「顺带开书」的入口在 open_book 返回时书还没就绪，nav_go_anchor 落不下去；而
+    // apply_open_book 随后会按记录库恢复「上次位置」，把目标盖掉。目标先挂在这里，
+    // 由 apply_open_book 在恢复完成之后应用一次（后于恢复 ⇒ 目标优先）。
+    struct PendingNavJump {
+        bool        valid = false;
+        int         spine = -1;
+        double      local = 0.0;       // 章内文档 px（章首 = 0）
+        std::string path;              // 申请时的在途开书路径：只对这本书生效
+    } pendingNavJump;
 };
 
 extern HostState g_host;
+
+// SIMP-83 反臂开关（只用于取证）：SR_NAVJUMP_OLD=1 关掉「开书挂起跳转」，
+// 行为回到修前。同一二进制两臂，默认关（正式行为不变）。
+inline bool navjump_old() {
+    static const bool old = [] {
+        const char* v = std::getenv("SR_NAVJUMP_OLD");
+        return v != nullptr && *v != '\0' && *v != '0';
+    }();
+    return old;
+}
+
+// SIMP-83 时序打点：同一个单调钟的毫秒读数，只用于把「挂起 / 恢复 / 应用」三条
+// 打点排成先后（SR_TRACE=open 时才落盘）。
+inline double nav_trace_ms() {
+    return std::chrono::duration<double, std::milli>(
+               std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 // ---- 方案 A 兼容层初始化：active 兜底指向 defaultTab（单标签/首页路径等价旧单例）----
 // 在 HostState.cpp 定义处调用；标签切换时由 TabsController 重指 active。

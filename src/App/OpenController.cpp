@@ -277,6 +277,9 @@ bool open_book(const std::string& path) {
     const uint64_t gen = g_host.openGeneration.next();
     g_host.openBookBusy = true;
     g_host.openPendingPath = path;
+    // SIMP-83：上一次没被消费掉的挂起跳转不得落到这一次开书上（开失败/被取代的残留）。
+    // 本次的挂起目标由调用方在 open_book 返回之后经 nav_go_anchor 重新登记。
+    g_host.pendingNavJump.valid = false;
     const std::string path8 = path;
     {
         const std::string leaf = fs_filename_u8(path8);
@@ -933,6 +936,57 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
                                  recSpine, recOffset, max_sp});
     g_host.active->cur_spine = restored.spine;
     g_host.active->scroll_y = restored.scroll;
+    // SIMP-83：开书中挂起的跳转必须在这一次恢复**之后**应用（顺序就是判据：
+    // 先按记录库落上次位置，再由挂起目标覆盖一次）。反臂 SR_NAVJUMP_OLD=1 跳过这里。
+    if (g_host.pendingNavJump.valid) {
+        const HostState::PendingNavJump jump = g_host.pendingNavJump;
+        g_host.pendingNavJump.valid = false;   // 一次消费：开失败/被取代的场合不会再落到别的书
+        if (open_trace_enabled()) {
+            open_trace_line("[nav] restore spine=" + std::to_string(restored.spine) +
+                            " recSpine=" + std::to_string(recSpine) +
+                            " memKnown=" + (memSess.posKnown ? "1" : "0") +
+                            " pending=" + std::to_string(jump.spine) + " t=" +
+                            std::to_string(nav_trace_ms()));
+        }
+        if (navjump_old()) {
+            if (open_trace_enabled())
+                open_trace_line("[nav] pending jump dropped (SR_NAVJUMP_OLD) t=" +
+                                std::to_string(nav_trace_ms()));
+        } else if (!jump.path.empty() &&
+                   book_identity_key(jump.path) != book_identity_key(b->get_book_path())) {
+            if (open_trace_enabled())
+                open_trace_line("[nav] pending jump dropped (other book) t=" +
+                                std::to_string(nav_trace_ms()));
+        } else if (jump.spine < 0 || jump.spine >= static_cast<int>(b->get_spine().size())) {
+            // 记录里的章在当前结构里不存在：落回上次位置，并给与统计页同一句话的提示。
+            if (open_trace_enabled())
+                open_trace_line("[nav] pending jump rejected spine=" + std::to_string(jump.spine) +
+                                " spineCount=" + std::to_string(b->get_spine().size()) +
+                                " restore=" + std::to_string(restored.spine) + " t=" +
+                                std::to_string(nav_trace_ms()));
+            status_text(std::string(lang::tr_or("stats.chapters.unlocatable",
+                                                "该书记录的章节与当前结构不一致，无法定位")));
+        } else {
+            // 本次点击比「上次位置」新：目标章优先，记录库的章内锚点（比例/片段/像素）撤掉。
+            g_host.active->pendingAnchor = false;
+            g_host.active->pendingRatio = -1.0f;
+            g_host.active->pendingDocH = -1.0f;
+            g_host.active->pendingSnippet.clear();
+            g_host.active->pendingFingerprint.clear();
+            g_host.active->pendingLastOffset = 0;
+            g_host.active->cur_spine = jump.spine;
+            g_host.active->scroll_y = static_cast<float>(jump.local);
+            g_host.active->navTargetValid = true;
+            g_host.active->navTargetSpine = jump.spine;
+            g_host.active->navTargetLocal = jump.local;
+            if (open_trace_enabled())
+                open_trace_line("[nav] jump applied spine=" + std::to_string(jump.spine) +
+                                " local=" + std::to_string(jump.local) +
+                                " restore_was=" + std::to_string(restored.spine) + " t=" +
+                                std::to_string(nav_trace_ms()));
+            obs::crumb("nav", "open-jump spine=" + std::to_string(jump.spine));
+        }
+    }
     // SIMP-15：包外引用（../ 越出包根）只统计不失败；SR_TRACE=open 下打一行提示。
     {
         const BookFormatInfo info = b->format_info();
