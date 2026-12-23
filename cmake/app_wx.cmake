@@ -71,6 +71,7 @@ if(SIMPLEADER_BUILD_WX)
         src/App/FootnotePopup.cpp
         src/App/ImageViewer.cpp
         src/App/UiScrollBar.cpp
+        src/App/ScrollBarPaint.cpp
         src/App/ScrollMarks.cpp
         src/App/UiMenuBar.cpp
     )
