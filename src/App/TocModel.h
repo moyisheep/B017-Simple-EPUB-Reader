@@ -134,19 +134,28 @@ std::string inline_prefix(const Node& n);
 
 int row_of_node(const std::vector<Row>& rows, int node);
 
-// ---- v9 行栅格：层级缩进 + 编号列（单位 DIP，纯标准库，渲染层只做 DPI 换算）------
-// 用户定稿的口径集中在这里，TocListView 不再自己算这些常数（单测据此锁死行为）：
-//   缩进 L1 0 / L2 +12 / L3 +24 / L4 +36，**L4 封顶**（L5/L6 与 L4 同缩进）；
-//   编号列宽 22 + 列后间距 8；L4 起编号**并入标题**（22 DIP 装不下 "1.1.1.1"）；
-//   L5 起**不画行号、也不占编号列**——缩进与父级已说明位置，整列宽还给标题。
-inline constexpr int kIndentStepDip = 12;
-inline constexpr int kIndentCapLevel = 3;    // 缩进封顶层级（L4 起不再加）
-inline constexpr int kNumberColumnDip = 22;
-inline constexpr int kNumberGapDip = 8;
-inline constexpr int kNumberInlineLevel = 3;  // L4：编号并入标题
-inline constexpr int kNumberHiddenLevel = 4;  // L5：不显示行号
+// ---- v10 行栅格：零缩进 + 编号列（单位 DIP，纯标准库，渲染层只做 DPI 换算）------
+// 设计系统 v2 §5（Gemini Helium 定稿，用户硬约束「目录不用缩进」）：
+//   **全部层级同一左边界**（缩进恒 0），层级只靠字号/字重/灰度；
+//   编号列宽 56（窄窗 48）、右对齐、tabular 数字，列后间距 12（窄窗 10）；
+//   行高 32（窄窗 36）；L1 前 +16 上距 + 1 条细线；当前项竖条挂标题左缘 -8/-10。
+inline constexpr int kIndentStepDip = 0;
+inline constexpr int kIndentCapLevel = 0;
+inline constexpr int kNumberColWideDip = 56;
+inline constexpr int kNumberColNarrowDip = 48;
+inline constexpr int kNumberGapWideDip = 12;
+inline constexpr int kNumberGapNarrowDip = 10;
+inline constexpr int kRowHWideDip = 32;
+inline constexpr int kRowHNarrowDip = 36;
+inline constexpr int kGroupGapDip = 16;      // L1 组头上距（spec：12–16）
+inline constexpr int kBarInsetWideDip = 10;  // 当前项竖条：标题左缘 -10（窄窗 -8）
+inline constexpr int kBarInsetNarrowDip = 8;
+inline constexpr int kBarHWideDip = 20;      // 竖条高（窄窗 12）
+inline constexpr int kBarHNarrowDip = 12;
+inline constexpr int kNumberColumnDip = kNumberColWideDip;   // 兼容旧调用
+inline constexpr int kNumberGapDip = kNumberGapWideDip;
 
-// 层级缩进（DIP）。
+// 层级缩进（DIP）：v10 恒 0（保留函数与调用点，栅格口径仍在 toc_model 一处）。
 int depth_indent(int depth);
 
 // 一行的墨迹规划（DIP，全部相对行左起点）。

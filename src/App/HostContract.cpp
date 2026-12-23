@@ -5109,8 +5109,9 @@ void update_status_context()
     }
     // 性能指标（帧率 + 渲染速度）：不依赖是否在书内，首页/书内都显示；
     // 以状态栏右键「字段」逐项显隐为唯一开关（displayFrameRate 仅作兼容同步）。
-    if (g_cfg.status_item_visible("frame_rate") ||
-        g_cfg.status_item_visible("render_speed")) {
+    if (std::getenv("SR_DEBUG") != nullptr &&
+        (g_cfg.status_item_visible("frame_rate") ||
+         g_cfg.status_item_visible("render_speed"))) {
         auto metricName = [](const char* key, const char* def) {
             return wxString::FromUTF8(std::string(lang::tr_or(key, def)).c_str());
         };
