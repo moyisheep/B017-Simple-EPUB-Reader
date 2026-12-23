@@ -1071,9 +1071,10 @@ MnSplit split_mnemonic(const wxString& raw)
         if (raw[i] != wxT('(') || raw[i + 1] != wxT('&') || raw[i + 3] != wxT(')')) continue;
         const wxChar c = raw[i + 2];
         if (c >= 128 || !std::isalpha(static_cast<int>(c))) continue;
+        // 助记态去掉 '&'：原生外观是「文件(F)」+ F 下划线，不是「文件(&F)」。
         out.plain = raw.Left(i);
-        out.withMn = raw;
-        out.mnIndex = static_cast<int>(i) + 2;
+        out.withMn = raw.Left(i) + wxT("(") + wxString(c) + wxT(")");
+        out.mnIndex = static_cast<int>(i) + 1;
         return out;
     }
     // 形态二："&File" —— 去掉 '&'，下划线落在该字母上。
@@ -1292,9 +1293,10 @@ void UiMenuBar::OnPaint(wxPaintEvent&)
             // 助记字母下划线：用同一份字体量前缀宽，位置与字形同尺（不另设公式）。
             const int x0 = tx + dc.GetTextExtent(shown.Left(static_cast<size_t>(e.mnIndex))).x;
             const int x1 = tx + dc.GetTextExtent(shown.Left(static_cast<size_t>(e.mnIndex) + 1)).x;
+            // 压到字符框下沿之下 1px：贴着字形底缘时（F 的下横）会连成一条粗杠。
+            const int uy = ty + dc.GetCharHeight();
             dc.SetPen(wxPen(active || hover ? cHotText : cIdle, 1));
-            dc.DrawLine(x0, ty + dc.GetCharHeight() - 1, std::max(x0 + 1, x1 - 1),
-                        ty + dc.GetCharHeight() - 1);
+            dc.DrawLine(x0, uy, std::max(x0 + 1, x1 - 1), uy);
         }
     }
     // 底部分隔线

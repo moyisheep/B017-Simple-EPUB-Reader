@@ -956,6 +956,16 @@ void poll_hooks_part4(const std::string& dir)
                 // 一帧不够：自绘控件（目录栏、滚动条）的 paint 可能排在定时器/布局之后，
                 // 只做一次 Refresh+Update 会抓到未绘制状态（整幅全黑）。与
                 // capture_find_bar_png 同口径：多轮 Refresh/Update/Yield 再 Blit。
+                // 整帧取图时可要求「同时开着一个抬升层」：extra 里的 menu=<i> 先打开第 i 个
+                // 顶级菜单（弹层是主窗子窗，会一起进这张帧），取完再收起。
+                UiMenuBar* openedBar = nullptr;
+                {
+                    const size_t mp = extra.find("menu=");
+                    if (mp != std::string::npos) {
+                        openedBar = wxDynamicCast(g_host.uiBar, UiMenuBar);
+                        if (openedBar) openedBar->OpenMenu(std::atoi(extra.c_str() + mp + 5));
+                    }
+                }
                 // 自绘顶栏：mn=1 强制助记态（"文件(F)" + 字母下划线），缺省为常态。
                 if (key == "menubar") {
                     if (auto* mb = dynamic_cast<UiMenuBar*>(win))
@@ -1008,6 +1018,7 @@ void poll_hooks_part4(const std::string& dir)
                         }
                     }
                 }
+                if (openedBar) openedBar->CloseMenu();
                 report = "ok=" + std::to_string(ok ? 1 : 0) + " key=" + key +
                          " paint=" + std::to_string(printed ? 1 : 0) +
                          " blank=" + std::to_string(different == 0 ? 1 : 0) +
