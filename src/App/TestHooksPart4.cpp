@@ -596,6 +596,24 @@ void poll_hooks_part4(const std::string& dir)
                 rf.flush();
             }
         }
+        // 主页 chrome 残留定位：逐个隐藏 chrome 子窗，看哪个隐藏后残留消失。
+        // 请求内容逗号分隔：menubar / statusbar / vscroll / toc；空 = 全部恢复显示。
+        if (std::filesystem::exists(dir + "sr_test_chrome_hide.txt")) {
+            std::string keys;
+            { std::ifstream f(dir + "sr_test_chrome_hide.txt"); std::getline(f, keys); }
+            std::filesystem::remove(dir + "sr_test_chrome_hide.txt", hookEc);
+            while (!keys.empty() && (keys.back() == 0x0d || keys.back() == 0x0a)) keys.pop_back();
+            const bool all = keys == "all";
+            if (g_host.uiBar) g_host.uiBar->Show(!(all || keys.find("menubar") != std::string::npos));
+            if (g_host.statusRow) g_host.statusRow->Show(!(all || keys.find("statusbar") != std::string::npos));
+            if (g_host.vscroll) g_host.vscroll->Show(!(all || keys.find("vscroll") != std::string::npos));
+            if (g_host.toc) g_host.toc->Show(!(all || keys.find("toc") != std::string::npos));
+            std::ofstream rf(dir + "sr_test_chrome_hide_result.txt", std::ios::trunc);
+            if (rf) rf << "keys=" << keys << " menubar=" << (g_host.uiBar ? (g_host.uiBar->IsShown() ? 1 : 0) : -1)
+                       << " statusbar=" << (g_host.statusRow ? (g_host.statusRow->IsShown() ? 1 : 0) : -1)
+                       << " vscroll=" << (g_host.vscroll ? (g_host.vscroll->IsShown() ? 1 : 0) : -1) << "\n";
+            if (parent_frame()) parent_frame()->Refresh(false);
+        }
         if (std::filesystem::exists(dir + "sr_test_toc_key.txt")) {
             std::vector<std::string> keys;
             {
