@@ -1290,8 +1290,10 @@ static void paint_toast_band(wxDC& dc, int w, int h, float dsf)
     const wxString ellipsis = wxString::FromUTF8("\xe2\x80\xa6");
     auto measure = [&dc](const wxString& t) { return dc.GetTextExtent(t).x; };
     wxString shown = wxString::FromUTF8(text.c_str());
-    while (!shown.empty() && measure(shown) + 2 * padX > maxBand) {
-        shown = shown.Left(shown.length() > 1 ? shown.length() - 1 : 0) + ellipsis;
+    if (!shown.empty() && measure(shown) + 2 * padX > maxBand) {
+        size_t keep = shown.length();
+        while (keep > 0 && measure(shown.Left(keep) + ellipsis) + 2 * padX > maxBand) --keep;
+        shown = shown.Left(keep) + ellipsis;
     }
     const int bandW = std::min(maxBand, measure(shown) + 2 * padX);
     // 行高固定 16（spec §19.7 的 12/16）：带高 = 16 + 上下内边距，不跟字体实际行高漂。
