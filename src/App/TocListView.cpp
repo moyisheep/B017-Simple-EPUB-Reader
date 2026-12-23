@@ -281,10 +281,11 @@ wxRect TocListView::MagnifierHitRect() const
 // 书名是**数据**不是文案，所以不进 lang 文件；取不到书时（主页/无书）才用 lang 回退。
 std::string TocListView::HeaderTitle() const
 {
-    if (g_host.active && g_host.active->book) {
-        std::string t = g_host.active->book->get_title();
+    // 本文件在全局作用域（没有 namespace ui_portable 包裹），g_host 必须写全限定。
+    if (ui_portable::g_host.active && ui_portable::g_host.active->book) {
+        std::string t = ui_portable::g_host.active->book->get_title();
         if (!t.empty()) return t;
-        const std::string path = g_host.active->book->get_book_path();
+        const std::string path = ui_portable::g_host.active->book->get_book_path();
         if (!path.empty()) {
             const size_t slash = path.find_last_of("/\\");
             std::string base = slash == std::string::npos ? path : path.substr(slash + 1);
