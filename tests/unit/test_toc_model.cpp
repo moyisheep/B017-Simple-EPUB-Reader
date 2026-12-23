@@ -218,37 +218,6 @@ int main()
         CHECK(wide.title_width() == 400 - 10 - 24);  // 随侧栏线性增长
     }
 
-    // ---- 编号并入标题行：只有真正需要的行才叠画编号 ------------------------------
-    {
-        toc_model::Node n;
-        n.number = "9";
-        n.label = "人的恶行";
-        n.spine = 195;
-        CHECK(toc_model::inline_prefix(n) == "9");        // 标签无编号 → 叠画层级编号
-
-        n.label = "第九章  人的恶行";
-        CHECK(toc_model::label_has_number(n.label));      // 标签自带「第X章」
-        CHECK(toc_model::inline_prefix(n).empty());       // 不重复画，避免「9 第九章」
-
-        n.label = "3. 眉山";
-        CHECK(toc_model::label_has_number(n.label));      // 标签自带数字编号
-        CHECK(toc_model::inline_prefix(n).empty());
-
-        // 反向用例：说明行没有编号
-        toc_model::Node noteNode;
-        noteNode.note = true;
-        noteNode.spine = -1;
-        noteNode.number = "1";
-        noteNode.label = "（此为逐页索引）";
-        CHECK(toc_model::inline_prefix(noteNode).empty());
-
-        // 前导空格不该骗过判定（"   第九章" 仍算自带编号）
-        toc_model::Node spaced = n;
-        spaced.label = "   第九章  人的恶行";
-        CHECK(toc_model::label_has_number(spaced.label));
-        CHECK(toc_model::inline_prefix(spaced).empty());
-    }
-
     // ---- v7：目录内过滤（不区分大小写子串；命中 + 祖先链 + 当前链）----------------
     // 1200 章平铺目录：只有一个标签含「独有词」，且它在第 900 章之后——与验收判据同形。
     {
@@ -396,42 +365,17 @@ int main()
         CHECK(six.nodes[4].depth == 4 && six.nodes[5].depth == 5);
         CHECK(six.nodes[6].depth == 5 && six.nodes[7].depth == 4);
 
-        // v10（设计系统 §5，用户硬约束「目录不用缩进」）：**零缩进**，
-        // 层级只靠字号/字重/灰度；编号一律进右对齐编号列（56/48 宽够放 "1.1.1.1"）。
-        for (int d = 0; d <= 9; ++d) CHECK(toc_model::depth_indent(d) == 0);
-        for (int d = 0; d <= 6; ++d) {
-            const toc_model::RowInk ink = toc_model::row_ink(d);
-            CHECK(ink.number_drawn);         // 每级都画行号（列宽放得下完整编号）
-            CHECK(!ink.number_inline);       // 不再内联进标题
-            CHECK(ink.indent == 0);          // 零缩进
-            CHECK(ink.title_x == 0);         // 标题起点由渲染层按列宽算（同一左边界）
-        }
-        // 列宽/间距常量与 spec §5 一致（宽窗 56/12，窄窗 48/10）。
-        CHECK(toc_model::kNumberColWideDip == 56);
-        CHECK(toc_model::kNumberColNarrowDip == 48);
-        CHECK(toc_model::kNumberGapWideDip == 12);
-        CHECK(toc_model::kNumberGapNarrowDip == 10);
-        CHECK(toc_model::kRowHWideDip == 32);
-        CHECK(toc_model::kRowHNarrowDip == 36);
+        // 缩进阶梯与封顶。
+        CHECK(toc_model::depth_indent(0) == 0);
+        CHECK(toc_model::depth_indent(1) == 12);
+        CHECK(toc_model::depth_indent(2) == 24);
+        CHECK(toc_model::depth_indent(3) == 36);
+        CHECK(toc_model::depth_indent(4) == 36);    // L4 封顶
+        CHECK(toc_model::depth_indent(5) == 36);
+        CHECK(toc_model::depth_indent(9) == 36);
 
-        // 左边界单调（零缩进下恒真，作为回归护栏保留）。
-        for (int d = 1; d <= 6; ++d) {
-            CHECK(toc_model::row_ink(d).title_x >= toc_model::row_ink(d - 1).title_x);
-        }
-
-        // 深层行仍然算出编号（否则「不画」是空转），且标签行首不出现编号前缀。
-        int deep = 0;
-        for (size_t i = 0; i < six.nodes.size(); ++i) {
-            const Node& n = six.nodes[i];
-            if (n.depth < 4) continue;
-            ++deep;
-            CHECK(!toc_model::inline_prefix(n).empty());
-            const std::string rowText = n.label;
-            CHECK(rowText.compare(0, toc_model::inline_prefix(n).size(),
-                                  toc_model::inline_prefix(n)) != 0);
-            CHECK(toc_model::inline_prefix(n).find('.') != std::string::npos);
-        }
-        CHECK(deep == 4);   // L4 ×1 + L5 ×2 + L6 ×1：样本数必须 > 0
+        // C19（2026-12-23）：编号列与 row_ink() 已删除——层级不再靠编号/缩进表达，
+        // 标题一律起在左内边距。这里只剩缩进阶梯（截断率对照用）。
     }
 
     // ---- 折叠态不变式（2026-12-22）----------------------------------------

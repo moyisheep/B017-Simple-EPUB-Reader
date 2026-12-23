@@ -126,48 +126,18 @@ struct RowLayout {
 // 220 宽侧栏、pad 10、right_pad 24 时：title_right=196、标题可用宽 186。
 RowLayout row_layout(int width, int pad, int right_pad);
 
-// 标签自带编号（「第九章 文忠公」「3. 眉山」）时不再叠画层级编号，避免重复。
-bool label_has_number(const std::string& label);
-
-// 编号并入标题行时要画的编号前缀；空串 = 不画（说明行 / 无编号 / 标签已带编号）。
-std::string inline_prefix(const Node& n);
-
 int row_of_node(const std::vector<Row>& rows, int node);
 
-// ---- v10 行栅格：零缩进 + 编号列（单位 DIP，纯标准库，渲染层只做 DPI 换算）------
-// 设计系统 v2 §5（Gemini Helium 定稿，用户硬约束「目录不用缩进」）：
-//   **全部层级同一左边界**（缩进恒 0），层级只靠字号/字重/灰度；
-//   编号列宽 56（窄窗 48）、右对齐、tabular 数字，列后间距 12（窄窗 10）；
-//   行高 32（窄窗 36）；L1 前 +16 上距 + 1 条细线；当前项竖条挂标题左缘 -8/-10。
-inline constexpr int kIndentStepDip = 0;
-inline constexpr int kIndentCapLevel = 0;
-inline constexpr int kNumberColWideDip = 56;
-inline constexpr int kNumberColNarrowDip = 48;
-inline constexpr int kNumberGapWideDip = 12;
-inline constexpr int kNumberGapNarrowDip = 10;
-inline constexpr int kRowHWideDip = 32;
-inline constexpr int kRowHNarrowDip = 36;
-inline constexpr int kGroupGapDip = 16;      // L1 组头上距（spec：12–16）
-inline constexpr int kBarInsetWideDip = 10;  // 当前项竖条：标题左缘 -10（窄窗 -8）
-inline constexpr int kBarInsetNarrowDip = 8;
-inline constexpr int kBarHWideDip = 20;      // 竖条高（窄窗 12）
-inline constexpr int kBarHNarrowDip = 12;
-inline constexpr int kNumberColumnDip = kNumberColWideDip;   // 兼容旧调用
-inline constexpr int kNumberGapDip = kNumberGapWideDip;
+// ---- 行栅格：只留缩进阶梯（单位 DIP）----------------------------------------
+// C19（2026-12-23）取消了前置编号列与编号绘制：层级由字号/字重/灰度/上距表达，
+// 标题一律起在左内边距。原先给「编号列 / 编号并入标题 / 编号隐藏」用的常数与
+// row_ink()/inline_prefix()/label_has_number() 已随之删除——留着它们就会在第二个
+// 绘制点（本轮是 L1 吸顶行）把编号又画回来。
+inline constexpr int kIndentStepDip = 12;
+inline constexpr int kIndentCapLevel = 3;    // 缩进封顶层级（L4 起不再加）
 
-// 层级缩进（DIP）：v10 恒 0（保留函数与调用点，栅格口径仍在 toc_model 一处）。
+// 层级缩进（DIP）。v9 起不再用于绘制（零缩进），只服务于截断率对照。
 int depth_indent(int depth);
-
-// 一行的墨迹规划（DIP，全部相对行左起点）。
-struct RowInk {
-    bool number_drawn = false;   // 是否画行号
-    bool number_inline = false;  // 编号是否并入标题（而非右对齐进编号列）
-    int indent = 0;              // 缩进
-    int number_x = 0;            // 编号列右缘（number_inline 时 = 标题起点）
-    int title_x = 0;             // 标题起点
-};
-
-RowInk row_ink(int depth);
 
 // ---- v7：目录内过滤（面板顶部过滤框）---------------------------------------
 // 匹配口径：不区分大小写的子串（只折叠 ASCII 大小写；UTF-8 多字节原样比较，

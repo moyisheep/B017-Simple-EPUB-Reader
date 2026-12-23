@@ -1050,6 +1050,17 @@ void TocListView::OnGrowTimer(wxTimerEvent&)
     Refresh(false);
 }
 
+int TocListView::PinnedRowForProbe() const
+{
+    if (m_rows.empty()) return -1;
+    const int topRow = std::clamp(m_top, 0, static_cast<int>(m_rows.size()) - 1);
+    for (int row = topRow; row >= 0; --row) {
+        if (m_rows[static_cast<size_t>(row)].depth == 0)
+            return RowTopOf(row) < ListTop() ? row : -1;
+    }
+    return -1;
+}
+
 std::string TocListView::ProbeRowGrid()
 {
     wxScreenDC dc;
@@ -1738,11 +1749,13 @@ void TocListView::OnPaint(wxPaintEvent&)
 
     }
 
-    // L1（卷）组头吸顶（spec §5）：滚过组头后把「当前卷」钉在列表顶部。
-    // 只是绘制覆盖，不进入行高与命中——被盖住的那一行仍按原坐标接收点击。
-    if (v9 && !m_rows.empty()) {
-        int pin = -1;
+    // L1（卷）组头吸顶：滚过组头后把「当前卷」钉在列表顶部，只做绘制覆盖，
+    // 不进行高与命中（被盖住的那行仍按原坐标收点击）。
+    // C19：贴顶行必须与普通行同一套栅格——不画前置编号，标题从 TitleColX() 起；
+    // 否则滚过组头时那一行会冒出「1  卷1 …」并比相邻行左移。
+    if (!m_rows.empty()) {
         const int topRow = std::clamp(m_top, 0, static_cast<int>(m_rows.size()) - 1);
+        int pin = -1;
         for (int row = topRow; row >= 0; --row) {
             if (m_rows[static_cast<size_t>(row)].depth == 0) { pin = row; break; }
         }
@@ -1753,28 +1766,12 @@ void TocListView::OnPaint(wxPaintEvent&)
             dc.SetPen(*wxTRANSPARENT_PEN);
             dc.SetBrush(wxBrush(col(tk.window_bg)));
             dc.DrawRectangle(0, listTop, sz.x, h);
-            const bool narrowSticky =
-                GetClientSize().GetWidth() < static_cast<int>(680 * DpiS());
-            const int colWs = static_cast<int>(std::lround(
-                (narrowSticky ? toc_model::kNumberColNarrowDip : toc_model::kNumberColWideDip) * DpiS()));
-            const int colGs = static_cast<int>(std::lround(
-                (narrowSticky ? toc_model::kNumberGapNarrowDip : toc_model::kNumberGapWideDip) * DpiS()));
-            const int originXs = TextOriginX();
-            const int numRights = originXs + colWs;
-            const int titleXs = originXs + colWs + colGs;
-            const wxFont pinFont = toc_level_font(chapterFont, 0);
-            dc.SetFont(pinFont);
+            dc.SetFont(RowFont(0));
             const int textY = listTop + (h - dc.GetCharHeight()) / 2;
-            const std::string pinPrefix = toc_model::inline_prefix(pn);
-            dc.SetTextForeground(col(tk.text_muted));
-            if (!pinPrefix.empty()) {
-                const wxString pre = wxString::FromUTF8(pinPrefix.c_str());
-                dc.DrawText(pre, numRights - dc.GetTextExtent(pre).x, textY);
-            }
-            dc.SetTextForeground(uikit::Col(tk.text_primary));
+            dc.SetTextForeground(DepthInk(tk, 0));
             const wxString pinLabel = wxString::FromUTF8(pn.label.c_str());
-            dc.DrawText(uikit::Ellipsize(dc, pinLabel, std::max(10, titleRight - titleXs)),
-                        titleXs, textY);
+            const int pinX = TitleColX();
+            dc.DrawText(uikit::Ellipsize(dc, pinLabel, std::max(10, titleRight - pinX)), pinX, textY);
             dc.SetPen(wxPen(col(tk.border), 1));
             dc.DrawLine(padX, listTop + h, titleRight, listTop + h);
         }

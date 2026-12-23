@@ -110,6 +110,8 @@ public:
     // 编号列宽与右缘 / 编号实测宽。数字全部取自绘制同源的 RowFont()/RowHeightAt()，
     // 不是从公式另算一套。
     std::string ProbeRowGrid();
+    int PinnedRowForProbe() const;   // 当前钉在顶部的 L1 行号；没钉住返回 -1
+    void ScrollToForProbe(int top) { ScrollTo(top); }   // 吸顶取证：把列表滚到指定首行
     // 取证（判据）：在目录面板**实际宽度**下，全模型逐行算「标题测量宽 > 可用宽」的比例，
     // 分别按「无缩进（spec §12）」与「有缩进（旧口径 12 DIP/级，封顶 3 级）」两种栅格。
     // 用来回答「去缩进会不会让截断变多」——不是靠肉眼，是逐行测量。

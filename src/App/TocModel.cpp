@@ -277,27 +277,6 @@ RowLayout row_layout(int width, int pad, int right_pad)
     return out;
 }
 
-bool label_has_number(const std::string& label)
-{
-    std::size_t i = 0;
-    while (i < label.size() && (label[i] == ' ' || label[i] == '	')) ++i;
-    if (i >= label.size()) return false;
-    const unsigned char c = static_cast<unsigned char>(label[i]);
-    if (c >= '0' && c <= '9') return true;
-    // 「第X章 / 第X节 / 第X卷」：标签自带中文编号。U+7B2C「第」的 UTF-8 是三字节
-    // E7 AC AC；逐字节比较，避免窄字面量转义在不同编译器下的宽度差异。
-    static const char kDi[] = {static_cast<char>(0xE7), static_cast<char>(0xAC),
-                               static_cast<char>(0xAC), 0};
-    if (label.size() - i < 3) return false;
-    return label.compare(i, 3, kDi, 3) == 0;
-}
-
-std::string inline_prefix(const Node& n)
-{
-    if (n.note || n.number.empty() || label_has_number(n.label)) return std::string();
-    return n.number;
-}
-
 int depth_indent(int depth)
 {
     // v10（设计系统 §5，用户硬约束「目录不用缩进」）：所有层级同一左边界，
@@ -306,18 +285,6 @@ int depth_indent(int depth)
     return 0;
 }
 
-RowInk row_ink(int depth)
-{
-    // v10：编号一律进右对齐的编号列（56/48 宽足够放 "1.1.1.1"），不再内联/隐藏；
-    // 缩进恒 0。列宽与列后间距由渲染层按窗口宽度取（toc_model 的两个常量）。
-    RowInk ink;
-    ink.indent = 0;
-    ink.number_drawn = depth >= 0;
-    ink.number_inline = false;
-    ink.number_x = 0;
-    ink.title_x = 0;
-    return ink;
-}
 
 // ---- v7：目录内过滤 ---------------------------------------------------------
 
