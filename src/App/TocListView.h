@@ -99,6 +99,12 @@ public:
     // 钩子取证：行顶（DIP）与行高（DIP）——「垂直节奏是不是 24」要看这两个数的差，
     // 不是靠肉眼比对截图。
     int RowTopForProbe(int row) const { return RowTopOf(row); }
+    // 取证：paint 时**真实落笔**的标题起点（设备像素）。不是公式算的那个值——
+    // 上一轮拿公式值当证据，导致「深层回弹」没被抓到。
+    int RowPaintX(int row) const;
+    int RowPaintDepth(int row) const;
+    std::string RowPaintLabel(int row) const;
+    int RowPaintCount() const { return static_cast<int>(m_paintX.size()); }
     int RowHeightForProbe(int row) const { return RowHeightAt(row); }
     void ApplyTheme() { Refresh(false); }
     // 取证用：把某一行置为 hover 态（mock 要拍 hover 态；桌面抓图不可用，无法真移鼠标）。
@@ -249,6 +255,10 @@ private:
     wxFont m_tipOverlayFont;
     wxColour m_tipOverlayInk;
     int m_tipPaintCount = 0;
+    // 取证：上一帧逐行的真实标题起点 / 深度 / 标签。
+    std::vector<int> m_paintX;
+    std::vector<int> m_paintDepth;
+    std::vector<std::string> m_paintLabel;
     // 行内横向滚动（marquee）：偏移只作用于那一行的绘制，命中测试仍用行的稳定矩形。
     int m_marqueeOffset = 0;
     int m_marqueeSpan = 0;      // 可滚动量 = 标题实测宽 − 行可用宽

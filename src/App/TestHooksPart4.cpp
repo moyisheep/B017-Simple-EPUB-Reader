@@ -580,6 +580,22 @@ void poll_hooks_part4(const std::string& dir)
                 rf.flush();
             }
         }
+        // 目录行缩进取证（逐行）：depth / label / **paint 时真实落笔的标题起点 x**（设备像素）。
+        // 不用公式算的值：上一轮就是拿公式当证据才漏了「深层回弹」。
+        if (std::filesystem::exists(dir + "sr_test_toc_rows.txt")) {
+            std::filesystem::remove(dir + "sr_test_toc_rows.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_toc_rows_dump.txt", std::ios::trunc);
+            if (rf && g_host.toc) {
+                const int n = g_host.toc->RowPaintCount();
+                for (int r = 0; r < n; ++r) {
+                    rf << "row=" << r << " depth=" << g_host.toc->RowPaintDepth(r)
+                       << " x=" << g_host.toc->RowPaintX(r)
+                       << " label=" << g_host.toc->RowPaintLabel(r) << "\n";
+                }
+                rf << "rows=" << n << "\n";
+                rf.flush();
+            }
+        }
         if (std::filesystem::exists(dir + "sr_test_toc_key.txt")) {
             std::vector<std::string> keys;
             {

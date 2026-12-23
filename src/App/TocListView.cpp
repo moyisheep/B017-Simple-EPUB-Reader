@@ -442,6 +442,21 @@ void TocListView::SetExpandedRow(int row)
 
 bool TocListView::TipVisible() const { return m_tipOverlayActive && m_tipPaintCount > 0; }
 
+int TocListView::RowPaintX(int row) const
+{
+    return (row >= 0 && row < static_cast<int>(m_paintX.size())) ? m_paintX[static_cast<size_t>(row)] : -1;
+}
+
+int TocListView::RowPaintDepth(int row) const
+{
+    return (row >= 0 && row < static_cast<int>(m_paintDepth.size())) ? m_paintDepth[static_cast<size_t>(row)] : -1;
+}
+
+std::string TocListView::RowPaintLabel(int row) const
+{
+    return (row >= 0 && row < static_cast<int>(m_paintLabel.size())) ? m_paintLabel[static_cast<size_t>(row)] : std::string();
+}
+
 wxRect TocListView::TipScreenRectForProbe() const
 {
     return m_tipOverlayActive ? wxRect(ClientToScreen(m_tipOverlayRect.GetTopLeft()),
@@ -1401,6 +1416,12 @@ void TocListView::OnPaint(wxPaintEvent&)
 
     dc.SetBackground(wxBrush(col(tk.window_bg)));
     dc.Clear();
+    {
+        const int nRows = RowCount();
+        m_paintX.assign(static_cast<size_t>(std::max(0, nRows)), -1);
+        m_paintDepth.assign(static_cast<size_t>(std::max(0, nRows)), -1);
+        m_paintLabel.assign(static_cast<size_t>(std::max(0, nRows)), std::string());
+    }
 
     const int padX = PadX();
     const int listTop = ListTop();
@@ -1485,7 +1506,10 @@ void TocListView::OnPaint(wxPaintEvent&)
             const bool hideNum = !ink.number_drawn;
             const bool inlineNum = ink.number_inline;
             if (hideNum) {
-                // 不画行号、也不占编号列：标题直接顶到缩进位（x 已在缩进位）。
+                // 不画行号但**仍占编号列**：标题落在同一条标题列上。
+                // 旧写法在这里不换 x，标题就回到缩进位本身，于是 L4 比 L3 还左——
+                // 就是「深层回弹」（真机 x：d0=42 d1=66 d2=90 d3=114 d4=48 d5=48）。
+                x = titleX;
             } else if (!prefix.empty()) {
                 const wxString pre = wxString::FromUTF8(prefix.c_str());
                 const int preW = dc.GetTextExtent(pre).x;
@@ -1604,6 +1628,13 @@ void TocListView::OnPaint(wxPaintEvent&)
             dc.SetTextForeground(v9 ? DepthInk(tk, r.depth) : col(ink));
             dc.DrawText(shown, x, textY);
             labelEndX = x + dc.GetTextExtent(shown).x;
+        }
+        // 取证：记下**真实落笔的标题起点**（设备像素）。这里的 x 才是画布上那个点，
+        // 不是从 depth 推出来的公式值。
+        if (row >= 0 && row < static_cast<int>(m_paintX.size())) {
+            m_paintX[static_cast<size_t>(row)] = x;
+            m_paintDepth[static_cast<size_t>(row)] = r.depth;
+            m_paintLabel[static_cast<size_t>(row)] = n.label;
         }
 
         // 展开/折叠指示：固定在右侧折叠列的 8x8 画盒里，两态同宽同基线，
