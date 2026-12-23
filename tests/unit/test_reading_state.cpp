@@ -491,18 +491,23 @@ int main(int argc, char** argv)
     {
         reading::ReadingValues v = base_values();
         const std::string got = reading::build_typography_css(v, "16px");
+        // 行距覆盖块（2026-12-23 裁定）固定在末尾：正文构件 p/li 与纯文字 div。
+        const std::string kLeadOverride =
+            "p,li{line-height:24px !important;}"
+            "div:not(:has(p,div,ul,ol,table,pre,blockquote,h1,h2,h3,h4,h5,h6))"
+            "{line-height:24px !important;}";
         const std::string want =
             "body{font-size:16px;line-height:24px;margin:16px;"
             "font-family:\"Georgia\",serif;}"
             ":where(p){text-indent:2.000000em;}"
-            ":where(body,p,li,div){text-align:justify;}";
+            ":where(body,p,li,div){text-align:justify;}" + kLeadOverride;
         check(got == want, "默认设置生成的正文样式与旧实现逐字节一致");
 
         v.font_family.clear();
         v.justify = false;
         v.first_line_indent_em = 0.0f;
         const std::string got2 = reading::build_typography_css(v, "0");
-        check(got2 == "body{font-size:16px;line-height:24px;margin:0;}",
+        check(got2 == "body{font-size:16px;line-height:24px;margin:0;}" + kLeadOverride,
               "空字体族/关闭缩进与对齐时不产生多余声明");
 
         v.font_family = "A\"B";
