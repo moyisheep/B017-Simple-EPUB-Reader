@@ -280,6 +280,11 @@ bool open_book(const std::string& path) {
     // SIMP-83：上一次没被消费掉的挂起跳转不得落到这一次开书上（开失败/被取代的残留）。
     // 本次的挂起目标由调用方在 open_book 返回之后经 nav_go_anchor 重新登记。
     g_host.pendingNavJump.valid = false;
+    // D7：开书是异步的——新书就绪（apply_open_book → toc_rebuild_tree）之前，
+    // 目录面板还挂着上一本的 TOC。开书一开始就清空，加载期目录面板保持空白，
+    // 新书落地后 toc_rebuild_tree 再装新目录。反臂开关 SR_TOC_KEEP_OLD_OPEN=1。
+    if (g_host.toc && std::getenv("SR_TOC_KEEP_OLD_OPEN") == nullptr)
+        g_host.toc->SetModel(toc_model::Model{});
     const std::string path8 = path;
     {
         const std::string leaf = fs_filename_u8(path8);
@@ -1037,14 +1042,8 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     }   // 页族书同步出文档 → 排版段闭合
     if (g_host.canvas && g_host.active->doc) g_host.canvas->Update();
     // batch16 遗留-3：窗口标题随书名更新（沿父链找 wxFrame；argv/菜单/拖放
-    // 三种入口统一在此生效）
-    for (wxWindow* w = g_host.canvas; w; w = w->GetParent()) {
-        if (auto* frame = dynamic_cast<wxFrame*>(w)) {
-            frame->SetTitle(L"SimpleReader - " +
-                wxString::FromUTF8(window_book_title(b.get(), path)));
-            break;
-        }
-    }
+    // 三种入口统一在此生效）。D6：走唯一出口（与状态更新同一份截断/清理规则）。
+    apply_window_title(window_book_title(b.get(), path), std::string());
     if (open_trace_enabled()) {
         // tab=新建标签页/切页；recorder=记录库建行+open_event（UI 线程 SQLite）；
         // setup=高度表重建/缓存清空/换书重置/set_book/驱逐；toc=目录树重建；

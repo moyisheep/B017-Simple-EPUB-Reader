@@ -3507,25 +3507,113 @@ static wxString open_time_text()
 
 // 窗口标题 = 书名 + 章名（2026-12-22）。章名此前只出现在状态栏左侧，与「书名」在
 // 标题栏的分工重复；补到标题栏后，状态栏左侧改放位置信息。
-// 只在文案变化时 SetTitle：本函数每次滚动/翻页都会被调用。
-static void sync_window_title(const wxString& chapter)
+// D6：SetTitle 入参必须有界且干净——控制字符（换行/制表/C0/C1）折成空格并折叠，
+// 整串按码点截到 kMaxWindowTitleChars（末位 U+2026），不再把裁剪交给系统标题栏。
+// 唯一出口：开书入口与状态更新都调用本函数（书名口径统一走 window_book_title，
+// EPUB 的 metadata 名与 TXT 文件名一条线）。只在文案变化时 SetTitle。
+static constexpr std::size_t kMaxWindowTitleChars = 64;
+
+static std::u32string title_utf8_decode(const std::string& s)
 {
-    static wxString last;
+    std::u32string out;
+    out.reserve(s.size());
+    for (std::size_t i = 0; i < s.size();) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        std::size_t len = 0;
+        char32_t cp = 0;
+        if (c < 0x80) { cp = c; len = 1; }
+        else if ((c >> 5) == 0x6) { cp = c & 0x1Fu; len = 2; }
+        else if ((c >> 4) == 0xE) { cp = c & 0x0Fu; len = 3; }
+        else if ((c >> 3) == 0x1E) { cp = c & 0x07u; len = 4; }
+        else { ++i; continue; }
+        if (i + len > s.size()) break;
+        bool ok = true;
+        for (std::size_t k = 1; k < len; ++k) {
+            const unsigned char b = static_cast<unsigned char>(s[i + k]);
+            if ((b & 0xC0) != 0x80) { ok = false; break; }
+            cp = (cp << 6) | (b & 0x3Fu);
+        }
+        if (!ok) { ++i; continue; }
+        out.push_back(cp);
+        i += len;
+    }
+    return out;
+}
+
+static std::string title_utf8_encode(const std::u32string& s)
+{
+    std::string out;
+    out.reserve(s.size() * 3);
+    for (char32_t cp : s) {
+        if (cp < 0x80) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp < 0x800) {
+            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else if (cp < 0x10000) {
+            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+    }
+    return out;
+}
+
+std::string window_title_text(const std::string& book, const std::string& chapter)
+{
+    std::string raw = g_cfg.appName;
+    if (!book.empty()) raw += " - " + book;
+    if (!chapter.empty()) raw += " \xC2\xB7 " + chapter;   // " · "
+    // 反臂开关：保留旧口径（不清理、不截断），用于证明同一二进制能把红复现出来。
+    if (std::getenv("SR_WINDOW_TITLE_OLD") != nullptr) return raw;
+    const std::u32string src = title_utf8_decode(raw);
+    std::u32string out;
+    out.reserve(src.size());
+    bool pendingSpace = false;
+    for (char32_t cp : src) {
+        const bool ctrl = cp < 0x20 || (cp >= 0x7F && cp <= 0x9F);
+        if (ctrl || cp == U' ' || cp == 0x3000) {
+            pendingSpace = !out.empty();
+            continue;
+        }
+        if (pendingSpace) {
+            out.push_back(U' ');
+            pendingSpace = false;
+        }
+        out.push_back(cp);
+    }
+    if (out.size() > kMaxWindowTitleChars) {
+        out.resize(kMaxWindowTitleChars - 1);
+        while (!out.empty() && out.back() == U' ') out.pop_back();
+        out.push_back(0x2026);
+    }
+    return title_utf8_encode(out);
+}
+
+void apply_window_title(const std::string& book, const std::string& chapter)
+{
+    static std::string last;
     if (!g_host.canvas) return;
-    std::string book = g_host.active && !g_host.active->title.empty()
-        ? g_host.active->title
-        : std::string();
-    // 标题栏不显示扩展名（active->title 存的是文件名）。
-    const std::size_t dot = book.find_last_of('.');
-    if (dot != std::string::npos && dot > 0 && book.size() - dot <= 5) book.resize(dot);
-    wxString title = wxString::FromUTF8(g_cfg.appName);
-    if (!book.empty()) title += wxString(wxT(" - ")) + wxString::FromUTF8(book.c_str());
-    if (!chapter.empty()) title += wxString(wxT(" · ")) + chapter;
+    std::string bookName = book;
+    if (std::getenv("SR_WINDOW_TITLE_OLD") != nullptr) {
+        // 旧口径（反臂）：书名取 active->title（文件名），专辑名不清理不截断。
+        bookName = g_host.active ? g_host.active->title : std::string();
+        const std::size_t dot = bookName.find_last_of('.');
+        if (dot != std::string::npos && dot > 0 && bookName.size() - dot <= 5)
+            bookName.resize(dot);
+        // 旧实现按 wxString 拼装；这里给同一份 UTF-8 文本（对 ASCII 文件名等价）。
+    }
+    const std::string title = window_title_text(bookName, chapter);
     if (title == last) return;
     last = title;
     for (wxWindow* w = g_host.canvas; w; w = w->GetParent()) {
         if (auto* frame = dynamic_cast<wxFrame*>(w)) {
-            frame->SetTitle(title);
+            frame->SetTitle(wxString::FromUTF8(title.c_str()));
             break;
         }
     }
@@ -3559,7 +3647,8 @@ void update_status_context()
             // 两处并排会被读成「文字重叠/重复」（用户截图即此）。章名缺失时才回退成序号。
             // 2026-12-22：状态栏不再有常驻左区。章名只进窗口标题栏（见 sync_window_title），
             // 「节 N/M」降级为普通可勾选字段（默认开），所有字段同一条流水线。
-            sync_window_title(wxString::FromUTF8(name.c_str()));
+            apply_window_title(window_book_title(g_host.active->book.get(),
+                                                 g_host.active->path), name);
             chapter.clear();
         }
         // 「节 N/M」现在是普通字段（默认开），排在流水线最前——它是唯一提供
@@ -4173,12 +4262,7 @@ void show_homepage()
     g_host.active->navHistory.clear();   // SIMP-9：回主页后返回栈无意义
     g_host.active->lastError.clear();
     g_host.active->lastErrorKind = 0;
-    for (wxWindow* w = g_host.canvas; w; w = w->GetParent()) {
-        if (auto* frame = dynamic_cast<wxFrame*>(w)) {
-            frame->SetTitle(wxString::FromUTF8(g_cfg.appName));
-            break;
-        }
-    }
+    apply_window_title(std::string(), std::string());
     render_current_chapter();
 }
 
