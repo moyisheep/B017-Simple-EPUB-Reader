@@ -32,11 +32,22 @@ int effect_bits_to_legacy(reading::StateMask changed);
 // ---- 布局/刷新 ----
 
 void layout_host() {
+    const wxSize canvasBefore = g_host.canvas ? g_host.canvas->GetClientSize() : wxSize(0, 0);
+    const float scrollBefore = g_host.active ? g_host.active->scroll_y : 0.0f;
     apply_toc_visibility();          // 目录三态：收起 / <680 DIP 整宽覆盖 / ≥680 并排
     toc_sync_overlay_geometry();     // 覆盖态：目录铺满内容区（非覆盖态无操作）
     if (g_host.tabs && g_host.tabs->GetParent())
         g_host.tabs->GetParent()->Layout();
     if (g_host.splitter) g_host.splitter->Layout();
+    // 画布几何没变就不重排：窄窗覆盖层显示/收起正是这种（目录不吃宽度），
+    // 而 render_current_chapter 末尾的 apply_pending_anchor() 会把 scroll_y 重新
+    // 锚到上一次记录的锚点——实测收起目录把 1200 拉回 808。只补一帧并还原位置。
+    const wxSize canvasAfter = g_host.canvas ? g_host.canvas->GetClientSize() : wxSize(0, 0);
+    if (canvasBefore == canvasAfter) {
+        if (g_host.active) g_host.active->scroll_y = scrollBefore;
+        update_viewport_geometry();
+        return;
+    }
     render_current_chapter();
 }
 
