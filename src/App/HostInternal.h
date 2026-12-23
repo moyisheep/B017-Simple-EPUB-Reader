@@ -407,6 +407,12 @@ bool paint_vertical_reading(int w, int h);
 void advance_spine_forward();        // F8 边界安全衔接下一章
 void render_current_chapter();
 void on_paint(wxPaintEvent&);
+// 滚动取证环（SR_TRACE_RING=1，纯旁路）：type 0=动画帧 1=整帧绘制 2=条带绘制 3=注入点击。
+void scroll_trace_record(int type, float scroll, int a1 = 0, int a2 = 0);
+// 落点取证（SR_ARRIVE_DBG=1，只读）：末段每帧的落点/吸附/carry/帧后位置。
+void arrive_dbg_log(double nowMs, double p1, double cur, double wantRaw, int step,
+                    double carry, int cap, bool ended, double yAfter, int rest, bool arriving);
+void scroll_trace_dump(const std::string& dir);
 void register_portable_contract();
 std::string tip_normalize_ws(const std::string& in);
 void hide_tooltip();
@@ -667,5 +673,28 @@ void export_stats_csv(const StatsPage& page);
 void export_stats_markdown(const StatsPage& page);
 void export_stats_csv(const StatsData& data);
 void export_stats_markdown(const StatsData& data);
+
+// SIMP-39 阶段四：HostNav.cpp（原 HostContract.cpp F 块）共享的计数器与助手。
+// g_refine* 是原 HostContract.cpp 文件级 static，定义已随 jump_maybe_refine 搬进 HostNav.cpp；
+// 校验统计出口 pl_jump_refine_stats() 仍在 HostContract.cpp，故在此 extern。
+extern int g_refineCalls;
+extern int g_refineNewSkip;
+extern int g_refineHidden;
+extern int g_refineRan;
+extern double g_refineMaxResid;
+// 文本书相邻章预排版（定义仍留在 HostContract.cpp，HostNav.cpp 的 jump_to_global_impl 也调用）。
+void text_prefetch_neighbors();
+
+// SIMP-39 阶段四 D 块：绘制/落屏层（HostPaint.cpp）与 HostContract.cpp 共用。
+// flush_selection_pending 原在匿名命名空间内（倦选区与绘制都调用），定义已移到 ui_portable 作用域。
+void flush_selection_pending(bool force);
+// 跨页帧分段计时：SegStat 定义在 PrelayoutTypes.h，实例定义在 HostContract.cpp。
+extern SegStat g_segStrip;
+
+// SIMP-39 阶段四 D 块：绘制层计数器（定义在 HostContract.cpp，绘制与统计两边读写）。
+extern std::atomic<long long> g_paintHome, g_paintDrag, g_paintUnit, g_paintBand,
+                              g_paintStrip, g_paintFull, g_paintRepeat;
+// 页族书邻页预取（HostContract.cpp 定义，on_paint 首次上屏后调用）。
+void maybe_start_paged_prefetch();
 
 } // namespace ui_portable

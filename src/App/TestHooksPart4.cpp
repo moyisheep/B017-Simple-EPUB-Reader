@@ -486,6 +486,24 @@ void poll_hooks_part4(const std::string& dir)
         // 合成结果取证：把顶层窗口表面（用户所见，含所有子窗底色）写成 PNG。
         // 首行 = 绝对输出路径。像素等价回归用：同一二进制跑 SR_PAINT_BGFILL=always / smart
         // 两个状态，逐字节比较必须相同。
+        // SIMP-34 取证：把滚动取证环落盘（SR_TRACE_RING=1 才写）。
+        if (std::filesystem::exists(dir + "sr_test_scroll_trace.txt")) {
+            std::filesystem::remove(dir + "sr_test_scroll_trace.txt", hookEc);
+            scroll_trace_dump(dir);
+        }
+        // SIMP-45 取证：只触发一次重画（不改位置、不失效缓存），用于「同位置对拍」。
+        if (std::filesystem::exists(dir + "sr_test_repaint.txt")) {
+            std::filesystem::remove(dir + "sr_test_repaint.txt", hookEc);
+            const float before = g_host.active ? g_host.active->scroll_y : -1.0f;
+            if (g_host.canvas) {
+                g_host.canvas->Refresh(false);
+                if (wxTheApp) wxTheApp->Yield(true);
+            }
+            const float after = g_host.active ? g_host.active->scroll_y : -1.0f;
+            std::ofstream rd(dir + "sr_test_repaint_result.txt", std::ios::trunc);
+            if (rd) rd << "before=" << before << " after=" << after
+                       << " same=" << ((before == after) ? 1 : 0) << std::endl;
+        }
         if (std::filesystem::exists(dir + "sr_test_win_png.txt")) {
             std::string out;
             { std::ifstream f(dir + "sr_test_win_png.txt"); std::getline(f, out); }
