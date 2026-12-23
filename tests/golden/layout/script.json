@@ -1,12 +1,12 @@
 {
   "sample": "script",
-  "size": [54, 84],
+  "size": [56, 84],
   "line_count": 1,
   "first_indent_px": 11,
   "line_height_px": 43,
-  "ink_bbox": [11, 25, 41, 67],
-  "lines": [[25, 11, 41]],
-  "dhash": "001017163e300000",
-  "ahash": "ffefc1d3c3cfffff",
-  "md5": "30cf74920e531331acdc3009611a74a3"
+  "ink_bbox": [11, 25, 43, 67],
+  "lines": [[25, 11, 43]],
+  "dhash": "001017163a300000",
+  "ahash": "ffcfd1d3838fffff",
+  "md5": "c82b243db803ab62451a2349712b4405"
 }
