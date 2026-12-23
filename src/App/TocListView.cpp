@@ -1506,10 +1506,13 @@ void TocListView::OnPaint(wxPaintEvent&)
             const bool hideNum = !ink.number_drawn;
             const bool inlineNum = ink.number_inline;
             if (hideNum) {
-                // 不画行号但**仍占编号列**：标题落在同一条标题列上。
-                // 旧写法在这里不换 x，标题就回到缩进位本身，于是 L4 比 L3 还左——
-                // 就是「深层回弹」（真机 x：d0=42 d1=66 d2=90 d3=114 d4=48 d5=48）。
-                x = titleX;
+                // 不画行号但**仍预留编号列宽 + 列后间距**：与 L4「编号内联」后的
+                // 落笔位置对齐。旧写法 x = titleX 让 L5/L6 落在 L4 的**编号**位上，
+                // 比 L4 的标题还左 35 px，层级反向。口径与 row_ink() 同源：那边也是
+                // 「不画行号仍占编号列」。
+                x = titleX +
+                    static_cast<int>(std::lround(toc_model::kNumberColumnDip * DpiS())) +
+                    static_cast<int>(std::lround(toc_model::kNumberGapDip * DpiS()));
             } else if (!prefix.empty()) {
                 const wxString pre = wxString::FromUTF8(prefix.c_str());
                 const int preW = dc.GetTextExtent(pre).x;
