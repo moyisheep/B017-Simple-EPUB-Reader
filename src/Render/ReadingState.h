@@ -174,8 +174,11 @@ private:
 // body_margin: "0"（页族书/分页贴边）或 "16px"（流式默认边距），按原样拼进 CSS。
 // force_body_leading：正文行距是否强制覆盖书内声明。FXL 与竖排由调用方传 false
 // （那两条链的垂直节奏由书页/列距决定，不能被正文行距改写）。
+// device_scale：1 CSS px 折多少设备像素（界面/DPI 缩放，恒 ≥1）。行高必须先在
+// 设备像素上取整，否则相邻行距会出现 1 px 交替（见 .cpp 注释）。
 std::string build_typography_css(const ReadingValues& v, const std::string& body_margin,
-                                 bool force_body_leading = true);
+                                 bool force_body_leading = true,
+                                 float device_scale = 1.0f);
 
 // 中西文间隙的像素值（em × 字号）。绘制侧唯一出口。
 float cjk_latin_gap_px(const ReadingValues& v);
