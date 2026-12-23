@@ -24,6 +24,129 @@ bool wrap_dbg_on()
     return on;
 }
 
+const wxString& EllipsisMark()
+{
+    static const wxString s = wxString::FromUTF8("\xE2\x80\xA6");
+    return s;
+}
+
+// Q-43 按词折行：断点优先级 空格 → `-`/`–`/`/` 之后（符号留行尾）→ CJK↔CJK →
+// CJK↔拉丁交界 → 词内兜底。避头尾集见下；`——` 可整体前后断、中间禁断。
+bool IsCjkCh(wxUniChar c)
+{
+    const unsigned long u = static_cast<unsigned long>(c.GetValue());
+    return (u >= 0x2E80 && u <= 0x9FFF) || (u >= 0xF900 && u <= 0xFAFF) ||
+           (u >= 0xFF00 && u <= 0xFFEF);
+}
+
+bool NoLineStart(wxUniChar c) // 不能出现在行首（避头）
+{
+    switch (c.GetValue()) {
+    case 0x3001: case 0x3002: case 0x3009: case 0x300B: case 0x300D:
+    case 0x300F: case 0x3011: case 0x3015: case 0xFF09: case 0xFF0C:
+    case 0xFF0E: case 0xFF1A: case 0xFF1B: case 0xFF01: case 0xFF1F:
+    case 0x2026: case 0x2014: case 0xFF5E: case 0x2030: case 0x2103:
+    case 0x0025: case 0x002C: case 0x002E: case 0x003B: case 0x003A:
+    case 0x0021: case 0x003F: case 0x0029: case 0x005D: case 0x007D:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool NoLineEnd(wxUniChar c) // 不能停在行尾（避尾）
+{
+    switch (c.GetValue()) {
+    case 0x3008: case 0x300A: case 0x300C: case 0x300E: case 0x3010:
+    case 0x3014: case 0xFF08: case 0xFF3B: case 0x0028: case 0x005B:
+    case 0x007B:
+        return true;
+    default:
+        return false;
+    }
+}
+
+struct WrapSplit {
+    wxString first;
+    wxString second; // 空 = 一行装得下
+    bool cut = false; // 第二行还有装不下的余量
+};
+
+// 在 s 里找第一行的断点：返回断点后的字符下标（>=1）。取「装得下的最靠右的
+// 高优先级断点」，再做避头尾回退。
+size_t BreakPointFor(wxDC& dc, const wxString& s, int room)
+{
+    size_t fits = 0;
+    int w = 0;
+    for (size_t i = 0; i < s.length(); ++i) {
+        const int cw = dc.GetTextExtent(s[i]).x;
+        if (w + cw > room) break;
+        w += cw;
+        fits = i + 1;
+    }
+    if (fits >= s.length() || fits == 0) return fits;
+
+    int bestPri = 99;
+    size_t best = 0;
+    for (size_t p = 1; p <= fits; ++p) {
+        const wxUniChar prev = s[p - 1];
+        const wxUniChar next = (p < s.length()) ? s[p] : wxUniChar(0);
+        int pri = 99;
+        if (prev == wxT(' ')) pri = 0;
+        else if (prev == wxT('-') || prev == wxUniChar(0x2013) || prev == wxT('/')) pri = 1;
+        else if (IsCjkCh(prev) && IsCjkCh(next)) pri = 2;
+        else if (IsCjkCh(prev) != IsCjkCh(next)) pri = 3;
+        else if (p < s.length()) pri = 4;
+        if (pri == 99) continue;
+        if (pri < bestPri || (pri == bestPri && p > best)) {
+            bestPri = pri;
+            best = p;
+        }
+    }
+    if (best == 0) best = fits;
+
+    // 避头尾 + `——` 禁断：向前回退到合法断点。
+    while (best > 1) {
+        const bool badNext = (best < s.length()) && NoLineStart(s[best]);
+        const bool badPrev = NoLineEnd(s[best - 1]);
+        const bool dashPair = (best < s.length()) && s[best - 1] == wxUniChar(0x2014) &&
+                              s[best] == wxUniChar(0x2014);
+        if (!badNext && !badPrev && !dashPair) break;
+        --best;
+    }
+    return best;
+}
+
+WrapSplit SplitForWrap(wxDC& dc, const wxString& s, int room)
+{
+    WrapSplit out;
+    if (room <= 0) {
+        out.first = s;
+        out.cut = !s.empty();
+        return out;
+    }
+    if (dc.GetTextExtent(s).x <= room) {
+        out.first = s;
+        return out;
+    }
+    size_t bp = BreakPointFor(dc, s, room);
+    if (bp == 0) bp = 1; // 首字符就超宽：按字符强制断，不缩字号
+    out.first = s.Left(bp);
+    while (!out.first.empty() && out.first.Last() == wxT(' ')) out.first.RemoveLast();
+    out.second = s.Mid(bp);
+    while (!out.second.empty() && out.second[0] == wxT(' ')) out.second = out.second.Mid(1);
+    if (out.second.empty()) out.cut = false;
+    else if (dc.GetTextExtent(out.second).x > room) {
+        // 超宽余量：能整词下移则整词下移已在断点选择里做；这里按字符兜底截断。
+        while (out.second.length() > 1 &&
+               dc.GetTextExtent(out.second + EllipsisMark()).x > room)
+            out.second.RemoveLast();
+        out.second += EllipsisMark();
+        out.cut = true;
+    }
+    return out;
+}
+
 constexpr int kExpandDelayMs = 450; // spec §23：悬停 450 ms 才弹静态浮层
 constexpr int kExpandMaxLines = 6;  // spec §23：浮层最多 6 行，再多回落到省略号
 
@@ -1348,6 +1471,7 @@ int TocListView::WrapLinesFor(const wxString& label, int room, int depth) const
     wxScreenDC dc;
     dc.SetFont(RowFont(depth));
     const int textW = dc.GetTextExtent(label).x;
+    // 断点与绘制同源：SplitForWrap 一行装得下才返回空 second，这里只看总量即可。
     const int lines = (textW <= room) ? 1 : 2;
     if (wrap_dbg_on()) {
         std::fprintf(stderr, "wrap: room=%.1f textW=%.1f lines=%d rebuild_w=%.1f depth=%d%c",
@@ -1767,32 +1891,16 @@ void TocListView::OnPaint(wxPaintEvent&)
             const int startY = y + std::max(0, (rowH - blockH) / 2);
             dc.SetTextForeground(DepthInk(tk, r.depth));
             if (lines == 1) {
-                wxString one = label;
-                while (one.length() > 1 && dc.GetTextExtent(one + wxT("…")).x > room)
-                    one.RemoveLast();
-                m_truncated[static_cast<size_t>(row)] = (one != label);
-                if (one != label) one += wxT("…");
-                dc.DrawText(one, x, startY);
+                const WrapSplit one = SplitForWrap(dc, label, room);
+                m_truncated[static_cast<size_t>(row)] = one.cut;
+                dc.DrawText(one.first, x, startY);
             } else {
-                // 第一行：贪心取能装下的最长前缀；第二行：剩余部分，装不下就省略。
-                size_t lo = 0, hi = label.length();
-                while (lo < hi) {
-                    const size_t mid = (lo + hi + 1) / 2;
-                    if (dc.GetTextExtent(label.Left(mid)).x <= room) lo = mid;
-                    else hi = mid - 1;
-                }
-                const wxString first = label.Left(lo);
-                wxString second = label.Mid(lo);
-                bool cut = false;
-                while (second.length() > 1 && dc.GetTextExtent(second + wxT("…")).x > room) {
-                    second.RemoveLast();
-                    cut = true;
-                }
-                if (cut) second += wxT("…");
-                dc.DrawText(first, x, startY);
-                dc.DrawText(second, x, startY + lineH);
+                // Q-43：第一行断在词边界（优先级见 BreakPointFor），第二行装不下才省略。
+                const WrapSplit two = SplitForWrap(dc, label, room);
+                dc.DrawText(two.first, x, startY);
+                dc.DrawText(two.second, x, startY + lineH);
                 // 「超过两行被截断」= 第二行还有剩余 → 悬停弹浮层（状态位留给 m_truncated）。
-                m_truncated[static_cast<size_t>(row)] = cut;
+                m_truncated[static_cast<size_t>(row)] = two.cut;
             }
             if (hasKids) {
                 // 折行时三角仍固定在右侧折叠列、行内垂直居中。
