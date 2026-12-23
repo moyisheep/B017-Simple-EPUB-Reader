@@ -105,6 +105,20 @@ void poll_hooks_part4(const std::string& dir)
         }
     }
     {
+        // 状态栏「字段」菜单入口取证（菜单栏 视图 ▸ 状态栏字段… 走同一个 opener）。
+        // 判据：弹层 shown=1、根行数 ≥ 1；PNG 落在同目录，供人工核对 14 项勾选态。
+        if (std::filesystem::exists(dir + "sr_test_status_fields_menu.txt")) {
+            std::filesystem::remove(dir + "sr_test_status_fields_menu.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_status_fields_menu_result.txt", std::ios::trunc);
+            show_status_fields_menu();
+            if (wxTheApp) wxTheApp->Yield(true);
+            rf << "live=[" << uimenu::live_state() << "]";
+            uimenu::save_probe((dir + "menu_fields.png").c_str());
+            rf << "png=" << (dir + "menu_fields.png") << "\n";
+            rf << "done=1\n";
+        }
+    }
+    {
         // 状态栏整条位图取证（2026-12-22 重叠/并集重画实验）：本机没有桌面抓图，
         // 状态栏又是 wx 子窗口、不进画布合成，所以用同一套绘制代码离屏渲染到位图。
         // 输入：第 1 行 = 文件名；第 2 行 = clean(1 抑制瞬时消息)；第 3 行 = hoverY

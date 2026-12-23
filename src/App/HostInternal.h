@@ -212,6 +212,8 @@ void set_status_text(const std::string& utf8);
 // 错误档（停留 3500 ms；普通消息 2200 ms）。错误只走「错误页 + 提示带 + 告警槽」，
 // 永不进状态栏常驻字段（spec §19.7 / SIMP-75 单写者）。
 void set_status_error(const std::string& utf8);
+// 状态栏「字段」显隐菜单的唯一入口（右键与菜单栏「视图 → 状态栏字段…」共用）。
+void show_status_fields_menu();
 
 // 画布底部提示带（2026-12-22 用户拍板 C）：瞬时消息不再写状态栏，改成贴在画布
 // 底部内侧的提示带，到期直接消失（不做淡入淡出），不创建任何窗口——所以不吃事件。

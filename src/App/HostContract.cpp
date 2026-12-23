@@ -2097,6 +2097,10 @@ private:
 };
 
 // ---- moved from wx_portable_host.cpp line 3749 ----
+// 状态栏字段菜单的打开器：由 create_host 装配（与右键菜单同一个 lambda），
+// 菜单栏「视图 → 状态栏字段…」与探针都走这里。
+static std::function<void()> g_statusMenuOpener;
+
 wxWindow* create_host(wxWindow* parent) {
     // 注意：不得在此再次 g_cfg.load_global()。宿主壳 OnInit 已先 load_global 并按
     // 配置应用/修复主题（见 WxMainPortable）；此处二次读盘会把内存里的已应用状态
@@ -2208,7 +2212,7 @@ wxWindow* create_host(wxWindow* parent) {
         // perf_detail = 性能两段的「明细（均·高·低）」，默认开。共 14 项。
         "section", "page", "progress", "format", "font_size", "line_height", "encoding",
         "time", "zoom", "doc_width", "frame_rate", "render_speed", "perf_detail", "open_time" };
-    auto status_context_menu = []() {
+    auto status_context_menu = [](const wxPoint* at) {
         static constexpr int kMenuIdBase = wxID_HIGHEST + 100;
         static constexpr int kHideId = wxID_HIGHEST + 120;
         static constexpr int kPrefsId = wxID_HIGHEST + 121;
@@ -2261,12 +2265,18 @@ wxWindow* create_host(wxWindow* parent) {
         };
         menu->Bind(wxEVT_MENU, handler);
         fields->Bind(wxEVT_MENU, handler);   // 子菜单项事件派发回子菜单自身
-        uimenu::popup(g_host.statusRow, menu, wxGetMousePosition(), true);
+        uimenu::popup(g_host.statusRow, menu, at ? *at : wxGetMousePosition(), true);
     };
     // 必须按值捕获：status_context_menu 是 create_host 的局部变量，[&] 在函数
     // 返回后引用悬垂——右键弹出/勾选字段会解引用已销毁的闭包并崩溃。
     g_host.statusRow->Bind(wxEVT_CONTEXT_MENU,
-                           [status_context_menu](wxContextMenuEvent&) { status_context_menu(); });
+                           [status_context_menu](wxContextMenuEvent&) { status_context_menu(nullptr); });
+    // 菜单栏入口：键盘可达的同一个「字段」菜单（锚在状态栏左上角，弹层自己夹回屏内）。
+    g_statusMenuOpener = [status_context_menu] {
+        const wxPoint at = g_host.statusRow ? g_host.statusRow->ClientToScreen(wxPoint(0, 0))
+                                            : wxGetMousePosition();
+        status_context_menu(&at);
+    };
     rootSizer->Add(g_host.statusRow, 0, wxEXPAND);
 
     // v2：底部工具条已退役——打开/查找/目录/状态栏/字号 ± 全部由菜单栏与快捷键承担
@@ -3519,6 +3529,11 @@ static void sync_window_title(const wxString& chapter)
             break;
         }
     }
+}
+
+void show_status_fields_menu()
+{
+    if (g_statusMenuOpener) g_statusMenuOpener();
 }
 
 void update_status_context()

@@ -39,6 +39,7 @@ menu.comic_rtl|漫画 右开（日漫方向）
 menu.comic_fit_width|漫画 适宽
 menu.view|显示
 menu.view.toc|目录栏
+menu.view.status_fields|状态栏字段…
 menu.view.statusbar|状态栏
 menu.view.scrollbar|滚动条
 menu.view.menubar|菜单栏
