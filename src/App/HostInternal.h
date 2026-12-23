@@ -204,6 +204,7 @@ bool dump_stats_page_png(const std::string& path_utf8, int scroll_y, int page = 
                          int cursor_row = -1);
 bool dump_settings_page_png(const std::string& path_utf8, int scroll_y, int page = 0,
                             const std::string& drop_id = {});  // 冒烟取证：导出设置页 PNG（可展开下拉）
+bool dump_about_page_png(const std::string& path_utf8, int w, int h);  // 冒烟取证：关于页对话框 PNG
 std::string palette_shortcut_for(const palette::Entry& e);
 double stats_nice_max(double maxSec);
 void ensure_bg_image();

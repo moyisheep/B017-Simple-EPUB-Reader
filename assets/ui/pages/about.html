@@ -1,1 +1,25 @@
-<!DOCTYPE html><html lang="{{lang}}"><head><meta charset="utf-8"><style>*{margin:0;padding:0;box-sizing:border-box;}p{font-size:14px;line-height:1.75;color:var(--sr-text);white-space:pre-wrap;}.about-head{padding:0 0 24px;border-bottom:1px solid var(--sr-border);}.about-kv{padding:7px 0;}.about-kv .k{display:inline-block;min-width:96px;font-size:12px;color:var(--sr-text2);}.about-kv .v{font-size:14px;color:var(--sr-text);}h2{font-size:12px;font-weight:600;color:var(--sr-text2);margin:28px 0 10px;padding-bottom:8px;border-bottom:1px solid var(--sr-border);}.sr-links a{display:inline-block;margin:2px 18px 2px 0;font-size:13px;}.about-foot{margin-top:40px;padding-top:20px;border-top:1px solid var(--sr-border);font-size:12px;color:var(--sr-text2);text-align:center;}</style></head><body><div class="sr-page"><div class="about-head"><div class="sr-h1">{{title}}</div><p class="sr-sub" style="margin:6px 0 0">{{description}}</p></div><div class="about-kv"><span class="k">{{version_label}}</span><span class="v">{{version}}</span></div><div class="about-kv"><span class="k">{{build_label}}</span><span class="v">{{build}}{{pdf_status_note}}</span></div><h2>{{license_label}}</h2><p>{{license}}</p><h2>{{notice_label}}</h2><p>{{notice}}</p><div class="about-foot">{{copyright}}</div></div></body></html>
+<!DOCTYPE html><html lang="{{lang}}"><head><meta charset="utf-8"><style>*{margin:0;padding:0;box-sizing:border-box;}
+/* 关于页（design-spec §7）：居中栏宽 480；3×20 竖标与「关于」同行（左距 10）；
+   版本 12/16 ink3；段落块间距 24，标题 15/20 SemiBold + 正文 13/20 ink2；
+   链接行高 40、行间 1 DIP border；底部 1 DIP 分隔线 + 11/16 ink3 提示条。
+   不用 flex（本版 litehtml 没有 flex），并排靠 inline-block + 基线对齐。 */
+body{background:var(--sr-bg);}
+.about{max-width:480px;margin:0 auto;padding:48px 24px 32px;}
+.about-head .bar{display:inline-block;width:3px;height:20px;background:var(--sr-accent);
+border-radius:1.5px;margin-right:10px;vertical-align:middle;}
+.about-head h1{display:inline-block;font-size:20px;line-height:28px;font-weight:600;
+color:var(--sr-text);vertical-align:middle;}
+.about-ver{margin-top:8px;font-size:12px;line-height:16px;color:var(--sr-text3);}
+.about-block{margin-top:24px;}
+.about-block h2{font-size:15px;line-height:20px;font-weight:600;color:var(--sr-text);
+margin-bottom:8px;}
+.about-block p{font-size:13px;line-height:20px;color:var(--sr-text2);white-space:pre-wrap;}
+.sr-links{margin-top:24px;}
+.sr-links h2{font-size:15px;line-height:20px;font-weight:600;color:var(--sr-text);
+margin-bottom:8px;}
+.sr-links a{display:block;height:40px;line-height:40px;font-size:13px;color:var(--sr-text);
+text-decoration:none;border-bottom:1px solid var(--sr-rule);}
+.sr-links a:hover{color:var(--sr-text);background:var(--sr-hover);}
+.about-foot{margin-top:32px;padding-top:12px;border-top:1px solid var(--sr-rule);
+font-size:11px;line-height:16px;color:var(--sr-text3);}
+</style></head><body><div class="about"><div class="about-head"><span class="bar"></span><h1>{{title}}</h1></div><p class="about-ver">{{version_label}} {{version}} · {{build_label}} {{build}}{{pdf_status_note}}</p><section class="about-block"><h2>{{description_label}}</h2><p>{{description}}</p></section><section class="about-block"><h2>{{license_label}}</h2><p>{{license}}</p></section><section class="about-block"><h2>{{notice_label}}</h2><p>{{notice}}</p></section><footer class="about-foot">{{copyright}}</footer></div></body></html>

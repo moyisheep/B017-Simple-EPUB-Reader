@@ -1042,8 +1042,11 @@ std::string about_html_with_links()
     vars.notice = aboutpage::notice_paragraph_from_notice_text(
         aboutpage::notice_text_from_file(), english);
     std::string html = aboutpage::about_page_html(vars);
-    const std::string marker = "</div></body></html>";
-    const std::size_t pos = html.find(marker);
+    // 链接段落在「底部提示条」（footer.about-foot）之前：design-spec §7 的块序是
+    // 段落块 → 链接行 → 底部 1 DIP 分隔线 + 提示条，链接不许落到提示条下面。
+    const std::string footMarker = "<footer class=\"about-foot\">";
+    std::size_t pos = html.find(footMarker);
+    if (pos == std::string::npos) pos = html.find("</div></body></html>");
     if (pos == std::string::npos) return html;
     const std::string links =
         "<section class=\"sr-links\"><h2>" + esc("about.links") + "</h2>"
@@ -1333,6 +1336,20 @@ bool dump_settings_page_png(const std::string& path_utf8, int scroll_y, int page
                             const std::string& drop_id)
 {
     return settings_win::render_page_png(path_utf8, scroll_y, page, drop_id);
+}
+
+// 取证钩子：关于页出图。关于页是**独立 modeless 对话框**（不在画布里），
+// 整窗钩子抓不到它，所以这里按给定尺寸把对话框布好再让面板自己存 PNG。
+// 与生产链路同一份 html（about_html_with_links），不另拼一份「好看的」版本。
+bool dump_about_page_png(const std::string& path_utf8, int w, int h)
+{
+    if (!g_displayPanel) show_about_page();
+    if (!g_displayDlg || !g_displayPanel) return false;
+    if (w > 0 && h > 0) g_displayDlg->SetSize(w, h);
+    g_displayDlg->Layout();
+    g_displayPanel->refresh_theme();
+    g_displayDlg->Show();
+    return g_displayPanel->core().save_png(path_utf8);
 }
 
 } // namespace ui_portable
