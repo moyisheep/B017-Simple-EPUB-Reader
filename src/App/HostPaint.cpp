@@ -1136,6 +1136,42 @@ static bool stream_strip_try_present(wxDC& dc, int w, int h, int w_phys, int h_p
     }
     const auto tEnd = std::chrono::steady_clock::now();
     auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
+    // B 类「白屏」逐帧计数（SR_STRIP_WHITE_DBG=1，只读）：本帧新露出的 |d| 行里，
+    // 有多少行是「整行等于正文底色」。行数超过阈值即记一次并（可选）抓该帧窗口图。
+    // 说明：窗口底色填充 fill_uncovered_blocks 是另一回事，不作为本条判据。
+    {
+        static const bool whiteDbg = std::getenv("SR_STRIP_WHITE_DBG") != nullptr;
+        if (whiteDbg) {
+            const auto& tk = theme::current();
+            const int br = static_cast<int>(tk.content_bg.r * 255.0f + 0.5f);
+            const int bgc = static_cast<int>(tk.content_bg.g * 255.0f + 0.5f);
+            const int bb = static_cast<int>(tk.content_bg.b * 255.0f + 0.5f);
+            int y0 = 0, y1 = 0;
+            if (d > 0) { y0 = 0; y1 = ad; }
+            else { y0 = h_phys - ad; y1 = h_phys; }
+            int bgRows = 0;
+            for (int y = y0; y < y1; ++y) {
+                const unsigned char* row = bf + static_cast<std::size_t>(y) * rowBytes;
+                bool all = true;
+                for (int x = 0; x < w_phys; ++x) {
+                    if (row[x * 3 + 0] != br || row[x * 3 + 1] != bgc || row[x * 3 + 2] != bb) {
+                        all = false;
+                        break;
+                    }
+                }
+                if (all) ++bgRows;
+            }
+            static FILE* wf = plat::fopen_utf8(settings_dir() + "strip_white.txt", "wb");
+            if (wf) {
+                std::fprintf(wf, "t=%.1f d=%d ad=%d stripRows=%d bgRows=%d hit=%d scroll=%.2f",
+                             smooth_now_ms() - 0.0, d, ad, stripRows, bgRows,
+                             (bgRows >= 8 ? 1 : 0),
+                             static_cast<double>(a->scroll_y));
+                std::fputc(10, wf);
+                std::fflush(wf);
+            }
+        }
+    }
     // 条带帧取证：几何（d / stripRows）连同帧序记进取证环，供把差异行对齐条带边界。
     scroll_trace_record(2, static_cast<float>(a->scroll_y), d, stripRows);
     // 抓「运动中」的条带帧（SR_STRIP_SNAP=<目录前缀>）：只抓前 3 帧，纯旁路不改绘制。
