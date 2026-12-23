@@ -185,6 +185,14 @@ private:
     // 把「细线到首行 10」并进列表顶（而不是做成首行上距），这样行顶、命中、滚动、
     // 吸顶四处用的是同一个 ListTop()，不会出现绘制与命中的 10 DIP 错位。
     int FilterH() const { return std::max(28, static_cast<int>(54 * DpiS())); }
+    // 面板宽：GetClientSize() 在 realize 之前返回 -1/0，而行高（折行判定）要在那之前算出来。
+    // 这时按 spec 的 220 DIP 兜底，否则 room 会算成 20/34 这种垃圾值（实测：913 次折行判定
+    // 里 113 次因 room 过小而误判成两行）。
+    int PanelW() const
+    {
+        const int w = GetClientSize().x;
+        return w > 0 ? w : static_cast<int>(std::lround(220 * DpiS()));
+    }
     int HeaderHairlineY() const { return std::max(0, ListTop() - static_cast<int>(std::lround(11 * DpiS()))); }
     int ListTop() const { return FilterH(); }
     int FieldH() const { return std::max(20, static_cast<int>(24 * DpiS())); }
