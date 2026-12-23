@@ -395,16 +395,15 @@ static void test_statusbar_schema_migration()
         set_settings_dir(dir);
         {
             std::ofstream f(dir / "setting.toml", std::ios::binary);
-            f << "[statusbar]
+            f << R"([statusbar]
 frame_rate = 0
 render_speed = 0
 zoom = 0
 doc_width = 0
-"
-                 "encoding = 0
+encoding = 0
 time = 0
 page = 0
-";
+)";
         }
         AppSettings a;
         a.load_global();
@@ -428,10 +427,10 @@ page = 0
         set_settings_dir(dir);
         {
             std::ofstream f(dir / "setting.toml", std::ios::binary);
-            f << "[statusbar]
+            f << R"([statusbar]
 schema = 2
 frame_rate = 0
-";
+)";
         }
         AppSettings a;
         a.load_global();
@@ -447,8 +446,7 @@ frame_rate = 0
         CHECK(a.status_item_visible("render_speed"));
         CHECK(a.statusbar_schema == 2);
     }
-    std::printf("[STATUSBAR_SCHEMA_MIGRATION] %s
-", g_fail == 0 ? "OK" : "FAIL");
+    std::printf("[STATUSBAR_SCHEMA_MIGRATION] %s\n", g_fail == 0 ? "OK" : "FAIL");
 }
 
 // P5.2：统一数据根三态优先级——SR_SETTINGS_DIR > 自定义 data_dir（可写探测）
