@@ -1519,7 +1519,9 @@ void TocListView::OnPaint(wxPaintEvent&)
             const int barW = std::max(2, static_cast<int>(std::lround(2 * DpiS())));
             dc.SetPen(*wxTRANSPARENT_PEN);
             dc.SetBrush(wxBrush(col(tk.accent)));
-            dc.DrawRoundedRectangle(titleX - barInset, textY + (textH - barH) / 2, barW, barH,
+            // 竖条落在**行左缘 + 4**（评审：挂在标题左缘 -8 会把编号末位切掉，
+            // 绝不能落在编号与标题之间）。
+            dc.DrawRoundedRectangle(originX - barInset + 12, textY + (textH - barH) / 2, barW, barH,
                                     std::max(1, static_cast<int>(std::lround(1 * DpiS()))));
         }
 

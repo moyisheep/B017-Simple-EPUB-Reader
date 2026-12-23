@@ -53,7 +53,8 @@ constexpr int kSpineHNarrow[3] = { 96, 120, 106 };
 constexpr int kSpinePadY      = 10;    // 书名上内边距 / 作者下内边距
 constexpr int kSpineTextGap   = 10;    // 书名与作者之间 ≥10
 constexpr int kSpineRadius    = 3;     // 顶圆角 3、底 0
-constexpr int kShelfBoxW      = 171;   // 书架盒（= 基线）宽：书脊组 151 + 左余 20
+constexpr int kShelfSlack     = 12;    // 基线两端各出 12（基线宽 = 组 151 + 24 = 175）
+constexpr int kShelfBoxW      = 171;   // 旧口径（原型凑数），仅窄窗不再引用
 constexpr int kShelfHideW     = 360;   // <360 宽隐藏书脊
 constexpr int kShelfHideH     = 640;   // <640 高隐藏书脊
 constexpr int kProgInsetX     = 12;
@@ -572,14 +573,16 @@ void Panel::Layout(uikit::Canvas& cv, int width, int height, double draw_scale,
             }
             m_sideFootRule = wxRect(innerX, baseY, innerW, 1);
         } else {
-            const int shelfRight = innerX + innerW;
+            // 基线规则优先于原型的凑数结果（Captain 2026-12-23 裁决）：盒子跟着组走，
+            // 基线宽 = 3×41 + 2×14 + 左右各 12 = 175，组与基线左对齐、两端各余 12。
             const int groupW = 3 * kSpineW + 2 * gap;
-            const int x0 = shelfRight - groupW;
+            const int groupRight = innerX + innerW - kShelfSlack;
+            const int x0 = groupRight - groupW;
             for (int i = 0; i < 3; ++i) {
                 m_rows[i] = wxRect(x0 + i * (kSpineW + gap), baseY - heights[i], kSpineW,
                                    heights[i]);
             }
-            m_sideFootRule = wxRect(shelfRight - kShelfBoxW, baseY, kShelfBoxW, 1);
+            m_sideFootRule = wxRect(x0 - kShelfSlack, baseY, groupW + 2 * kShelfSlack, 1);
         }
     } else {
         m_sideFootRule = wxRect();
