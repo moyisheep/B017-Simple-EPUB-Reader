@@ -126,39 +126,18 @@ struct RowLayout {
 // 220 宽侧栏、pad 10、right_pad 24 时：title_right=196、标题可用宽 186。
 RowLayout row_layout(int width, int pad, int right_pad);
 
-// 标签自带编号（「第九章 文忠公」「3. 眉山」）时不再叠画层级编号，避免重复。
-bool label_has_number(const std::string& label);
-
-// 编号并入标题行时要画的编号前缀；空串 = 不画（说明行 / 无编号 / 标签已带编号）。
-std::string inline_prefix(const Node& n);
-
 int row_of_node(const std::vector<Row>& rows, int node);
 
-// ---- v9 行栅格：层级缩进 + 编号列（单位 DIP，纯标准库，渲染层只做 DPI 换算）------
-// 用户定稿的口径集中在这里，TocListView 不再自己算这些常数（单测据此锁死行为）：
-//   缩进 L1 0 / L2 +12 / L3 +24 / L4 +36，**L4 封顶**（L5/L6 与 L4 同缩进）；
-//   编号列宽 22 + 列后间距 8；L4 起编号**并入标题**（22 DIP 装不下 "1.1.1.1"）；
-//   L5 起**不画行号、也不占编号列**——缩进与父级已说明位置，整列宽还给标题。
+// ---- 行栅格：只留缩进阶梯（单位 DIP）----------------------------------------
+// C19（2026-12-23）取消了前置编号列与编号绘制：层级由字号/字重/灰度/上距表达，
+// 标题一律起在左内边距。原先给「编号列 / 编号并入标题 / 编号隐藏」用的常数与
+// row_ink()/inline_prefix()/label_has_number() 已随之删除——留着它们就会在第二个
+// 绘制点（本轮是 L1 吸顶行）把编号又画回来。
 inline constexpr int kIndentStepDip = 12;
 inline constexpr int kIndentCapLevel = 3;    // 缩进封顶层级（L4 起不再加）
-inline constexpr int kNumberColumnDip = 22;
-inline constexpr int kNumberGapDip = 8;
-inline constexpr int kNumberInlineLevel = 3;  // L4：编号并入标题
-inline constexpr int kNumberHiddenLevel = 4;  // L5：不显示行号
 
-// 层级缩进（DIP）。
+// 层级缩进（DIP）。v9 起不再用于绘制（零缩进），只服务于截断率对照。
 int depth_indent(int depth);
-
-// 一行的墨迹规划（DIP，全部相对行左起点）。
-struct RowInk {
-    bool number_drawn = false;   // 是否画行号
-    bool number_inline = false;  // 编号是否并入标题（而非右对齐进编号列）
-    int indent = 0;              // 缩进
-    int number_x = 0;            // 编号列右缘（number_inline 时 = 标题起点）
-    int title_x = 0;             // 标题起点
-};
-
-RowInk row_ink(int depth);
 
 // ---- v7：目录内过滤（面板顶部过滤框）---------------------------------------
 // 匹配口径：不区分大小写的子串（只折叠 ASCII 大小写；UTF-8 多字节原样比较，

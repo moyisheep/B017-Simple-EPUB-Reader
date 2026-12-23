@@ -586,6 +586,30 @@ void poll_hooks_part4(const std::string& dir)
                 rf.flush();
             }
         }
+        // 目录滚动取证（吸顶判据）：请求文件首行 = 首行下标 top。
+        // 回答「现在钉的是哪一行 + 它的 h/gap/标题 x」，与普通行对照即可判「同一栅格」。
+        if (std::filesystem::exists(dir + "sr_test_toc_scroll.txt")) {
+            int top = 0;
+            { std::ifstream f(dir + "sr_test_toc_scroll.txt"); f >> top; }
+            std::filesystem::remove(dir + "sr_test_toc_scroll.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_toc_scroll_result.txt", std::ios::trunc);
+            if (rf && g_host.toc) {
+                const int before = g_host.toc->ScrollTop();
+                g_host.toc->ScrollToForProbe(top);
+                if (wxTheApp) wxTheApp->Yield(true);
+                const int pin = g_host.toc->PinnedRowForProbe();
+                rf << "top_before=" << before << " top=" << g_host.toc->ScrollTop()
+                   << " rows=" << g_host.toc->RowCount() << " pin=" << pin;
+                if (pin >= 0) {
+                    rf << " pin_top=" << g_host.toc->RowTopForProbe(pin)
+                       << " pin_h=" << g_host.toc->RowHeightForProbe(pin)
+                       << " pin_gap=" << g_host.toc->RowTopGapForProbe(pin)
+                       << " pin_title_x=" << g_host.toc->RowPaintX(pin);
+                }
+                rf << " title_x=" << g_host.toc->TitleColXForProbe() << "\n";
+                rf.flush();
+            }
+        }
         // 目录行缩进取证（逐行）：depth / label / **paint 时真实落笔的标题起点 x**（设备像素）。
         // 不用公式算的值：上一轮就是拿公式当证据才漏了「深层回弹」。
         if (std::filesystem::exists(dir + "sr_test_toc_rows.txt")) {
