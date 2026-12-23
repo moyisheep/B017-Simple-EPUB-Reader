@@ -479,7 +479,7 @@ private:
     {
         const int i = ui_portable::cjk_font_index(g_cfg.cjk_font_name);
         if (i == 1) return uikit::ToU8(Tr("dlg.prefs.cjk_font_song", "思源宋体"));
-        if (i == 2) return uikit::ToU8(Tr("dlg.prefs.cjk_font_system", "跟随系统"));
+        if (i == 2) return uikit::ToU8(Tr("dlg.prefs.cjk_font_system", "系统衬线"));
         return uikit::ToU8(Tr("dlg.prefs.cjk_font_yahei", "雅黑"));
     }
 
@@ -1316,7 +1316,7 @@ private:
         } else if (id == "cjkFont") {
             out = { U8(Tr("dlg.prefs.cjk_font_yahei", "雅黑")),
                     U8(Tr("dlg.prefs.cjk_font_song", "思源宋体")),
-                    U8(Tr("dlg.prefs.cjk_font_system", "跟随系统")) };
+                    U8(Tr("dlg.prefs.cjk_font_system", "系统衬线")) };
         } else if (id == "imageDim") {
             out = { U8(Tr("dlg.prefs.image_dim_off", "原样")),
                     U8(Tr("dlg.prefs.image_dim_dim", "调暗")),
