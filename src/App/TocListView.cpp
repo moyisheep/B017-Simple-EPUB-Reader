@@ -188,6 +188,9 @@ TocListView::TocListView(wxWindow* parent)
     static constexpr int kHoverTimerId = wxID_HIGHEST + 701;
     m_hoverTimer.SetOwner(this, kHoverTimerId);
     Bind(wxEVT_TIMER, &TocListView::OnHoverTimer, this, kHoverTimerId);
+    static constexpr int kAnimTimerId = wxID_HIGHEST + 704;
+    m_animTimer.SetOwner(this, kAnimTimerId);
+    Bind(wxEVT_TIMER, &TocListView::OnAnimTimer, this, kAnimTimerId);
     Bind(wxEVT_PAINT, &TocListView::OnPaint, this);
     Bind(wxEVT_LEFT_DOWN, &TocListView::OnDown, this);
     Bind(wxEVT_LEFT_UP, &TocListView::OnUp, this);
@@ -712,6 +715,7 @@ void TocListView::SelectRow(int row)
     const int node = m_rows[static_cast<size_t>(row)].node;
     if (node < 0) return;
     m_sel = node;
+    StartSelAnim(node);
     SetExpandedRow(row);
 }
 
@@ -969,6 +973,42 @@ bool TocListView::SaveHoverProbe(const std::string& path, std::string* diag)
     return saved && gapOk && sizeOk && widthLimOk && stray == 0 && textInk > 0;
 }
 
+int TocListView::RowOfNode(int node) const
+{
+    if (node < 0) return -1;
+    for (size_t i = 0; i < m_rows.size(); ++i)
+        if (m_rows[i].node == node) return static_cast<int>(i);
+    return -1;
+}
+
+void TocListView::StartSelAnim(int node)
+{
+    m_animStartMs = 0;
+    m_animNode = -1;
+    if (node < 0) return;
+    if (plat::ui_reduce_motion()) return;
+    if (const char* v = std::getenv("SR_REDUCE_MOTION"); v && v[0] == '1') return;
+    m_animNode = node;
+    m_animStartMs = TipNowMs();
+    m_animTimer.Start(16);
+}
+
+void TocListView::OnAnimTimer(wxTimerEvent&)
+{
+    const int row = RowOfNode(m_animNode);
+    if (m_animStartMs == 0 || TipNowMs() - m_animStartMs >= 90) {
+        m_animTimer.Stop();
+        m_animStartMs = 0;          // 结束帧强制置终值
+        m_animNode = -1;
+    }
+    if (row >= 0) {
+        const wxRect band(0, RowTopOf(row), GetClientSize().x, RowHeightAt(row));
+        Refresh(false, &band);
+        return;
+    }
+    Refresh(false);
+}
+
 long long TocListView::TipNowMs()
 {
     using namespace std::chrono;
@@ -1136,6 +1176,17 @@ int TocListView::RowRoomPx(wxDC& dc, int row) const
     // ⇒ 叶子 176 / 父行 166（面板 220）。父行只让出三角本体（不再多让 4）。
     const wxSize sz = GetClientSize();
     const int panelW = sz.x > 0 ? sz.x : PanelW();
+    // 行布局缓存（性能前置）：键 = (面板宽, 主题快照, 行集合版本)。主题用快照地址而不是
+    // theme::id()——自定义主题的 id 恒为 −1，会缓存住上一套色。
+    const void* snap = &theme::current();
+    if (panelW != m_roomCacheW || snap != m_roomCacheTheme || m_roomCacheRows != RowCount()) {
+        m_roomCache.assign(m_rows.size(), -1);
+        m_roomCacheW = panelW;
+        m_roomCacheTheme = snap;
+        m_roomCacheRows = RowCount();
+    }
+    if (row >= 0 && row < static_cast<int>(m_roomCache.size()) && m_roomCache[static_cast<size_t>(row)] >= 0)
+        return m_roomCache[static_cast<size_t>(row)];
     const int titleRight = std::max(PadX() + Em() * 3, panelW - RightPad() - TriZoneW());
     if (row < 0 || row >= static_cast<int>(m_rows.size()))
         return std::max(0, titleRight - TitleColX());
@@ -1143,7 +1194,9 @@ int TocListView::RowRoomPx(wxDC& dc, int row) const
     const toc_model::Node& n = m_model.nodes[static_cast<size_t>(r.node)];
     const int triW = n.children.empty() ? 0 : std::max(8, static_cast<int>(std::lround(10 * DpiS())));
     (void)dc;
-    return std::max(0, titleRight - TitleColX() - triW);
+    const int room = std::max(0, titleRight - TitleColX() - triW);
+    m_roomCache[static_cast<size_t>(row)] = room;
+    return room;
 }
 
 int TocListView::TitlePx(wxDC& dc, int row) const
@@ -1720,8 +1773,20 @@ void TocListView::OnPaint(wxPaintEvent&)
         const int bw = std::max(0, bRight - bx);
         const int brad = static_cast<int>(std::lround(3 * DpiS()));
         if (selected) {
+            // 动效（决策表 `motion_curve`）：当前行填充 90 ms 进、0 ms 出；系统「减少动画」
+            // 或 SR_REDUCE_MOTION=1 时归 0。悬停描边一律 0 ms（1 DIP 线没有可淡入的面）。
             dc.SetPen(*wxTRANSPARENT_PEN);
-            dc.SetBrush(wxBrush(col(tk.bg_row_active)));
+            wxColour fill = col(tk.bg_row_active);
+            if (m_animNode == r.node && m_animStartMs > 0) {
+                const double t = std::min(1.0, static_cast<double>(TipNowMs() - m_animStartMs) / 90.0);
+                auto ch = [t](int a, int b) {
+                    return static_cast<unsigned char>(a + (b - a) * t + 0.5);
+                };
+                fill = wxColour(ch(tk.window_bg.r, tk.bg_row_active.r),
+                                ch(tk.window_bg.g, tk.bg_row_active.g),
+                                ch(tk.window_bg.b, tk.bg_row_active.b));
+            }
+            dc.SetBrush(wxBrush(fill));
             dc.DrawRoundedRectangle(bx, y, bw, rowH, brad);
         } else if (row == m_hover) {
             // 1 DIP 硬切描边：与表头发丝线共用实色（toc_hairline），装饰性补充，
@@ -2043,6 +2108,11 @@ void TocListView::OnMotion(wxMouseEvent& e)
         const int span = std::max(1, bar.height - thumbH);
         const int rel = std::clamp(p.y - m_dragOffset - bar.y, 0, span);
         ScrollTo(span > 0 ? rel * MaxTop() / span : 0);
+        return;
+    }
+    // 浮层可见且指针落在浮层内：先判它，别把「移进浮层读全名」当成离开目录行。
+    if (TipVisible() && m_tipOverlayRect.Contains(p)) {
+        e.Skip();
         return;
     }
     const int row = BarShown() && BarRect().Contains(p) ? -1 : RowAt(p);

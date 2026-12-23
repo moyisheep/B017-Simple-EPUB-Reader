@@ -311,4 +311,12 @@ std::uint64_t physical_memory_bytes()
     if (GlobalMemoryStatusEx(&status)) return static_cast<std::uint64_t>(status.ullTotalPhys);
     return 0;
 }
+bool ui_reduce_motion()
+{
+    BOOL anim = TRUE;
+    if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &anim, 0))
+        return anim == FALSE;
+    return false;
+}
+
 } // namespace plat

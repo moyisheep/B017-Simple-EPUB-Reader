@@ -113,6 +113,10 @@ void set_ui_scale(double scale);
 // 离屏导出/取证必须按它把位图分配成「DIP × 倍率」的设备像素，否则在 125% 下
 // 只会画出左上 1/倍率 的内容（位图是设备像素、绘制却是 DIP 1:1）。
 double ui_scale_factor();
+
+// 系统「减少动画」偏好（Windows: SPI_GETCLIENTAREAANIMATION；其它平台恒 false）。
+// 目录的 90 ms 选中填充在它为 true 时全部归 0。
+bool ui_reduce_motion();
 // 设置倍率并让所有顶层窗口按新 DIP 尺寸重新布局 + 全量重绘（立即生效，无需重启）。
 void apply_ui_scale(double scale);
 
