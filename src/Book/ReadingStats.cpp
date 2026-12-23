@@ -145,6 +145,11 @@ Range range_days(int days, int64_t now_us, int tz_offset_min)
     return range;
 }
 
+int row_tz_offset(const SessionRow& row, const Params& params)
+{
+    return row.tz_known ? row.tz_offset_min : params.tz_offset_min;
+}
+
 int session_bucket_of(int64_t duration_us)
 {
     const double minutes = static_cast<double>(duration_us) / (60.0 * kUsPerSecond);
@@ -156,7 +161,8 @@ int session_bucket_of(int64_t duration_us)
     return 5;
 }
 
-Summary summarize(const std::vector<SessionRow>& rows, const Params& params)
+Summary summarize(const std::vector<SessionRow>& rows, const Params& params,
+                  const Range& range)
 {
     Summary out;
 
@@ -164,19 +170,28 @@ Summary summarize(const std::vector<SessionRow>& rows, const Params& params)
     std::vector<SessionRow> valid;
     valid.reserve(rows.size());
 
+    // 与 heatmap / hour_distribution / trend / per_book 同一把尺：先按 range 裁剪
+    // 再汇总。SQL 侧的 6 h 余量因此只会带来「被裁掉」的行，不会把窗口外的时长
+    // 计进 KPI（旧实现 KPI 与柱图对不上的根因）。
     for (const SessionRow& row : rows) {
         if (row.duration_us <= 0) { ++out.skipped_rows; continue; }
-        valid.push_back(row);
+        int64_t start = 0, end = 0, duration = 0;
+        if (!clip_row(row, range, start, end, duration)) { ++out.skipped_rows; continue; }
+        SessionRow clipped = row;
+        clipped.start_us = start;
+        clipped.end_us = end;
+        clipped.duration_us = duration;
+        valid.push_back(std::move(clipped));
     }
 
     for (const SessionRow& row : valid) {
+        const int tz = row_tz_offset(row, params);
         const int64_t span_start = row.start_us;
         const int64_t span_end = row.end_us > row.start_us ? row.end_us : row.start_us;
-        spread_days(span_start, span_end, row.duration_us, params.tz_offset_min, per_day);
-        spread_hours(span_start, span_end, row.duration_us, params.tz_offset_min,
-                     out.hour_us);
+        spread_days(span_start, span_end, row.duration_us, tz, per_day);
+        spread_hours(span_start, span_end, row.duration_us, tz, out.hour_us);
         out.total_us += row.duration_us;
-        const int wd = weekday_of_day(day_number(row.start_us, params.tz_offset_min));
+        const int wd = weekday_of_day(day_number(row.start_us, tz));
         out.weekday_us[static_cast<std::size_t>(std::clamp(wd, 0, 6))] += row.duration_us;
     }
 
@@ -223,10 +238,14 @@ Summary summarize(const std::vector<SessionRow>& rows, const Params& params)
     }
 
     std::vector<SessionRow> by_start = valid;
+    // 第三键 = 写入序（row_id）：同 (start,end) 不同书的两行，折叠后归谁必须是
+    // 确定值，不能取决于 std::sort 的不稳定实现。row_id 唯一 ⇒ 比较器无等价类。
     std::sort(by_start.begin(), by_start.end(),
               [](const SessionRow& a, const SessionRow& b) {
                   if (a.start_us != b.start_us) return a.start_us < b.start_us;
-                  return a.end_us < b.end_us;
+                  if (a.end_us != b.end_us) return a.end_us < b.end_us;
+                  if (a.row_id != b.row_id) return a.row_id < b.row_id;
+                  return a.book_key < b.book_key;
               });
     for (const SessionRow& row : by_start) {
         const int64_t row_end = row.end_us > row.start_us ? row.end_us : row.start_us;
@@ -329,7 +348,11 @@ Trend trend(const std::vector<SessionRow>& rows, const Params& params,
     for (const SessionRow& row : rows) {
         int64_t start = 0, end = 0, duration = 0;
         if (!clip_row(row, range, start, end, duration)) continue;
-        const int64_t bucket = floor_div(start + tz_us, bucket_us);
+        // 桶按「该行当时的本地日」归位：跨 DST / 跨时区读过的那一段不会被今天的
+        // 偏移挪到隔壁桶。轴（空桶补齐）仍用今天的偏移，见下方 range 分支。
+        const int64_t row_tz_us =
+            static_cast<int64_t>(row_tz_offset(row, params)) * 60 * kUsPerSecond;
+        const int64_t bucket = floor_div(start + row_tz_us, bucket_us);
         by_bucket[bucket] += duration;
         out.total_us += duration;
         per_book_rows[row.book_key].push_back(&row);

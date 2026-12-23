@@ -323,9 +323,38 @@ static void case_a3_fold_deterministic()
     fs::remove_all(dir, ec);
 }
 
+// ---------------- A1b：窗口上界（未来时间戳的行） ----------------
+// 简报给的反臂（start = windowStart - 3h）在现实现里不会复现：load_rows 自己按
+// windowStart 裁过一遍（StatsModelRows.cpp:92-101），那一行在进聚合前就被切了。
+// 真正能破「KPI == 柱图」的是**上界**：load_rows 没有上界过滤，未来时间戳（时钟
+// 回拨/手改系统时间）的行会进 summarize，却被 trend/heatmap 的 range.end_us 丢掉。
+static void case_a1b_future_row()
+{
+    const fs::path dir = fresh_dir("stats_a1b");
+    const std::string dir8 = u8(dir) + "/";
+    CHECK(create_schema(dir8));
+
+    CHECK(insert_row(dir8, 1, "ch1", local_day_start_us(1) + 10 * kHour,
+                     local_day_start_us(1) + 11 * kHour, kHour, 480));
+    // 两天后的行（在 7 天窗口上界之外）
+    CHECK(insert_row(dir8, 2, "ch2", local_day_start_us(-2) + 10 * kHour,
+                     local_day_start_us(-2) + 11 * kHour, kHour, 480));
+
+    StatsPage page;
+    stats_page::build(dir8, 7, nullptr, page);
+    std::printf("A1b summary.total_us=%lld trend.total_us=%lld\n",
+                static_cast<long long>(page.summary.total_us),
+                static_cast<long long>(page.trend.total_us));
+    CHECK(page.summary.total_us == page.trend.total_us);
+
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 int main()
 {
     case_a1_summary_matches_trend();
+    case_a1b_future_row();
     case_a2_per_row_offset();
     case_a3_fold_deterministic();
     if (g_fail == 0) std::printf("PASS stats_consistency\n");

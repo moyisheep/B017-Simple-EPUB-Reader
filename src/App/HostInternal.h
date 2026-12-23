@@ -673,6 +673,9 @@ stats_csv::Report build_csv_report(const StatsData& data);
 stats_csv::Report build_csv_report(const StatsPage& page);
 void export_stats_csv(const StatsPage& page);
 void export_stats_markdown(const StatsPage& page);
+// SIMP-79：导出拆两段 —— UI 线程只选路径（一帧内出框），装配/写盘在工作线程。
+bool export_pick_path(bool csv, std::string& path8);
+void export_write_report(bool csv, const stats_csv::Report& rep, const std::string& path8);
 void export_stats_csv(const StatsData& data);
 void export_stats_markdown(const StatsData& data);
 
