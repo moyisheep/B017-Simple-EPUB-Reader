@@ -225,7 +225,7 @@ static void test_defaults()
     AppSettings a;
     a.load_global();   // 无 toml/ini：全默认值
     CHECK(a.font_size == 16);
-    CHECK(a.line_height == 1.5f);
+    CHECK(a.line_height == 1.7f);
     CHECK(a.document_width == 600);
     CHECK(a.font_name == "Georgia");   // B8：默认正文字体族（空配置回退值）
     CHECK(a.theme_id == 0);

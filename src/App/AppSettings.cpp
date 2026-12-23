@@ -480,7 +480,7 @@ namespace {
 
         const auto typ = doc["typography"];
         s.font_size      = std::clamp(typ["font_size"].value_or<int>(16), 8, 72);
-        s.line_height    = std::clamp(typ["line_height_x100"].value_or<int>(150) / 100.0f, 1.0f, 3.0f);
+        s.line_height    = std::clamp(typ["line_height_x100"].value_or<int>(170) / 100.0f, 1.0f, 3.0f);
         // 缺键 = 16px（旧硬编码值）：老 setting.toml 没有这个键，版式必须与改前一致。
         s.body_margin_px = std::clamp(typ["body_margin_px"].value_or<int>(16), 0, 64);
         s.document_width = std::clamp(typ["document_width"].value_or<int>(600), 300, 2000);

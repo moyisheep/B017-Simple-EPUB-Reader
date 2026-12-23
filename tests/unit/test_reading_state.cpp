@@ -492,7 +492,7 @@ int main(int argc, char** argv)
         reading::ReadingValues v = base_values();
         const std::string got = reading::build_typography_css(v, "16px");
         const std::string want =
-            "body{font-size:16px;line-height:1.500000;margin:16px;"
+            "body{font-size:16px;line-height:24px;margin:16px;"
             "font-family:\"Georgia\",serif;}"
             ":where(p){text-indent:2.000000em;}"
             ":where(body,p,li,div){text-align:justify;}";
@@ -502,7 +502,7 @@ int main(int argc, char** argv)
         v.justify = false;
         v.first_line_indent_em = 0.0f;
         const std::string got2 = reading::build_typography_css(v, "0");
-        check(got2 == "body{font-size:16px;line-height:1.500000;margin:0;}",
+        check(got2 == "body{font-size:16px;line-height:24px;margin:0;}",
               "空字体族/关闭缩进与对齐时不产生多余声明");
 
         v.font_family = "A\"B";
