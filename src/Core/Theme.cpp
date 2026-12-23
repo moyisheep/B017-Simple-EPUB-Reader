@@ -261,6 +261,8 @@ void derive_surface_tokens(ThemeTokens& t)
     // 旧口径 mix(bg, accent, 0.12) 在彩色主题（青/琥珀）下会把每一行都染上强调色，
     // 强调色只留给 selection_bg（选中）与 focus_ring（焦点）。
     t.hover_bg = mix(t.window_bg, t.text_primary, t.is_dark ? 0.08f : 0.05f);
+    // 目录三级文字栈与发丝线（单源派生，五套预设走锁定值、自定义主题走 CR 夹紧）。
+    derive_toc_tiers(t);
     // v4 别名（零调用点改动，五条线合完后再统一清理旧名）：
     //   抬升面 → find_popup_bg、强描边 → find_popup_border、焦点环 → find_popup_focus。
     t.find_popup_bg = t.bg_elevated;
@@ -286,6 +288,55 @@ float contrast_ratio(const ColorRGBA8& a, const ColorRGBA8& b)
     const float la = rel(a), lb = rel(b);
     const float hi = la > lb ? la : lb, lo = la > lb ? lb : la;
     return (hi + 0.05f) / (lo + 0.05f);
+}
+
+// 目录三级文字栈 + 发丝线（决策表 C 组）：五套预设锁定值按 window_bg 识别，
+// 自定义主题按 bg_row_active 的对比度二分夹紧——不允许「预设档色配自定义底」。
+void derive_toc_tiers(ThemeTokens& t)
+{
+    auto mix = [](const ColorRGBA8& a, const ColorRGBA8& b, float k) -> ColorRGBA8 {
+        auto ch = [k](int x, int y) -> std::uint8_t {
+            const float v = static_cast<float>(x) + (static_cast<float>(y) - static_cast<float>(x)) * k;
+            return static_cast<std::uint8_t>(v < 0.0f ? 0.0f : (v > 255.0f ? 255.0f : v + 0.5f));
+        };
+        return ColorRGBA8{ 255, ch(a.r, b.r), ch(a.g, b.g), ch(a.b, b.b) };
+    };
+    struct TierSet {
+        int bg_r, bg_g, bg_b;
+        ColorRGBA8 ink1, ink2, ink3, hair;
+    };
+    static const TierSet kLocked[5] = {
+        { 255, 255, 255, {255, 23, 23, 23}, {255, 62, 62, 62}, {255, 107, 107, 107}, {255, 195, 195, 195} },
+        { 241, 233, 216, {255, 55, 48, 36}, {255, 76, 69, 57}, {255, 99, 90, 78}, {255, 186, 177, 162} },
+        { 22, 23, 25, {255, 238, 235, 229}, {255, 210, 207, 201}, {255, 182, 178, 174}, {255, 64, 64, 65} },
+        { 230, 234, 223, {255, 44, 48, 36}, {255, 64, 68, 57}, {255, 86, 90, 78}, {255, 175, 179, 167} },
+        { 0, 0, 0, {255, 255, 255, 255}, {255, 213, 213, 213}, {255, 176, 176, 176}, {255, 54, 54, 54} },
+    };
+    for (const TierSet& k : kLocked) {
+        if (t.window_bg.r == k.bg_r && t.window_bg.g == k.bg_g && t.window_bg.b == k.bg_b) {
+            t.ink_1 = k.ink1;
+            t.ink_2 = k.ink2;
+            t.ink_3 = k.ink3;
+            t.rule_hairline = k.hair;
+            return;
+        }
+    }
+    // 自定义主题：向 text_primary 逐级加深，直到对 bg_row_active 达标（T1 6.5 / T2 5.2 / T3 4.6）。
+    auto clamp_to = [&](float want) -> ColorRGBA8 {
+        ColorRGBA8 lo = t.window_bg, hi = t.text_primary, best = t.text_primary;
+        for (int i = 0; i < 24; ++i) {
+            const float k = static_cast<float>(i) / 23.0f;
+            ColorRGBA8 c = mix(t.window_bg, t.text_primary, k);
+            c.a = 255;
+            if (contrast_ratio(c, t.bg_row_active) >= want) { best = c; break; }
+            (void)lo; (void)hi;
+        }
+        return best;
+    };
+    t.ink_1 = clamp_to(6.5f);
+    t.ink_2 = clamp_to(5.2f);
+    t.ink_3 = clamp_to(4.6f);
+    t.rule_hairline = mix(t.window_bg, t.text_primary, 0.26f);
 }
 
 ColorRGBA8 blend_hit_over(const ColorRGBA8& base, const ThemeTokens& t)

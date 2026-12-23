@@ -124,20 +124,11 @@ public:
     // 取证用：把某一行置为 hover 态（mock 要拍 hover 态；桌面抓图不可用，无法真移鼠标）。
     void HoverRowForProbe(int row);
 
-    // 悬停呈现（原地、不弹窗、不重排）：
-    //   marquee（默认）：被截断的行在**它自己那一行内**横向缓慢滚动，把尾部滚出来；
-    //   grow：该行原地长高到两行折行（带迟滞）；
-    //   legacy：旧的悬浮覆盖窗（SR_TOC_HOVER_MODE=legacy 或 SR_TOC_HOVER_TIP=1 回退）。
-    enum class HoverMode { Wrap, Marquee, Grow, Legacy };
-    HoverMode Mode() const;
-    int MarqueeSpanOf(int row) const;
+    // 悬停（决策表 toc_trunc / toc_popup_dwell_ms）：单行 + U+2026，装不下的靠浮层。
     int HoverRowForProbeRow() const { return m_hover; }
-    void StartMarqueeForProbe(int row);   // 与 OnMotion 同一条启动路径（不许另写一套）
-    void StartGrowForProbe(int row);      // 同上：直接落 grow 的最终态（跳过 180ms 迟滞）
-    int RowTopAt(int row) const { return RowTopOf(row); }
-    int RowHeightPx(int row) const { return RowHeightAt(row); }
-    int MarqueeOffsetForProbe() const { return m_marqueeOffset; }
-    void SetMarqueeOffsetForProbe(int px);
+    // 浮层 dwell：同会话首次 400 ms，其后 0 ms；隐藏后 500 ms 内重入也算 0 ms。
+    int TipDwellMs() const;
+    static long long TipNowMs();
     int TipShowCount() const { return m_tipShows; }
     int TipHideCount() const { return m_tipHides; }
     std::string ProbeHoverLoop();    // 根因取证：覆盖窗与光标/离开事件的闭环
@@ -147,8 +138,6 @@ public:
     int ListBottom() const;
 
 private:
-    void OnMarqueeTimer(wxTimerEvent&);
-    void OnGrowTimer(wxTimerEvent&);
 
     // 全书一条轴：编号右边缘对齐到 number_end，标题从 title_x 起排（与层级无关）。
     // 按完整模型（不只是可见行）预算，展开/折叠/滚动都不会让轴跳动。
@@ -181,7 +170,8 @@ private:
     // 否则过滤框会压住第一行、滚动条拇指也会错位。
     // 吸顶过滤框：32 DIP（Captain 2026-12-20 定稿），本面板内部预留这 32，
     // 外部（目录布局）不要再重复留白。
-    // 表头（Q-37，spec §23）：上 12 + 行高 21 + 下 10 + 1px 细线 + 细线到首行 10 = 54 DIP。
+    // 表头（Q-37，spec §23；2026-12-23 封版）：上 12 + 行高 20 + 下 10 + 1 发丝线 + 到首行 11 = 54 DIP，
+    // 细线 y = ListTop − 12 = 42。
     // 把「细线到首行 10」并进列表顶（而不是做成首行上距），这样行顶、命中、滚动、
     // 吸顶四处用的是同一个 ListTop()，不会出现绘制与命中的 10 DIP 错位。
     int FilterH() const { return std::max(28, static_cast<int>(54 * DpiS())); }
@@ -193,7 +183,8 @@ private:
         const int w = GetClientSize().x;
         return w > 0 ? w : static_cast<int>(std::lround(220 * DpiS()));
     }
-    int HeaderHairlineY() const { return std::max(0, ListTop() - static_cast<int>(std::lround(11 * DpiS()))); }
+    // 表头下间距 12（封版裁定；判据 ListTop − HeaderHairlineY == 12）。
+    int HeaderHairlineY() const { return std::max(0, ListTop() - static_cast<int>(std::lround(12 * DpiS()))); }
     int ListTop() const { return FilterH(); }
     int FieldH() const { return std::max(20, static_cast<int>(24 * DpiS())); }
     wxRect FilterRect() const;
@@ -220,6 +211,8 @@ private:
 
     // v9：层级颜色阶梯（一级主色 / 二级 70% / 三级 50% / 四级以下 40%，向底色混）。
     wxColour DepthInk(const theme::ThemeTokens& tk, int depth) const;
+    // 当前行字色：在 DepthInk 之上做「对 bg_row_active ≥ 4.5」的守卫。
+    wxColour RowInk(const theme::ThemeTokens& tk, int depth, bool selected) const;
     int LineHeightDip(int depth) const;                              // spec §23 文本行高
     int WrapLinesFor(const wxString& label, int room, int depth) const;   // 1 或 2 行
     std::string HeaderTitle() const;   // 表头文案：书名 → 文件名 → 本地化「目录」
@@ -296,16 +289,9 @@ private:
     std::vector<int> m_paintX;
     std::vector<int> m_paintDepth;
     std::vector<std::string> m_paintLabel;
-    // 行内横向滚动（marquee）：偏移只作用于那一行的绘制，命中测试仍用行的稳定矩形。
-    int m_marqueeOffset = 0;
-    int m_marqueeSpan = 0;      // 可滚动量 = 标题实测宽 − 行可用宽
-    int m_marqueeRow = -1;
-    int m_marqueeDwell = 0;     // 滚到尾部后的停留帧数
-    wxTimer m_marqueeTimer;
-    // 原地长高（grow）：行高变化带迟滞，避免长高把光标挤出去后立刻回落。
-    int m_growRow = -1;
-    int m_growPending = -1;
-    wxTimer m_growTimer;
+    // 浮层 dwell 状态（决策表 toc_popup_dwell_ms）。
+    bool m_tipEverShown = false;
+    long long m_tipHiddenAtMs = 0;
     int m_tipShows = 0;         // 覆盖窗显示/隐藏次数（闪烁 = 同一行反复 show/hide）
     int m_tipHides = 0;
     bool m_dragBar = false;
