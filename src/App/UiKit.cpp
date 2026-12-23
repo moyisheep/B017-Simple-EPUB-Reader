@@ -67,12 +67,15 @@ void ApplyAppIcon(wxTopLevelWindow* win)
 wxString Ellipsize(wxDC& dc, const wxString& s, int maxW)
 {
     if (maxW <= 0) return wxEmptyString;
+    // 省略号必须是 U+2026 的 UTF-8 三字节（0xE2 0x80 0xA6）。本仓 wxT(x) 是 L##x
+    // （src/Platform/SdlCompat/wx/sr_base.h:30），若用 wxT 包住这三个字节常量，
+    // 会得到宽字符 U+00E2/U+0080/U+00A6，屏幕上就是「â」+ 控制符 —— 表头「PRINCIPLES Oâ」的成因。
     if (dc.GetTextExtent(s).x <= maxW) return s;
     wxString out = s;
     while (out.length() > 1 &&
-           dc.GetTextExtent(out + wxT("\xE2\x80\xA6")).x > maxW)
+           dc.GetTextExtent(out + wxString::FromUTF8("\xE2\x80\xA6")).x > maxW)
         out.RemoveLast();
-    return out + wxT("\xE2\x80\xA6");
+    return out + wxString::FromUTF8("\xE2\x80\xA6");
 }
 
 // ---------------------------------------------------------------------------
