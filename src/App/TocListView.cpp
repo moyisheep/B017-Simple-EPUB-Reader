@@ -1,6 +1,6 @@
 // TocListView.cpp —— 目录栏自绘扁平分级列表实现（UI 重设计批 6）。
 #include "TocListView.h"
-#include "HostInternal.h"   // g_host.active->book：表头取书名（Q-37）
+#include "HostInternal.h"   // ui_portable::g_host.active->book：表头取书名（Q-37）
 
 #include "../Core/Lang.h"
 #include "../Platform/Platform.h"   // plat::ui_scale_factor：离屏合成按设备像素分配位图
@@ -281,10 +281,10 @@ wxRect TocListView::MagnifierHitRect() const
 // 书名是**数据**不是文案，所以不进 lang 文件；取不到书时（主页/无书）才用 lang 回退。
 std::string TocListView::HeaderTitle() const
 {
-    if (g_host.active && g_host.active->book) {
-        std::string t = g_host.active->book->get_title();
+    if (ui_portable::g_host.active && ui_portable::g_host.active->book) {
+        std::string t = ui_portable::g_host.active->book->get_title();
         if (!t.empty()) return t;
-        const std::string path = g_host.active->book->get_book_path();
+        const std::string path = ui_portable::g_host.active->book->get_book_path();
         if (!path.empty()) {
             const size_t slash = path.find_last_of("/\\");
             std::string base = slash == std::string::npos ? path : path.substr(slash + 1);
