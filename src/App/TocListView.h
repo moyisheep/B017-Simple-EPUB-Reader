@@ -268,6 +268,7 @@ private:
     bool m_axisStale = true;
     std::vector<bool> m_truncated;     // 下标 = 可见行号：标签是否被省略号截断
     bool m_headerTruncated = false;    // 表头书名是否被省略号截断（Q-37：仅在截断时弹浮层）
+    int m_dbgRebuildW = 0;             // 上次 RebuildHeights 时的客户区宽度（SR_TOC_WRAPDBG 诊断用）
     wxTimer m_hoverTimer;              // 悬浮展开延迟
     int m_expandRow = -1;              // 当前展开全名的可见行号（-1 = 无）
     int m_sel = -1;

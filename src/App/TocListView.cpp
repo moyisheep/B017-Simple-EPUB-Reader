@@ -13,6 +13,17 @@
 
 namespace {
 
+// 折行诊断（默认关）：SR_TOC_WRAPDBG=1 时在 stderr 打 room / textW / lines 与重建宽度，
+// 用来分辨「行高在旧宽度上算过」与「量宽 DC 与绘制 DC 不一致」这两种成因。
+bool wrap_dbg_on()
+{
+    static const bool on = [] {
+        const char* v = std::getenv("SR_TOC_WRAPDBG");
+        return v && v[0] == '1';
+    }();
+    return on;
+}
+
 constexpr int kExpandDelayMs = 450; // spec §23：悬停 450 ms 才弹静态浮层
 constexpr int kExpandMaxLines = 6;  // spec §23：浮层最多 6 行，再多回落到省略号
 
@@ -1323,8 +1334,16 @@ int TocListView::WrapLinesFor(const wxString& label, int room, int depth) const
     if (room <= 0) return 1;
     wxScreenDC dc;
     dc.SetFont(RowFont(depth));
-    if (dc.GetTextExtent(label).x <= room) return 1;
-    return 2;
+    const int textW = dc.GetTextExtent(label).x;
+    const int lines = (textW <= room) ? 1 : 2;
+    if (wrap_dbg_on()) {
+        std::fprintf(stderr, "wrap: room=%.1f textW=%.1f lines=%d rebuild_w=%.1f depth=%d
+",
+                     static_cast<double>(room), static_cast<double>(textW), lines,
+                     static_cast<double>(m_dbgRebuildW), depth);
+        std::fflush(stderr);
+    }
+    return lines;
 }
 
 int TocListView::RowHeightAt(int row) const
@@ -1355,6 +1374,13 @@ int TocListView::RowHeightAt(int row) const
 
 void TocListView::RebuildHeights()
 {
+    m_dbgRebuildW = GetClientSize().x;
+    if (wrap_dbg_on()) {
+        std::fprintf(stderr, "wrap-rebuild: client_w=%.1f rows=%d
+",
+                     static_cast<double>(m_dbgRebuildW), static_cast<int>(m_rows.size()));
+        std::fflush(stderr);
+    }
     m_rowTop.assign(m_rows.size() + 1, 0);
     const int n = static_cast<int>(m_rows.size());
     for (int i = 0; i < n; ++i) {
