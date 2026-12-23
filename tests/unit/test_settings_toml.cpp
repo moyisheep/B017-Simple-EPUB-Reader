@@ -386,6 +386,71 @@ static void test_merge_legacy_settings()
     std::printf("[MERGE_LEGACY_SETTINGS] %s\n", g_fail == 0 ? "OK" : "FAIL");
 }
 
+// C17 迁移（2026-12-23）：旧文件里六个字段的显式 0 是旧默认写下去的、不是用户的选择。
+// 缺 schema 键 ⇒ 翻成 1 并落 schema=2；有 schema=2 ⇒ 用户后来的勾选一律不动（显式 0 保留）。
+static void test_statusbar_schema_migration()
+{
+    {
+        const fs::path dir = test_dir("sr_statusbar_migrate_old");
+        set_settings_dir(dir);
+        {
+            std::ofstream f(dir / "setting.toml", std::ios::binary);
+            f << "[statusbar]
+frame_rate = 0
+render_speed = 0
+zoom = 0
+doc_width = 0
+"
+                 "encoding = 0
+time = 0
+page = 0
+";
+        }
+        AppSettings a;
+        a.load_global();
+        for (const char* k : { "frame_rate", "render_speed", "zoom", "doc_width", "encoding", "time" })
+            CHECK(a.status_item_visible(k));      // 旧默认的 0 被翻成可见
+        CHECK(!a.status_item_visible("page"));    // 不在迁移名单里的显式 0 原样保留
+        CHECK(a.statusbar_schema == 2);
+        a.save_global();
+        {
+            std::ifstream f(dir / "setting.toml", std::ios::binary);
+            std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            CHECK(text.find("schema = 2") != std::string::npos);
+        }
+        AppSettings b;
+        b.load_global();
+        CHECK(b.status_item_visible("frame_rate"));   // 迁移结果本身能回环
+        CHECK(!b.status_item_visible("page"));
+    }
+    {
+        const fs::path dir = test_dir("sr_statusbar_migrate_new");
+        set_settings_dir(dir);
+        {
+            std::ofstream f(dir / "setting.toml", std::ios::binary);
+            f << "[statusbar]
+schema = 2
+frame_rate = 0
+";
+        }
+        AppSettings a;
+        a.load_global();
+        CHECK(!a.status_item_visible("frame_rate"));  // 新语义下的显式 0 = 用户真的关了
+        CHECK(a.status_item_visible("render_speed"));
+    }
+    {
+        const fs::path dir = test_dir("sr_statusbar_migrate_fresh");
+        set_settings_dir(dir);
+        AppSettings a;
+        a.load_global();                              // 无 setting.toml：全新安装
+        CHECK(a.status_item_visible("frame_rate"));
+        CHECK(a.status_item_visible("render_speed"));
+        CHECK(a.statusbar_schema == 2);
+    }
+    std::printf("[STATUSBAR_SCHEMA_MIGRATION] %s
+", g_fail == 0 ? "OK" : "FAIL");
+}
+
 // P5.2：统一数据根三态优先级——SR_SETTINGS_DIR > 自定义 data_dir（可写探测）
 // > 默认 config_dir；不可写自定义目录置 fellBack 并回退。
 static void test_effective_data_dir()
@@ -688,6 +753,7 @@ int run_suite()
     test_csv();
     test_legacy_switches_roundtrip();
     test_merge_legacy_settings();
+    test_statusbar_schema_migration();
     test_state_store_migration_gc();
     test_legacy_file_rename();
     test_legacy_page_keys_ignored();

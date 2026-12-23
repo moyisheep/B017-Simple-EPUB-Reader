@@ -162,6 +162,10 @@ struct AppSettings {
     // F2.4 状态栏信息位逐项显隐：INI [statusbar] 段（键=项名，见 Constants.h
     // kStatusItems 的 ini_key；值 0/1）。无记录的键 = 显示（默认全 1 = 现集合）。
     std::map<std::string, int> statusbar_items;
+    // [statusbar] 段版本。2 = C17（字段默认全开）之后的语义；缺键 = 2026-12-22 那版
+    // （六个字段被 save_doc 全量写成显式 0，那不是用户点的）。读到缺 schema 的旧文件时
+    // apply_doc 把这几项的显式 0 翻成 1 并落 schema=2；有 schema 的文件一律不动。
+    int statusbar_schema = 2;
     // 字段默认显隐的唯一出口：三处调用（status_item_visible / save_doc / apply_doc）都
     // 走这里，改默认只改这一处，三侧口径不可能分叉。
     // C17（2026-12-23 用户裁定）：「不要把我状态栏的条目帧率那些字段给隐藏了，我要看，

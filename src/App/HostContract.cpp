@@ -3654,6 +3654,8 @@ wxWindow* create_host(wxWindow* parent) {
     static const char* const kStatusMenuKeys[] = {
         // 常驻左区取消后 "current"（章名）不再有对应字段，从菜单里移除，
         // 避免出现"勾了没反应"的死开关；"encoding" 补进来（C17 起默认可见、可勾选）。
+        // open_time 也在这个名单外：它只有 SR_TRACE=open 诊断态才有数据，正常模式勾了
+        // 看不到任何东西（死开关）；键与数据通道保留，只是不给用户一个假开关。
         "section", "page", "progress", "format", "font_size", "line_height", "encoding",
         "time", "zoom", "doc_width", "frame_rate", "render_speed" };
     auto status_context_menu = []() {

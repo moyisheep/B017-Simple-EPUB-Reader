@@ -380,6 +380,7 @@ namespace {
         doc.insert_or_assign("mru_max", s.mru_max);
 
         toml::table statusbar;
+        statusbar.insert_or_assign("schema", s.statusbar_schema);
         for (const char* k : kStatusKeys) {
             // 缺键时必须用与 status_item_visible 同一个默认（C17 起默认全开），否则
             // 「没写过 setting.toml」与「写过但缺这个键」两侧口径分叉：
@@ -552,12 +553,28 @@ namespace {
         s.mru_max = std::clamp(doc["mru_max"].value_or<int>(10), 1, 30);
 
         const auto statusbar = doc["statusbar"];
+        // C17 迁移（2026-12-23）：2026-12-22 那版 save_doc 把 16 个键全部写进 [statusbar]，
+        // 六个字段被写成显式 0——那是默认值，不是用户的选择。缺 schema 键 = 旧文件 ⇒ 把这
+        // 几项的显式 0 翻成 1（用户真正点过的取舍也会被翻一次，代价可接受）；有 schema 的
+        // 文件一律不动。每次保存都落 schema=2，迁移只可能发生一次。
+        const int schema = statusbar["schema"].value_or<int>(0);
+        const bool migrate = schema < 2;
+        s.statusbar_schema = 2;
         s.statusbar_items.clear();
         for (const char* k : kStatusKeys)
             // 文件里没记录时用与 status_item_visible 相同的默认（C17 起默认全开），
             // 否则「没写过 setting.toml」与「写过但没这个键」两侧口径会分叉。
             s.statusbar_items[k] = statusbar[k].value_or<int>(
                                        AppSettings::status_item_default_off(k) ? 0 : 1) ? 1 : 0;
+        if (migrate) {
+            static const char* const kC17Fields[] = { "frame_rate", "render_speed", "zoom",
+                                                      "doc_width", "encoding", "time" };
+            for (const char* k : kC17Fields) {
+                if (statusbar[k].value_or<int>(1) != 0) continue;   // 只翻文件里显式写的 0
+                if (auto it = s.statusbar_items.find(k); it != s.statusbar_items.end())
+                    it->second = 1;
+            }
+        }
 
         // S-1 阶段 1：[tabs] 数组 of table → TabSession 集合
         s.tabs.clear();
