@@ -3553,10 +3553,13 @@ void update_status_context()
             const int nsec = static_cast<int>(g_host.active->book->get_spine().size());
             if (nsec > 0) {
                 const int cur = std::clamp(g_host.active->cur_spine + 1, 1, nsec);
+                // 五段（位置三档 + 性能两档）都带微形：极窄窗下先省标签、只留值，
+                // 保证「勾选决定集合、宽度只决定形态」（brief C7：320 下性能两段不消失）。
                 segs.push_back({"section",
                     (wxString::FromUTF8(std::string(lang::tr("status.section")).c_str()) +
                      wxString::Format(wxT("%d/%d"), cur, nsec)).utf8_string(),
-                    {}, {}, wxString::Format(wxT("%d/%d"), cur, nsec).utf8_string()});
+                    {}, wxString::Format(wxT("%d/%d"), cur, nsec).utf8_string(),
+                    wxString::Format(wxT("%d/%d"), cur, nsec).utf8_string()});
             }
         }
         // meta 字段顺序按重要性排列：页码 → 总进度 → 缩放 → 字号 → 行距 →
@@ -3579,7 +3582,7 @@ void update_status_context()
                     ? wxString::Format(wxT("%d-%d/%d"), pf, pl, pt)
                     : wxString::Format(wxT("%d/%d"), pf, pt);
                 segs.push_back({"page", (wxString::FromUTF8(std::string(lang::tr("status.page")).c_str()) + num).utf8_string(),
-                                {}, {}, num.utf8_string()});
+                                {}, num.utf8_string(), num.utf8_string()});
             }
         }
         // 全书进度：无论 progress 字段是否勾选都先算出来——顶边进度线始终用它。
@@ -3611,7 +3614,8 @@ void update_status_context()
                 // 一位小数：整数刻度下 1% 常常等于两屏多滚动，读数看着像死值。
                 segs.push_back({"progress",
                     wxString::Format(wxT("%.1f%%"), lineProgress * 100.0f).utf8_string(),
-                    {}, {}, wxString::Format(wxT("%.1f%%"), lineProgress * 100.0f).utf8_string()});
+                    {}, wxString::Format(wxT("%.1f%%"), lineProgress * 100.0f).utf8_string(),
+                    wxString::Format(wxT("%.1f%%"), lineProgress * 100.0f).utf8_string()});
             }
         }
         // 当前格式与版本（如 "MOBI v7" / "EPUB v3"）：数据源 Book::format_info()
