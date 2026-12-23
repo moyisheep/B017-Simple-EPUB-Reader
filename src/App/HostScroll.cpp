@@ -450,6 +450,26 @@ ScrollCurve g_curve;
 //   firstpix t_input=<输入时刻> t_first=<该输入之后第一帧落屏完成时刻> dt=<差值>
 double g_lastInputMs = 0.0;
 bool g_firstPixPending = false;
+double g_stepCarry = 0.0;      // 整数吸附残差（设备行，|carry| < 1）
+
+// 输入/节拍诊断（SR_SCROLL_INPUTS=1 → settings/scroll_inputs.txt）：用于「滚一次之后
+// 要等上一次滚完才响应」这类症状——必须看清「第二次输入到达瞬间」的完整状态。
+void scroll_input_log(const char* tag, const char* fmt, ...) {
+    static const bool on = std::getenv("SR_SCROLL_INPUTS") != nullptr;
+    if (!on) return;
+    static FILE* fp = plat::fopen_utf8(settings_dir() + "scroll_inputs.txt", "wb");
+    if (!fp) return;
+    static const auto t0 = std::chrono::steady_clock::now();
+    const double t = std::chrono::duration<double, std::milli>(
+                         std::chrono::steady_clock::now() - t0).count();
+    std::fprintf(fp, "%s t=%.2f ", tag, t);
+    va_list ap;
+    va_start(ap, fmt);
+    std::vfprintf(fp, fmt, ap);
+    va_end(ap);
+    std::fputc(10, fp);
+    std::fflush(fp);
+}
 
 // 逐帧全字段日志（SR_SCROLL_FRAMES=1 → settings/scroll_frames.txt）：
 // 尖峰归因需要「那一帧 + 前后各几帧」的完整字段，只有 dt/step 看不出是长任务还是累积爆发。
@@ -465,8 +485,8 @@ void scroll_frame_log(double frameMs, int rows, double y, int inflight, long lon
                          .count();
     const double wallAbs = std::chrono::duration<double, std::milli>(
                                std::chrono::system_clock::now().time_since_epoch()).count();
-    std::fprintf(fp, "frame t=%.1f w=%.0f ms=%.2f rows=%d y=%.1f spine=%d inflight=%d wkL=%lld uiL=%lld",
-                 t, wallAbs, frameMs, rows, y, spine, inflight, wkL, uiL);
+    std::fprintf(fp, "frame t=%.1f w=%.0f ms=%.2f rows=%d carry=%.3f y=%.1f spine=%d inflight=%d wkL=%lld uiL=%lld",
+                 t, wallAbs, frameMs, rows, g_stepCarry, y, spine, inflight, wkL, uiL);
     std::fputc(10, fp);
     std::fflush(fp);
 }
@@ -513,10 +533,14 @@ void scroll_curve_begin(double now, double p0, double v0, double p1, bool progra
     c.zoom = g_host.active ? g_host.active->zoom : 1.0f;
     const double zoom = std::max(0.25f, c.zoom);
     double td = curve_duration_ms((c.p1 - c.p0) * zoom, programmatic);
-    // 单调性条件：v0 与 Δ 同号时 Td ≥ 3|Δ|/|v0|，否则 Hermite 先冲后收（过冲）。
+    // 单调性（Hermite 先冲后收 = 过冲）的必要条件是 Td ≥ 3|Δ|/|v0|。
+    // **绝不用延长 Td 来满足它**：Td 的上限是已批规格的硬约束，突破上限会让连滚时
+    // 「剩余时长」涨到秒级（实测 40 格 0.3 s 后 Td_remain 10.4 s，用户感受=滚一次要等它滚完）。
+    // 正确做法是让「速度连续性」让步：需要更长的 Td 时，把起速清零、从静止重新加速。
+    // 用户感觉到的是「时长」，不是「速度是否连续」；|v0| ≪ |Δ| 时保持连续也毫无意义。
     if (!programmatic && c.v0 != 0.0 && (c.p1 - c.p0) * c.v0 > 0.0) {
-        const double need = 3.0 * std::fabs(c.p1 - c.p0) / std::fabs(c.v0);
-        td = std::max(td, need);
+        const double needTd = 3.0 * std::fabs(c.p1 - c.p0) / std::fabs(c.v0);
+        if (needTd > td) c.v0 = 0.0;      // 让步支：起速清零，Td 保持在上限内
     }
     c.Td = td;
     g_curve = c;
@@ -584,6 +608,7 @@ void scroll_anim_shutdown() {
 }
 
 void scroll_anim_stop(bool commit) {
+    g_stepCarry = 0.0;
     if (!g_curve.active && !g_host.smoothScroll.active) return;
     smooth_dbg_log("stop", 0.0, 0, g_host.active ? g_host.active->scroll_y : -1.0f);
     g_curve.active = false;
@@ -651,8 +676,16 @@ void smooth_scroll_wheel(int dy_px) {
     double v0 = sameCtx ? curve_vel(g_curve, now) : 0.0;
     double tgt = base + static_cast<double>(dy_px) / zoom;
     if ((tgt - cur) * v0 < 0.0) v0 = 0.0;      // 反向输入：刹住再走，不把反向速度带进新相位
+    if ((tgt - cur) * g_stepCarry < 0.0) g_stepCarry = 0.0;   // 反向：吸附残差清零
     tgt = std::clamp(tgt, 0.0, vmax);
     d5_scroll_trace("wheel_in", dy_px);
+    scroll_input_log("in", "dy=%d cur=%.2f target=%.2f active=%d sameCtx=%d Td_remain=%.1f "
+                           "v0=%.3f timer=%d posted=%d allowed=1 expected=%.2f",
+                     dy_px, cur, g_curve.p1, g_curve.active ? 1 : 0, sameCtx ? 1 : 0,
+                     g_curve.active ? (g_curve.t0 + g_curve.Td - now) : -1.0, v0,
+                     g_scrollPreciseTimer != 0 ? 1 : 0,
+                     g_scrollTickPosted.load(std::memory_order_relaxed) ? 1 : 0,
+                     static_cast<double>(g_host.smoothScroll.expected));
     smooth_dbg_log("input", 0.0, dy_px, static_cast<float>(now));
     g_lastInputMs = now;
     g_firstPixPending = true;
@@ -680,6 +713,8 @@ void on_scroll_anim_tick() {
     const double cur = static_cast<double>(g_host.active->scroll_y);
     // 外部介入（拖动滚动条 / 跳转 / 重排）：曲线立即作废，不许把用户拉回去。
     if (std::fabs(cur - static_cast<double>(ss.expected)) > 0.75) {
+        scroll_input_log("preempt", "cur=%.2f expected=%.2f target=%.2f", cur,
+                         static_cast<double>(ss.expected), g_curve.p1);
         smooth_dbg_log("preempt", cur - ss.expected, 0, static_cast<float>(cur));
         scroll_anim_stop(true);
         return;
@@ -695,8 +730,16 @@ void on_scroll_anim_tick() {
 
     const bool ended = (now - g_curve.t0) >= g_curve.Td;
     const double wantPos = ended ? g_curve.p1 : curve_pos(g_curve, now);
-    int stepDev = static_cast<int>(std::llround((wantPos - cur) * zoom));
-    if (std::abs(stepDev) > capDev) stepDev = (stepDev > 0 ? capDev : -capDev);
+    // 整数吸附走「同向 carry 累加」，不用每帧 llround 差值：后者在 (wantPos−cur)×zoom
+    // 落在 ±0.5 附近时正负翻转，产生 ±1 设备像素的来回（观感=排版轻微抖动）。
+    // 约束：|carry| < 1 设备行；输入/曲线反向时清零（否则变成延迟跟手）。
+    const double wantDevRaw = (wantPos - cur) * zoom + g_stepCarry;
+    int stepDev = static_cast<int>(std::llround(wantDevRaw));
+    g_stepCarry = std::clamp(wantDevRaw - static_cast<double>(stepDev), -0.999, 0.999);
+    if (std::abs(stepDev) > capDev) {
+        stepDev = (stepDev > 0 ? capDev : -capDev);
+        g_stepCarry = 0.0;               // 被预算截断时不留残差（下一步重新算）
+    }
 
     int moved = 0;
     if (stepDev != 0) {
@@ -753,6 +796,10 @@ void on_scroll_anim_tick() {
         const double paintMs = std::max(0.0, msOf(t2 - tPaint0) - updMs);
         g_scrollCost.add(paintMs, rows, updMs);
     }
+    scroll_input_log("tick", "rows=%d cur=%.2f target=%.2f cap=%d budgetBuckets=%.2f bucketMs=%.2f "
+                             "present=%.2f dt=%.1f",
+                     rows, static_cast<double>(g_host.active->scroll_y), g_curve.p1, capDev,
+                     budgetBuckets, g_scrollCost.bucketMs, g_scrollCost.present, now - ss.lastMs);
     smooth_dbg_log("tick", now - ss.lastMs, moved, g_host.active->scroll_y);
     smooth_dbg_log("dur", msOf(t2 - tPaint0), rows, 0.0f);
     scroll_frame_log(msOf(t2 - tPaint0), rows, static_cast<double>(g_host.active->scroll_y),
