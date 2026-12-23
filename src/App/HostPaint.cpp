@@ -1261,6 +1261,7 @@ void on_paint_impl(wxPaintEvent&) {
     if (!g_host.canvas) return;
     PaintTimer paintTimer;
     g_paintFrames.fetch_add(1, std::memory_order_relaxed);
+    if (g_host.active) scroll_trace_record(1, static_cast<float>(g_host.active->scroll_y));
     autoscroll_sync();   // F8：开关/速度变化后下一帧即启停定时器（壳层 scroll_timer 为空回调）
     const auto t_auto = std::chrono::steady_clock::now();
     wxPaintDC dc(g_host.canvas);
@@ -1416,6 +1417,7 @@ void on_paint_impl(wxPaintEvent&) {
     // ---- 连续文本流滚动条带复用：只重绘新露出的像素带 ----
     if (stream_strip_try_present(dc, w, h, w_phys, h_phys, dsf)) {
         g_paintStrip.fetch_add(1, std::memory_order_relaxed);
+        if (g_host.active) scroll_trace_record(2, static_cast<float>(g_host.active->scroll_y), 1, 0);
         maybe_start_paged_prefetch();
         return;
     }

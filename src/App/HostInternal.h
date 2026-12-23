@@ -406,6 +406,9 @@ bool paint_vertical_reading(int w, int h);
 void advance_spine_forward();        // F8 边界安全衔接下一章
 void render_current_chapter();
 void on_paint(wxPaintEvent&);
+// 滚动取证环（SR_TRACE_RING=1，纯旁路）：type 0=动画帧 1=整帧绘制 2=条带绘制 3=注入点击。
+void scroll_trace_record(int type, float scroll, int a1 = 0, int a2 = 0);
+void scroll_trace_dump(const std::string& dir);
 void register_portable_contract();
 std::string tip_normalize_ws(const std::string& in);
 void hide_tooltip();

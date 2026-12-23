@@ -249,6 +249,7 @@ Reply cmd_input_click(const std::vector<std::string>& args)
     up.SetPosition(wxPoint(x, y));
     handler->ProcessEvent(up);
     pump_events();
+    if (g_host.active) scroll_trace_record(3, static_cast<float>(g_host.active->scroll_y), x, y);
     return Reply::success("x=" + std::to_string(x) + "\ny=" + std::to_string(y) + "\n" + active_state());
 }
 

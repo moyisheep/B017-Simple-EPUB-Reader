@@ -491,6 +491,28 @@ void scroll_frame_log(double frameMs, int rows, double y, int inflight, long lon
     std::fflush(fp);
 }
 
+// 滚动取证环（SR_TRACE_RING=1）：纯旁路的固定容量环形缓冲，记「时刻 + scroll + 帧类型」。
+// 用途：诊断管道一次往返约 500 ms，抓不到鼠标事件造成的瞬时位移（±1 闪）和滚动中的单帧；
+// 只能让应用自己按帧记，事后一次 dump。关闭即 return，只有**记录**不参与任何绘制/滚动决策。
+namespace {
+
+struct TraceEntry {
+    unsigned long long seq = 0;   // 单调序号 = 时间顺序（环路回绕后仍可还原顺序）
+    double ms = 0.0;              // steady_clock 相对进程启动的毫秒
+    float scroll = 0.0f;          // 记录时的 scroll_y（物理 px）
+    int type = 0;                 // 0=动画帧 1=整帧绘制 2=条带绘制 3=注入点击
+    int a1 = 0;                   // 条带绘制记 d（本帧位移），其余 0
+    int a2 = 0;                   // 条带绘制记 stripRows，其余 0
+};
+
+constexpr int kTraceCap = 2048;
+TraceEntry g_trace[kTraceCap];
+int g_traceHead = 0;              // 下一个写入位
+int g_traceCount = 0;             // 已写入条数（到容量封顶）
+unsigned long long g_traceSeq = 0;
+
+}  // namespace
+
 // 三次 Hermite：h00·p0 + h10·Td·v0 + h01·p1（末速为零，零过冲的结构性来源）。
 double curve_pos(const ScrollCurve& c, double t) {
     if (c.Td <= 0.0) return c.p1;
@@ -802,6 +824,7 @@ void on_scroll_anim_tick() {
                      budgetBuckets, g_scrollCost.bucketMs, g_scrollCost.present, now - ss.lastMs);
     smooth_dbg_log("tick", now - ss.lastMs, moved, g_host.active->scroll_y);
     smooth_dbg_log("dur", msOf(t2 - tPaint0), rows, 0.0f);
+    scroll_trace_record(0, static_cast<float>(g_host.active->scroll_y), static_cast<int>(rows), 0);
     scroll_frame_log(msOf(t2 - tPaint0), rows, static_cast<double>(g_host.active->scroll_y),
                      static_cast<int>(g_prelaidRequested.size()), worker_layout_count(),
                      ui_layout_count(), g_host.active->cur_spine);
@@ -845,6 +868,57 @@ void on_scroll_prefetch_tick() {
     }
     extern bool band_render_slot(int, int, int, int, int, float, float, bool);
     (void)band_render_slot(other, w, h, w_phys, h_phys, dsf, desired, false);
+}
+
+void scroll_trace_record(int type, float scroll, int a1, int a2)
+{
+    static const bool on = std::getenv("SR_TRACE_RING") != nullptr;
+    if (!on) return;
+    static const auto t0 = std::chrono::steady_clock::now();
+    TraceEntry& e = g_trace[g_traceHead];
+    e.seq = ++g_traceSeq;
+    e.ms = std::chrono::duration<double, std::milli>(
+               std::chrono::steady_clock::now() - t0).count();
+    e.scroll = scroll;
+    e.type = type;
+    e.a1 = a1;
+    e.a2 = a2;
+    g_traceHead = (g_traceHead + 1) % kTraceCap;
+    if (g_traceCount < kTraceCap) ++g_traceCount;
+}
+
+// 落盘：环路会打乱顺序，按 seq（=时间）复原后再写；未写满时的空槽 seq 为 0，自然排最前并被截掉。
+void scroll_trace_dump(const std::string& dir)
+{
+    static const bool on = std::getenv("SR_TRACE_RING") != nullptr;
+    if (!on) return;
+    TraceEntry* buf = new TraceEntry[static_cast<size_t>(g_traceCount) + 1];
+    int n = 0;
+    for (int i = 0; i < kTraceCap; ++i) {
+        if (g_trace[i].seq != 0 && n < g_traceCount) buf[n++] = g_trace[i];
+    }
+    std::sort(buf, buf + n, [](const TraceEntry& a, const TraceEntry& b) {
+        return a.seq < b.seq;
+    });
+    FILE* fp = plat::fopen_utf8(dir + "scroll_trace.txt", "wb");
+    if (fp) {
+        for (int i = 0; i < n; ++i) {
+            std::fprintf(fp, "t=%.3f scroll=%.2f type=%d a1=%d a2=%d",
+                         buf[i].ms, static_cast<double>(buf[i].scroll),
+                         buf[i].type, buf[i].a1, buf[i].a2);
+            std::fputc(10, fp);
+        }
+        std::fclose(fp);
+    }
+    FILE* rf = plat::fopen_utf8(dir + "scroll_trace_result.txt", "wb");
+    if (rf) {
+        std::fprintf(rf, "entries=%d span_ms=%.1f t_min=%.3f t_max=%.3f",
+                     n, n > 0 ? buf[n - 1].ms - buf[0].ms : 0.0,
+                     n > 0 ? buf[0].ms : 0.0, n > 0 ? buf[n - 1].ms : 0.0);
+        std::fputc(10, rf);
+        std::fclose(rf);
+    }
+    delete[] buf;
 }
 
 } // namespace ui_portable
