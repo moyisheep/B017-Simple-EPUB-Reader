@@ -891,7 +891,11 @@ wxFont TocListView::RowFont(int depth) const
     // Q-32（Gemini 2026-12-23）：层级黏连靠「字号 + 字重」一起拉开——
     // 字号 13 / 12.5 / 11.5 / 10.5 / 10 px，字重 600 / 550 / 400 / 400 / 400
     // （单位是 GetPixelSize 的像素字号，与 spec 的 DIP 口径一致，不再二次换算）。
-    static constexpr double kPx[5] = { 13.0, 12.5, 11.5, 10.5, 10.0 };
+    // 整数梯（Captain 10:55 裁决）：原表 13/12.5/11.5/10.5/10 在 100% 缩放就被
+    // SetPixelSize 的 lround 舍成 13/13/12/11/10 —— 五级在基准缩放下已经塌成四级。
+    // 取整数 13/12/11/10/9：100%=13/12/11/10/9、125%=16/15/14/13/11、
+    // 150%=20/18/17/15/14、175%=23/21/19/18/16，四档缩放全部五级可辨。
+    static constexpr double kPx[5] = { 13.0, 12.0, 11.0, 10.0, 9.0 };
     static constexpr int kWeight[5] = { 600, 550, 400, 400, 400 };
     const int lvl = std::clamp(depth, 0, 4);
     const double px = kPx[lvl];
@@ -1224,7 +1228,10 @@ wxColour TocListView::DepthInk(const theme::ThemeTokens& tk, int depth) const
     // 是 **Paper** 的值。其余主题按同一「相对位置」推：把每一级看成 text_primary →
     // window_bg 之间的一段比例（Paper 的比例是 0 / 6.5% / 25.4% / 37.5% / 47.4%），
     // 在别的主题上按同样的比例落点，保证五套主题的层级差同构。推得值待审。
-    static constexpr float kStep[5] = { 0.0f, 0.065f, 0.254f, 0.375f, 0.474f };
+    // Paper 五级取 #171717 / #262626 / #525252 / #6E6E6E / **#767676**（Captain 10:55：
+    // Gemini 的 #858585 只有 3.69:1，破 ink3 ≥4.5 的硬判据；spec 的 #737373 与 L4 只差
+    // 5 灰阶、正是 Q-32 要治的黏连；#767676 ≈4.5:1、与 L4 拉开 8 灰阶）。
+    static constexpr float kStep[5] = { 0.0f, 0.065f, 0.254f, 0.375f, 0.4095f };
     const int lvl = std::clamp(depth, 0, 4);
     if (lvl == 0) return wxColour(tk.text_primary.r, tk.text_primary.g, tk.text_primary.b);
     return lerp(tk.text_primary, tk.window_bg, kStep[lvl]);
