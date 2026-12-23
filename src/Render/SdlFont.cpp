@@ -681,7 +681,7 @@ bool face_line_metrics(FT_Face face, float px, float* ascender, float* descender
 }
 
 bool glyph_ink_box(FT_Face face, FT_UInt glyph, float px, float* left, float* top,
-                   float* right, float* bottom)
+                   float* right, float* bottom, bool hint)
 {
     FaceLease lease = lease_face(face);
     if (!lease) return false;
@@ -690,7 +690,11 @@ bool glyph_ink_box(FT_Face face, FT_UInt glyph, float px, float* left, float* to
     // 点阵 strike，metrics 变成整格（width=height=em、bearingY=ascent），看起来像
     // .notdef 的方框——竖排句读据此定位就会按一个不存在的墨迹平移。全角空格这类
     // 本就无墨迹的字形轮廓为空，这里一并返回 false（调用方必须按「量不到」处理）。
-    if (FT_Load_Glyph(lease.face, glyph, FT_LOAD_NO_BITMAP | FT_LOAD_NO_HINTING) != 0)
+    // hint：与栅格同口径（栅格 = FT_LOAD_RENDER，默认带 hinting）。NO_BITMAP 必须留，
+    // 否则带内嵌点阵的字面会命中整格 strike。
+    const int load_flags = hint ? static_cast<int>(FT_LOAD_NO_BITMAP)
+                                : static_cast<int>(FT_LOAD_NO_BITMAP | FT_LOAD_NO_HINTING);
+    if (FT_Load_Glyph(lease.face, glyph, load_flags) != 0)
         return false;
     const FT_Glyph_Metrics& m = lease.face->glyph->metrics;
     if (m.width <= 0 || m.height <= 0) return false;
@@ -1210,7 +1214,7 @@ bool text_ink_box(litehtml::uint_ptr font, const char* text, float /*px*/,
             const FT_UInt gi = char_index(face, cp);
             float kl = 0, kt = 0, kr = 0, kb = 0;
             const bool has_ink = gi != 0 &&
-                glyph_ink_box(face, gi, em, &kl, &kt, &kr, &kb);
+                glyph_ink_box(face, gi, em, &kl, &kt, &kr, &kb, /*hint=*/true);
             if (has_ink) {
                 // glyph_ink_box 的 y 向下为正、相对基线；笔位偏移后并入并集
                 const float gl = pen + kl, gr = pen + kr;

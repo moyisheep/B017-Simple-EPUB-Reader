@@ -174,8 +174,12 @@ bool glyph_ink_metrics(FT_Face face, FT_UInt glyph, float px, float* height,
                        float* bearing_y);
 // 取字形 ink 包围盒（px，相对笔位原点：x=0、基线 y=0；y 向下为正）。
 // 竖排要把「句读墨迹」放到字框右上，必须知道四边而不只是高与 bearing。
+// hint=true 时取**已 hint 的轮廓**：栅格走 FT_LOAD_RENDER（默认带 hinting），
+// 未 hint 的轮廓度量在小字号上与位图差 0.2–0.7 px（17 px 的 n 差 0.19、0 差 0.52，
+// 32 px 的 ∑ 高差 1.30），落到整行就是 1–2 px。需要跟位图对齐的调用方（数学墨迹间隔）
+// 传 true；竖排句读沿用默认 false，行为不变。
 bool glyph_ink_box(FT_Face face, FT_UInt glyph, float px, float* left, float* top,
-                   float* right, float* bottom);
+                   float* right, float* bottom, bool hint = false);
 
 // HarfBuzz shaping：返回字形 advance 总宽（px）。faux_bold/italic 由调用方处理。
 // 仅作对照基准，不得用于布局决策（布局口径见 linear_advance_css）。
