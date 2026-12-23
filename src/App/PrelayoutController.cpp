@@ -408,7 +408,13 @@ std::string build_user_css(bool body_margin_zero) {
     // 用的是同一个函数，因此「测试绿但产品不生效」不可能发生。
     // 下面只剩三类书相关注入（版心宽 !important 条件、img 约束、sbo-rt-content）：
     // 它们取决于书的类型而不是阅读状态，留在宿主侧。
-    std::string user_css = reading::build_typography_css(reading_current_values(), bodyMargin);
+    // 行距覆盖只对「正文可重排」的书生效：FXL 的垂直节奏属于页面本身，竖排的
+    // 「行距」是列距（由 ReadingLayout 的列前进给出），两条链都不许改写。
+    const bool forceLeading = !(g_host.active && g_host.active->book &&
+                                g_host.active->book->is_fxl()) &&
+                              !reading_vertical_active();
+    std::string user_css = reading::build_typography_css(reading_current_values(), bodyMargin,
+                                                         forceLeading);
     // 版心宽三层优先级：**用户显式改过宽度 > 书内 max-width > 我们的默认值**。
     // - 用户改过（!= default_document_width）：用 !important 压过作者 CSS，宽度真正生效；
     // - 没改过：不注入，让书内 max-width 说话，最终由版心宽（layout_w）兜底。

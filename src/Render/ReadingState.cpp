@@ -281,7 +281,8 @@ StateMask ReadingState::publish(const ReadingValues& values)
 // 唯一派生出口：正文样式
 // ------------------------------------------------------------
 
-std::string build_typography_css(const ReadingValues& v, const std::string& body_margin)
+std::string build_typography_css(const ReadingValues& v, const std::string& body_margin,
+                                 bool force_body_leading)
 {
     // 行高在渲染前落到**整数设备像素**：16 px 字号配 1.7 倍是 27.2，逐行取整会
     // 让相邻行盒差 1 px（滚动时整片正文发丝闪烁）。倍数仍按原样存（兼容旧配置、
@@ -309,6 +310,17 @@ std::string build_typography_css(const ReadingValues& v, const std::string& body
         css += ":where(p){text-indent:" + std::to_string(v.first_line_indent_em) + "em;}";
     if (v.justify)
         css += ":where(body,p,li,div){text-align:justify;}";
+    // 正文行距强制覆盖书内声明：多数 EPUB 自带 line-height 1.2–1.4，用户调了行距却
+    // 看不出变化等于控件坏掉。范围必须收窄——
+    //   覆盖：p / li，以及**纯文字 div**（:not(:has(块级子元素))，litehtml 实测支持
+    //         :has；带块级子元素的标题容器、诗歌块、表格包装 div 都不匹配）；
+    //   不覆盖：h1–h6 / pre / code / table 及其单元格（各自有垂直节奏）。
+    // 别写成 `*` 或裸 `div`：那会把标题、诗歌、脚注的节奏一起抹平。
+    if (force_body_leading) {
+        const std::string lh = "line-height:" + std::to_string(line_h_px) + "px !important;";
+        css += "p,li{" + lh + "}";
+        css += "div:not(:has(p,div,ul,ol,table,pre,blockquote,h1,h2,h3,h4,h5,h6)){" + lh + "}";
+    }
     return css;
 }
 
