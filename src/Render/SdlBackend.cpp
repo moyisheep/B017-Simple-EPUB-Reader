@@ -13,6 +13,9 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -34,9 +37,80 @@ DrawProfile g_sdl_prof;
 inline double prof_ms(std::chrono::steady_clock::time_point a) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
 }
+
+// ---- SIMP-50：首帧 text 段分段计时（SR_TEXT_PROF=1）----
+// 只读取证。关掉时每次绘制只多一次静态布尔判断；开着时把 draw_text 内部的
+// plan / set_face_size / char_index / 字形取用 / 步进 / 混合分段累加，连同
+// 前 10 个高频字符串与码点，写到 SR_TEXT_PROF_FILE（未给则在 settings 目录
+// 无法访问时不落盘，只留 stderr）。
+struct TextProfAccum {
+    long long calls = 0;
+    long long glyphs = 0;
+    double plan_ms = 0.0;
+    double setface_ms = 0.0;
+    double charidx_ms = 0.0;
+    double getglyph_ms = 0.0;
+    double step_ms = 0.0;
+    double blend_ms = 0.0;
+    std::unordered_map<std::string, long long> strings;
+    std::unordered_map<std::uint32_t, long long> cps;
+};
+TextProfAccum g_text_prof;
+
+void text_prof_dump()
+{
+    if (!sdl_detail::text_path_prof_on()) return;
+    const char* path = std::getenv("SR_TEXT_PROF_FILE");
+    if (!path || !*path) return;
+    const sdl_detail::TextPathStats tp = sdl_detail::take_text_path_stats();
+    double prep = g_sdl_prof.text_ms - (g_text_prof.plan_ms + g_text_prof.setface_ms +
+                                       g_text_prof.charidx_ms + g_text_prof.getglyph_ms +
+                                       g_text_prof.step_ms + g_text_prof.blend_ms);
+    if (prep < 0.0) prep = 0.0;
+    FILE* fp = std::fopen(path, "ab");
+    if (!fp) return;
+    std::fprintf(fp,
+                 "P calls=%lld glyphs=%lld text_ms=%.1f plan=%.1f setface=%.1f charidx=%.1f "
+                 "getglyph=%.1f(miss=%lld hit=%lld) step=%.1f blend=%.1f prep=%.1f "
+                 "cover=%.1f(n=%lld lock=%.1f fc=%lld) lease=%.1f(n=%lld) raster=%.1f(n=%lld)\n",
+                 g_text_prof.calls, g_text_prof.glyphs, g_sdl_prof.text_ms,
+                 g_text_prof.plan_ms, g_text_prof.setface_ms, g_text_prof.charidx_ms,
+                 g_text_prof.getglyph_ms, tp.glyph_miss, tp.glyph_hit, g_text_prof.step_ms,
+                 g_text_prof.blend_ms, prep,
+                 tp.cover_ms, tp.cover_n, tp.cover_lock_ms, tp.cover_fc,
+                 tp.lease_lock_ms, tp.lease_n, tp.raster_ms, tp.raster_n);
+    auto top_write = [fp](const char* tag,
+                          const std::vector<std::pair<long long, std::string>>& v) {
+        std::fprintf(fp, "TOP%s", tag);
+        for (std::size_t i = 0; i < v.size() && i < 10; ++i)
+            std::fprintf(fp, " %s x%lld", v[i].second.c_str(), v[i].first);
+        std::fputc(0x0A, fp);
+    };
+    {
+        std::vector<std::pair<long long, std::string>> v;
+        v.reserve(g_text_prof.cps.size());
+        for (const auto& kv : g_text_prof.cps) {
+            char b[16];
+            std::snprintf(b, sizeof(b), "U+%04X", static_cast<unsigned>(kv.first));
+            v.emplace_back(kv.second, b);
+        }
+        std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        top_write("CP", v);
+    }
+    {
+        std::vector<std::pair<long long, std::string>> v;
+        v.reserve(g_text_prof.strings.size());
+        for (const auto& kv : g_text_prof.strings) v.emplace_back(kv.second, kv.first);
+        std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        top_write("STR", v);
+    }
+    std::fclose(fp);
+    g_text_prof = TextProfAccum{};
+}
 } // namespace
 DrawProfile take_draw_profile()
 {
+    if (g_sdl_prof.text_calls > 0) text_prof_dump();
     DrawProfile p = g_sdl_prof;
     g_sdl_prof = DrawProfile{};
     return p;
@@ -381,6 +455,21 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
         sdl_detail::lookup_font(hFont);
     if (!rec || !text || !*text) return;
     const auto profT0 = std::chrono::steady_clock::now();
+    const bool tprof = sdl_detail::text_path_prof_on();
+    sdl_detail::TextDrawScope tprof_scope;
+    const auto tpMark = [tprof]() {
+        return tprof ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    };
+    const auto tpAdd = [tprof](double& acc, std::chrono::steady_clock::time_point t0) {
+        if (tprof)
+            acc += std::chrono::duration<double, std::milli>(
+                       std::chrono::steady_clock::now() - t0)
+                       .count();
+    };
+    if (tprof) {
+        ++g_text_prof.calls;
+        ++g_text_prof.strings[std::string(text)];
+    }
     if (std::getenv("SR_BACKEND_TRACE")) {
         static int calls = 0;
         if ((calls++ % 200) == 0) {
@@ -408,7 +497,9 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
     }
 
     const std::size_t n = std::strlen(text);
+    auto tPlan0 = tpMark();
     auto segs = sdl_detail::plan_segments(*rec, text, n);
+    tpAdd(g_text_prof.plan_ms, tPlan0);
     // 基线：pos.y 是文本盒顶，ascent 下移为基线（设备像素）。
     float baseline = (pos.y - oy_) * ky + rec->ascent * ky;
     float penx = (pos.x - ox_) * kx;
@@ -424,17 +515,33 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
     std::uint32_t prevCp = 0;
     if (last_text_cp_ != 0 && std::fabs(penx - last_text_end_x_) <= 0.75f) prevCp = last_text_cp_;
     auto blit_glyph = [&](FT_Face face, FT_UInt glyph, std::uint32_t cp) {
+        auto tv0 = tpMark();
         const sdl_detail::CachedGlyphPtr cg = sdl_detail::get_glyph(face, glyph, px);
+        tpAdd(g_text_prof.getglyph_ms, tv0);
+        if (tprof) ++g_text_prof.cps[cp];
         // 步进走唯一求和点 glyph_step_css（基础 advance + 字距 + 中西文间隙），再乘
         // 光栅缩放。cg->advance_x 是 hinting 后的整像素值，等宽字面下 16px 的每个字形
         // 都被取整成同一个整数，与线性值累加会按字形漂移（11px 44 字符实测 264.0 vs
         // 283.6）。位图仍用 px 下的 hinted 栅格（字形要清晰）。
+        auto ts0 = tpMark();
         const float step = sdl_detail::glyph_step_css(face, glyph, rec->size,
                                                       rec->letter_spacing, prevCp, cp,
                                                       sdl_detail::cjk_latin_gap_px()) * kx;
+        tpAdd(g_text_prof.step_ms, ts0);
         prevCp = cp;
         if (!cg) { penx += step; return; }
         if (!cg->valid) { penx += step; return; }
+        auto tb0 = tpMark();
+        struct BlendScope {
+            TextProfAccum& acc; bool on; std::chrono::steady_clock::time_point t0;
+            ~BlendScope() {
+                if (on)
+                    acc.blend_ms += std::chrono::duration<double, std::milli>(
+                                        std::chrono::steady_clock::now() - t0)
+                                        .count();
+            }
+        } blend_scope{g_text_prof, tprof, tb0};
+        if (tprof) ++g_text_prof.glyphs;
         const int gx = static_cast<int>(std::lround(penx)) + cg->bitmap_left;
         const int gy = static_cast<int>(std::lround(baseline)) - cg->bitmap_top;
         const int cr = c.r, cg_ = c.g, cb = c.b;
@@ -466,11 +573,15 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
 
     if (segs.empty()) {
         if (rec->base) {
+            auto tsf0 = tpMark();
             sdl_detail::set_face_size(rec->base, px);
+            tpAdd(g_text_prof.setface_ms, tsf0);
             for (std::size_t i = 0; i < n; ) {
                 unsigned char ch = static_cast<unsigned char>(text[i]);
                 std::size_t adv = (ch < 0x80) ? 1 : ((ch & 0xE0) == 0xC0 ? 2 : ((ch & 0xF0) == 0xE0 ? 3 : 4));
+                auto tci0 = tpMark();
                 FT_UInt gi = sdl_detail::char_index(rec->base, static_cast<std::uint32_t>(ch));
+                tpAdd(g_text_prof.charidx_ms, tci0);
                 blit_glyph(rec->base, gi, static_cast<std::uint32_t>(ch));
                 i += adv;
             }
@@ -479,7 +590,9 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
         for (auto& seg : segs) {
             FT_Face face = seg.face ? seg.face : rec->base;
             if (!face) continue;
+            auto tsf0 = tpMark();
             sdl_detail::set_face_size(face, px);
+            tpAdd(g_text_prof.setface_ms, tsf0);
             for (std::size_t i = seg.begin; i < seg.end; ) {
                 unsigned char ch = static_cast<unsigned char>(text[i]);
                 std::size_t adv = (ch < 0x80) ? 1 : ((ch & 0xE0) == 0xC0 ? 2 : ((ch & 0xF0) == 0xE0 ? 3 : 4));
@@ -488,7 +601,9 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
                 if (adv == 2 && i + 1 < seg.end) cp = ((ch & 0x1Fu) << 6) | (text[i+1] & 0x3Fu);
                 else if (adv == 3 && i + 2 < seg.end) cp = ((ch & 0x0Fu) << 12) | ((text[i+1] & 0x3Fu) << 6) | (text[i+2] & 0x3Fu);
                 else if (adv == 4 && i + 3 < seg.end) cp = ((ch & 0x07u) << 18) | ((text[i+1] & 0x3Fu) << 12) | ((text[i+2] & 0x3Fu) << 6) | (text[i+3] & 0x3Fu);
+                auto tci0 = tpMark();
                 FT_UInt gi = sdl_detail::char_index(face, cp);
+                tpAdd(g_text_prof.charidx_ms, tci0);
                 blit_glyph(face, gi, cp);
                 i += adv;
             }
