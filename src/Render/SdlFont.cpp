@@ -46,6 +46,8 @@ struct TpCounters {
     TpAtom cover_n, cover_ns, cover_lock_ns, cover_fc;
     TpAtom lease_n, lease_lock_ns;
     TpAtom glyph_n, glyph_hit, glyph_miss, raster_n, raster_ns;
+    TpAtom raster_set_ns, raster_load_ns, raster_copy_ns;
+    TpAtom pre_raster_n, pre_raster_ns;   // draw_text 作用域之外的栅格化（预排版预取）
 };
 TpCounters g_tpc;
 thread_local bool t_in_text_draw = false;

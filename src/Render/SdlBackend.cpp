@@ -52,6 +52,9 @@ struct TextProfAccum {
     double getglyph_ms = 0.0;
     double step_ms = 0.0;
     double blend_ms = 0.0;
+    double prologue_ms = 0.0;
+    double between_ms = 0.0;
+    double tail_ms = 0.0;
     std::unordered_map<std::string, long long> strings;
     std::unordered_map<std::uint32_t, long long> cps;
 };
