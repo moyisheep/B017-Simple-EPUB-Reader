@@ -897,25 +897,10 @@ wxFont TocListView::RowFont(int depth) const
     return f;
 }
 
-// 编号列字号 11（spec §12），右对齐进 52 宽的列。
-wxFont TocListView::NumberFont() const
-{
-    wxFont f = GetFont();
-    f.SetPixelSize(wxSize(0, std::max(8, static_cast<int>(std::lround(11 * DpiS())))));
-    f.SetWeight(400);
-    return f;
-}
-
-// SIMP-45 裁决（覆盖 §12 的 52/10 两值）：编号列收口在 x=78、标题列 x=85。
-// 两者都是**客户区绝对 DIP**，四级同列（C3「目录不用缩进」）。
-int TocListView::NumberColRightX() const
-{
-    return std::max(PadX() + 8, static_cast<int>(std::lround(78 * DpiS())));
-}
-
-int TocListView::NumberColWidth() const { return NumberColRightX() - PadX(); }
-
-int TocListView::TitleColX() const { return static_cast<int>(std::lround(85 * DpiS())); }
+// C19（用户 08:01「目录前面的这些自己家的数字是不必要的，白白浪费了空间」）：
+// 前置编号整列取消，标题直接起在左内边距——68 列宽 + 7 间距共 75 DIP 全部还给标题。
+// 层级只剩四个杠杆：字号、字重、灰度、上距（C3：不缩进）。
+int TocListView::TitleColX() const { return PadX(); }
 
 // v9 垂直节奏只有行高一个值（2.0em = 24 DIP），**不设组间留白**：
 // 220 DIP 的窄栏里任何额外间隔都会读成视觉断档（用户原话「那么大的间隔不好看」）。
@@ -1057,21 +1042,14 @@ std::string TocListView::ProbeRowGrid()
 {
     wxScreenDC dc;
     std::string out;
-    out += "pad_x=" + std::to_string(PadX()) + " num_col_w=" + std::to_string(NumberColWidth()) +
-           " num_right=" + std::to_string(NumberColRightX()) + " title_x=" +
-           std::to_string(TitleColX()) + " list_top=" + std::to_string(ListTop()) + "\n";
+    out += "pad_x=" + std::to_string(PadX()) + " title_x=" + std::to_string(TitleColX()) +
+           " list_top=" + std::to_string(ListTop()) + " numbering=none\n";
     const int end = std::min(VisibleEnd(), static_cast<int>(m_rows.size()));
     for (int row = m_top; row < end; ++row) {
         const toc_model::Row& r = m_rows[static_cast<size_t>(row)];
         const toc_model::Node& n = m_model.nodes[static_cast<size_t>(r.node)];
         const wxFont f = RowFont(r.depth);
         dc.SetFont(f);
-        const std::string prefix = toc_model::inline_prefix(n);
-        int numW = 0;
-        if (!prefix.empty()) {
-            dc.SetFont(NumberFont());
-            numW = dc.GetTextExtent(wxString::FromUTF8(prefix.c_str())).x;
-        }
         out += "row=" + std::to_string(row) + " depth=" + std::to_string(r.depth) +
                " font_px=" + std::to_string(f.GetPixelSize().y) +
                " weight=" + std::to_string(f.GetWeight()) +
@@ -1079,9 +1057,7 @@ std::string TocListView::ProbeRowGrid()
                " gap=" + std::to_string(RowTopGapAt(row)) +
                " top=" + std::to_string(RowTopOf(row)) +
                " title_x=" + std::to_string(TitleColX()) +
-               " num_col_w=" + std::to_string(NumberColWidth()) +
-               " num_px_w=" + std::to_string(numW) +
-               " num_fit=" + std::string(prefix.empty() ? "n/a" : (numW <= NumberColWidth() ? "1" : "0")) +
+               " room_px=" + std::to_string(RowRoomPx(dc, row)) +
                " label=" + n.label + "\n";
     }
     return out;
@@ -1259,9 +1235,13 @@ int TocListView::RowHeightAt(int row) const
 void TocListView::RebuildHeights()
 {
     m_rowTop.assign(m_rows.size() + 1, 0);
-    for (std::size_t i = 0; i < m_rows.size(); ++i) {
-        const int row = static_cast<int>(i);
-        m_rowTop[i + 1] = m_rowTop[i] + RowTopGapAt(row) + RowHeightAt(row);
+    const int n = static_cast<int>(m_rows.size());
+    for (int i = 0; i < n; ++i) {
+        // 上距属于「这一行的上方」，所以它算在下一行的行顶里，而不是本行。
+        // 旧写法把 gap(i) 加在 h(i) 前 ⇒ 12 落在 L1 行下方、组间实际只有 4（实测）。
+        const int nextGap = (i + 1 < n) ? RowTopGapAt(i + 1) : 0;
+        m_rowTop[static_cast<std::size_t>(i) + 1] =
+            m_rowTop[static_cast<std::size_t>(i)] + RowHeightAt(i) + nextGap;
     }
     m_totalH = m_rowTop.empty() ? 0 : m_rowTop.back();
 }
@@ -1606,26 +1586,9 @@ void TocListView::OnPaint(wxPaintEvent&)
         // v9：文字落在行内（组间留白之后），垂直居中；行高统一 → 基线间隔恒定。
         const int textY = y + (rowH - textH) / 2;
 
-        // spec §12 栅格：四级共用同一列——编号右对齐到「左内距 + 52」，标题从
-        // 「编号列右缘 + 10」起排。层级由字号/字重/灰度与编号本身表达（C3：不缩进）。
-        const std::string prefix = toc_model::inline_prefix(n);
+        // C19：不画前置编号（也不再为它留列），标题起在左内边距；层级由字号/字重/
+        // 灰度/上距表达（C3：不缩进）。
         int x = TitleColX();
-        {
-            const wxColour numInk = v9 ? DepthInk(tk, r.depth) : col(tk.text_muted);
-            dc.SetTextForeground(numInk);
-            if (!prefix.empty()) {
-                const wxString pre = wxString::FromUTF8(prefix.c_str());
-                const wxFont numFont = NumberFont();
-                dc.SetFont(numFont);
-                const int numH = dc.GetCharHeight();
-                const int preW = dc.GetTextExtent(pre).x;
-                // 编号超宽时按列宽截断（52 宽装得下 "1.1.1.2"，装不下的更深编号
-                // 由悬浮全名给出）——绝不压到标题列。
-                if (preW <= NumberColWidth())
-                    dc.DrawText(pre, NumberColRightX() - preW, y + (rowH - numH) / 2);
-                dc.SetFont(RowFont(r.depth));
-            }
-        }
 
         // 标题：截断在页码前。字号/字重与 TitlePx() 同源（RowFont(depth)），
         // 否则「量出来的宽」和「画出来的宽」会分叉（历史上就是这么滚出空行的）。

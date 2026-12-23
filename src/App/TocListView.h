@@ -115,7 +115,6 @@ public:
     // 用来回答「去缩进会不会让截断变多」——不是靠肉眼，是逐行测量。
     std::string ProbeTruncation();
     int TitleColXForProbe() const { return TitleColX(); }
-    int NumberColWidthForProbe() const { return NumberColWidth(); }
     int RowTopGapForProbe(int row) const { return RowTopGapAt(row); }
     int CollapsibleRowsForProbe() const;   // 有子项的可见行数（折叠承载得住缩到 20–40 行）
     int CollapsedRowsForProbe() const;     // 当前处于折叠态的行数
@@ -167,10 +166,7 @@ private:
     int RowHeight(RowKind kind) const;
     // spec §12 栅格（全部 DIP）：编号列 52 + 列后间距 10，四级同一列（C3：不缩进）。
     wxFont RowFont(int depth) const;      // 层级字号/字重阶梯
-    wxFont NumberFont() const;            // 编号列 11
-    int NumberColWidth() const;
-    int NumberColRightX() const;
-    int TitleColX() const;
+    int TitleColX() const;                // C19：标题起排 x = 左内边距（无编号列）
     int RowTopGapAt(int row) const;       // L1 前上距 12（第一行除外）
     RowKind RowKindOf(int row) const;
     int RowHeightAt(int row) const;
