@@ -125,7 +125,10 @@ void sync_nav()
         if (hi < 0)
             hi = toc_model::first_for_spine(g_host.toc->GetModel(),
                                             g_host.active->cur_spine);
-        if (hi >= 0) g_host.toc->SetSelectedNode(hi, true);
+        // 三态拆分（用户选择 / 跟随阅读位置 / 无选择）：跟随阅读位置这条只在
+        // **目标真的变化**时写入，否则每帧滚动都会重写一次 m_sel（旧口径 60 帧 60 次）。
+        if (hi >= 0 && hi != g_host.toc->SelectedNode())
+            g_host.toc->SetSelectedNode(hi, true);
     }
     update_status_context();
 }

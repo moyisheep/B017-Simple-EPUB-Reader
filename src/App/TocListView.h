@@ -58,6 +58,9 @@ public:
     // 悬浮全名：单行横向延伸的覆盖窗（栏内只盖本行，越栏后按正文行距网格加高）。
     bool SaveHoverProbe(const std::string& path, std::string* diag = nullptr);
     bool TipVisible() const;
+    bool TipActive() const { return m_tipOverlayActive; }   // Esc 分段：第一段只收浮层
+    // 三态拆分（HostNav sync_nav）：写入计数，用来判「同值不重写」。
+    int SelWriteCount() const { return m_selWrites; }
     // 取证：浮层屏幕矩形（与目录面板矩形同一坐标系：屏幕坐标）。
     wxRect TipScreenRectForProbe() const;
     // 浮层改为**主窗内叠加**（与底部提示带同一套）：不建窗口，由画布 paint 末尾画，
@@ -298,6 +301,7 @@ private:
     // 浮层 dwell 状态（决策表 toc_popup_dwell_ms）。
     wxTimer m_animTimer;
     int m_animNode = -1;
+    int m_selWrites = 0;   // SetSelectedNode 实际写入次数（判「同值不重写」）
     long long m_animStartMs = 0;
     // 行布局缓存（room）：键 = 面板宽 + 主题快照地址 + 行数。
     mutable std::vector<int> m_roomCache;

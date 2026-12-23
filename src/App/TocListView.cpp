@@ -1292,14 +1292,16 @@ std::string TocListView::ProbeTruncation()
     if (rows == 0) return "trunc_rows=0\n";
     const double pctFlat = 100.0 * flat / rows;
     const double pctIndent = 100.0 * indented / rows;
-    char buf[512];
+    char buf[640];
     std::snprintf(buf, sizeof(buf),
                   "trunc_rows=%d panel_w=%d title_col_x=%d title_max_x=%d "
                   "flat_trunc=%d flat_pct=%.1f indent_trunc=%d indent_pct=%.1f "
-                  "delta_pp=%.1f flat_over_max=%d indent_over_max=%d collapsible=%d collapsed=%d\n",
+                  "delta_pp=%.1f flat_over_max=%d indent_over_max=%d collapsible=%d collapsed=%d"
+                  " sel_writes=%d tip_active=%d\n",
                   rows, panelW, TitleColX(), titleMaxX, flat, pctFlat, indented, pctIndent,
                   pctFlat - pctIndent, flatMax, indentMax, CollapsibleRowsForProbe(),
-                  CollapsedRowsForProbe());
+                  CollapsedRowsForProbe(),
+                  m_selWrites, m_tipOverlayActive ? 1 : 0);
     return std::string(buf);
 }
 
@@ -1636,7 +1638,10 @@ void TocListView::SetSelectedNode(int node, bool ensureVisible)
     }
     const bool changed = sel != m_sel;
     const int topBefore = m_top;
+    // 三态拆分：同值不重写（判据：光标不动连翻 60 帧，写入次数 = 0）。
+    if (changed) ++m_selWrites;
     m_sel = sel;
+    if (changed) StartSelAnim(sel);
     // sync_nav 每滚动帧都会回写选中：只有选中或可视位置真的变化才重绘，
     // 否则目录栏每帧整栏重画（滚动卡顿来源之一）。
     if (ensureVisible && m_sel >= 0) EnsureVisible(m_sel);   // 内部按需 Refresh
@@ -2169,6 +2174,16 @@ void TocListView::OnWheel(wxMouseEvent& e)
 
 void TocListView::OnKey(wxKeyEvent& e)
 {
+    // Esc 分段（决策表）：浮层可见时第一段只收浮层，当前项与滚动位置不动；
+    // 没有浮层时把 Esc 交回宿主（第二段才关面板）。
+    if (e.GetKeyCode() == WXK_ESCAPE) {
+        if (m_tipOverlayActive) {
+            HideTipOverlay();
+            return;
+        }
+        e.Skip();
+        return;
+    }
     switch (e.GetKeyCode()) {
     case WXK_UP:        MoveSelection(-1, false); RevealFocusedTitle(); break;
     case WXK_DOWN:      MoveSelection(+1, false); RevealFocusedTitle(); break;
