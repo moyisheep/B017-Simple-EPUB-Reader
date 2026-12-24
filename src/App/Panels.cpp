@@ -24,6 +24,7 @@
 #include <initializer_list>
 #include <cstdlib>
 #include <set>
+#include "DesignMetrics.h"
 
 namespace ui_portable {
 namespace {
@@ -725,9 +726,9 @@ void FindHitList::OnPaint(wxPaintEvent&)
     const int sbW = sbVis ? 16 : 0;
     const int textW = sz.x - sbW;
     const int pad = static_cast<int>(12 * DpiS());
-    const wxFont fMeta = uikit::Font(10.0);
-    const wxFont fCtx = uikit::Font(10.5);
-    const wxFont fHit = uikit::Font(10.5, true);
+    const wxFont fMeta = uikit::FontPxExact(design_metrics::legacy::kFont10);
+    const wxFont fCtx = uikit::FontPx(design_metrics::kFontControl);
+    const wxFont fHit = uikit::FontPx(design_metrics::kFontControl, true);
     dc.SetFont(fCtx);
 
     // v2：空态提示——未输入 / 已查无匹配，两类文案区分。
@@ -822,7 +823,7 @@ void PaletteList::OnPaint(wxPaintEvent&)
     dc.SetBackground(rgba8(t.find_popup_bg));
     dc.Clear();
     const int pad = static_cast<int>(12 * DpiS());
-    dc.SetFont(uikit::Font(10.0));
+    dc.SetFont(uikit::FontPxExact(design_metrics::legacy::kFont10));
 
     if (m_rows.empty()) {
         dc.SetTextForeground(rgba8(t.text_secondary));

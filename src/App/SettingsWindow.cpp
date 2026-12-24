@@ -33,6 +33,7 @@
 #include "../Core/Lang.h"
 #include "../Core/Theme.h"
 #include "../Platform/Platform.h"
+#include "DesignMetrics.h"
 
 namespace settings_win {
 
@@ -244,16 +245,16 @@ public:
         uikit::Canvas cv(dc);
         const wxSize sz = GetClientSize();
         // 纸面卡片：圆角 + 1px 边，白底（与设置页同 token，不用大色块）。
-        cv.Round(wxRect(org.x, org.y, sz.x, sz.y), S(9), Col(t.find_popup_bg));
-        cv.RoundStroke(wxRect(org.x, org.y, sz.x, sz.y), S(9), Col(t.border), 1.0);
-        const wxFont f = uikit::Font(11.0);
+        cv.Round(wxRect(org.x, org.y, sz.x, sz.y), S(design_metrics::legacy::kRadius9), Col(t.find_popup_bg));
+        cv.RoundStroke(wxRect(org.x, org.y, sz.x, sz.y), S(design_metrics::legacy::kRadius9), Col(t.border), 1.0);
+        const wxFont f = uikit::FontPxExact(design_metrics::legacy::kFont11);
         for (std::size_t i = 0; i < labels_.size(); ++i) {
             const wxRect r(org.x + S(5), org.y + PadY() + static_cast<int>(i) * RowH(),
                            sz.x - S(10), RowH() - S(2));
             const bool sel = static_cast<int>(i) == cur_;
             const bool hot = static_cast<int>(i) == hover_;
-            if (sel) cv.Round(r, S(6), Col(t.accent_soft));
-            else if (hot) cv.Round(r, S(6), Col(t.hover_bg));
+            if (sel) cv.Round(r, S(design_metrics::kRadius6), Col(t.accent_soft));
+            else if (hot) cv.Round(r, S(design_metrics::kRadius6), Col(t.hover_bg));
             const wxSize ext = cv.Measure(labels_[i], f);
             cv.Text(labels_[i], r.x + S(10), r.y + (r.height - ext.y) / 2, f,
                     Col(sel ? t.text_primary : t.text_secondary));
@@ -807,7 +808,7 @@ private:
             case Item::Kind::Hint: {
                 wxScreenDC mdc;
                 uikit::Canvas cv(mdc);
-                const wxFont f = uikit::Font(9.5);
+                const wxFont f = uikit::FontPxExact(design_metrics::legacy::kFont9_5);
                 it.lines = WrapText(cv, U8(it.label), f, innerW - S(4));
                 const int lineH = S(20);
                 const int h = std::max(HintH(), S(4) + std::max<int>(1, static_cast<int>(it.lines.size())) * lineH);
@@ -835,7 +836,7 @@ private:
                 it.rect = wxRect(innerX, y, innerW, RowH());
                 wxScreenDC mdc;
                 uikit::Canvas cv(mdc);
-                const wxFont f = uikit::Font(10.5);
+                const wxFont f = uikit::FontPx(design_metrics::kFontControl);
                 const int cw = cv.Measure(U8(it.value), f).x + S(58);
                 const int ch = S(32);
                 it.ctrl = wxRect(innerX + innerW - cw, y + (RowH() - ch) / 2, cw, ch);
@@ -849,7 +850,7 @@ private:
                     int ax = innerX + innerW;
                     wxScreenDC mdc;
                     uikit::Canvas cv(mdc);
-                    const wxFont f = uikit::Font(10.5);
+                    const wxFont f = uikit::FontPx(design_metrics::kFontControl);
                     for (auto rit = it.opts.rbegin(); rit != it.opts.rend(); ++rit) {
                         const int w = cv.Measure(U8(rit->second), f).x + S(28);
                         ax -= w;
@@ -961,11 +962,11 @@ private:
         cv.Line(w - 1, 0, w - 1, sz.y, Col(t.border), 1.0);
 
         // 品牌字标：accent 书脊条 + 文字（应用图标只保留在标题栏，不在侧栏重复）。
-        cv.Round(wxRect(S(24), S(26), S(4), S(34)), S(2), Col(t.accent));
+        cv.Round(wxRect(S(24), S(26), S(4), S(34)), S(design_metrics::legacy::kRadius2), Col(t.accent));
         cv.Text(U8(Tr("dlg.prefs.title", "偏好设置")), S(38), S(23),
-                uikit::Font(14.5, true), Col(t.text_primary));
+                uikit::FontPxExact(design_metrics::legacy::kFont14_5, true), Col(t.text_primary));
         const std::string app = g_cfg.appName.empty() ? "Simple Reader" : g_cfg.appName;
-        cv.Text(U8(app), S(38), S(52), uikit::Font(9.5), Col(t.text_secondary));
+        cv.Text(U8(app), S(38), S(52), uikit::FontPxExact(design_metrics::legacy::kFont9_5), Col(t.text_secondary));
 
         const char* navKeys[kPages] = { "dlg.nav.general", "dlg.nav.reading",
             "dlg.nav.appearance", "dlg.nav.interface", "dlg.nav.content", "dlg.nav.keys" };
@@ -975,15 +976,14 @@ private:
             const bool sel = i == page_;
             const bool hot = i == hoverNav_ && !sel;
             if (sel) {
-                cv.Round(r, S(8), Col(t.accent_soft));
-                cv.Round(wxRect(r.x + S(3), r.y + S(9), S(3), r.height - S(18)),
-                         S(2), Col(t.accent));
+                cv.Round(r, S(design_metrics::kRadius8), Col(t.accent_soft));
+                cv.Round(wxRect(r.x + S(3), r.y + S(9), S(3), r.height - S(18)), S(design_metrics::legacy::kRadius2), Col(t.accent));
             } else if (hot) {
-                cv.Round(r, S(8), Col(t.hover_bg));
+                cv.Round(r, S(design_metrics::kRadius8), Col(t.hover_bg));
             }
             cv.Text(U8(Tr(navKeys[i], navDefs[i])),
-                    r.x + S(18), r.y + (r.height - cv.Measure(wxT("X"), uikit::Font(11)).y) / 2,
-                    uikit::Font(11, sel), Col(sel ? t.text_primary : t.text_secondary));
+                    r.x + S(18), r.y + (r.height - cv.Measure(wxT("X"), uikit::FontPxExact(design_metrics::legacy::kFont11)).y) / 2,
+                    uikit::FontPxExact(design_metrics::legacy::kFont11, sel), Col(sel ? t.text_primary : t.text_secondary));
         }
     }
 
@@ -993,9 +993,9 @@ private:
             "dlg.nav.appearance", "dlg.nav.interface", "dlg.nav.content", "dlg.nav.keys" };
         const char* navDefs[kPages] = { "常规", "阅读", "外观", "界面", "内容与数据", "快捷键" };
         cv.Text(U8(Tr(navKeys[page_], navDefs[page_])), ContentX(), S(24),
-                uikit::Font(18, true), Col(t.text_primary));
+                uikit::FontPx(design_metrics::kFontDisplay, true), Col(t.text_primary));
         cv.Text(U8(Tr("dlg.prefs.subtitle", "更改会立即生效并保存")),
-                ContentX(), S(55), uikit::Font(9.5), Col(t.text_secondary));
+                ContentX(), S(55), uikit::FontPxExact(design_metrics::legacy::kFont9_5), Col(t.text_secondary));
 
         const bool hot = doneHover_;
         wxColour fill = Col(t.accent);
@@ -1004,8 +1004,8 @@ private:
             fill = uikit::Mix(t.accent, black, 12);
         }
         cv.Line(ContentX(), S(79), ContentX() + ContentW(), S(79), Col(t.border), 1.0);
-        cv.Round(doneRect_, S(18), fill);
-        const wxFont f = uikit::Font(10.5, true);
+        cv.Round(doneRect_, S(design_metrics::legacy::kRadius18), fill);
+        const wxFont f = uikit::FontPx(design_metrics::kFontControl, true);
         const wxSize ext = cv.Measure(U8(Tr("dlg.prefs.close", "完成")), f);
         cv.Text(U8(Tr("dlg.prefs.close", "完成")),
                 doneRect_.x + (doneRect_.width - ext.x) / 2,
@@ -1019,8 +1019,8 @@ private:
         r.y -= scroll_;
         if (r.GetBottom() < HeaderH() || r.y > sz.y) return;
 
-        const wxFont fBody = uikit::Font(10.5);
-        const wxFont fSmall = uikit::Font(9.5);
+        const wxFont fBody = uikit::FontPx(design_metrics::kFontControl);
+        const wxFont fSmall = uikit::FontPxExact(design_metrics::legacy::kFont9_5);
         const wxColour textC = Col(it.enabled ? t.text_primary : t.text_secondary);
 
         if (it.divider) {
@@ -1033,8 +1033,8 @@ private:
         case Item::Kind::Section: {
             cv.Circle(r.x + S(3), r.y + r.height / 2, S(2.5), Col(t.accent));
             cv.Text(U8(it.label), r.x + S(13),
-                    r.y + (r.height - cv.Measure(U8(it.label), uikit::Font(10, true)).y) / 2,
-                    uikit::Font(10, true), Col(t.text_secondary));
+                    r.y + (r.height - cv.Measure(U8(it.label), uikit::FontPxExact(design_metrics::legacy::kFont10, true)).y) / 2,
+                    uikit::FontPxExact(design_metrics::legacy::kFont10, true), Col(t.text_secondary));
             break;
         }
         case Item::Kind::Hint: {
@@ -1048,19 +1048,18 @@ private:
             const bool hot = hoverIdx_ == idx;
             if (hot) {
                 wxRect h = r; h.Deflate(S(8), S(5));
-                cv.Round(h, S(8), Col(t.hover_bg));
+                cv.Round(h, S(design_metrics::kRadius8), Col(t.hover_bg));
             }
             const int bs = S(20);
             const int bx = r.x + S(2);
             const int by = r.y + (r.height - bs) / 2;
             it.ctrl = wxRect(bx, it.rect.y + (r.height - bs) / 2, bs, bs);
             if (it.on) {
-                cv.Round(wxRect(bx, by, bs, bs), S(6), Col(t.accent));
+                cv.Round(wxRect(bx, by, bs, bs), S(design_metrics::kRadius6), Col(t.accent));
                 cv.Checkmark(bx, by, bs, bs, OnAccent(t), S(2));
             } else {
-                cv.Round(wxRect(bx, by, bs, bs), S(6), Col(t.window_bg));
-                cv.RoundStroke(wxRect(bx, by, bs, bs), S(6),
-                               Col(it.enabled ? t.border : t.track_bg), 1.2);
+                cv.Round(wxRect(bx, by, bs, bs), S(design_metrics::kRadius6), Col(t.window_bg));
+                cv.RoundStroke(wxRect(bx, by, bs, bs), S(design_metrics::kRadius6), Col(it.enabled ? t.border : t.track_bg), 1.2);
             }
             cv.Text(U8(it.label), bx + bs + S(14),
                     r.y + (r.height - cv.Measure(U8(it.label), fBody).y) / 2, fBody, textC);
@@ -1075,10 +1074,8 @@ private:
             const bool active = it.id == activeId_;
             wxColour bg = Col(t.window_bg);
             if (!it.enabled) bg = Col(t.status_bg);
-            cv.Round(wxRect(fx, fy, fw, fh), S(8), bg);
-            cv.RoundStroke(wxRect(fx, fy, fw, fh), S(8),
-                           Col(active ? t.accent : (it.enabled ? t.border : t.track_bg)),
-                           active ? 1.8 : 1.1);
+            cv.Round(wxRect(fx, fy, fw, fh), S(design_metrics::kRadius8), bg);
+            cv.RoundStroke(wxRect(fx, fy, fw, fh), S(design_metrics::kRadius8), Col(active ? t.accent : (it.enabled ? t.border : t.track_bg)), active ? 1.8 : 1.1);
 
             cv.Text(U8(it.label), r.x,
                     r.y + (r.height - cv.Measure(U8(it.label), fBody).y) / 2, fBody, textC);
@@ -1093,8 +1090,7 @@ private:
                 if (a != b) {
                     const int sx = tx + cv.Measure(val.Left(std::min<long>(a, b)), fBody).x;
                     const int ex = tx + cv.Measure(val.Left(std::max<long>(a, b)), fBody).x;
-                    cv.Round(wxRect(sx, fy + S(5), std::max(1, ex - sx), fh - S(10)),
-                             S(3), Col(t.accent_soft));
+                    cv.Round(wxRect(sx, fy + S(5), std::max(1, ex - sx), fh - S(10)), S(design_metrics::kRadius3), Col(t.accent_soft));
                 }
             }
             cv.Text(uikit::Ellipsize(cv, U8(it.value), fBody, fw - padX * 2),
@@ -1102,7 +1098,7 @@ private:
             break;
         }
         case Item::Kind::Cycle: {
-            const wxFont f = uikit::Font(10.5);
+            const wxFont f = uikit::FontPx(design_metrics::kFontControl);
             const int textW = cv.Measure(U8(it.value), f).x;
             const int cw = textW + S(58);
             const int ch = S(32);
@@ -1110,11 +1106,8 @@ private:
             const int cy = r.y + (r.height - ch) / 2;
             it.ctrl = wxRect(cx, it.rect.y + (r.height - ch) / 2, cw, ch);
             const bool hot = hoverIdx_ == idx;
-            cv.Round(wxRect(cx, cy, cw, ch), S(8),
-                     Col(it.enabled ? t.window_bg : t.status_bg));
-            cv.RoundStroke(wxRect(cx, cy, cw, ch), S(8),
-                           Col(hot && it.enabled ? t.accent : (it.enabled ? t.border : t.track_bg)),
-                           hot && it.enabled ? 1.6 : 1.1);
+            cv.Round(wxRect(cx, cy, cw, ch), S(design_metrics::kRadius8), Col(it.enabled ? t.window_bg : t.status_bg));
+            cv.RoundStroke(wxRect(cx, cy, cw, ch), S(design_metrics::kRadius8), Col(hot && it.enabled ? t.accent : (it.enabled ? t.border : t.track_bg)), hot && it.enabled ? 1.6 : 1.1);
             cv.Text(U8(it.value), cx + S(13), cy + (ch - cv.Measure(U8(it.value), f).y) / 2,
                     f, textC);
             cv.Chevron(cx + cw - S(17), cy + ch / 2, S(9), true,
@@ -1125,7 +1118,7 @@ private:
         }
         case Item::Kind::Radio: {
             cv.Text(U8(it.label), r.x, r.y + S(4), fBody, Col(t.text_primary));
-            const wxFont f = uikit::Font(10.5);
+            const wxFont f = uikit::FontPx(design_metrics::kFontControl);
             for (std::size_t k = 0; k < it.opts.size() && k < it.optRects.size(); ++k) {
                 wxRect o = it.optRects[k]; o.y -= scroll_;
                 const int rr = S(9);
@@ -1133,7 +1126,7 @@ private:
                 const int oy = o.y + o.height / 2;
                 if (hoverIdx_ == idx && hoverOpt_ == static_cast<int>(k)) {
                     wxRect hb = o; hb.x -= S(6); hb.width += S(10);
-                    cv.Round(hb, S(6), Col(t.hover_bg));
+                    cv.Round(hb, S(design_metrics::kRadius6), Col(t.hover_bg));
                 }
                 if (k == static_cast<std::size_t>(it.selected)) {
                     cv.CircleStroke(ox + rr, oy, rr, Col(t.accent), S(2));
@@ -1149,7 +1142,7 @@ private:
             break;
         }
         case Item::Kind::Kv: {
-            const wxFont f = uikit::Font(10.5);
+            const wxFont f = uikit::FontPx(design_metrics::kFontControl);
             cv.Text(U8(it.label), r.x,
                     r.y + (r.height - cv.Measure(U8(it.label), f).y) / 2, f, Col(t.text_primary));
 
@@ -1187,12 +1180,12 @@ private:
             break;
         }
         case Item::Kind::Actions: {
-            const wxFont f = uikit::Font(10.5, true);
+            const wxFont f = uikit::FontPx(design_metrics::kFontControl, true);
             for (std::size_t k = 0; k < it.opts.size() && k < it.actRects.size(); ++k) {
                 wxRect a = it.actRects[k]; a.y -= scroll_;
                 const bool hot = hoverActIdx_ == idx && hoverAct_ == static_cast<int>(k);
-                cv.Round(a, S(8), Col(hot ? t.accent_soft : t.window_bg));
-                cv.RoundStroke(a, S(8), Col(hot ? t.accent : t.border), hot ? 1.5 : 1.0);
+                cv.Round(a, S(design_metrics::kRadius8), Col(hot ? t.accent_soft : t.window_bg));
+                cv.RoundStroke(a, S(design_metrics::kRadius8), Col(hot ? t.accent : t.border), hot ? 1.5 : 1.0);
                 const wxString label = U8(it.opts[k].second);
                 cv.Text(label, a.x + (a.width - cv.Measure(label, f).x) / 2,
                         a.y + (a.height - cv.Measure(label, f).y) / 2, f,
@@ -1271,7 +1264,7 @@ private:
         wxRect c = it.ctrl;
         c.y -= scroll_;
         if (c.GetBottom() < HeaderH() || c.y > GetClientSize().y) return;
-        const wxFont f = uikit::Font(10.5);
+        const wxFont f = uikit::FontPx(design_metrics::kFontControl);
         const int prefix = cv.Measure(val.Left(static_cast<size_t>(caret)), f).x;
         const int pad = S(10);
         int x = c.x + pad + prefix;
@@ -1294,8 +1287,8 @@ private:
         const int thumbH = std::max(S(36), h * ViewH() / std::max(1, contentH_));
         const int span = std::max(1, h - thumbH);
         const int ty = y + span * scroll_ / std::max(1, MaxScroll());
-        cv.Round(wxRect(x, y, S(5), h), S(2.5), Col(t.track_bg));
-        cv.Round(wxRect(x, ty, S(5), thumbH), S(2.5), Col(t.border));
+        cv.Round(wxRect(x, y, S(5), h), S(design_metrics::legacy::kRadius2_5), Col(t.track_bg));
+        cv.Round(wxRect(x, ty, S(5), thumbH), S(design_metrics::legacy::kRadius2_5), Col(t.border));
     }
 
     // ---------------- 下拉菜单 ----------------
@@ -1370,7 +1363,7 @@ private:
         const wxSize sz = GetClientSize();
         wxClientDC dc(this);
         uikit::Canvas cv(dc);
-        const wxFont f = uikit::Font(11.0);
+        const wxFont f = uikit::FontPxExact(design_metrics::legacy::kFont11);
         int w = std::max(c.width, S(180));
         for (const wxString& l : labels)
             w = std::max(w, cv.Measure(l, f).x + S(54));
@@ -1606,7 +1599,7 @@ private:
         const theme::ThemeTokens& t = theme::current();
         // 前景=背景：承接器只保留 1px 的字符切片，自身字形与系统 caret 一并隐藏，
         // 编辑位置由父面板自绘光标表达。
-        sink_.Style(Col(t.window_bg), Col(t.window_bg), uikit::Font(10.5));
+        sink_.Style(Col(t.window_bg), Col(t.window_bg), uikit::FontPx(design_metrics::kFontControl));
         EnsureVisible(idx);
         Refresh(false);
         UpdateSinkCaret(true);
@@ -1617,7 +1610,7 @@ private:
     {
         wxClientDC dc(const_cast<SettingsPanel*>(this));
         uikit::Canvas cv(dc);
-        const wxFont f = uikit::Font(10.5);
+        const wxFont f = uikit::FontPx(design_metrics::kFontControl);
         const int x = std::max(0, clickX - S(10));
         long best = 0;
         int bestD = 1 << 30;
@@ -1888,7 +1881,7 @@ private:
 
         wxClientDC dc(this);
         uikit::Canvas cv(dc);
-        const wxFont f = uikit::Font(10.5);
+        const wxFont f = uikit::FontPx(design_metrics::kFontControl);
         const wxString val = U8(it.value);
         const long caret = std::clamp<long>(sink_.InsertionPoint(), 0, val.length());
         const int prefix = cv.Measure(val.Left(static_cast<size_t>(caret)), f).x;

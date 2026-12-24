@@ -41,6 +41,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "DesignMetrics.h"
 
 namespace stats_win {
 
@@ -1094,7 +1095,7 @@ public:
         if (loading_) {
             const std::string msg = days_ == 0 ? Tr("stats.loading.all", "正在统计全部记录")
                                                : Tr("stats.loading", "正在统计…");
-            const wxFont lf = uikit::Font(10);
+            const wxFont lf = uikit::FontPxExact(design_metrics::legacy::kFont10);
             const wxSize lm = cv.Measure(U8(msg), lf);
             cv.Text(U8(msg), ContentX() + (ContentW() - lm.x) / 2,
                     ContentTop() + ViewH() / 2 - lm.y / 2, lf, Col(t.text_secondary));
@@ -1615,8 +1616,8 @@ private:
 
     void DrawCard(uikit::Canvas& cv, const wxRect& r, const theme::ThemeTokens& t)
     {
-        cv.Round(r, S(12), Col(t.status_bg));        // 卡片圆角 12（design-spec §3）
-        cv.RoundStroke(r, S(12), Col(t.border), 1.0);
+        cv.Round(r, S(design_metrics::kRadius12), Col(t.status_bg));        // 卡片圆角 12（design-spec §3）
+        cv.RoundStroke(r, S(design_metrics::kRadius12), Col(t.border), 1.0);
     }
 
     // hint = 区块口径（9.5pt、第三级灰、与标题同基线、不新增行）。
@@ -1626,13 +1627,13 @@ private:
     {
         // 区块标题 = h2 15/20 SemiBold，口径小字 = 11/16 ink3（design-spec §2）。
         // 去掉旧版标题前的圆点：它只是装饰，不承担分组（分组靠上面 24 的块距）。
-        const wxFont lf = uikit::Font(11.25, true);
+        const wxFont lf = uikit::FontPxExact(design_metrics::legacy::kFont11_25, true);
         cv.Text(U8(label), x, y + S(2), lf, Col(t.text_primary));
         if (hint.empty()) return;
         const int hx = x + cv.Measure(U8(label), lf).x + S(12);
         const int avail = (x + ContentW()) - hx;
         if (avail <= S(48)) return;   // 放不下就整句不画，不画半句
-        const wxFont hf = uikit::Font(9);
+        const wxFont hf = uikit::FontPx(design_metrics::kFontMeta);
         cv.Text(uikit::Ellipsize(cv, U8(hint), hf, avail), hx, y + S(6), hf,
                 Col(t.text_muted));
     }
@@ -1656,8 +1657,8 @@ private:
         const int h = HeroH();
         const wxRect card(ContentX(), HeaderH() + NavStripH() + S(8) - scroll_, w, h);
         DrawCard(cv, card, t);
-        const wxFont tf = uikit::Font(13, true);
-        const wxFont hf = uikit::Font(9.5);
+        const wxFont tf = uikit::FontPxExact(design_metrics::legacy::kFont13, true);
+        const wxFont hf = uikit::FontPxExact(design_metrics::legacy::kFont9_5);
         cv.Text(uikit::Ellipsize(cv, U8(title), tf, w - S(48)), card.x + S(24), card.y + S(32),
                 tf, Col(t.text_primary));
         cv.Text(uikit::Ellipsize(cv, U8(hint), hf, w - S(48)), card.x + S(24), card.y + S(60),
@@ -1668,12 +1669,12 @@ private:
             return;
         }
         // 主按钮：高 36、水平内边距 20、圆角 18（design-spec §3；与错误页主按钮同尺寸）。
-        const wxFont bf = uikit::Font(9.75, true);
+        const wxFont bf = uikit::FontPx(design_metrics::kFontBody, true);
         const wxString lab = U8(action);
         const int lw = cv.Measure(lab, bf).x;
         const int bw = std::max(S(96), lw + S(40));
         const wxRect btn(card.x + S(24), card.y + h - S(60), bw, S(36));
-        cv.Round(btn, S(18), Col(t.accent));
+        cv.Round(btn, S(design_metrics::legacy::kRadius18), Col(t.accent));
         cv.Text(lab, btn.x + (bw - lw) / 2, btn.y + (S(36) - cv.Measure(lab, bf).y) / 2, bf,
                 OnAccentColour(t));
         btnEmpty_ = btn;
@@ -1731,9 +1732,9 @@ private:
 
         // 字标：accent 竖条 + 文字（不使用应用图标，图标只出现在标题栏）。
         // 60 高的顶栏里放下来：字标 15/20 SemiBold（h2），副题 11/16 ink3。
-        cv.Round(wxRect(S(22), S(20), S(3), S(20)), S(1.5), Col(t.accent));
-        cv.Text(wxT("SimpleReader"), S(34), S(8), uikit::Font(11.25, true), Col(t.text_primary));
-        cv.Text(U8(Tr("stats.title", "阅读统计")), S(34), S(30), uikit::Font(9),
+        cv.Round(wxRect(S(22), S(20), S(3), S(20)), S(design_metrics::legacy::kRadius1_5), Col(t.accent));
+        cv.Text(wxT("SimpleReader"), S(34), S(8), uikit::FontPxExact(design_metrics::legacy::kFont11_25, true), Col(t.text_primary));
+        cv.Text(U8(Tr("stats.title", "阅读统计")), S(34), S(30), uikit::FontPx(design_metrics::kFontMeta),
                 Col(t.text_muted));
 
         for (int i = 0; i < kNavCount; ++i) {
@@ -1741,13 +1742,13 @@ private:
             const bool sel = pageId_ == kNavOrder[i];
             const bool hot = (i == hoverNav_) && !sel;
             if (sel) {
-                cv.Round(r, S(8), Col(t.hover_bg));
-                cv.Round(wxRect(r.x + S(3), r.y + S(9), S(2), r.height - S(18)), S(1), Col(t.accent));
+                cv.Round(r, S(design_metrics::kRadius8), Col(t.hover_bg));
+                cv.Round(wxRect(r.x + S(3), r.y + S(9), S(2), r.height - S(18)), S(design_metrics::legacy::kRadius1), Col(t.accent));
             } else if (hot) {
-                cv.Round(r, S(8), Col(t.hover_bg));
+                cv.Round(r, S(design_metrics::kRadius8), Col(t.hover_bg));
             }
-            if (focusIdx_ == i) cv.RoundStroke(r, S(8), Col(t.accent), 1.0);
-            const wxFont f = uikit::Font(9.75);
+            if (focusIdx_ == i) cv.RoundStroke(r, S(design_metrics::kRadius8), Col(t.accent), 1.0);
+            const wxFont f = uikit::FontPx(design_metrics::kFontBody);
             const wxSize m = cv.Measure(U8(Tr(kNavKeys[i], kNavDefs[i])), f);
             cv.Text(U8(Tr(kNavKeys[i], kNavDefs[i])), r.x + S(16), r.y + (r.height - m.y) / 2, f,
                     Col(sel ? t.text_primary : t.text_secondary));
@@ -1759,20 +1760,19 @@ private:
     void DrawNavStrip(uikit::Canvas& cv, const wxSize& sz, const theme::ThemeTokens& t)
     {
         cv.Rect(wxRect(0, HeaderH(), sz.x, NavStripH()), Col(t.window_bg));
-        const wxFont f = uikit::Font(9.75);
+        const wxFont f = uikit::FontPx(design_metrics::kFontBody);
         for (int i = 0; i < kNavCount; ++i) {
             const wxRect& r = navRects_[i];
             const bool sel = pageId_ == kNavOrder[i];
             const bool hot = (i == hoverNav_) && !sel;
-            if (hot) cv.Round(r, S(6), Col(t.hover_bg));
-            if (focusIdx_ == i) cv.RoundStroke(r, S(6), Col(t.accent), 1.0);
+            if (hot) cv.Round(r, S(design_metrics::kRadius6), Col(t.hover_bg));
+            if (focusIdx_ == i) cv.RoundStroke(r, S(design_metrics::kRadius6), Col(t.accent), 1.0);
             const wxString lab = U8(Tr(kNavKeys[i], kNavDefs[i]));
             const wxSize m = cv.Measure(lab, f);
             cv.Text(lab, r.x + (r.width - m.x) / 2, r.y + (r.height - m.y) / 2, f,
                     Col(sel ? t.text_primary : t.text_secondary));
             if (sel) {
-                cv.Round(wxRect(r.x + (r.width - S(16)) / 2, r.y + r.height - S(2), S(16), S(2)),
-                         S(1), Col(t.accent));
+                cv.Round(wxRect(r.x + (r.width - S(16)) / 2, r.y + r.height - S(2), S(16), S(2)), S(design_metrics::legacy::kRadius1), Col(t.accent));
             }
         }
         cv.Line(0, HeaderH() + NavStripH() - 1, sz.x, HeaderH() + NavStripH() - 1, Col(t.border),
@@ -1786,7 +1786,7 @@ private:
         const int x = ContentX();
         const int w = ContentW();
         cv.Line(x, lineY, x + w, lineY, Col(t.border), 1.0);
-        const wxFont f = uikit::Font(9);
+        const wxFont f = uikit::FontPx(design_metrics::kFontMeta);
         const int ty = lineY + S(14);
         const wxString left = U8(RangeLabel());
         cv.Text(left, x, ty, f, Col(t.text_muted));
@@ -1798,7 +1798,7 @@ private:
 
     void DrawHeader(uikit::Canvas& cv, wxDC& dc, const wxSize& sz, const theme::ThemeTokens& t)
     {
-        const wxFont bf = uikit::Font(9);
+        const wxFont bf = uikit::FontPx(design_metrics::kFontMeta);
         const int bh = S(30), by = (HeaderH() - S(30)) / 2;
         int right = sz.x - (Narrow() ? S(20) : S(24));
 
@@ -1806,7 +1806,7 @@ private:
         {
             static const char* const rk[3] = { "stats.range.week", "stats.range.month", "stats.range.all" };
             static const char* const rd[3] = { "近 7 天", "近 30 天", "全部" };
-            const wxFont rf = uikit::Font(9);
+            const wxFont rf = uikit::FontPx(design_metrics::kFontMeta);
             int rx = sz.x - (Narrow() ? S(20) : S(24));
             for (int k = 2; k >= 0; --k) {
                 const wxString lab = U8(Tr(rk[k], rd[k]));
@@ -1814,7 +1814,7 @@ private:
                 rx -= wch;
                 rangeRects_[k] = wxRect(rx, by, wch, S(30));
                 const bool on = range_ == k;
-                if (on) cv.Round(rangeRects_[k], S(6), Col(t.hover_bg));
+                if (on) cv.Round(rangeRects_[k], S(design_metrics::kRadius6), Col(t.hover_bg));
                 cv.Text(lab, rangeRects_[k].x + (wch - cv.Measure(lab, rf).x) / 2,
                         rangeRects_[k].y + (S(30) - cv.Measure(lab, rf).y) / 2, rf,
                         Col(on ? t.text_primary : t.text_muted));
@@ -1896,8 +1896,8 @@ private:
 
         const int btnLeft = btnBack_.IsEmpty() ? (btnCsv_.IsEmpty() ? right : btnCsv_.x) : btnBack_.x;
         const int maxW = std::max(S(80), btnLeft - S(16) - ContentX());
-        const wxFont tf = uikit::Font(15, true);    // h1 20/28
-        const wxFont sf = uikit::Font(9);        // 口径说明 11/16 ink3
+        const wxFont tf = uikit::FontPx(design_metrics::kFontTitle, true);    // h1 20/28
+        const wxFont sf = uikit::FontPx(design_metrics::kFontMeta);        // 口径说明 11/16 ink3
         // 面包屑「书目 › 书名」：前缀与「‹书目」按钮是同一个落点（D7 的第二个入口）。
         crumbRect_ = wxRect();
         int titleX = ContentX();
@@ -1917,8 +1917,8 @@ private:
         auto drawBtn = [&](const wxRect& r, int id, const wxString& label, bool arrow) {
             if (r.IsEmpty()) return;
             const bool hot = hoverBtn_ == id;
-            cv.Round(r, S(15), Col(hot ? t.hover_bg : t.window_bg));
-            cv.RoundStroke(r, S(15), Col(hot ? t.rule_strong : t.border), 1.0);
+            cv.Round(r, S(design_metrics::legacy::kRadius15), Col(hot ? t.hover_bg : t.window_bg));
+            cv.RoundStroke(r, S(design_metrics::legacy::kRadius15), Col(hot ? t.rule_strong : t.border), 1.0);
             const int cy = r.y + r.height / 2;
             const wxColour fg = Col(hot ? t.text_primary : t.text_secondary);
             int tx = r.x + S(12);
@@ -1940,7 +1940,7 @@ private:
         cv.Rect(wxRect(SidebarW(), y, sz.x - SidebarW(), h), Col(t.window_bg));
         cv.Line(ContentX(), y + h - 1, ContentX() + ContentW(), y + h - 1, Col(t.border), 1.0);
 
-        const wxFont hf = uikit::Font(9.5, false);
+        const wxFont hf = uikit::FontPxExact(design_metrics::legacy::kFont9_5, false);
         const int cy = y + h / 2;
 
         if (pageId_ == kChapters) {
@@ -1949,7 +1949,7 @@ private:
             auto cell = [&](const wxString& label, int x, int w, int colId, bool rightAlign) {
                 const bool active = chSortCol_ == colId;
                 const bool hot = hoverSortCol_ == colId;
-                const wxFont f = uikit::Font(9.5, active);
+                const wxFont f = uikit::FontPxExact(design_metrics::legacy::kFont9_5, active);
                 const wxColour c = Col(active ? t.text_primary : (hot ? t.accent : t.text_secondary));
                 const int tw = cv.Measure(label, f).x;
                 const int ty = TextTop(cv, cy, f);
@@ -2155,9 +2155,9 @@ private:
     }
 
     // 数字一律走等宽字面：整数右对齐、小数点固定在同一竖线、单位小一号弱色。
-    wxFont MonoFont(double pt, bool bold) const
+    wxFont MonoFont(double px, bool bold) const
     {
-        wxFont f = uikit::Font(pt, bold);
+        wxFont f = uikit::FontPxExact(px, bold);
         f.SetFaceName(wxT("Consolas"));   // 本机必有；无则退回默认字面（仍比两端对齐准）
         return f;
     }
@@ -2200,21 +2200,21 @@ private:
                      bool narrow)
     {
         DrawCard(cv, r, t);
-        const wxFont lf = uikit::Font(9);          // 11/16
+        const wxFont lf = uikit::FontPx(design_metrics::kFontMeta);          // 11/16
         if (narrow) {
-            const wxFont vf = MonoFont(15, true);     // 20/28
+            const wxFont vf = MonoFont(design_metrics::kFontTitle, true);     // 20/28
             const wxSize lm = cv.Measure(U8(label), lf);
             cv.Text(U8(label), r.x + S(16), r.y + (r.height - lm.y) / 2, lf, Col(t.text_muted));
             // 右对齐：单位宽 + 整数域宽从右边倒推小数点竖线。
-            const int unitW = value.unit.empty() ? 0 : cv.Measure(U8(" " + value.unit), MonoFont(11, false)).x + S(3);
+            const int unitW = value.unit.empty() ? 0 : cv.Measure(U8(" " + value.unit), MonoFont(design_metrics::legacy::kFont11, false)).x + S(3);
             const int xPoint = r.x + r.width - S(16) - unitW - intFieldPx;
             DrawNumber(cv, value, xPoint, r.y + (r.height - cv.Measure(wxT("0"), vf).y) / 2,
-                       vf, MonoFont(11, false), Col(t.text_primary), Col(t.text_muted));
+                       vf, MonoFont(design_metrics::legacy::kFont11, false), Col(t.text_primary), Col(t.text_muted));
             return;
         }
         cv.Text(U8(label), r.x + S(24), r.y + S(20), lf, Col(t.text_muted));
-        const wxFont vf = MonoFont(18, true);         // 24/32
-        DrawNumber(cv, value, r.x + S(24) + intFieldPx, r.y + S(44), vf, MonoFont(11, false),
+        const wxFont vf = MonoFont(design_metrics::kFontDisplay, true);         // 24/32
+        DrawNumber(cv, value, r.x + S(24) + intFieldPx, r.y + S(44), vf, MonoFont(design_metrics::legacy::kFont11, false),
                    Col(t.text_primary), Col(t.text_secondary));
     }
 
@@ -2233,7 +2233,7 @@ private:
 
         // 0) S1：坏库归档说明常驻一行（本次启动真的发生过才显示）。
         if (stats_.dbRecovered) {
-            const wxFont nf = uikit::Font(9.5);
+            const wxFont nf = uikit::FontPxExact(design_metrics::legacy::kFont9_5);
             // 键与「显示与否」都由数据层给（stats_page::db_recovery_hint_key），
             // UI 不再各写一遍；键为空串表示这一行不该画。
             const std::string hintKey = stats_page::db_recovery_hint_key(stats_.dbRecoveryMode);
@@ -2250,7 +2250,7 @@ private:
                 if (pos != std::string::npos) line.replace(pos, 2, stats_.dbArchiveName);
             }
             const wxRect box(x, y, w, S(30));
-            cv.Round(box, S(8), Col(t.hover_bg));
+            cv.Round(box, S(design_metrics::kRadius8), Col(t.hover_bg));
             cv.Text(uikit::Ellipsize(cv, U8(line), nf, w - S(24)), x + S(12), y + S(8), nf,
                     Col(t.text_secondary));
             y += S(30) + S(12);
@@ -2259,24 +2259,24 @@ private:
         // 1) 主卡：总时长 + 右侧 2x2（今日 / 近 7 天 / 近 30 天 / 日均）。
         const wxRect hero(x, y, w, HeroH());
         DrawCard(cv, hero, t);
-        cv.Round(wxRect(hero.x, hero.y + S(14), S(3), hero.height - S(28)), S(1.5), ChartInk(t, 0.45));
+        cv.Round(wxRect(hero.x, hero.y + S(14), S(3), hero.height - S(28)), S(design_metrics::legacy::kRadius1_5), ChartInk(t, 0.45));
 
         const int leftX = hero.x + S(24);
         const int leftW = std::max(S(140), static_cast<int>(w * 0.44) - S(28));
         cv.Text(U8(Tr("stats.overview.total", "总阅读时长")), leftX, hero.y + S(20),
-                uikit::Font(9), Col(t.text_muted));
+                uikit::FontPx(design_metrics::kFontMeta), Col(t.text_muted));
         const statnum::Parts totalPart = statnum::format_duration_kpi(sm.total_us);
         // 主数值是本屏唯一锚点：display-wide 30（design-spec §2），其余一律比它小。
-        const wxFont bigF = MonoFont(22, true);
+        const wxFont bigF = MonoFont(design_metrics::legacy::kFont22pt, true);
         DrawNumber(cv, totalPart, leftX + IntFieldPx(cv, { totalPart }, bigF), hero.y + S(40),
-                   bigF, MonoFont(10, false), Col(t.text_primary), Col(t.text_secondary));
+                   bigF, MonoFont(design_metrics::legacy::kFont10, false), Col(t.text_primary), Col(t.text_secondary));
         const std::string heroSub =
             Tr("stats.overview.streak", "连续阅读") + " " + std::to_string(sm.current_streak) +
             Tr("stats.summary.streak_unit", " 天") + " · " +
             Tr("stats.overview.active", "活跃") + " " + std::to_string(sm.active_days) +
             Tr("stats.day_unit", " 天") + " · " + RangeLabel();
-        cv.Text(uikit::Ellipsize(cv, U8(heroSub), uikit::Font(9), leftW), leftX,
-                hero.y + S(92), uikit::Font(9), Col(t.text_muted));
+        cv.Text(uikit::Ellipsize(cv, U8(heroSub), uikit::FontPx(design_metrics::kFontMeta), leftW), leftX,
+                hero.y + S(92), uikit::FontPx(design_metrics::kFontMeta), Col(t.text_muted));
 
         // 作用域对照：本书（当前打开的那本，范围内累计）与今日（全部书目）。
         // 两个数口径不同，标签必须写出来；没有打开书时「本书」整段不画——
@@ -2297,8 +2297,8 @@ private:
                 ui_portable::stats_fmt_short(static_cast<double>(sm.today_us) / 1000000.0);
             if (!scope.empty()) scope += Tr("stats.scope.sep", " · ");
             scope += today;
-            cv.Text(uikit::Ellipsize(cv, U8(scope), uikit::Font(9), leftW), leftX,
-                    hero.y + S(116), uikit::Font(9), Col(t.text_muted));
+            cv.Text(uikit::Ellipsize(cv, U8(scope), uikit::FontPx(design_metrics::kFontMeta), leftW), leftX,
+                    hero.y + S(116), uikit::FontPx(design_metrics::kFontMeta), Col(t.text_muted));
         }
 
         const int panelX = hero.x + static_cast<int>(w * 0.50);
@@ -2315,7 +2315,7 @@ private:
                 sm.day_avg_us.is_known() ? statnum::format_duration_kpi(sm.day_avg_us.value)
                                          : statnum::missing(),
             };
-            const wxFont cellF = MonoFont(13, true);
+            const wxFont cellF = MonoFont(design_metrics::legacy::kFont13, true);
             // 两列各自求整数宽度：同列的今日/近 30 天小数点才能对上。
             const std::vector<statnum::Parts> col0{ vals[0], vals[2] };
             const std::vector<statnum::Parts> col1{ vals[1], vals[3] };
@@ -2328,10 +2328,10 @@ private:
             for (int i = 0; i < 4; ++i) {
                 const int cx = panelX + (i % 2) * cellW;
                 const int cy = hero.y + (i / 2) * (hero.height / 2);
-                cv.Text(U8(Tr(labKeys[i], labDefs[i])), cx + S(8), cy + S(16), uikit::Font(9),
+                cv.Text(U8(Tr(labKeys[i], labDefs[i])), cx + S(8), cy + S(16), uikit::FontPx(design_metrics::kFontMeta),
                         Col(t.text_muted));
                 DrawNumber(cv, vals[i], cx + S(8) + cellField[i % 2], cy + S(34), cellF,
-                           MonoFont(9, false), Col(t.text_primary), Col(t.text_secondary));
+                           MonoFont(design_metrics::kFontMeta, false), Col(t.text_primary), Col(t.text_secondary));
             }
         }
 
@@ -2375,7 +2375,7 @@ private:
         std::vector<statnum::Parts> kpiCols[3];
         for (int i = 0; i < 8; ++i) kpiCols[i % kpiColsN].push_back(kpiVals[i]);
         int kpiField[3] = { 0, 0, 0 };
-        const wxFont kpiVf = MonoFont(kpiNarrow ? 15 : 18, true);
+        const wxFont kpiVf = MonoFont(kpiNarrow ? design_metrics::kFontTitle : design_metrics::kFontDisplay, true);
         for (int c = 0; c < kpiColsN; ++c) kpiField[c] = IntFieldPx(cv, kpiCols[c], kpiVf);
         const char* kpiKeys[8] = {
             "stats.kpi.active_days", "stats.kpi.longest_session", "stats.kpi.avg_session",
@@ -2388,10 +2388,10 @@ private:
             if (!kpiNotes[i].empty()) {
                 // 样本不足：整卡换成一句「样本不足」，与有值卡同骨架同高（不留空数字位）。
                 DrawCard(cv, r, t);
-                const wxFont nf = MonoFont(11, false);
+                const wxFont nf = MonoFont(design_metrics::legacy::kFont11, false);
                 cv.Text(U8(Tr(kpiKeys[i], kpiDefs[i])),
                         r.x + (kpiNarrow ? S(16) : S(24)),
-                        r.y + (kpiNarrow ? S(16) : S(20)), uikit::Font(9), Col(t.text_muted));
+                        r.y + (kpiNarrow ? S(16) : S(20)), uikit::FontPx(design_metrics::kFontMeta), Col(t.text_muted));
                 cv.Text(uikit::Ellipsize(cv, U8(kpiNotes[i]), nf, r.width - S(32)),
                         r.x + (kpiNarrow ? S(16) : S(24)),
                         r.y + (kpiNarrow ? S(36) : S(44)), nf, Col(t.text_secondary));
@@ -2412,7 +2412,7 @@ private:
                 ? calHint_.empty() ? std::string() : calHint_
                 : std::string();
             if (!hovered.empty()) {
-                DrawRight(cv, U8(hovered), x + w, y + S(14), uikit::Font(9.5),
+                DrawRight(cv, U8(hovered), x + w, y + S(14), uikit::FontPxExact(design_metrics::legacy::kFont9_5),
                           Col(t.text_primary));
             }
         }
@@ -2422,7 +2422,7 @@ private:
             const int gapCell = S(3);
             const int64_t maxUs = std::max<int64_t>(1, stats_.heat.max_us);
             const auto& days = stats_.heat.days;
-            const wxFont wf = uikit::Font(9);
+            const wxFont wf = uikit::FontPx(design_metrics::kFontMeta);
             const char* const names[7] = { "一", "二", "三", "四", "五", "六", "日" };
             for (int i = 0; i < 7; ++i) {
                 const wxString label = U8(names[i]);
@@ -2448,9 +2448,9 @@ private:
                 wxColour fill = Col(t.track_bg);
                 const int step = ChartStepOf(days[static_cast<std::size_t>(i)].us, maxUs);
                 if (step >= 0) fill = ChartStep(t, step);
-                cv.Round(cr, S(2), fill);
+                cv.Round(cr, S(design_metrics::legacy::kRadius2), fill);
                 if (static_cast<int>(calCells_.size()) == hoverCal_) {
-                    cv.RoundStroke(cr, S(2), Col(t.text_primary), 1.5);
+                    cv.RoundStroke(cr, S(design_metrics::legacy::kRadius2), Col(t.text_primary), 1.5);
                 }
                 calCells_.push_back(cr);
                 calDays_.push_back(days[static_cast<std::size_t>(i)]);
@@ -2473,10 +2473,10 @@ private:
                 std::snprintf(hb, sizeof(hb), "%02d:00 \u2014 %s", hoverHour_,
                               ui_portable::stats_fmt_duration(
                                   stats_.hours.us[std::clamp(hoverHour_, 0, 23)] / 1000000).c_str());
-                DrawRight(cv, U8(hb), x + w, y - SecTitleH() + S(14), uikit::Font(9),
+                DrawRight(cv, U8(hb), x + w, y - SecTitleH() + S(14), uikit::FontPx(design_metrics::kFontMeta),
                           Col(t.text_primary));
             }
-            const wxFont lf = uikit::Font(9);   // 柱顶标 11 号
+            const wxFont lf = uikit::FontPx(design_metrics::kFontMeta);   // 柱顶标 11 号
             // 柱顶数值按柱距抽稀（stride = ceil(标签宽 / 柱距)）：窄窗永不整排消失，
             // 相邻标签中心距 ≥ 标签宽 ⇒ 互不相交。
             const int barPitch = bw + S(4);
@@ -2488,7 +2488,7 @@ private:
                 const int bx = x + i * (bw + S(4));
                 const int step = ChartStepOf(stats_.hours.us[i], maxUs);
                 const wxRect bar(bx, y + h - std::max(S(2), bh), bw, std::max(S(2), bh));
-                cv.Round(bar, S(3), step >= 0 ? ChartStep(t, step) : Col(t.track_bg));
+                cv.Round(bar, S(design_metrics::kRadius3), step >= 0 ? ChartStep(t, step) : Col(t.track_bg));
                 // 柱顶圆角 3、柱底贴基线保持方角：底部 3 px 补一刀方角。
                 if (bar.height > S(3))
                     cv.Rect(wxRect(bar.x, bar.y + bar.height - S(3), bar.width, S(3)),
@@ -2528,7 +2528,7 @@ private:
         {
             // 列名与下面各行的数值右边界对齐：两个数不再是无标签的裸数字。
             // 同时是可点的排序入口（与章节页表头同一套：点一次降序、再点升序）。
-            const wxFont hf = uikit::Font(9.5);
+            const wxFont hf = uikit::FontPxExact(design_metrics::legacy::kFont9_5);
             auto hdr = [&](const wxString& label, int anchorX, bool leftAlign, int slot, int col) {
                 const bool active = sortCol_ == col;
                 const int tw = cv.Measure(label, hf).x;
@@ -2556,8 +2556,8 @@ private:
             const auto& books = stats_.perBook.books;
             const int64_t total = std::max<int64_t>(1, stats_.perBook.total_us);
             const int rows = static_cast<int>(order_.size());
-            const wxFont tf = uikit::Font(10);
-            const wxFont vf = MonoFont(10, true);
+            const wxFont tf = uikit::FontPxExact(design_metrics::legacy::kFont10);
+            const wxFont vf = MonoFont(design_metrics::legacy::kFont10, true);
             std::vector<statnum::Parts> pctCol, durCol;
             pctCol.reserve(static_cast<std::size_t>(rows));
             durCol.reserve(static_cast<std::size_t>(rows));
@@ -2577,8 +2577,8 @@ private:
                 // 只记与本视口相交的行：命中表大小恒等于「这一帧看得见的行数」。
                 if (rr.GetBottom() > ContentTop() && rr.GetTop() < ContentTop() + ViewH())
                     bookRows_.push_back(rr);
-                if (i == cursorBookRow_) cv.Round(rr, S(6), Col(t.selection_bg));
-                if (i == hoverRow_) cv.Round(rr, S(6), Col(t.hover_bg));
+                if (i == cursorBookRow_) cv.Round(rr, S(design_metrics::kRadius6), Col(t.selection_bg));
+                if (i == hoverRow_) cv.Round(rr, S(design_metrics::kRadius6), Col(t.hover_bg));
                 if (ListStationFocused() && i == (cursorBookRow_ >= 0 ? cursorBookRow_ : 0))
                     DrawRowFocusRing(cv, rr, S(6), t);
                 const auto& b = books[static_cast<std::size_t>(
@@ -2586,16 +2586,15 @@ private:
                 cv.Text(uikit::Ellipsize(cv, U8(BookTitle(b.book_key)), tf, w - S(200)),
                         rr.x + S(2), rr.y + BookRowPad(), tf, Col(t.text_primary));
                 DrawNumber(cv, pctCol[static_cast<std::size_t>(i)], rr.x + w - S(150),
-                           rr.y + BookRowPad(), vf, MonoFont(9, false), Col(t.text_secondary),
+                           rr.y + BookRowPad(), vf, MonoFont(design_metrics::kFontMeta, false), Col(t.text_secondary),
                            Col(t.text_secondary));
                 (void)pctField;
                 DrawNumber(cv, durCol[static_cast<std::size_t>(i)], rr.x + w - S(2),
-                           rr.y + BookRowPad(), vf, MonoFont(9, false), Col(t.text_primary),
+                           rr.y + BookRowPad(), vf, MonoFont(design_metrics::kFontMeta, false), Col(t.text_primary),
                            Col(t.text_secondary));
                 (void)durField;
                 const int barW = std::max(S(2), static_cast<int>((w - S(200)) * b.us / total));
-                cv.Round(wxRect(rr.x + S(2), rr.y + BookRowH() - S(9), barW, S(3)), S(1.5),
-                         ChartInk(t, 0.55));
+                cv.Round(wxRect(rr.x + S(2), rr.y + BookRowH() - S(9), barW, S(3)), S(design_metrics::legacy::kRadius1_5), ChartInk(t, 0.55));
             }
         }
         y += BooksH() + S(24);
@@ -2616,7 +2615,7 @@ private:
                                     "stats.completion.abandoned", "stats.completion.unknown" };
             const char* defs[4] = { "读完", "在读", "弃读", "未知" };
             const int sum = std::max(1, counts[0] + counts[1] + counts[2] + counts[3]);
-            const wxFont cf = MonoFont(14.5, true);
+            const wxFont cf = MonoFont(design_metrics::legacy::kFont14_5, true);
             for (int i = 0; i < 4; ++i) {
                 const wxRect r(x + (i % compCols) * (cw + gap2),
                                y + (i / compCols) * (S(92) + gap2), cw, S(92));
@@ -2628,10 +2627,10 @@ private:
                             IntFieldPx(cv, { cp }, cf), t, false);
                 // 卡内进度条与卡的文字同一条左内边距（24），不再比文字更靠左。
                 const int barW = cw - S(48);
-                cv.Round(wxRect(r.x + S(24), r.y + S(70), barW, S(3)), S(1.5), Col(t.track_bg));
+                cv.Round(wxRect(r.x + S(24), r.y + S(70), barW, S(3)), S(design_metrics::legacy::kRadius1_5), Col(t.track_bg));
                 const int fillW = std::max(S(0), barW * counts[i] / sum);
                 if (fillW > 0) {
-                    cv.Round(wxRect(r.x + S(24), r.y + S(70), fillW, S(3)), S(1.5), ChartStep(t, 2));
+                    cv.Round(wxRect(r.x + S(24), r.y + S(70), fillW, S(3)), S(design_metrics::legacy::kRadius1_5), ChartStep(t, 2));
                 }
             }
         }
@@ -2672,7 +2671,7 @@ private:
                     us > 0 ? ChartInk(t, 0.35 + 0.5 * static_cast<double>(us) /
                                              static_cast<double>(std::max<int64_t>(1, maxUs)))
                            : Col(t.track_bg);
-                cv.Round(wxRect(bx, y + h - bh, bw, std::max(S(2), bh)), S(2), tcol);
+                cv.Round(wxRect(bx, y + h - bh, bw, std::max(S(2), bh)), S(design_metrics::legacy::kRadius2), tcol);
             }
         }
         y += S(132) + S(24);
@@ -2698,8 +2697,8 @@ private:
         const int top = ContentTop();
         const int first = std::max(0, (scroll_ - S(4)) / rowH);
         const int last = std::min(static_cast<int>(chapterOrder_.size()) - 1, (scroll_ + ViewH()) / rowH + 1);
-        const wxFont titleF = uikit::Font(10.5);
-        const wxFont numF = uikit::Font(10);
+        const wxFont titleF = uikit::FontPx(design_metrics::kFontControl);
+        const wxFont numF = uikit::FontPxExact(design_metrics::legacy::kFont10);
 
         for (int i = first; i <= last; ++i) {
             const int rowTop = top + S(4) + i * rowH - scroll_;
@@ -2710,10 +2709,9 @@ private:
             const int rowCx = ContentX();
             const int rowCw = ContentW();
             if (i == cursorChRow_)
-                cv.Round(wxRect(rowCx, rowTop + S(1), rowCw, rowH - S(3)), S(8),
-                         Col(t.selection_bg));
+                cv.Round(wxRect(rowCx, rowTop + S(1), rowCw, rowH - S(3)), S(design_metrics::kRadius8), Col(t.selection_bg));
             if (i == hoverChRow_) {
-                cv.Round(wxRect(rowCx, rowTop + S(1), rowCw, rowH - S(3)), S(8), Col(t.hover_bg));
+                cv.Round(wxRect(rowCx, rowTop + S(1), rowCw, rowH - S(3)), S(design_metrics::kRadius8), Col(t.hover_bg));
             }
             if (focusIdx_ >= 1 && i == focusIdx_ - 1)
                 DrawRowFocusRing(cv, wxRect(rowCx, rowTop + S(1), rowCw, rowH - S(3)), S(8), t);

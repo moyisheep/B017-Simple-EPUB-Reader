@@ -24,6 +24,10 @@ wxColour Col(const ColorRGBA8& c);
 wxColour Mix(const ColorRGBA8& a, const ColorRGBA8& b, int pctB);
 
 wxFont Font(double pt, bool bold = false);
+// 像素字号：设计刻度一律以 DIP(px) 表达（见 DesignMetrics.h），绕开 pt 换算的余数。
+wxFont FontPx(int px, bool bold = false);
+// 精确像素字号（仅阶段 1 兼容旧的 pt 字面量，值 = pt×96/72；阶段 2 收敛后删除）。
+wxFont FontPxExact(double px, bool bold = false);
 wxString U8(const std::string& s);
 std::string ToU8(const wxString& s);
 wxString Ellipsize(wxDC& dc, const wxString& s, int maxW);
