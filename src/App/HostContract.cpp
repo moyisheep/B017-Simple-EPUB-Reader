@@ -401,6 +401,7 @@ bool repeat_owns_action(keymap::Action a)
 // Esc 链在本块之后定义（它要看画布之外的窗口/浮层状态）。
 static bool esc_chain();
 static bool toggle_fullscreen_bridge();
+void set_fullscreen_mode(bool on);   // 定义在本文件后段（全屏 chrome 显隐的唯一开关位）
 void jump_to_global(double g);
 
 // reading-view-plan §二.2/§二.5：全书首末与行距三档（键位在 KeyMap.cpp）。
@@ -538,6 +539,12 @@ static bool toggle_fullscreen_bridge()
     if (frame->ShowFullScreen(want, 0)) {
         g_fsCapability = FsCapability::Supported;
         g_cfg.win_fullscreen = frame->IsFullScreen();
+        // 本桥与 toggle_fullscreen() 必须走同一收尾：全屏模式位跟着真状态走，
+        // 否则退出全屏（Esc 走这里）后 g_fullscreen_mode 仍是 true，菜单栏/状态栏
+        // 被 apply_*_visibility 永久压成隐藏（用户实测退出全屏 chrome 不见了）。
+        set_fullscreen_mode(want);
+        frame->Layout();
+        update_viewport_geometry();
         return true;
     }
     g_fsCapability = FsCapability::Unsupported;

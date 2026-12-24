@@ -1946,22 +1946,25 @@ namespace mobi {
                 // kindle:embed:NNNN[?mime=...] 或 kindle:flow:NNNN?mime=...
                 const bool is_flow = (next == flow);
                 size_t p = next + (is_flow ? 12 : 13);
+                // 编号是 **base32**（KindleUnpack 口径：0-9、A-V），不是十六进制。
+                // 旧实现按 isxdigit 截断：000G 只读到 000 ⇒ 落 0（MISS）或截成 0001
+                // 落到第 1 张图（封面），表现为「多处插图都显示成封面」。
                 size_t vs = p;
-                while (p < n && std::isxdigit(static_cast<unsigned char>(html[p]))) ++p;
-                std::string hexstr = html.substr(vs, p - vs);
+                while (p < n && base32ch(html[p])) ++p;
+                std::string numstr = html.substr(vs, p - vs);
                 // 跳过查询参数直到引号/空白/标签结束
                 size_t p_end = p;
                 while (p_end < n && html[p_end] != '"' && html[p_end] != '\'' &&
                     html[p_end] != '>' && html[p_end] != ' ' && html[p_end] != '\t') ++p_end;
 
                 uint32_t recindex = 0;
-                bool ok = !hexstr.empty() && hexstr.size() <= 8;
-                for (char c : hexstr) {
+                bool ok = !numstr.empty() && numstr.size() <= 8;
+                for (char c : numstr) {
                     if (!ok) break;
-                    recindex <<= 4;
-                    if (c >= '0' && c <= '9') recindex |= static_cast<uint32_t>(c - '0');
-                    else if (c >= 'a' && c <= 'f') recindex |= static_cast<uint32_t>(c - 'a' + 10);
-                    else if (c >= 'A' && c <= 'F') recindex |= static_cast<uint32_t>(c - 'A' + 10);
+                    recindex *= 32;
+                    if (c >= '0' && c <= '9') recindex += static_cast<uint32_t>(c - '0');
+                    else if (c >= 'a' && c <= 'v') recindex += static_cast<uint32_t>(c - 'a' + 10);
+                    else if (c >= 'A' && c <= 'V') recindex += static_cast<uint32_t>(c - 'A' + 10);
                     else ok = false;
                 }
 
