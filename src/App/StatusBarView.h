@@ -288,8 +288,11 @@ private:
         // 字段流水线：组内 sepW，组间 32 DIP。
         int pipeX = -1, pipeW = 0, pipeEnd = firstX;
         std::string row2Xs;
+        int overlapPx = 0;
+        int firstSegX = -1, firstSegEnd = -1;
         {
             int x = firstX;
+            int prevEnd = firstX;
             dc.SetTextForeground(col(tk.text_muted));
             for (size_t i = 0; i < kept.size(); ++i) {
                 if (i) {
@@ -300,6 +303,7 @@ private:
                     }
                     x += g;
                 }
+                const int segStart = x;
                 if (pipeX < 0) pipeX = x;
                 if (!row2Xs.empty()) row2Xs += ",";
                 row2Xs += std::to_string(x);
@@ -320,9 +324,19 @@ private:
                     dc.DrawText(wxString::FromUTF8(kept[i].text.c_str()), x, y);
                     x += tab_w(kept[i].text);
                 }
+                if (prevEnd > segStart) overlapPx = std::max(overlapPx, prevEnd - segStart);
+                prevEnd = x;
+                if (firstSegX < 0) { firstSegX = segStart; firstSegEnd = x; }
             }
             pipeEnd = x;
             if (pipeX >= 0) pipeW = pipeEnd - pipeX;
+        }
+        // 告警圆点与首段文字的真实相交量（只在有告警且首段存在时有意义）。
+        int alertIsect = 0;
+        if (m_alert && firstSegX >= 0) {
+            const int d = 12;
+            const int cx = kPadX + (kAlertSlotW - d) / 2;
+            alertIsect = std::max(0, std::min(cx + d, firstSegEnd) - std::max(cx, firstSegX));
         }
 
         m_dropped = static_cast<int>(m_segs.size() - kept.size());
@@ -347,13 +361,13 @@ private:
                      " sep_w=" + std::to_string(sepW) +
                      " overflow=" + ((pipeEnd > sz.x - kPadX) ? "1" : "0") +
                      " chap_w=" + std::to_string(kept.empty() ? 0 : measure(kept[0].text)) +
-                     " overlap=0" +
+                     " overlap=" + std::to_string(overlapPx) +
                      " row1_h=" + std::to_string(m_transient.empty() ? 0 : (two ? sz.y / 2 : sz.y)) +
                      " row2_h=" + std::to_string(two ? sz.y / 2 : 0) +
                      " info_x=-1 info_rect=-1,0,0,0" +
                      " pipe_rect=" + std::to_string(pipeX) + "," + std::to_string(y) + "," +
                      std::to_string(pipeW) + "," + std::to_string(charH) +
-                     " isect=0" +
+                     " isect=" + std::to_string(alertIsect) +
                      " row2_xs=" + row2Xs +
                      " keys=" + [&] {
                          std::string k;
