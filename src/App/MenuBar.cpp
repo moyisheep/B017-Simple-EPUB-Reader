@@ -267,6 +267,9 @@ public:
             OnDown(p);
             return true;
         }
+        case SDL_EVENT_WINDOW_FOCUS_LOST:
+            CloseChain();
+            return true;
         case SDL_EVENT_MOUSE_WHEEL:
             OnWheel(e.wheel.y);
             return true;

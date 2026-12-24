@@ -1798,9 +1798,10 @@ public:
                 else if (on_left_down_cb) on_left_down_cb(e);
                 return true;
             }
-            if (e.button.button == SDL_BUTTON_RIGHT)  { if (on_right_down_cb) on_right_down_cb(e); return true; }
+            if (e.button.button == SDL_BUTTON_RIGHT)  { return true; }
             return false;
         case SDL_EVENT_MOUSE_BUTTON_UP:
+            if (e.button.button == SDL_BUTTON_RIGHT)  { if (on_right_down_cb) on_right_down_cb(e); return true; }
             if (e.button.button == SDL_BUTTON_MIDDLE) { if (on_middle_up_cb) on_middle_up_cb(e); return true; }
             if (e.button.button == SDL_BUTTON_LEFT)   { if (on_left_up_cb) on_left_up_cb(e); return true; }
             return false;

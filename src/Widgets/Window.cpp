@@ -41,6 +41,34 @@ struct Widget::Impl {
 
 static Widget::Impl* impl_of(Widget* w) { return static_cast<Widget::Impl*>(w->impl_); }
 
+// 处理 SDL 窗口事件回写 set_rect 时置位，避免反向再调 SDL_SetWindowSize 形成回环。
+static bool s_from_sdl = false;
+
+static void refresh_window_surface(Widget* t)
+{
+    if (!t) return;
+    auto* im = impl_of(t);
+    if (!im->window) return;
+    SDL_Surface* s = SDL_GetWindowSurface(im->window);
+    if (s) im->surface = s;
+    int ww = 0, wh = 0;
+    SDL_GetWindowSize(im->window, &ww, &wh);
+    const double want = plat::ui_scale();
+    double sc = im->scale;
+    if (want > 0.0) sc = want;
+    else if (im->surface && ww > 0) sc = static_cast<double>(im->surface->w) / ww;
+    const bool scaleChanged = std::abs(sc - im->scale) > 1e-4;
+    if (sc > 0.1) im->scale = sc;
+    if (im->surface && (im->surface->w != im->surf_w || im->surface->h != im->surf_h ||
+                        scaleChanged || !im->canvas)) {
+        im->surf_w = im->surface->w;
+        im->surf_h = im->surface->h;
+        im->canvas.reset();
+        im->dirty.clear();
+        im->dirty_all = true;
+    }
+}
+
 namespace detail {
 
 Runtime& runtime()
@@ -139,10 +167,23 @@ void rescale_tops(double scale)
 {
     const double eff = scale > 0.0 ? scale : 1.0;
     for (Widget* t : runtime().tops) {
-        impl_of(t)->scale = eff;
-        impl_of(t)->canvas.reset();
-        impl_of(t)->dirty.clear();
-        impl_of(t)->dirty_all = true;
+        auto* im = impl_of(t);
+        im->scale = eff;
+        if (im->window && plat::ui_scale() > 0.0 && !(impl_of(t)->window_flags & kPopup)) {
+            int ww = 0, wh = 0;
+            SDL_GetWindowSize(im->window, &ww, &wh);
+            double pd = 1.0;
+            if (im->surface && ww > 0) pd = static_cast<double>(im->surface->w) / ww;
+            else { const float p = SDL_GetWindowPixelDensity(im->window); if (p > 0.1f) pd = p; }
+            const int nw = std::max(320, static_cast<int>(std::lround(t->rect().w * eff / pd)));
+            const int nh = std::max(240, static_cast<int>(std::lround(t->rect().h * eff / pd)));
+            if (nw != ww || nh != wh) SDL_SetWindowSize(im->window, nw, nh);
+        }
+        refresh_window_surface(t);
+        im->scale = eff;
+        im->canvas.reset();
+        im->dirty.clear();
+        im->dirty_all = true;
         t->invalidate();
     }
 }
@@ -248,16 +289,14 @@ void Widget::set_rect(Rect r)
 {
     const bool sized = r.w != rect_.w || r.h != rect_.h;
     rect_ = r;
-    if (!parent_) {
+    if (!parent_ && !s_from_sdl) {
         if (SDL_Window* win = impl_of(this)->window) {
             int cx = 0, cy = 0;
             SDL_GetWindowPosition(win, &cx, &cy);
             if (cx != r.x || cy != r.y) SDL_SetWindowPosition(win, r.x, r.y);
-            if (flags_ & kPopup) {
-                int cw = 0, ch = 0;
-                SDL_GetWindowSize(win, &cw, &ch);
-                if (cw != r.w || ch != r.h) SDL_SetWindowSize(win, r.w, r.h);
-            }
+            int cw = 0, ch = 0;
+            SDL_GetWindowSize(win, &cw, &ch);
+            if (cw != r.w || ch != r.h) SDL_SetWindowSize(win, r.w, r.h);
         }
     }
     invalidate();
@@ -282,20 +321,10 @@ bool Widget::show(bool visible)
             if (im->window && (rect_.x != 0 || rect_.y != 0))
                 SDL_SetWindowPosition(im->window, rect_.x, rect_.y);
             if (im->window) {
-                const double want = plat::ui_scale();
-                im->scale = want > 0.0 ? want : SDL_GetWindowDisplayScale(im->window);
-                if (im->scale <= 0.0) im->scale = 1.0;
                 im->surface = SDL_GetWindowSurface(im->window);
-                if (im->surface) {
-                    im->surf_w = im->surface->w; im->surf_h = im->surface->h;
-                    // 窗口表面真实像素 / 布局 DIP：两者不一致时（本机 125% 下 SDL 建出的
-                    // 窗口只有 819 px 而布局是 1024 DIP）按表面算倍率，否则整幅被裁掉右侧 20%。
-                    if (rect_.w > 0 && rect_.h > 0) {
-                        const double sx = static_cast<double>(im->surface->w) / rect_.w;
-                        const double sy = static_cast<double>(im->surface->h) / rect_.h;
-                        if (sx > 0.1 && sy > 0.1) im->scale = std::min(sx, sy);
-                    }
-                }
+                im->surf_w = im->surface ? im->surface->w : 0;
+                im->surf_h = im->surface ? im->surface->h : 0;
+                refresh_window_surface(this);
             }
         }
         if (im->window) {
@@ -413,7 +442,9 @@ static void dump_tree_rec(widgets::Widget* w, int depth, std::string& out)
 void paint_top(Widget* t)
 {
     auto* im = impl_of(t);
-    if (!im->window || !im->surface) return;
+    if (!im->window) return;
+    refresh_window_surface(t);
+    if (!im->surface) return;
     if (const char* dumpPath = std::getenv("SR_TREE_DUMP")) {
         if (dumpPath[0]) {
             std::string out;
@@ -466,6 +497,18 @@ bool sdlui_dispatch_event(const SDL_Event& e)
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP:
     case SDL_EVENT_MOUSE_WHEEL: {
+        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+            const Uint32 downWid = e.button.windowID;
+            for (Widget* pt : detail::runtime().tops) {
+                if (!(impl_of(pt)->window_flags & kPopup)) continue;
+                SDL_Window* pwin = window_of(pt);
+                if (pwin && SDL_GetWindowID(pwin) == downWid) continue;
+                SDL_Event lose{};
+                lose.type = SDL_EVENT_WINDOW_FOCUS_LOST;
+                lose.window.windowID = pwin ? SDL_GetWindowID(pwin) : 0;
+                detail::deliver_event(pt, lose);
+            }
+        }
         if (detail::runtime().capture) return detail::deliver_event(detail::runtime().capture, e);
         if (detail::runtime().tops.empty()) return false;
         Uint32 wid = 0;
@@ -489,17 +532,27 @@ bool sdlui_dispatch_event(const SDL_Event& e)
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
     case SDL_EVENT_WINDOW_MAXIMIZED:
     case SDL_EVENT_WINDOW_RESTORED: {
-        // 顶层窗口尺寸变了：只更新事件所属窗口的 rect（不再拿第一个窗口覆盖弹窗尺寸）。
+        // 顶层窗口尺寸变了：同步表面与画布后再回写 rect，并触发 on_resize 重排重绘。
         Widget* t = top_for_window_id(e.window.windowID);
         if (!t) return false;
         auto* im = impl_of(t);
         if (im->window) {
+            refresh_window_surface(t);
             int ww = 0, wh = 0;
-            if (SDL_GetWindowSize(im->window, &ww, &wh) &&
-                (t->rect().w != ww || t->rect().h != wh))
-                t->set_rect(Rect(t->rect().x, t->rect().y, ww, wh));
+            SDL_GetWindowSize(im->window, &ww, &wh);
+            s_from_sdl = true;
+            t->set_rect(Rect(t->rect().x, t->rect().y, ww, wh));
+            s_from_sdl = false;
         }
         return detail::deliver_event(t, e);
+    }
+    case SDL_EVENT_WINDOW_MOVED: {
+        Widget* t = top_for_window_id(e.window.windowID);
+        if (!t) return false;
+        s_from_sdl = true;
+        t->set_rect(Rect(e.window.data1, e.window.data2, t->rect().w, t->rect().h));
+        s_from_sdl = false;
+        return true;
     }
     case SDL_EVENT_WINDOW_MOUSE_LEAVE:
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:

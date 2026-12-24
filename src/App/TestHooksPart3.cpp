@@ -35,7 +35,7 @@ void poll_hooks_part3(const std::string& dir)
                 const int ch = g_host.canvas->client_size().y;
                 {
                     SDL_Event ev{};
-                    ev.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+                    ev.type = SDL_EVENT_MOUSE_BUTTON_UP;
                     ev.button.button = SDL_BUTTON_RIGHT;
                     ev.button.x = static_cast<float>(std::max(20, cw / 2));
                     ev.button.y = static_cast<float>(std::max(20, ch / 2));

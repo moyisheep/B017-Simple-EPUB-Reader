@@ -79,9 +79,9 @@ void layout_host() {
     if (inLayout) return;
     struct Guard { bool& f; ~Guard() { f = false; } } guard{inLayout};
     inLayout = true;
-    layout_host_tree();
     const widgets::Size canvasBefore = g_host.canvas ? g_host.canvas->client_size() : widgets::Size(0, 0);
     const float scrollBefore = g_host.active ? g_host.active->scroll_y : 0.0f;
+    layout_host_tree();
     apply_toc_visibility();          // 目录三态：收起 / <680 DIP 整宽覆盖 / ≥680 并排
     toc_sync_overlay_geometry();     // 覆盖态：目录铺满内容区（非覆盖态无操作）
     if (g_host.splitter) g_host.splitter->Layout();
