@@ -9,6 +9,7 @@
 #include "AccelDefs.h"               // 快捷键帮助：默认手势表
 #include "ShortcutHelp.h"            // 快捷键帮助：汇总行模型
 #include "../Book/ChapterStats.h"    // 统计页：当前书章节时长聚合
+#include "../Core/DurationFormat.h"    // C26：时长格式化唯一实现
 #include "../Core/CustomTheme.h"     // 自定义主题：由三色派生 ThemeTokens
 #include "AppTheme.h"                // 自定义主题：应用派生 token
 #include "SettingsWindow.h"          // 设置页：全自绘界面（PNG 取证）
@@ -84,36 +85,8 @@ int64_t stats_day_num(int64_t us)
 // ---- moved from wx_portable_host.cpp line 859 ----
 std::string stats_fmt_duration(int64_t sec)
 {
-    if (sec <= 0) return lang::tr("stats.dur.zero");
-    char buf[96]{};
-    const int64_t dd = sec / 86400;
-    const int64_t hh = (sec % 86400) / 3600;
-    const int64_t mm = (sec % 3600) / 60;
-    const int64_t ss = sec % 60;
-    if (dd > 0) {
-        const std::string t = tr_render(lang::tr("stats.dur.days_hours"),
-            { std::to_string(static_cast<long long>(dd)),
-              std::to_string(static_cast<long long>(hh)) });
-        std::snprintf(buf, sizeof(buf), "%s", t.c_str());
-    }
-    else if (hh > 0) {
-        const std::string t = tr_render(lang::tr("stats.dur.hours_mins"),
-            { std::to_string(static_cast<long long>(hh)),
-              fmt_num("%02lld", static_cast<long long>(mm)) });
-        std::snprintf(buf, sizeof(buf), "%s", t.c_str());
-    }
-    else if (mm > 0) {
-        const std::string t = tr_render(lang::tr("stats.dur.mins_secs"),
-            { std::to_string(static_cast<long long>(mm)),
-              fmt_num("%02lld", static_cast<long long>(ss)) });
-        std::snprintf(buf, sizeof(buf), "%s", t.c_str());
-    }
-    else {
-        const std::string t = tr_render(lang::tr("stats.dur.secs"),
-            { std::to_string(static_cast<long long>(ss)) });
-        std::snprintf(buf, sizeof(buf), "%s", t.c_str());
-    }
-    return buf;
+    // C26：与 Markdown 导出共用同一份格式化与同一张语言表（Core/DurationFormat.h）。
+    return duration_format::format(sec, duration_format::from_lang());
 }
 
 // ---- moved from wx_portable_host.cpp line 875 ----

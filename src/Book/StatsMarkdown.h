@@ -6,6 +6,7 @@
 #pragma once
 
 #include "StatsCsv.h"
+#include "../Core/DurationFormat.h"
 
 #include <string>
 
@@ -15,6 +16,7 @@ namespace stats_markdown {
 std::string escape_cell(const std::string& raw);
 
 // 拼装完整 Markdown 报告（标题 + 生成时间 + 总览表 + 书目表 + 近 7 日表）。
-std::string build_report(const stats_csv::Report& r);
+// 时长文案由 dur 表给出（宿主传 duration_format::from_lang()，与页面同一张语言表）。
+std::string build_report(const stats_csv::Report& r, const duration_format::Words& dur);
 
 } // namespace stats_markdown
