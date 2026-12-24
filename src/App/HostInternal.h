@@ -289,6 +289,8 @@ int keymap_neutral_key(int wxKey);
 std::string basename_of(const std::string& p);
 bool scroll_to_fragment(const std::string& fragment);
 bool fragment_y(const std::string& fragment, float& y_out);              // S5：片段锚点 → 章内 y
+float reading_line_h_doc();   // 正文行高（文档 px = font_size × max(1, line_height)）
+int wheel_notch_step_px();     // 滚轮单格步长（DIP，round(3×行高) 下限 40）
 bool text_offset_y(std::uint32_t offset, float& y_out, float* line_h_out = nullptr);  // S5：偏移 → 章内 y
 void navigate_link(const std::string& href);
 // SIMP-9：正文链接返回栈。push 把当前阅读点压栈（与位置记录同一份锚口径）；
@@ -304,6 +306,9 @@ struct ReadingAnchor {
     std::string fingerprint;
 };
 ReadingAnchor capture_reading_anchor();
+bool visible_top_text_offset(std::uint32_t& out);   // SIMP-97：视口首字符偏移
+void capture_reflow_anchor();          // SIMP-97：改排版前抓视口首字符
+void apply_reflow_anchor_if_pending(); // SIMP-97：新文档落地后回到该字符
 void apply_cursor(const std::string& cursor);
 // P1/P2：选区高亮层。selection_hit_rects() 返回本帧缓存的命中矩形（文档坐标；
 // spread 槽位路径为客户区坐标），供 DC 快速路径叠加与取证钩子使用。
@@ -608,6 +613,7 @@ void open_first_frame_begin();
 void open_first_frame_content_ready();
 bool open_first_frame_painted();      // 本次 paint 就是首帧 → 返回 true（并清除门控）
 bool open_first_frame_pending();      // 仍在等首帧
+double open_wait_elapsed_ms();          // SIMP-97：等待期已过毫秒（加载环门控）
 void open_trace_paint_done();
 // SR_TRACE=open 是否开启（供排版 worker 等其它 TU 决定是否打细分点）。
 bool open_trace_on();

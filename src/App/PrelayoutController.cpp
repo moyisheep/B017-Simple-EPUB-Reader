@@ -733,6 +733,8 @@ bool prelayout_adopt_current(std::shared_ptr<PrelaidDoc> res) {
     } else {
         g_host.active->scroll_y = static_cast<float>(local);
     }
+    if (!g_host.active->pendingAnchor)
+        apply_reflow_anchor_if_pending();     // SIMP-97：字号/行距/版宽重排后回原首字符
     if (g_host.active->pendingHit) {
         g_host.active->pendingHit = false;
         const size_t total = std::max<size_t>(1, g_host.active->chapterPlain.size());

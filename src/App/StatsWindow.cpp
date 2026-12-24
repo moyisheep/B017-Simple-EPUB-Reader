@@ -3328,6 +3328,16 @@ private:
             else focusIdx_ = (focusIdx_ + (back ? -1 : 1) + count) % count;
             if (ListStationFocused() && cursorBookRow_ < 0 && !order_.empty())
                 cursorBookRow_ = 0;
+            if (pageId_ == kChapters && focusIdx_ >= 1) {
+                // SIMP-97（WCAG 2.4.7）：Tab 到章节行时把它滚进视口。
+                const int row = focusIdx_ - 1;
+                const int rowH = ChapterRowH();
+                const int rowTopIn = S(4) + row * rowH;
+                if (rowTopIn < scroll_) scroll_ = std::max(0, rowTopIn - S(4));
+                else if (rowTopIn + rowH > scroll_ + ViewH())
+                    scroll_ = std::min(MaxScroll(), rowTopIn + rowH - ViewH() + S(4));
+                cursorChRow_ = row;
+            }
             RecalcLayout();
             Refresh(false);
             return true;

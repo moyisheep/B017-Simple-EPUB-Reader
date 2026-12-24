@@ -41,7 +41,7 @@ struct Metrics {
     int topInset = 4;
     int bottomInset = 4;
     int thumbMinH = 28;
-    int hitExpand = 8;
+    int hitExpand = 20;   // SIMP-97：热区 ≥24 DIP（视觉轨道宽不变）
     int textGuard = 2;
     bool degraded = false;
 };

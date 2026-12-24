@@ -573,6 +573,8 @@ reading::ReadingValues reading_current_values() { return g_cfg.reading_values();
 void reading_state_invalidate(reading::StateMask changed)
 {
     if (!changed) return;
+    // SIMP-97：重排类变化（字号/行距/版宽…）改前先抓视口首字符，落地后回滚。
+    if (reading::has_effect(changed, reading::kEffectRelayout)) capture_reflow_anchor();
 
     // ① 度量缓存（宽度缓存 + 章高度表）
     if (reading::has_effect(changed, reading::kEffectMeasure)) {

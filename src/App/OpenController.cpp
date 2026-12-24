@@ -47,9 +47,17 @@ struct OpenBookJob {
 // 「还在等首帧」的判据，让它让到首帧之后；首帧画完立即失效（见 PaintTimer）。
 static bool g_firstFramePending = false;
 static bool g_firstFrameContentReady = false;
+static std::chrono::steady_clock::time_point g_openWaitT0{};
 void open_first_frame_begin() {
     g_firstFramePending = true;
     g_firstFrameContentReady = false;
+    g_openWaitT0 = std::chrono::steady_clock::now();
+}
+// SIMP-97：等待期计时钟（加载环 150 ms 门控用）。
+double open_wait_elapsed_ms() {
+    if (g_openWaitT0 == std::chrono::steady_clock::time_point{}) return 0.0;
+    return std::chrono::duration<double, std::milli>(
+               std::chrono::steady_clock::now() - g_openWaitT0).count();
 }
 void open_first_frame_content_ready() {
     if (g_firstFramePending) g_firstFrameContentReady = true;

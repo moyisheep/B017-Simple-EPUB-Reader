@@ -1600,6 +1600,18 @@ wxRect TocListView::BarRect() const
     return wxRect(sz.x - w - 2, top + 2, w, std::max(1, sz.y - top - 4));
 }
 
+wxRect TocListView::BarHitRect() const
+{
+    const wxRect bar = BarRect();
+    const wxSize sz = GetClientSize();
+    const int hitW = 24;
+    const int x = std::max(0, bar.x + bar.width - hitW);
+    int h = std::max(24, bar.height);
+    int y = bar.y;
+    if (y + h > sz.y) y = std::max(0, sz.y - h);
+    return wxRect(x, y, hitW, h);
+}
+
 wxRect TocListView::ThumbRect() const
 {
     const wxRect bar = BarRect();
@@ -1674,6 +1686,19 @@ void TocListView::EnsureVisible(int node)
     if (row < m_top) m_top = row;
     else if (row >= m_top + VisRows()) m_top = row - VisRows() + 1;
     m_top = std::clamp(m_top, 0, MaxTop());
+    // SIMP-97（WCAG 2.4.11）：吸顶组头会盖住顶部那一行——焦点行不能落在吸顶头下面。
+    for (int guard = 0; guard < 8 && m_top > 0; ++guard) {
+        const int topRow = std::clamp(m_top, 0, static_cast<int>(m_rows.size()) - 1);
+        int pin = -1;
+        for (int r = topRow; r >= 0; --r) {
+            const toc_model::Row& cr = m_rows[static_cast<size_t>(r)];
+            const toc_model::Node& cn = m_model.nodes[static_cast<size_t>(cr.node)];
+            if (cr.depth == 0 && !cn.children.empty()) { pin = r; break; }
+        }
+        if (pin < 0 || RowTopOf(pin) >= ListTop()) break;
+        if (RowTopOf(row) >= ListTop() + RowHeightAt(pin)) break;
+        --m_top;
+    }
     // 仅展开/可视位置真的变化才重绘，避免 sync_nav 每滚动帧整栏重画。
     if (revealed || m_top != topBefore) Refresh(false);
 }
@@ -2051,7 +2076,7 @@ void TocListView::OnDown(wxMouseEvent& e)
         Refresh(false);
         return;
     }
-    if (BarShown() && BarRect().Contains(p)) {
+    if (BarShown() && BarHitRect().Contains(p)) {
         const wxRect thumb = ThumbRect();
         if (thumb.Contains(p)) {
             m_dragBar = true;
@@ -2124,7 +2149,7 @@ void TocListView::OnMotion(wxMouseEvent& e)
         e.Skip();
         return;
     }
-    const int row = BarShown() && BarRect().Contains(p) ? -1 : RowAt(p);
+    const int row = BarShown() && BarHitRect().Contains(p) ? -1 : RowAt(p);
     if (row != m_hover) {
         m_hover = row;
         m_hoverTimer.Stop();

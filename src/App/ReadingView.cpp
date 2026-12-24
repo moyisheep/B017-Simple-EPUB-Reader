@@ -100,11 +100,15 @@ protected:
         return true;
     }
 
-    // 无分页语义时的翻页兜底：整屏步进（原 page_delta 末尾分支逐字搬入）。
+    // 无分页语义时的翻页兜底：整屏步进，留 1 行重叠（reading-view-plan §二.3：
+    // overlap = max(1, round(line_h)) 行；上一屏最后一行仍完整可见）。
     void screen_scroll_turn(int delta)
     {
-        const int h = std::max(1, g_host.canvas->GetClientSize().GetHeight());
-        scroll_by(delta * std::max(100, h - 40));
+        const float vh = viewport_h_doc();
+        const float overlap = std::max(1.0f, std::round(reading_line_h_doc()));
+        const float stepDoc = std::max(1.0f, vh - overlap);
+        const float zoom = std::max(0.25f, g_host.active ? g_host.active->zoom : 1.0f);
+        scroll_by(delta * std::max(1, static_cast<int>(std::lround(stepDoc * zoom))));
     }
 
     // 状态栏/滚动条共用的位置报告：页码跨度与进度都取既有单一出口。

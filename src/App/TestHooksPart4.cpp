@@ -1,6 +1,7 @@
 // SIMP-34 重构：TestHooks.cpp 的 poll_test_hooks_body() 按区段拆分（纯机械搬移）。
 // 本文件承载原 body 的第 4/4 段，块顺序与原文一致；没有任何逻辑改动。
 #include "TestHooksSupport.h"
+#include "HostContract.h"
 
 #if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
 
@@ -1327,6 +1328,91 @@ void poll_hooks_part4(const std::string& dir)
                << " last_tick_us=" << g_host.lastTickUs
                << " tabs=" << g_host.tabStates.size() << "\n";
             rf << "done=1\n";
+        }
+    }
+    {
+        // SIMP-97：阅读导航状态快照（End/滚轮/PgDn/锚点判据共用）。
+        if (std::filesystem::exists(dir + "sr_test_navstate.txt")) {
+            std::filesystem::remove(dir + "sr_test_navstate.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_navstate_done.txt", std::ios::trunc);
+            TabState* a = g_host.active;
+            std::uint32_t topOff = 0;
+            const bool hasTop = a ? visible_top_text_offset(topOff) : false;
+            if (rf && a) {
+                const double vh = static_cast<double>(viewport_h_doc());
+                rf << "font=" << g_cfg.font_size
+                   << " line_height=" << g_cfg.line_height
+                   << " doc_width=" << g_cfg.document_width
+                   << " line_h=" << reading_line_h_doc()
+                   << " wheel_base=" << wheel_notch_step_px()
+                   << " cont=" << (continuous_active() ? 1 : 0)
+                   << " paged=" << (pg_is_paged() ? 1 : 0)
+                   << " spine=" << a->cur_spine
+                   << " scroll=" << a->scroll_y
+                   << " doc_h=" << a->doc_h
+                   << " vh=" << vh
+                   << " g=" << nav_global_now()
+                   << " page=" << pg_current_page()
+                   << " pages=" << pg_page_count()
+                   << " top_char=" << (hasTop ? static_cast<long long>(topOff) : -1)
+                   << " pending=" << (pl_current_pending() ? 1 : 0)
+                   << "\n";
+            }
+        }
+    }
+    {
+        // SIMP-97：排版变化走产品路径（host::* → reading_state_commit_and_redraw），
+        // 等重排落地后写状态。格式：每行 `kind value`（font/line/width/margin）。
+        if (std::filesystem::exists(dir + "sr_test_typo.txt")) {
+            std::vector<std::pair<std::string, float>> cmds;
+            {
+                std::ifstream f(dir + "sr_test_typo.txt");
+                std::string kind;
+                float val = 0.0f;
+                while (f >> kind >> val) cmds.push_back({kind, val});
+            }
+            std::filesystem::remove(dir + "sr_test_typo.txt", hookEc);
+            for (const auto& c : cmds) {
+                if (c.first == "font") host::font_size_step(c.second - static_cast<float>(g_cfg.font_size));
+                else if (c.first == "line") host::line_spacing_preset(c.second);
+                else if (c.first == "width") host::doc_width_step(c.second - static_cast<float>(g_cfg.document_width));
+                else if (c.first == "margin") host::page_margin_preset(static_cast<int>(c.second));
+                if (wxTheApp) wxTheApp->Yield(true);
+                for (int i = 0; i < 500 && pl_current_pending() && wxTheApp; ++i) {
+                    wxTheApp->Yield(true);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+                for (int i = 0; i < 60 && wxTheApp; ++i) {
+                    wxTheApp->Yield(true);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+            }
+            std::filesystem::remove(dir + "sr_test_typo_done.txt", hookEc);
+            { std::ofstream rf(dir + "sr_test_typo_done.txt", std::ios::trunc); rf << "done=1\n"; }
+            std::ofstream rf(dir + "sr_test_navstate_done.txt", std::ios::trunc);
+            TabState* a = g_host.active;
+            std::uint32_t topOff = 0;
+            const bool hasTop = a ? visible_top_text_offset(topOff) : false;
+            if (rf && a) {
+                const double vh = static_cast<double>(viewport_h_doc());
+                rf << "font=" << g_cfg.font_size
+                   << " line_height=" << g_cfg.line_height
+                   << " doc_width=" << g_cfg.document_width
+                   << " line_h=" << reading_line_h_doc()
+                   << " wheel_base=" << wheel_notch_step_px()
+                   << " cont=" << (continuous_active() ? 1 : 0)
+                   << " paged=" << (pg_is_paged() ? 1 : 0)
+                   << " spine=" << a->cur_spine
+                   << " scroll=" << a->scroll_y
+                   << " doc_h=" << a->doc_h
+                   << " vh=" << vh
+                   << " g=" << nav_global_now()
+                   << " page=" << pg_current_page()
+                   << " pages=" << pg_page_count()
+                   << " top_char=" << (hasTop ? static_cast<long long>(topOff) : -1)
+                   << " pending=" << (pl_current_pending() ? 1 : 0)
+                   << "\n";
+            }
         }
     }
     {
