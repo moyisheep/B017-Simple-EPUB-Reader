@@ -11,6 +11,13 @@ static bool smooth_global_active() {
            book_metrics_active();
 }
 
+// 反臂开关：复原 tick 跨章重定基的旧算法（walkedDoc + 章内 [0, doc_h-vh] 钳制），
+// 同一二进制做「摘修法必须复现 126 DIP 差」的反证。正常路径只认全局目标 gTarget。
+static bool tick_rebase_old() {
+    static const bool old = std::getenv("SR_TICK_REBASE_OLD") != nullptr;
+    return old;
+}
+
 
 // D5 诊断：滚动账目打点（SR_SCROLL_TRACE=1）。一次滚动要看清「滚动量 → 位移 → 页码」
 // 三段的中间量：模式、当前单元高度、高度表总高/前缀、章内偏移，缺一项就无法判断
@@ -456,6 +463,8 @@ struct ScrollCurve {
     const void* doc = nullptr;
     float zoom = 1.0f;
     bool programmatic = false;   // 程序发起（两端零速）vs 输入冲量（起速接续）
+    bool global = false;         // true = p1 由全书全局目标 gTarget 投影（连续流）
+    double gTarget = 0.0;        // 连续流唯一真值：全书全局坐标 G（prefix + local）
 };
 
 ScrollCurve g_curve;
@@ -560,7 +569,8 @@ double curve_duration_ms(double deltaDev, bool programmatic) {
     return std::clamp(1000.0 * std::sqrt(ad) / 60.0, 60.0, cap);
 }
 
-void scroll_curve_begin(double now, double p0, double v0, double p1, bool programmatic) {
+void scroll_curve_begin(double now, double p0, double v0, double p1, bool programmatic,
+                        double gTarget = 0.0, bool global = false) {
     ScrollCurve c;
     c.active = true;
     c.t0 = now;
@@ -568,6 +578,8 @@ void scroll_curve_begin(double now, double p0, double v0, double p1, bool progra
     c.p1 = p1;
     c.v0 = programmatic ? 0.0 : v0;
     c.programmatic = programmatic;
+    c.global = global;
+    c.gTarget = gTarget;
     c.spine = g_host.active ? g_host.active->cur_spine : -1;
     c.doc = g_host.active ? g_host.active->doc.get() : nullptr;
     c.zoom = g_host.active ? g_host.active->zoom : 1.0f;
@@ -589,7 +601,7 @@ void scroll_curve_begin(double now, double p0, double v0, double p1, bool progra
     ss.zoom = c.zoom;
     ss.spine = c.spine;
     ss.doc = c.doc;
-    ss.global = false;
+    ss.global = global;
     ss.target = static_cast<float>(c.p1);
     ss.expected = g_host.active ? g_host.active->scroll_y : static_cast<float>(c.p0);
     ss.accum = 0.0f;
@@ -676,6 +688,7 @@ double smooth_target_g_for_test()
     const double prefix = g_host.active->bookMetrics.prefix(g_host.active->cur_spine);
     const double here = prefix + static_cast<double>(g_host.active->scroll_y);
     if (!g_curve.active) return here;
+    if (g_curve.global && !tick_rebase_old()) return g_curve.gTarget;
     return prefix + g_curve.p1;
 }
 
@@ -723,15 +736,26 @@ void smooth_scroll_wheel(int dy_px) {
     // 用于同一二进制做「摘修法必须重现命中」的反证（否则要第二次编译）。
     static const bool oldClamp = std::getenv("SR_SMOOTH_WHEEL_OLDCLAMP") != nullptr;
     double distToLimit = 0.0;
+    double gtgt = 0.0;
+    bool useGlobal = false;
     if (!oldClamp && smooth_global_active()) {
         const auto& bm = g_host.active->bookMetrics;
         const double prefix = bm.prefix(g_host.active->cur_spine);
         const double gmax = std::max(0.0, bm.total() - static_cast<double>(viewport_h_doc()));
         const double gcur = prefix + cur;
-        const double gbase = prefix + base;
-        const double gtgt = std::clamp(gbase + static_cast<double>(dy_px) / zoom, 0.0, gmax);
-        tgt = gtgt - prefix;                   // 章内局部目标（可超出 doc_h，交给 tick 晋升/重定基）
+        // 跨章后仍接续同一个全局目标（p1 是旧章的局部坐标，换章后不可再用）。
+        double gbase;
+        if (tick_rebase_old()) {
+            gbase = prefix + base;             // 反臂：旧算法按同章局部 p1 接续
+        } else {
+            const bool sameAxis = g_curve.active && g_curve.global &&
+                                  std::fabs(g_curve.zoom - zoom) < 1.0e-4f;
+            gbase = sameAxis ? g_curve.gTarget : gcur;
+        }
+        gtgt = std::clamp(gbase + static_cast<double>(dy_px) / zoom, 0.0, gmax);
+        tgt = gtgt - prefix;                   // 章内局部投影（可超出 doc_h，交给 tick 晋升）
         distToLimit = std::fabs(gtgt - gcur);
+        useGlobal = true;
     } else {
         const double vmax = std::max(0.0, static_cast<double>(g_host.active->doc_h) - viewport_h_doc());
         tgt = std::clamp(tgt, 0.0, vmax);
@@ -750,7 +774,7 @@ void smooth_scroll_wheel(int dy_px) {
     g_firstPixPending = true;
     smooth_dbg_log("wheel_v2", static_cast<double>(dy_px), 0, static_cast<float>(tgt));
     if (distToLimit < 0.5) return;    // 真到全书边界：不拉起零长度曲线
-    scroll_curve_begin(now, cur, v0, tgt, false);
+    scroll_curve_begin(now, cur, v0, tgt, false, gtgt, useGlobal);
     scroll_timer_start();
 }
 
@@ -829,15 +853,24 @@ void on_scroll_anim_tick() {
         moved = stepDev;
         const double nowY = static_cast<double>(g_host.active->scroll_y);
         if (g_host.active->cur_spine != oldSpine || g_host.active->doc.get() != oldDoc) {
-            // 换章：把曲线重定基到新章的局部坐标，余量按「已走掉的量」扣减，
+            // 换章：把曲线重定基到新章的局部坐标。连续流的全局目标 gTarget 是唯一真值，
+            // 投影 local = gTarget − prefix(新章)（可越章，交由链式推进继续）；不再用
+            // walkedDoc 递推（旧式与真值恒差 H1−vh）或把目标钳到旧章的 doc_h−vh。
             // 章界既不重置目标也不硬跳（观感是连着滑过去）。
-            const double walkedDoc = (nowY - cur) + (oldDocH - static_cast<double>(g_host.active->doc_h));
-            double remain = remainBefore - walkedDoc;
-            if (std::fabs(remain) < 0.5) remain = 0.0;
-            const double vmaxNow = std::max(0.0, static_cast<double>(g_host.active->doc_h) -
-                                                   viewport_h_doc());
-            const double tgt = std::clamp(nowY + remain, 0.0, vmaxNow);
-            scroll_curve_begin(now, nowY, vNow, tgt, false);
+            const bool wasGlobal = g_curve.global;
+            const double gTarget = g_curve.gTarget;
+            double tgt;
+            if (wasGlobal && !tick_rebase_old()) {
+                tgt = gTarget - g_host.active->bookMetrics.prefix(g_host.active->cur_spine);
+            } else {
+                const double walkedDoc = (nowY - cur) + (oldDocH - static_cast<double>(g_host.active->doc_h));
+                double remain = remainBefore - walkedDoc;
+                if (std::fabs(remain) < 0.5) remain = 0.0;
+                const double vmaxNow = std::max(0.0, static_cast<double>(g_host.active->doc_h) -
+                                                       viewport_h_doc());
+                tgt = std::clamp(nowY + remain, 0.0, vmaxNow);
+            }
+            scroll_curve_begin(now, nowY, vNow, tgt, false, gTarget, wasGlobal);
         }
     }
 
