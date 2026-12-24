@@ -556,7 +556,7 @@ std::string compose_homepage_html()
             v.recentBlock += "<table class=\"row-t\"><tr>";
             v.recentBlock += "<td class=\"row-idx\">" + (i < 10 ? std::string("0") : std::string()) +
                              std::to_string(i) + "</td>";
-            v.recentBlock += "<td class=\"row-title\">" + escape_html(fit_display(b.title, 44)) + "</td>";
+            v.recentBlock += "<td class=\"row-title\">" + escape_html(b.title) + "</td>";
             v.recentBlock += "<td class=\"row-meta\">" + home_meta_line(b, sd, true) + "</td>";
             v.recentBlock += "<td class=\"row-go\">&rarr;</td>";
             v.recentBlock += "</tr></table>";
