@@ -702,6 +702,59 @@ void invariant_negative_indent(const Config& c)
     check(ink_kept, "I3 负缩进后首行墨量不低于零缩进的 60%（首字未被切掉）", __LINE__);
 }
 
+// ============================================================================
+// I4：词内折行（SIMP-100/101）：63 字德语复合词在 f24 下每行右缘 ≤ 版心宽
+// ============================================================================
+// 判据来自评审门：f16 放得下，f24 必须 overflow-wrap:break-word 词内折行。
+// 断言两件事：① 真的排出了 ≥2 行（否则是没折行/被裁，空断言）；② 每行右缘不越界。
+void invariant_long_word_wrap()
+{
+    Config c;
+    c.seed = 101;
+    c.font_px = 24;
+    c.width = 916;
+    c.cjk_gap_em = 0.0f;
+    c.punct_cluster = false;
+    c.text = "Rindfleischetikettierungsüberwachungsaufgabenübertragungsgesetz";
+    Harness h(c, 1600);
+    if (!h.layout(build_html(c, "p{overflow-wrap:break-word;}"))) {
+        check(false, "I4 layout(doc) != null", __LINE__);
+        print_config("I4", c, "文档创建失败");
+        return;
+    }
+    const std::vector<Item> items = h.text_items();
+    if (items.empty()) {
+        check(false, "I4 text items > 0 (空断言守卫)", __LINE__);
+        return;
+    }
+    float line_ys[8] = {};
+    float line_right[8] = {};
+    int line_count = 0;
+    for (const Item& it : items) {
+        int idx = -1;
+        for (int i = 0; i < line_count; ++i)
+            if (std::fabs(line_ys[i] - it.by) <= 0.5f) { idx = i; break; }
+        if (idx < 0 && line_count < 8) {
+            idx = line_count++;
+            line_ys[idx] = it.by;
+            line_right[idx] = 0.0f;
+        }
+        if (idx >= 0) line_right[idx] = std::max(line_right[idx], it.bx + it.bw);
+    }
+    check(line_count >= 2, "I4 63 字德语词在 f24 下真的折成了多行（空断言守卫）", __LINE__);
+    const float allow = 0.5f;
+    for (int i = 0; i < line_count; ++i) {
+        if (line_right[i] > static_cast<float>(c.width) + allow) {
+            char extra[160];
+            std::snprintf(extra, sizeof(extra), "line %d right=%.2f > %d", i,
+                          static_cast<double>(line_right[i]), c.width);
+            print_config("I4", c, extra);
+        }
+        check(line_right[i] <= static_cast<float>(c.width) + allow,
+              "I4 折行后每行右缘 ≤ 版心宽（+0.5px 容差）", __LINE__);
+    }
+}
+
 // ---- 参数组合：固定种子 + 边界值（最小/最大字号与宽）+ 反向用例 ----
 std::vector<Config> make_configs()
 {
@@ -746,6 +799,7 @@ int main()
         invariant_chapter_height(c);
         invariant_negative_indent(c);
     }
+    invariant_long_word_wrap();
 
     std::printf("[layout-invariants] checks=%d fail=%d\n", g_check, g_fail);
     return g_fail == 0 ? 0 : 1;

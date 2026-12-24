@@ -742,7 +742,9 @@ private:
     int S(int v) const { return static_cast<int>(v * (GetDPI().y > 0 ? GetDPI().y / 96.0 : 1.0) + 0.5); }
 
     int HeaderH() const { return S(84); }
-    int SidebarW() const { return S(208); }
+    // 左栏硬边界 168 DIP（SIMP-100：最宽译文 ru「Сочетания клавиш」120.3，文本起点
+    // x=16+18=34，右缘 154.3 → 右内边距 13.7）。再窄就装不下，不许回退到 208。
+    int SidebarW() const { return S(168); }
     int NavTop() const { return S(96); }
     int NavH() const { return S(40); }
     int RowH() const { return S(48); }
