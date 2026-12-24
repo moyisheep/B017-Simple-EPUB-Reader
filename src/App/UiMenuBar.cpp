@@ -1305,7 +1305,7 @@ void UiMenuBar::OnPaint(wxPaintEvent&)
     // 键盘焦点提示（F10 进入顶栏后）
     if (HasFocus() && m_hover >= 0 && m_hover < static_cast<int>(m_entries.size())) {
         const wxRect& r = m_entries[static_cast<size_t>(m_hover)].rect;
-        dc.SetPen(wxPen(cFocus, 1, wxPENSTYLE_DOT));
+        dc.SetPen(wxPen(cFocus, std::max(1, FromDIP(2))));
         dc.SetBrush(*wxTRANSPARENT_BRUSH);
         dc.DrawRectangle(r.x + FromDIP(2), FromDIP(3), r.width - FromDIP(4), sz.y - FromDIP(7));
     }

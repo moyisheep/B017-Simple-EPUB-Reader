@@ -1795,18 +1795,18 @@ private:
         dc.DrawRectangle(GetClientRect());
 
         // 模式分段：本章 / 全书
-        cv.Round(mode_, S(design_metrics::legacy::kRadius9), uikit::Col(t.track_bg));
+        cv.Round(mode_, S(design_metrics::kRadius8), uikit::Col(t.track_bg));
         const int segW = mode_.width / 2;
         const wxString seg[2] = { tr_label("ui.find.mode_chapter"),
                                   tr_label("ui.find.mode_full") };
         const wxColour onAccent = OnAccent(t);
-        const wxFont f = uikit::FontPxExact(design_metrics::legacy::kFont11);
+        const wxFont f = uikit::FontPx(design_metrics::kFontControl);
         for (int i = 0; i < 2; ++i) {
             const bool on = (i == 1) == g_host.fbsModeFull;
             const wxRect r(mode_.x + i * segW, mode_.y, segW, mode_.height);
-            if (on) cv.Round(wxRect(r.x + S(2), r.y + S(2), r.width - S(4), r.height - S(4)), S(design_metrics::legacy::kRadius7), uikit::Col(t.accent));
+            if (on) cv.Round(wxRect(r.x + S(2), r.y + S(2), r.width - S(4), r.height - S(4)), S(design_metrics::kRadius6), uikit::Col(t.accent));
             else if (hover_ == i) cv.Round(wxRect(r.x + S(2), r.y + S(2),
-                                                  r.width - S(4), r.height - S(4)), S(design_metrics::legacy::kRadius7), uikit::Col(t.hover_bg));
+                                                  r.width - S(4), r.height - S(4)), S(design_metrics::kRadius6), uikit::Col(t.hover_bg));
             const wxString& s = seg[i];
             cv.Text(s, r.x + (r.width - cv.Measure(s, f).x) / 2,
                     r.y + (r.height - cv.Measure(s, f).y) / 2, f,
@@ -1818,8 +1818,8 @@ private:
             const wxRect& r = i == 0 ? prev_ : next_;
             const int hot = (i == 0 ? 5 : 6);
             const bool on = hover_ == hot;
-            cv.Round(r, S(design_metrics::legacy::kRadius9), uikit::Col(on ? t.hover_bg : t.find_popup_bg));
-            cv.RoundStroke(r, S(design_metrics::legacy::kRadius9), uikit::Col(on ? t.accent : t.border), on ? 1.5 : 1.1);
+            cv.Round(r, S(design_metrics::kRadius8), uikit::Col(on ? t.hover_bg : t.find_popup_bg));
+            cv.RoundStroke(r, S(design_metrics::kRadius8), uikit::Col(on ? t.accent : t.border), on ? 1.5 : 1.1);
             const wxString s2 = tr_label(i == 0 ? "ui.find.prev" : "ui.find.next");
             cv.Text(s2, r.x + (r.width - cv.Measure(s2, f).x) / 2,
                     r.y + (r.height - cv.Measure(s2, f).y) / 2, f,
@@ -1827,8 +1827,8 @@ private:
         }
 
         // 输入字段（12pt：原 10.5 在 125% 缩放下偏小，选中/光标都难辨认）
-        cv.Round(search_, S(design_metrics::legacy::kRadius10), uikit::Col(t.window_bg));
-        cv.RoundStroke(search_, S(design_metrics::legacy::kRadius10), uikit::Col(focus ? t.find_popup_focus : t.border), focus ? 1.6 : 1.0);
+        cv.Round(search_, S(design_metrics::kRadius8), uikit::Col(t.window_bg));
+        cv.RoundStroke(search_, S(design_metrics::kRadius8), uikit::Col(focus ? t.find_popup_focus : t.border), focus ? design_metrics::kFocusRingWidth : 1.0);
         const wxString val = g_host.findText ? g_host.findText->GetValue() : wxString();
         const long caret = g_host.findText
             ? std::clamp<long>(g_host.findText->GetInsertionPoint(), 0,
@@ -1845,7 +1845,7 @@ private:
         const int padX = S(12);
         const int ty = search_.y + (search_.height - cv.Measure(wxT("X"), ff).y) / 2;
         const int countW = g_host.findCountText.empty()
-            ? 0 : cv.Measure(g_host.findCountText, uikit::FontPxExact(design_metrics::legacy::kFont9_5)).x + S(10);
+            ? 0 : cv.Measure(g_host.findCountText, uikit::FontPx(design_metrics::kFontMeta)).x + S(10);
         const int clearW = clear_.IsEmpty() ? 0 : clear_.width + S(2);
         const int textMaxW = std::max(0, search_.width - padX * 2 - countW - clearW);
         long a = 0, b = 0;
@@ -1902,7 +1902,7 @@ private:
             SyncImeCaret(cxp, search_.y + S(8), search_.height - S(16));
         }
         if (!g_host.findCountText.empty()) {
-            const wxFont fc = uikit::FontPxExact(design_metrics::legacy::kFont9_5);
+            const wxFont fc = uikit::FontPx(design_metrics::kFontMeta);
             const int cx = clear_.IsEmpty() ? search_.GetRight() - S(9)
                                             : clear_.x - S(8);
             cv.Text(g_host.findCountText,
@@ -1924,7 +1924,7 @@ private:
         // 取消：关闭查找浮层（与 Esc 同语义，全书扫描一并终止）。
         {
             const bool hot = hover_ == 3;
-            if (hot) cv.Round(close_, S(design_metrics::legacy::kRadius9), uikit::Col(t.hover_bg));
+            if (hot) cv.Round(close_, S(design_metrics::kRadius8), uikit::Col(t.hover_bg));
             const wxString s = tr_label("ui.find.cancel");
             cv.Text(s, close_.x + (close_.width - cv.Measure(s, f).x) / 2,
                     close_.y + (close_.height - cv.Measure(s, f).y) / 2, f,
@@ -1933,7 +1933,7 @@ private:
 
         // 全书扫描进度行 + 取消胶囊
         if (MetaShown()) {
-            const wxFont fm = uikit::FontPxExact(design_metrics::legacy::kFont10);
+            const wxFont fm = uikit::FontPx(design_metrics::kFontBody);
             if (!g_host.fbsProgressText.empty()) {
                 int right = GetClientSize().x - S(10);
                 if (g_host.fbsCancelVisible) right = cancel_.x - S(8);
@@ -1946,8 +1946,8 @@ private:
                         fm, uikit::Col(t.text_secondary));
             }
             if (g_host.fbsCancelVisible) {
-                cv.Round(cancel_, S(design_metrics::legacy::kRadius7), uikit::Col(t.find_popup_bg));
-                cv.RoundStroke(cancel_, S(design_metrics::legacy::kRadius7), uikit::Col(hover_ == 2 ? t.accent : t.border), hover_ == 2 ? 1.5 : 1.1);
+                cv.Round(cancel_, S(design_metrics::kRadius6), uikit::Col(t.find_popup_bg));
+                cv.RoundStroke(cancel_, S(design_metrics::kRadius6), uikit::Col(hover_ == 2 ? t.accent : t.border), hover_ == 2 ? 1.5 : 1.1);
                 const wxString s = tr_label("ui.find.cancel");
                 cv.Text(s, cancel_.x + (cancel_.width - cv.Measure(s, fm).x) / 2,
                         cancel_.y + (cancel_.height - cv.Measure(s, fm).y) / 2,

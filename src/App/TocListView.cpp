@@ -441,10 +441,9 @@ void TocListView::DrawHeaderIdle(wxDC& dc)
     dc.SetBrush(wxBrush(uikit::Col(tk.window_bg)));
     dc.DrawRectangle(0, 0, GetClientSize().x, ListTop());
     // spec §23：15 / 600 / 行高 21，颜色不降灰度（主文字色）；上 12 / 下 10 / 左右 12。
-    // spec §23 的 15 是**像素**字号；uikit::Font(double) 收的是 pt（15pt ≈ 20px），
-    // 上一版因此把表头画大了约三分之一。这里直接给像素字号。
+    // 表头字号取 8 档刻度的 kFontSection（16 DIP）；直接给像素字号。
     wxFont f = GetFont();
-    f.SetPixelSize(wxSize(0, std::max(9, static_cast<int>(std::lround(15 * DpiS())))));
+    f.SetPixelSize(wxSize(0, design_metrics::kFontSection));
     f.SetWeight(600);
     dc.SetFont(f);
     const wxString title = wxString::FromUTF8(HeaderTitle().c_str());
@@ -1124,7 +1123,7 @@ wxFont TocListView::RowFont(int depth) const
     const double px = kPx[lvl];
     const int weight = kWeight[lvl];
     wxFont f = GetFont();
-    f.SetPixelSize(wxSize(0, std::max(9, static_cast<int>(std::lround(px * DpiS())))));
+    f.SetPixelSize(wxSize(0, std::max(design_metrics::kFontBody, static_cast<int>(std::lround(px * DpiS())))));
     f.SetWeight(weight);
     return f;
 }

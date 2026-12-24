@@ -1405,7 +1405,7 @@ void on_paint_impl(wxPaintEvent&) {
             if (dot > 0) name = name.Left(static_cast<std::size_t>(dot));
             const wxString line = wxString::FromUTF8("正在打开《") + name + wxString::FromUTF8("》…");
             dc.SetTextForeground(uikit::Col(theme::current().text_secondary));
-            dc.SetFont(uikit::FontPxExact(design_metrics::legacy::kFont13));
+            dc.SetFont(uikit::FontPx(design_metrics::kFontSection));
             dc.SetBackgroundMode(wxBRUSHSTYLE_TRANSPARENT);
             const wxSize ts = dc.GetTextExtent(line);
             dc.DrawText(line, std::max(0, (w - ts.x) / 2), 24);

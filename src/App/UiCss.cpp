@@ -213,7 +213,7 @@ std::string theme_vars(const theme::ThemeTokens& t)
     // 追加在最后，既有变量与顺序一律不动。
     css += "--sr-st-hover:" + rgb_hex(t.hover_bg) + ";";
     css += "--sr-st-press:" + rgb_hex(mix_rgb(t.window_bg, t.text_primary, 0.06f)) + ";";
-    css += "--sr-st-disabled:" + rgb_hex(mix_rgb(t.text_muted, t.window_bg, 0.55f)) + ";";
+    css += "--sr-st-disabled:" + rgb_hex(mix_rgb(t.text_muted, t.window_bg, 0.40f)) + ";";
     // 错误页图标环（design-spec §8 给的是 Paper / Ink 两支具体色）——两支都等于
     // 「bg 与 ink 按 25% 混合」（与规范差 ≤2/255），所以 Sepia 用同一比例派生，
     // 不新增 token、也不在页面里写死颜色。

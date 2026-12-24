@@ -753,7 +753,7 @@ void FindHitList::OnPaint(wxPaintEvent&)
     const int sbW = sbVis ? 16 : 0;
     const int textW = sz.x - sbW;
     const int pad = static_cast<int>(12 * DpiS());
-    const wxFont fMeta = uikit::FontPxExact(design_metrics::legacy::kFont10);
+    const wxFont fMeta = uikit::FontPx(design_metrics::kFontBody);
     const wxFont fCtx = uikit::FontPx(design_metrics::kFontControl);
     const wxFont fHit = uikit::FontPx(design_metrics::kFontControl, true);
     dc.SetFont(fCtx);
@@ -850,7 +850,7 @@ void PaletteList::OnPaint(wxPaintEvent&)
     dc.SetBackground(rgba8(t.find_popup_bg));
     dc.Clear();
     const int pad = static_cast<int>(12 * DpiS());
-    dc.SetFont(uikit::FontPxExact(design_metrics::legacy::kFont10));
+    dc.SetFont(uikit::FontPx(design_metrics::kFontBody));
 
     if (m_rows.empty()) {
         dc.SetTextForeground(rgba8(t.text_secondary));

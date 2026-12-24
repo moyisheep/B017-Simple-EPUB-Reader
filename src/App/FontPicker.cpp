@@ -285,7 +285,7 @@ private:
         dc.Clear();
 
         // 标题与统计
-        // Q-42（Gemini 定）：标题 20 px 加粗（原来 uikit::FontPxExact(design_metrics::legacy::kFont16,true) 是 16pt ≈ 21px，
+        // Q-42（Gemini 定）：标题 20 px 加粗（原来 uikit::FontPx(design_metrics::kFontTitle,true) 是 16pt ≈ 21px，
         // 但磅值与 DPI 绑死；改成像素字号 20，与预览同一口径）。
         {
             wxFont titleFont = uikit::FontPx(design_metrics::kFontSection, true);   // 字号由下面的 SetPixelSize 覆盖
@@ -298,7 +298,7 @@ private:
                                                 static_cast<int>(filtered_.size()),
                                                 static_cast<int>(s_fontFaces.size())) +
                                U8(Tr("dlg.font.available", "可用字体"));
-        const wxFont fSmall = uikit::FontPxExact(design_metrics::legacy::kFont9_5);
+        const wxFont fSmall = uikit::FontPx(design_metrics::kFontMeta);
         cv.Text(count, sz.x - S(24) - cv.Measure(count, fSmall).x, S(28),
                 fSmall, Col(t.text_secondary));
 
@@ -312,8 +312,8 @@ private:
 
     void DrawSearch(uikit::Canvas& cv, const theme::ThemeTokens& t)
     {
-        cv.Round(searchRect_, S(design_metrics::legacy::kRadius9), FieldBg());
-        cv.RoundStroke(searchRect_, S(design_metrics::legacy::kRadius9), Col(t.accent), 1.6);
+        cv.Round(searchRect_, S(design_metrics::kRadius8), FieldBg());
+        cv.RoundStroke(searchRect_, S(design_metrics::kRadius8), Col(t.focus_ring), design_metrics::kFocusRingWidth);
         const wxString val = sink_.Value();
         const wxFont f = uikit::FontPx(design_metrics::kFontControl);
         const int pad = S(12);
@@ -356,7 +356,7 @@ private:
             const bool hot = !sel && i == hoverRow_;
             if (sel) {
                 cv.Round(wxRect(row.x, row.y + S(2), row.width, row.height - S(4)), S(design_metrics::kRadius8), Col(t.accent_soft));
-                cv.Round(wxRect(row.x + S(4), row.y + S(10), S(3), row.height - S(20)), S(design_metrics::legacy::kRadius1_5), Col(t.accent));
+                cv.Round(wxRect(row.x + S(4), row.y + S(10), S(3), row.height - S(20)), S(3) / 2.0, Col(t.accent));
             } else if (hot) {
                 cv.Round(wxRect(row.x, row.y + S(2), row.width, row.height - S(4)), S(design_metrics::kRadius8), Col(t.hover_bg));
             }
@@ -374,8 +374,8 @@ private:
             const int thumbH = std::max(S(30), h * VisRows() / std::max(1, static_cast<int>(filtered_.size())));
             const int span = std::max(1, h - thumbH);
             const int ty = listRect_.y + span * top_ / std::max(1, MaxTop());
-            cv.Round(wxRect(x, listRect_.y, S(5), h), S(design_metrics::legacy::kRadius2_5), Col(t.track_bg));
-            cv.Round(wxRect(x, ty, S(5), thumbH), S(design_metrics::legacy::kRadius2_5), Col(t.border));
+            cv.Round(wxRect(x, listRect_.y, S(5), h), S(5) / 2.0, Col(t.track_bg));
+            cv.Round(wxRect(x, ty, S(5), thumbH), S(5) / 2.0, Col(t.border));
         }
     }
 
@@ -409,7 +409,7 @@ private:
         const int ty = previewRect_.y + S(16);
         cv.Text(uikit::Ellipsize(cv.dc(), sample, previewRect_.width - pad * 2),
                 previewRect_.x + pad, ty, f, Col(t.text_primary));
-        const wxFont fName = uikit::FontPxExact(design_metrics::legacy::kFont9_5);
+        const wxFont fName = uikit::FontPx(design_metrics::kFontMeta);
         const wxString name = s_fontSel.empty()
             ? U8(Tr("dlg.font.none_selected", "未选择字体"))
             : U8(s_fontSel);
@@ -437,8 +437,8 @@ private:
                 Col(t.text_primary));
 
         // 取消（描边）
-        cv.Round(cancelRect_, S(design_metrics::legacy::kRadius9), Col(t.window_bg));
-        cv.RoundStroke(cancelRect_, S(design_metrics::legacy::kRadius9), Col(doneHot_ ? t.accent : t.border), doneHot_ ? 1.5 : 1.1);
+        cv.Round(cancelRect_, S(design_metrics::kRadius8), Col(t.window_bg));
+        cv.RoundStroke(cancelRect_, S(design_metrics::kRadius8), Col(doneHot_ ? t.accent : t.border), doneHot_ ? 1.5 : 1.1);
         {
             const wxString s = U8(Tr("dlg.cancel", "取消"));
             cv.Text(s, cancelRect_.x + (cancelRect_.width - cv.Measure(s, f).x) / 2,
@@ -446,7 +446,7 @@ private:
                     f, Col(t.text_primary));
         }
         // 确定（强调色）
-        cv.Round(okRect_, S(design_metrics::legacy::kRadius9), Col(s_fontSel.empty() ? t.track_bg : t.accent));
+        cv.Round(okRect_, S(design_metrics::kRadius8), Col(s_fontSel.empty() ? t.track_bg : t.accent));
         {
             const wxFont fb = uikit::FontPx(design_metrics::kFontControl, true);
             const wxString s = U8(Tr("dlg.ok", "确定"));
