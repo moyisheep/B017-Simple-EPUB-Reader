@@ -1268,7 +1268,7 @@ static void paint_toplevel(SrTop* t)
         srTopFp = plat::fopen_utf8(path, "wb");
     }
     double srUsSetup = 0.0, srUsBg = 0.0, srUsTree = 0.0, srUsConv = 0.0, srUsUp = 0.0;
-    auto sr_emit = [&](bool direct) {
+    auto emit_paint_stats = [&](bool direct) {
         if (!srPaintStats || !srTopFp) return;
         const SrClock::time_point now = SrClock::now();
         const double gapMs = std::chrono::duration<double, std::milli>(now - srPrevEnd).count();
@@ -1446,7 +1446,7 @@ static void paint_toplevel(SrTop* t)
         t->dirtyAll = false;
         t->dirtyRect.setEmpty();
         srUsConv = us_since(srPaintT1);
-        sr_emit(true);
+        emit_paint_stats(true);
         return;
     }
 
@@ -1478,7 +1478,7 @@ static void paint_toplevel(SrTop* t)
             SDL_UpdateWindowSurfaceRects(t->sdl, &rect, 1);
             srUsUp = us_since(srUpStart);
             const auto srPaintT4 = std::chrono::steady_clock::now();
-            sr_emit(false);
+            emit_paint_stats(false);
             t->dirty = false;
             t->dirtyAll = false;
             t->dirtyRect.setEmpty();
