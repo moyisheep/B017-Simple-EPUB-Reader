@@ -298,7 +298,7 @@ stats.book.words_unit|words
 stats.book.orphan|deleted
 stats.books.line|%llu. %s %s %d%%  | total: %s  | last read: %s
 stats.rel.yesterday|yesterday
-stats.rel.days_ago|%lld days ago
+stats.rel.days_ago|%lld day(s) ago
 stats.rel.date|%04d-%02d-%02d
 stats.rel.unknown|—
 stats.dur.zero|0 s
@@ -445,7 +445,7 @@ ui.find.count|%d / %d
 ui.find.mode_chapter|Chapter
 ui.find.mode_full|Whole book
 ui.find.scanning|Scanning %d/%d chapters · %d hits
-ui.find.done_full|%d chapters · %d hits
+ui.find.done_full|%d chapter(s) · %d match(es)
 ui.find.no_text_layer|This book has no searchable text (image-only pages)
 ui.find.cancel|Cancel
 ui.find.full_none|No match in book
@@ -735,11 +735,11 @@ ui.toc.empty|No contents
 ui.toc.empty_hint|This book has no table of contents
 ui.toc.single_hint|This book has only this one section
 ui.toc.filter_hint|Filter contents
-ui.toc.filter_count|%d items
+ui.toc.filter_count|%d item(s)
 ui.toc.filter_none|No matching sections
 ui.find.wrapped|Wrapped to match %d of %d
 ui.find.no_session|No search results to jump through
-ui.find.jump_info|Match %d of %d
+ui.find.jump_info|Result %d of %d
 math.tex_source|TeX source
 viewer.image.decode_failed|failed to decode this image
 stats.hint.calendar|One cell per day; darker means longer
@@ -762,3 +762,87 @@ stats.book.col.title|Book
 stats.book.col.pct|Share
 stats.book.col.dur|Time
 stats.chapters.jumped|Jumped to chapter
+
+# ---------- SIMP-101: source-referenced keys (was missing) + unit/homepage/error keys ----------
+dlg.prefs.book_custom|Use custom settings for this book
+dlg.prefs.cjk_font|CJK font
+dlg.prefs.cjk_font_song|Source Han Serif
+dlg.prefs.cjk_font_system|System serif
+dlg.prefs.cjk_font_yahei|YaHei
+dlg.prefs.image_dim|Image brightness (dark)
+dlg.prefs.image_dim_darker|Darker
+dlg.prefs.image_dim_dim|Dimmed
+dlg.prefs.image_dim_hint|Dims illustrations, comics and covers in dark themes only (black stays black); light themes are unchanged. Text and formula line art are not affected. Applies immediately.
+dlg.prefs.image_dim_off|Original
+dlg.prefs.ui_scale|UI scale (DPI)
+dlg.prefs.ui_scale_follow|Follow system
+dlg.prefs.ui_scale_follow_short|System
+dlg.prefs.ui_scale_hint|UI scale changes only the physical size of the interface and text on screen, not the font size setting. “Follow system” uses the Windows scale. Applies immediately, no restart needed.
+dlg.prefs.width_overflow|The current window cannot fit this page width (the right side will be clipped): switch to “Fit window”, or use Shift+wheel / middle-button drag to pan horizontally.
+msg.err_state_prefix|Error
+popup.footnote|Note
+popup.footnote.jump|Go to note in text
+shortcut.help.hint|Change these in Settings → Shortcuts
+shortcut.help.unit|shortcuts
+stats.book.first_open|First 
+stats.book.title2|Time per book
+stats.calendar.recent| (last 6 months)
+stats.calendar.title|Reading calendar
+stats.chapters.unlocatable|The chapters recorded for this book no longer match its current structure; cannot locate
+stats.completion.abandoned|Abandoned
+stats.completion.finished|Finished
+stats.completion.in_progress|In progress
+stats.completion.title|Completion
+stats.completion.unknown|Unknown
+stats.day_unit|days
+stats.empty.hint|Read for a few minutes and data will show up here.
+stats.empty.title|No reading records yet
+stats.hours.title|Time of day
+stats.kpi.active_days|Active days
+stats.kpi.avg_session|Avg. session
+stats.kpi.best_day|Best day
+stats.kpi.books|Total books
+stats.kpi.longest_session|Longest session
+stats.kpi.median_session|Median session
+stats.kpi.speed|Reading speed
+stats.kpi.speed_low|Not enough data
+stats.loading|Calculating…
+stats.loading.all|Calculating all records
+stats.overview.active|Active
+stats.range.all|All
+stats.range.month|Last 30 days
+stats.range.week|Last 7 days
+stats.trend.pages|Pages read trend
+stats.trend.time|Reading time trend
+stats.unit.cpm|chars/min
+theme.custom.accent|Accent color
+theme.custom.apply|Apply and save
+theme.custom.bg|Background
+theme.custom.fg|Text color
+theme.custom.pick|Choose…
+theme.custom.preview|Preview
+theme.custom.sample|The quick brown fox jumps over the lazy dog. 0123456789
+theme.custom.sample_accent|Accent sample
+msg.err.state.not_found|File not found
+msg.err.title.not_found|File not found
+msg.err.desc.not_found|It may have been moved, renamed or deleted.
+msg.err.state.unsupported|Unsupported format
+msg.err.title.unsupported|Unsupported format
+msg.err.desc.unsupported|This file cannot be read.
+msg.err.state.corrupt|Corrupt file
+msg.err.title.corrupt|The file is damaged
+msg.err.desc.corrupt|Part of the file cannot be read.
+msg.err.state.encrypted|Protected content
+msg.err.title.encrypted|Protected by DRM
+msg.err.desc.encrypted|The content of this file cannot be decrypted.
+msg.err.state.io|Read failed
+msg.err.title.io|Read failed
+msg.err.desc.io|The file is in use by another program.
+msg.err.state.default|Load failed
+msg.err.title.default|Could not load the file
+msg.err.desc.default|This file cannot be read.
+stats.unit.words_10k|10k words
+stats.unit.day|d
+homepage.dur.hours_mins|%lldh %lldm
+homepage.dur.mins_secs|%lldm %llds
+homepage.dur.secs|%llds
