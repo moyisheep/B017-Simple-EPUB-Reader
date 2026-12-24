@@ -73,7 +73,7 @@ inline int row_width(const std::vector<Seg>& segs, const SegWidth& width, int se
 inline const char* numeric_slot(const std::string& key)
 {
     if (key == "section") return "99/999";
-    if (key == "page") return "99/999";
+    if (key == "page") return "99-99/999";   // 跨页显示 "12-13/200"：槽要预留最宽形态，否则翻到跨页时布局位移
     if (key == "progress") return "999.9%";
     if (key == "frame_rate") return "999";
     if (key == "render_speed") return "99.9ms";
