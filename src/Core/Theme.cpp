@@ -269,30 +269,23 @@ SurfaceSpec surface_spec(const ThemeTokens& t, Elevation e)
 // 避免五套预设与自定义主题各写一份而漂移。
 void derive_surface_tokens(ThemeTokens& t)
 {
-    auto mix = [](const ColorRGBA8& a, const ColorRGBA8& b, float k) -> ColorRGBA8 {
-        auto ch = [k](int x, int y) -> std::uint8_t {
-            const float v = static_cast<float>(x) + (static_cast<float>(y) - static_cast<float>(x)) * k;
-            return static_cast<std::uint8_t>(v < 0.0f ? 0.0f : (v > 255.0f ? 255.0f : v + 0.5f));
-        };
-        return ColorRGBA8{ a.a, ch(a.r, b.r), ch(a.g, b.g), ch(a.b, b.b) };
-    };
-    t.accent_soft = mix(t.window_bg, t.accent, 0.14f);
-    t.track_bg = mix(t.window_bg, t.text_primary, 0.10f);
+    t.accent_soft = mix_rgb(t.window_bg, t.accent, 0.14f);
+    t.track_bg = mix_rgb(t.window_bg, t.text_primary, 0.10f);
     // v7：命中底。混合比 0.34 + 固定 alpha 140 是算出来的，不是试出来的：
     // 五套预设下叠到 content_bg 后与页面的明度差最小的一组是 dark（≈23/255），
     // 其余 ≥ 29/255，都过 ≥20 的判据（test_theme_tokens 逐个预设校验）。
-    t.hit_bg = mix(t.window_bg, t.accent, 0.34f);
+    t.hit_bg = mix_rgb(t.window_bg, t.accent, 0.34f);
     t.hit_bg.a = 140;
     // 选中态统一为淡底 + 2px accent 竖轨（竖轨由绘图层补，token 只给淡底）：
     // selection_bg 从“整块实色 accent”改为派生淡底，消除列表里的色块噪声。
     t.selection_bg = t.accent_soft;
     // v3：下陷块底与强边线也走派生，自定义主题自动正确（规范 §4.3）。
-    t.surface_sunken = mix(t.window_bg, t.text_primary, 0.045f);
-    t.rule_strong = mix(t.window_bg, t.text_primary, 0.16f);
+    t.surface_sunken = mix_rgb(t.window_bg, t.text_primary, 0.045f);
+    t.rule_strong = mix_rgb(t.window_bg, t.text_primary, 0.16f);
     // v4：hover 底改**中性叠色**（向正文色混合），不再向 accent 混。
     // 旧口径 mix(bg, accent, 0.12) 在彩色主题（青/琥珀）下会把每一行都染上强调色，
     // 强调色只留给 selection_bg（选中）与 focus_ring（焦点）。
-    t.hover_bg = mix(t.window_bg, t.text_primary, t.is_dark ? 0.08f : 0.05f);
+    t.hover_bg = mix_rgb(t.window_bg, t.text_primary, t.is_dark ? 0.08f : 0.05f);
     // 目录三级文字栈与发丝线（单源派生，五套预设走锁定值、自定义主题走 CR 夹紧）。
     derive_toc_tiers(t);
     // v4 别名（零调用点改动，五条线合完后再统一清理旧名）：
@@ -306,6 +299,17 @@ float luma(const ColorRGBA8& c)
 {
     return 0.299f * static_cast<float>(c.r) + 0.587f * static_cast<float>(c.g) +
            0.114f * static_cast<float>(c.b);
+}
+
+ColorRGBA8 mix_rgb(const ColorRGBA8& a, const ColorRGBA8& b, float k, MixRounding rounding)
+{
+    auto ch = [k, rounding](int x, int y) -> std::uint8_t {
+        const float v = static_cast<float>(x) + (static_cast<float>(y) - static_cast<float>(x)) * k;
+        const float q = rounding == MixRounding::Truncate ? v : v + 0.5f;
+        const float c = q < 0.0f ? 0.0f : (q > 255.0f ? 255.0f : q);
+        return static_cast<std::uint8_t>(c);
+    };
+    return ColorRGBA8{ a.a, ch(a.r, b.r), ch(a.g, b.g), ch(a.b, b.b) };
 }
 
 float contrast_ratio(const ColorRGBA8& a, const ColorRGBA8& b)
@@ -328,13 +332,6 @@ ColorRGBA8 derive_accent_hit(const ThemeTokens& t);   // 定义见下（命中�
 // 自定义主题按 bg_row_active 的对比度二分夹紧——不允许「预设档色配自定义底」。
 void derive_toc_tiers(ThemeTokens& t)
 {
-    auto mix = [](const ColorRGBA8& a, const ColorRGBA8& b, float k) -> ColorRGBA8 {
-        auto ch = [k](int x, int y) -> std::uint8_t {
-            const float v = static_cast<float>(x) + (static_cast<float>(y) - static_cast<float>(x)) * k;
-            return static_cast<std::uint8_t>(v < 0.0f ? 0.0f : (v > 255.0f ? 255.0f : v + 0.5f));
-        };
-        return ColorRGBA8{ 255, ch(a.r, b.r), ch(a.g, b.g), ch(a.b, b.b) };
-    };
     struct TierSet {
         int bg_r, bg_g, bg_b, fg_r, fg_g, fg_b;
         ColorRGBA8 ink1, ink2, ink3, hair;
@@ -364,7 +361,7 @@ void derive_toc_tiers(ThemeTokens& t)
         ColorRGBA8 lo = t.window_bg, hi = t.text_primary, best = t.text_primary;
         for (int i = 0; i < 24; ++i) {
             const float k = static_cast<float>(i) / 23.0f;
-            ColorRGBA8 c = mix(t.window_bg, t.text_primary, k);
+            ColorRGBA8 c = mix_rgb(t.window_bg, t.text_primary, k);
             c.a = 255;
             if (contrast_ratio(c, t.bg_row_active) >= want) { best = c; break; }
             (void)lo; (void)hi;
@@ -376,10 +373,10 @@ void derive_toc_tiers(ThemeTokens& t)
     t.ink_3 = clamp_to(4.6f);
     // 发丝线：自定义主题按「对 bg_row_active ≥1.17 且对 window_bg ≥1.72」取最小 k
     // （预设走锁定 hex；这里的余量比预设多 0.02，因为它是算出来的不是锁定的）。
-    t.rule_hairline = mix(t.window_bg, t.text_primary, 0.26f);
+    t.rule_hairline = mix_rgb(t.window_bg, t.text_primary, 0.26f);
     for (int i = 0; i < 40; ++i) {
         const float k = 0.05f + 0.015f * static_cast<float>(i);
-        const ColorRGBA8 c = mix(t.window_bg, t.text_primary, k);
+        const ColorRGBA8 c = mix_rgb(t.window_bg, t.text_primary, k);
         if (contrast_ratio(c, t.bg_row_active) >= 1.17f && contrast_ratio(c, t.window_bg) >= 1.72f) {
             t.rule_hairline = c;
             break;
@@ -392,21 +389,14 @@ void derive_toc_tiers(ThemeTokens& t)
 // 不手挑常数——自定义主题自派 accent 时手挑值会静默破线（与发丝线 α 同型坑）。
 ColorRGBA8 derive_accent_hit(const ThemeTokens& t)
 {
-    auto mix = [](const ColorRGBA8& a, const ColorRGBA8& b, float k) -> ColorRGBA8 {
-        auto ch = [k](int x, int y) -> std::uint8_t {
-            const float v = static_cast<float>(x) + (static_cast<float>(y) - static_cast<float>(x)) * k;
-            return static_cast<std::uint8_t>(v < 0.0f ? 0.0f : (v > 255.0f ? 255.0f : v + 0.5f));
-        };
-        return ColorRGBA8{ 255, ch(a.r, b.r), ch(a.g, b.g), ch(a.b, b.b) };
-    };
     if (contrast_ratio(t.accent, t.accent_soft) >= 4.8f) return ColorRGBA8{ 255, t.accent.r, t.accent.g, t.accent.b };
     float lo = 0.0f, hi = 1.0f;
     for (int i = 0; i < 30; ++i) {
         const float mid = (lo + hi) / 2.0f;
-        if (contrast_ratio(mix(t.accent, t.text_primary, mid), t.accent_soft) >= 4.8f) hi = mid;
+        if (contrast_ratio(mix_rgb(t.accent, t.text_primary, mid), t.accent_soft) >= 4.8f) hi = mid;
         else lo = mid;
     }
-    return mix(t.accent, t.text_primary, hi);
+    return mix_rgb(t.accent, t.text_primary, hi);
 }
 
 ColorRGBA8 blend_hit_over(const ColorRGBA8& base, const ThemeTokens& t)

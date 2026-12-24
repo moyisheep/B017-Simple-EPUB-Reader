@@ -126,6 +126,13 @@ float luma(const ColorRGBA8& c);
 // WCAG 相对亮度对比度（1..21）。命中区文字必须 ≥ 4.5。
 float contrast_ratio(const ColorRGBA8& a, const ColorRGBA8& b);
 
+// 线性混色唯一实现（C26）：在 a→b 之间按 k 逐通道插值，输出继承 a.a。
+// 取整模式是差异轴而非实现分叉：Round = +0.5 四舍五入（全仓既有调用点），
+// Truncate = 截断（供百分整数域等历史口径在需要时对齐，不许按调用点再写一份）。
+enum class MixRounding { Round, Truncate };
+ColorRGBA8 mix_rgb(const ColorRGBA8& a, const ColorRGBA8& b, float k,
+                   MixRounding rounding = MixRounding::Round);
+
 // 把命中底叠到某个基色上（不透明度取 hit_bg.a）。纯计算，无状态。
 ColorRGBA8 blend_hit_over(const ColorRGBA8& base, const ThemeTokens& t);
 

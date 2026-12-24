@@ -1296,13 +1296,10 @@ void blend_find_hit_highlight(wxImage& frame, float dsf)
                 const float w = theme::hit_mask_weight(theme::luma(base), page_luma);
                 if (w <= 0.0f) continue;
                 const ColorRGBA8 out = theme::blend_hit_over(base, tk);
-                auto mix = [w](int a, int b) {
-                    const float v = static_cast<float>(a) + (static_cast<float>(b) - static_cast<float>(a)) * w;
-                    return static_cast<unsigned char>(v + 0.5f);
-                };
-                px[0] = mix(base.r, out.r);
-                px[1] = mix(base.g, out.g);
-                px[2] = mix(base.b, out.b);
+                const ColorRGBA8 mixed = theme::mix_rgb(base, out, w);
+                px[0] = mixed.r;
+                px[1] = mixed.g;
+                px[2] = mixed.b;
             }
         }
     }

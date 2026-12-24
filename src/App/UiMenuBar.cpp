@@ -32,14 +32,6 @@ wxColour rgba(const ColorRGBA8& c)
     return wxColour(c.r, c.g, c.b);
 }
 
-wxColour mix(const ColorRGBA8& a, const ColorRGBA8& b, float t)
-{
-    const auto lerp = [t](std::uint8_t x, std::uint8_t y) -> std::uint8_t {
-        return static_cast<std::uint8_t>(x + (y - x) * t + 0.5f);
-    };
-    return wxColour(lerp(a.r, b.r), lerp(a.g, b.g), lerp(a.b, b.b));
-}
-
 // 顶级标题 / 条目标签的助记符：单个 & 后字符为大写 ASCII 字母时返回之。
 wxChar mnemonic_char(const wxString& raw)
 {

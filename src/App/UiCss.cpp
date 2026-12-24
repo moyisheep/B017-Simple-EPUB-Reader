@@ -170,17 +170,6 @@ bool read_utf8_file(const std::string& path, std::string& out)
 
 } // namespace
 
-ColorRGBA8 mix_rgb(const ColorRGBA8& a, const ColorRGBA8& b, float k)
-{
-    const float kk = k < 0.f ? 0.f : (k > 1.f ? 1.f : k);
-    auto lerp = [kk](unsigned char x, unsigned char y) {
-        const float v = static_cast<float>(x) + (static_cast<float>(y) - static_cast<float>(x)) * kk;
-        return static_cast<unsigned char>(v + 0.5f);
-    };
-    // 注意 CharTypes 的构造顺序是 (a, r, g, b)，不是 RGBA。
-    return ColorRGBA8{ a.a, lerp(a.r, b.r), lerp(a.g, b.g), lerp(a.b, b.b) };
-}
-
 std::string theme_vars(const theme::ThemeTokens& t)
 {
     std::string css = ":root{";
@@ -212,12 +201,12 @@ std::string theme_vars(const theme::ThemeTokens& t)
     // 控件状态派生色（规范 §12.1）。只在此处生成，页面不得自造；
     // 追加在最后，既有变量与顺序一律不动。
     css += "--sr-st-hover:" + rgb_hex(t.hover_bg) + ";";
-    css += "--sr-st-press:" + rgb_hex(mix_rgb(t.window_bg, t.text_primary, 0.06f)) + ";";
-    css += "--sr-st-disabled:" + rgb_hex(mix_rgb(t.text_muted, t.window_bg, 0.55f)) + ";";
+    css += "--sr-st-press:" + rgb_hex(theme::mix_rgb(t.window_bg, t.text_primary, 0.06f)) + ";";
+    css += "--sr-st-disabled:" + rgb_hex(theme::mix_rgb(t.text_muted, t.window_bg, 0.55f)) + ";";
     // 错误页图标环（design-spec §8 给的是 Paper / Ink 两支具体色）——两支都等于
     // 「bg 与 ink 按 25% 混合」（与规范差 ≤2/255），所以 Sepia 用同一比例派生，
     // 不新增 token、也不在页面里写死颜色。
-    css += "--sr-ring:" + rgb_hex(mix_rgb(t.window_bg, t.text_primary, 0.25f)) + ";";
+    css += "--sr-ring:" + rgb_hex(theme::mix_rgb(t.window_bg, t.text_primary, 0.25f)) + ";";
     css += "}";
     return css;
 }

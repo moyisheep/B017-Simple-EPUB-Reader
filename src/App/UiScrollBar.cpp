@@ -22,15 +22,6 @@ wxColour rgba(const ColorRGBA8& c)
     return wxColour(c.r, c.g, c.b);
 }
 
-// 按 t∈[0,1] 在 a→b 间线性混色（不透明输出；自绘条无需 alpha）。
-wxColour mix(const ColorRGBA8& a, const ColorRGBA8& b, float t)
-{
-    const auto lerp = [t](std::uint8_t x, std::uint8_t y) -> std::uint8_t {
-        return static_cast<std::uint8_t>(x + (y - x) * t + 0.5f);
-    };
-    return wxColour(lerp(a.r, b.r), lerp(a.g, b.g), lerp(a.b, b.b));
-}
-
 // 矩形打点用（探针一行里给 x,y,w,h，省得脚本再拼）。
 std::string rect_text(const scrollbar::Rect& r)
 {
@@ -47,7 +38,7 @@ public:
         : wxPopupWindow(parent, wxBORDER_NONE)
     {
         SetBackgroundStyle(wxBG_STYLE_PAINT);
-        SetBackgroundColour(mix(theme::current().window_bg, theme::current().text_primary, 0.10f));
+        SetBackgroundColour(rgba(theme::mix_rgb(theme::current().window_bg, theme::current().text_primary, 0.10f)));
         Bind(wxEVT_PAINT, &ScrollBarHint::on_paint, this);
     }
 
@@ -152,7 +143,7 @@ private:
         wxAutoBufferedPaintDC dc(this);
         const ColorRGBA8& bg = theme::current().window_bg;
         const ColorRGBA8& fg = theme::current().text_primary;
-        dc.SetBackground(wxBrush(mix(bg, fg, 0.10f)));
+        dc.SetBackground(wxBrush(rgba(theme::mix_rgb(bg, fg, 0.10f))));
         dc.Clear();
         const wxSize sz = GetClientSize();
         dc.SetTextForeground(rgba(fg));
