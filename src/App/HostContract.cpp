@@ -3,6 +3,7 @@
 #include "HostInternal.h"
 #include "../Platform/StatsFormat.h"
 #include "../Platform/Platform.h"   // plat::ui_scale_factor：截图按设备像素分配位图
+#include "../Core/DurationFormat.h"   // C26：时长格式化唯一实现（首页/状态栏总时长）
 #include "FlowPlan.h"
 #include "../Book/ReadingRecorder.h"   // S1：坏库归档记录（进程级）
 #include "JobQueue.h"   // C2：资源预取统一走后台任务队列
@@ -3761,9 +3762,9 @@ void update_status_context()
         }
         if (g_cfg.status_item_visible("time") && g_recorder) {
             const int64_t sec = g_recorder->getBookTotalTime();
-            const bool en = (g_cfg.ui_lang == 2);
             segs.push_back({"time", (wxString::FromUTF8(std::string(lang::tr("status.reading_time")).c_str()) +
-                wxString::FromUTF8(homepage::format_total_time(sec, !en))).utf8_string()});
+                wxString::FromUTF8(duration_format::format_total_time(
+                    sec, duration_format::total_time_from_lang()))).utf8_string()});
         }
     }
     // 开书四段耗时（C18 常开测量）：本次开书真的闭合了才出现（未开书 / 开书中途为 -1）；

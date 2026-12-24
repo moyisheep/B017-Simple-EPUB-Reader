@@ -1,6 +1,8 @@
 // StatNumberFormat.cpp — 见头文件说明（§7.2 精度表与缺失语义）。
 #include "StatNumberFormat.h"
 
+#include "../Core/Lang.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -63,7 +65,7 @@ Parts format_duration(int64_t us)
         return out;
     }
     out.integer = integer_string(us / kUsPerMinute);
-    out.unit = "分";
+    out.unit = lang::tr_or("stats.chapter.unit.m", "分");
     return out;
 }
 
@@ -74,10 +76,10 @@ Parts format_duration_kpi(int64_t us)
     out.has_value = true;
     if (us >= kUsPerHour) {
         split_decimal(one_decimal(static_cast<double>(us) / static_cast<double>(kUsPerHour)), out);
-        out.unit = "小时";
+        out.unit = lang::tr_or("stats.chapter.unit.h", "小时");
     } else {
         out.integer = integer_string(us / kUsPerMinute);
-        out.unit = "分";
+        out.unit = lang::tr_or("stats.chapter.unit.m", "分");
     }
     return out;
 }
@@ -111,10 +113,10 @@ Parts format_words(int64_t words)
     out.has_value = true;
     if (words >= 10000) {
         split_decimal(one_decimal(static_cast<double>(words) / 10000.0), out);
-        out.unit = "万字";
+        out.unit = lang::tr_or("stats.unit.words_10k", "万字");
     } else {
         out.integer = integer_string(words);
-        out.unit = "字";
+        out.unit = lang::tr_or("stats.book.words_unit", "字");
     }
     return out;
 }
@@ -125,7 +127,7 @@ Parts format_days(int64_t days)
     Parts out;
     out.has_value = true;
     out.integer = integer_string(days);
-    out.unit = "天";
+    out.unit = lang::tr_or("stats.unit.day", "天");
     return out;
 }
 
