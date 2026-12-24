@@ -744,6 +744,8 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     g_host.active->lastError.clear();
     g_host.active->lastErrorKind = 0;
     g_host.active->homeActive = false;
+    g_host.startupOpening = false;   // SIMP-72：书已落地，骨架态结束
+    g_host.startupOpeningTitle.clear();
 
     // batch25：登记标签（快照语义）。同一身份键只登记一次；程序性页切换不重入。
     if (g_host.tabs)

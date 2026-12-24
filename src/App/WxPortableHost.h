@@ -71,6 +71,11 @@ void open_file_dialog();
 
 // 主页兜底（无书时渲染说明页；双击画布等价触发）。
 void show_homepage();
+// SIMP-72：启动即有目标（argv/拖放/恢复会话）时不画首页首帧——首帧画 window_bg +
+// 一行「正在打开」；bookName 为已知书名（空 = 未知，如续读最近一本）。反臂开关
+// SR_STARTUP_HOME_OLD=1 保留旧路径（首页首帧）。目标落空时调用 startup_open_cancel。
+void startup_open_begin(const std::string& bookName);
+void startup_open_cancel();
 // 设置页（独立窗口，HtmlPanel 渲染 HTML）打开/关闭（sr://prefs、sr://prefs/close）。
 void show_settings();
 void close_settings();

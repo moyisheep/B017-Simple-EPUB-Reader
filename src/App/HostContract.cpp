@@ -1059,6 +1059,20 @@ void render_current_chapter() {
         return;
     }
 
+    // SIMP-72：启动即有目标（argv/拖放/恢复会话）——首帧不画首页。保持无 doc/home 的
+    // 临时态（homeActive=false、doc_h=0、scroll_y=0），不进入下面的 homeActive 分支，
+    // 因此 home::load_data() 不会被调用；on_paint 画 window_bg + 一行正在打开。
+    if (!g_host.active->book && g_host.active->lastError.empty() && g_host.startupOpening) {
+        apply_toc_visibility();
+        g_host.active->doc.reset();
+        g_host.active->homeActive = false;
+        g_host.active->doc_h = 0.0f;
+        g_host.active->scroll_y = 0.0f;
+        if (g_host.canvas) g_host.canvas->Refresh(false);
+        sync_nav();
+        return;
+    }
+
     ensure_render_objects(w, h);
     // 不变量守卫：渲染期度量/目标/容器指针必须有效；失败记日志 + 面包屑后提前回退，不静默解引用。
     if (!obs::guard(g_host.active->metrics && g_host.active->target && g_host.active->container.get(),
@@ -1112,7 +1126,19 @@ void render_current_chapter() {
         // 自绘主页：文档置空，版式高度由面板自量；滚动量按设计像素（zoom 归一）。
         g_host.active->doc.reset();
         g_host.active->zoom = 1.0f;
-        if (!home::panel().data().loaded) home::panel().SetData(home::load_data());
+        if (!home::panel().data().loaded) {
+            const auto tLoad0 = std::chrono::steady_clock::now();
+            auto data = home::load_data();
+            const double loadMs = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - tLoad0).count();
+            if (std::getenv("SR_HOME_TRACE")) {
+                char buf[96];
+                std::snprintf(buf, sizeof(buf), "[home] load_data=%.2fms\n", loadMs);
+                plat::debug_log(buf);
+                std::fputs(buf, stderr);
+            }
+            home::panel().SetData(std::move(data));
+        }
         const double homeScale = g_host.canvas ? g_host.canvas->GetContentScaleFactor() : 1.0;
         g_host.active->doc_h = static_cast<float>(home::panel().Measure(w, h, homeScale));
         g_host.active->scroll_y = std::clamp(g_host.active->scroll_y, 0.0f,
@@ -1566,6 +1592,8 @@ void register_portable_contract()
         cancel_fullbook_impl();  // A1-1：开书失败终止在扫的全书扫描
         g_host.active->book.reset();
         g_host.active->homeActive = false;
+        g_host.startupOpening = false;   // SIMP-72：失败不再回骨架，落现有错误页
+        g_host.startupOpeningTitle.clear();
         if (g_recorder) g_recorder->flushAsync();
         render_current_chapter();
         set_status_error(g_host.active->lastError);   // 错误档 3500 ms，单写者
@@ -4250,9 +4278,30 @@ void open_file_dialog()
     if (dlg.ShowModal() == wxID_OK) open_book(std::string(dlg.GetPath().utf8_str()));
 }
 
-// ---- moved from wx_portable_host.cpp line 4810 ----
+// ---- started from wx_portable_host.cpp line 4810 ----
+// SIMP-72：启动即有目标时不画首页首帧。置位后 render_current_chapter 停在无书骨架态
+// （不进 homeActive、不读 home::load_data），首帧画 window_bg + 一行正在打开。
+void startup_open_begin(const std::string& bookName)
+{
+    if (std::getenv("SR_STARTUP_HOME_OLD") != nullptr) return;   // 反臂：保留旧的首页首帧路径
+    g_host.startupOpening = true;
+    g_host.startupOpeningTitle = bookName;
+    if (!bookName.empty()) apply_window_title(bookName, std::string());
+}
+
+// 目标落空（续读最近一本但统计库无书可开等）：清骨架态，回落正常首页（此时才读 home::load_data）。
+void startup_open_cancel()
+{
+    if (!g_host.startupOpening) return;
+    g_host.startupOpening = false;
+    g_host.startupOpeningTitle.clear();
+    render_current_chapter();
+}
+
 void show_homepage()
 {
+    g_host.startupOpening = false;
+    g_host.startupOpeningTitle.clear();
     cancel_fullbook_impl();  // A1-1：回主页终止在扫的全书扫描
     g_host.active->book.reset();
     // 回主页重算一次书目/统计（阅读时长与最近打开时间可能已变）。
