@@ -379,6 +379,14 @@ void Canvas::draw_bitmap(const Bitmap& bmp, int x, int y, bool use_mask)
     impl_->soft.blitRGBA(bmp.rgba(), bmp.width(), bmp.height(), x, y);
 }
 
+void Canvas::draw_bitmap_device(const Bitmap& bmp, int x, int y)
+{
+    if (!bmp.ok()) return;
+    const int px = static_cast<int>(std::lround(impl_->soft.mapX(x)));
+    const int py = static_cast<int>(std::lround(impl_->soft.mapY(y)));
+    impl_->soft.blitDevice(bmp.rgba(), bmp.width(), bmp.height(), px, py, false);
+}
+
 void Canvas::blit_from(Canvas& src, int x, int y, int w, int h, int sx, int sy)
 {
     (void)src; (void)x; (void)y; (void)w; (void)h; (void)sx; (void)sy;

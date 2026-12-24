@@ -14,11 +14,15 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace widgets {
+
+bool sdlui_dispatch_event(const SDL_Event& e);
 
 struct Widget::Impl {
     // 顶层状态（parent_ == nullptr）
@@ -179,7 +183,9 @@ void Widget::set_rect(Rect r)
 
 bool Widget::show(bool visible)
 {
-    if (visible_ == visible) return true;
+    // 顶层控件 visible_ 默认 true：show(true) 时窗口还没建，必须继续走下去建窗，
+    // 否则主窗永远不会 CreateWindow（实测：进程活着但没有窗口，采帧全空）。
+    if (visible_ == visible && (!visible || parent_ || impl_of(this)->window)) return true;
     visible_ = visible;
     if (!parent_) {
         auto* im = impl_of(this);
@@ -195,7 +201,16 @@ bool Widget::show(bool visible)
                 im->scale = want > 0.0 ? want : SDL_GetWindowDisplayScale(im->window);
                 if (im->scale <= 0.0) im->scale = 1.0;
                 im->surface = SDL_GetWindowSurface(im->window);
-                if (im->surface) { im->surf_w = im->surface->w; im->surf_h = im->surface->h; }
+                if (im->surface) {
+                    im->surf_w = im->surface->w; im->surf_h = im->surface->h;
+                    // 窗口表面真实像素 / 布局 DIP：两者不一致时（本机 125% 下 SDL 建出的
+                    // 窗口只有 819 px 而布局是 1024 DIP）按表面算倍率，否则整幅被裁掉右侧 20%。
+                    if (rect_.w > 0 && rect_.h > 0) {
+                        const double sx = static_cast<double>(im->surface->w) / rect_.w;
+                        const double sy = static_cast<double>(im->surface->h) / rect_.h;
+                        if (sx > 0.1 && sy > 0.1) im->scale = std::min(sx, sy);
+                    }
+                }
             }
         }
         if (im->window) {
@@ -267,7 +282,20 @@ bool Widget::is_fullscreen() const
 void Widget::close()
 {
     Widget* t = top_level();
-    if (t) t->show(false);
+    if (!t) return;
+    // 与系统关闭键同一条链：关窗请求 → 顶层 on_event → on_close_request（拆宿主/回写设置），
+    // 然后隐窗并退出主循环。重入时（处理器里再调 close）只隐窗 + 退出。
+    static bool s_dispatching = false;
+    if (!s_dispatching) {
+        s_dispatching = true;
+        SDL_Event ev{};
+        ev.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
+        if (SDL_Window* w = t->sdl_window()) ev.window.windowID = SDL_GetWindowID(w);
+        sdlui_dispatch_event(ev);
+        s_dispatching = false;
+    }
+    t->show(false);
+    App::instance().quit();
 }
 
 // ---------------------------------------------------------------------------
@@ -288,15 +316,40 @@ void paint_widget(Widget* w, Canvas& c, int ox, int oy)
     c.clear_clip();
 }
 
+namespace {
+void dump_tree_rec(widgets::Widget* w, int depth, std::string& out)
+{
+    for (int i = 0; i < depth; ++i) out += "  ";
+    char buf[160];
+    const widgets::Rect r = w->rect();
+    std::snprintf(buf, sizeof buf, "rect=(%d,%d %dx%d) vis=%d kids=%d\n", r.x, r.y, r.w, r.h,
+                  w->visible() ? 1 : 0, static_cast<int>(w->children().size()));
+    out += buf;
+    for (widgets::Widget* c : w->children()) dump_tree_rec(c, depth + 1, out);
+}
+}  // namespace
+
 void paint_top(Widget* t)
 {
     auto* im = impl_of(t);
     if (!im->window || !im->surface) return;
+    if (const char* dumpPath = std::getenv("SR_TREE_DUMP")) {
+        if (dumpPath[0]) {
+            std::string out;
+            dump_tree_rec(t, 0, out);
+            if (FILE* f = std::fopen(dumpPath, "wb")) {
+                std::fwrite(out.data(), 1, out.size(), f);
+                std::fclose(f);
+            }
+        }
+    }
     if (!im->dirty_all && im->dirty.empty()) return;
     if (!im->canvas) im->canvas = std::make_unique<Canvas>(im->surface, im->scale);
     Canvas& c = *im->canvas;
     c.clear(SDL_Color{0, 0, 0, 255});
-    paint_widget(t, c, 0, 0);
+    // 顶层控件的 rect 是「窗口在屏幕上的位置」，不能当画笔原点平移（否则整棵树被
+    // 窗口坐标再推一遍，实测 (256,28) 全窗错位）。
+    paint_widget(t, c, -t->rect().x, -t->rect().y);
     // 画布（RGBA straight）→ SDL 表面
     c.present(im->surface);
     SDL_UpdateWindowSurface(im->window);
@@ -436,6 +489,12 @@ void set_ui_scale(double scale) { g_ui_scale = scale > 0.0 ? scale : 0.0; }
 double ui_scale_factor()
 {
     if (g_ui_scale > 0.0) return g_ui_scale;
+    // 以主窗实际用的倍率（窗口表面像素 / 布局 DIP）为准，否则 App 层按 1.25 算出的
+    // 设备像素尺寸会和控件层的 0.8 打架（整帧按 1:1 落屏会放大 1.25 倍被裁）。
+    for (widgets::Widget* t : widgets::rt().tops) {
+        auto* im = widgets::impl_of(t);
+        if (im && im->window && im->scale > 0.0) return im->scale;
+    }
     const SDL_DisplayID d = SDL_GetPrimaryDisplay();
     float s = d ? SDL_GetDisplayContentScale(d) : 0.0f;
     if (s <= 0.0f) s = 1.0f;

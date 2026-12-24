@@ -41,7 +41,15 @@ void layout_host_tree() {
     widgets::Widget* frameW = root->parent();
     const widgets::Size sz = frameW ? frameW->rect().size() : root->rect().size();
     if (sz.x <= 0 || sz.y <= 0) return;
-    root->set_rect(widgets::Rect(0, 0, sz.x, sz.y));
+    // 菜单栏是 frame 的兄弟（不是 root 的子窗）：先给它顶部一行，root 再往下让出这块。
+    int top = 0;
+    if (g_host.uiBar && g_host.uiBar->parent() == frameW && g_host.uiBar->visible()) {
+        const int mh = g_host.uiBar->rect().h > 0 ? g_host.uiBar->rect().h : 28;
+        g_host.uiBar->set_rect(widgets::Rect(0, 0, sz.x, mh));
+        top = mh;
+    }
+    const int H = std::max(0, sz.y - top);
+    root->set_rect(widgets::Rect(0, top, sz.x, H));
     int y = 0;
     if (g_host.tabStrip && g_host.tabStrip->visible()) {
         const int th = g_host.tabStrip->rect().h > 0 ? g_host.tabStrip->rect().h : 34;
@@ -49,11 +57,12 @@ void layout_host_tree() {
         y = th;
     }
     const int sh = (g_host.statusRow && g_host.statusRow->visible()) ? g_host.statusRow->rect().h : 0;
-    g_host.splitter->set_rect(widgets::Rect(0, y, sz.x, std::max(0, sz.y - y - sh)));
-    if (g_host.statusRow && sh > 0) g_host.statusRow->set_rect(widgets::Rect(0, sz.y - sh, sz.x, sh));
+    g_host.splitter->set_rect(widgets::Rect(0, y, sz.x, std::max(0, H - y - sh)));
+    if (g_host.statusRow && sh > 0) g_host.statusRow->set_rect(widgets::Rect(0, H - sh, sz.x, sh));
     if (g_host.canvasWrap) {
         const widgets::Size ws = g_host.canvasWrap->rect().size();
-        const int sbw = (g_host.vscroll && g_host.vscroll->visible()) ? g_host.vscroll->rect().w : 0;
+        int sbw = (g_host.vscroll && g_host.vscroll->visible()) ? g_host.vscroll->rect().w : 0;
+        if (g_host.vscroll && g_host.vscroll->visible() && sbw <= 0) sbw = 12;   // 首次布局前宽还是 0
         if (g_host.canvas) g_host.canvas->set_rect(widgets::Rect(0, 0, std::max(0, ws.x - sbw), ws.y));
         if (g_host.vscroll) g_host.vscroll->set_rect(widgets::Rect(ws.x - sbw, 0, sbw, ws.y));
     }

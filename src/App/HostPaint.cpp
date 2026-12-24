@@ -789,7 +789,7 @@ static void present_display_frame(widgets::Canvas& dc, TabState* a, const widget
     if (!frame || !frame->ok() || !frame->data()) return;
     const widgets::Image& frameRef = *frame;
     widgets::Bitmap bmp(*frame);
-    if (bmp.ok()) dc.draw_bitmap(bmp, 0, 0);
+    if (bmp.ok()) dc.draw_bitmap_device(bmp, 0, 0);
 }
 
 // 命中即整帧落屏；任一可视单元未就绪/超高 → 整帧回退常规绘制（不留半帧）。

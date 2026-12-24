@@ -152,6 +152,8 @@ public:
     void draw_text(const std::wstring& text, int x, int y);
     void draw_text_rot90(const std::wstring& text, int x, int y);
     void draw_bitmap(const Bitmap& bmp, int x, int y, bool use_mask = false);
+    // 位图本身已是物理像素（整帧/条带）：按设备坐标 1:1 落，不再乘界面倍率。
+    void draw_bitmap_device(const Bitmap& bmp, int x, int y);
     Size measure_text(const std::wstring& text) const;
     Size measure_ink(const std::wstring& text) const;   // 墨迹包围盒（右端空白不计）
     void set_clip(Rect r);   // save + clip（配套 clear_clip）
