@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
+#include "DesignMetrics.h"
 
 namespace home {
 
@@ -67,14 +68,12 @@ constexpr int kFootPadNarrow  = 12;
 constexpr int kFeatureSpine   = 1;     // 强调书脊（最高那根，原型 .spine.dark）
 constexpr int kMaxRows        = 4;     // 数据侧最多取几本（书脊最多画 3 根）
 
-// 设计字号是 CSS 像素（96dpi 基准），字体接口收点值：1px = 0.75pt。
-double px(double design_px) { return design_px * 0.75; }
-
+// 设计字号是 DIP(px)，字体直接走像素字号（DesignMetrics.h）。
 // 字重：本后端只有「<600 = 常规 / ≥600 = 粗体」两档（SdlCompatDraw.cpp:60），
 // 规范里的 400/500 落在同一档、600/700 落在同一档；这里按规范写数值，不另造档位。
-wxFont weight_font(double design_px, int weight)
+wxFont weight_font(int design_px, int weight)
 {
-    wxFont f = uikit::Font(px(design_px));
+    wxFont f = uikit::FontPx(design_px);
     f.SetWeight(weight);
     return f;
 }
@@ -676,7 +675,7 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
     };
 
     // ---- 报头 ----
-    cv.Round(R(m_mark), W(1.5), s.accent);
+    cv.Round(R(m_mark), W(design_metrics::legacy::kRadius1_5d), s.accent);
     cv.Text(uikit::U8(d.title), X(m_wordmark.x), Y(m_wordmark.y), brandF, s.ink1);
     cv.Text(uikit::U8(d.subtitle), X(m_tagline.x), Y(m_tagline.y), tagF, s.ink3);
     {
@@ -686,7 +685,7 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
             if (m_hover == id) {
                 wxRect r = R(m_nav[i]);
                 r.Inflate(W(8), W(5));
-                cv.Round(r, W(6), s.hover);
+                cv.Round(r, W(design_metrics::kRadius6), s.hover);
             }
             put(uikit::U8(navLabel[i]), i == 0 ? f.navCta : f.nav,
                 i == 0 ? s.ink1 : s.ink2, m_nav[i], 0);

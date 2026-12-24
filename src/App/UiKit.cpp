@@ -38,6 +38,25 @@ wxFont Font(double pt, bool bold)
     return f;
 }
 
+wxFont FontPx(int px, bool bold)
+{
+    wxFont f = wxSystemSettings::GetFont(wxSYS_DEFAULT_GUI_FONT);
+    f.SetPixelSize(wxSize(0, px > 0 ? px : 1));
+    if (bold) f.MakeBold();
+    else if (f.GetWeight() != wxFONTWEIGHT_NORMAL) f.SetWeight(wxFONTWEIGHT_NORMAL);
+    return f;
+}
+
+wxFont FontPxExact(double px, bool bold)
+{
+    wxFont f = wxSystemSettings::GetFont(wxSYS_DEFAULT_GUI_FONT);
+    // 96dpi 下 1px = 0.75pt；与 pt×96/72 互为逆运算，逐位还原旧字号。
+    f.SetFractionalPointSize(px * 72.0 / 96.0);
+    if (bold) f.MakeBold();
+    else if (f.GetWeight() != wxFONTWEIGHT_NORMAL) f.SetWeight(wxFONTWEIGHT_NORMAL);
+    return f;
+}
+
 wxString U8(const std::string& s)
 {
     return wxString::FromUTF8(s.c_str());

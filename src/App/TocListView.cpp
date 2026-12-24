@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include "DesignMetrics.h"
 
 namespace {
 
@@ -320,7 +321,7 @@ void TocListView::FocusFilter()
 {
     // 承接器前景=背景=面板底色：只保留 1px 字符切片，字形与系统 caret 都不可见。
     m_sink.Style(uikit::Col(theme::current().window_bg), uikit::Col(theme::current().window_bg),
-                 uikit::Font(10.5));
+                 uikit::FontPx(design_metrics::kFontControl));
     m_sink.SetInsertion(static_cast<long>(m_sink.Value().length()));
     m_sink.Focus();
     UpdateSinkCaret();
@@ -372,7 +373,7 @@ void TocListView::UpdateSinkCaret()
     }
     const wxRect r = FilterRect();
     wxClientDC dc(this);
-    dc.SetFont(uikit::Font(10.5));
+    dc.SetFont(uikit::FontPx(design_metrics::kFontControl));
     const wxString val = m_sink.Value();
     const long caret = std::clamp<long>(m_sink.InsertionPoint(), 0,
                                         static_cast<long>(val.length()));
@@ -495,7 +496,7 @@ void TocListView::DrawFilterBar(wxDC& dc)
     // 输入态：**四边框与底色全邻取消**，只在行下沿留一条发丝线，
     // 它与目录列表同为「去线去框」语言，不再像一个表单控件。
 
-    const wxFont f = uikit::Font(10.5);
+    const wxFont f = uikit::FontPx(design_metrics::kFontControl);
     dc.SetFont(f);
     const int pad = std::max(6, Em() / 2);
     const wxString val = m_sink.Value();
@@ -2038,7 +2039,7 @@ void TocListView::OnDown(wxMouseEvent& e)
                      : FilterRect().Contains(p)) {
         FocusFilter();
         wxClientDC dc(this);
-        dc.SetFont(uikit::Font(10.5));
+        dc.SetFont(uikit::FontPx(design_metrics::kFontControl));
         const int pad = std::max(6, Em() / 2);
         const wxString val = m_sink.Value();
         const int local = p.x - FilterRect().x - pad + CaretShift(dc, FilterRect());

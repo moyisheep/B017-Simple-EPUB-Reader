@@ -59,6 +59,7 @@
 #include "PgMath.h"          // 分页设计 B：翻页整页 ±1 步进（pgmath::page_step）
 #include "../Render/SdlBackend.h"    // SR_PAINT_STATS：DrawProfile（后端无关，RenderInterfaces.h）
 #include "../Render/SdlFont.h"       // has_usable_font：字体全不可用时的降级判定
+#include "DesignMetrics.h"
 
 namespace ui_portable {
 
@@ -1404,7 +1405,7 @@ void on_paint_impl(wxPaintEvent&) {
             if (dot > 0) name = name.Left(static_cast<std::size_t>(dot));
             const wxString line = wxString::FromUTF8("正在打开《") + name + wxString::FromUTF8("》…");
             dc.SetTextForeground(uikit::Col(theme::current().text_secondary));
-            dc.SetFont(uikit::Font(13.0));
+            dc.SetFont(uikit::FontPxExact(design_metrics::legacy::kFont13));
             dc.SetBackgroundMode(wxBRUSHSTYLE_TRANSPARENT);
             const wxSize ts = dc.GetTextExtent(line);
             dc.DrawText(line, std::max(0, (w - ts.x) / 2), 24);
