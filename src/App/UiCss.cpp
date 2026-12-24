@@ -44,27 +44,26 @@ std::string rgb_hex(const Color4F& c)
 }
 
 // 内置基础样式（assets/ui/base.css 的编译期副本；运行期以文件为准）。
-const char* const kBuiltinBase = R"CSS(
-body{margin:0;padding:0;background:var(--sr-bg);color:var(--sr-text);
+const char* const kBuiltinBase = R"CSS(body{margin:0;padding:0;background:var(--sr-bg);color:var(--sr-text);
 font-family:"Segoe UI Variable Text","Segoe UI",-apple-system,
 "PingFang SC","Hiragino Sans GB","Microsoft YaHei UI",
 "Noto Sans CJK SC",sans-serif;font-size:14px;line-height:1.65;}
 a{color:var(--sr-accent);text-decoration:none;}
 a:hover{text-decoration:underline;}
 .sr-page{max-width:720px;margin:0 auto;padding:32px 24px 48px;}
-.sr-eyebrow{font-size:11px;font-weight:600;letter-spacing:1.2px;
+.sr-eyebrow{font-size:11px;font-weight:600;
 color:var(--sr-text2);margin:0 0 8px;}
-.sr-h1{font-size:20px;font-weight:600;letter-spacing:-0.2px;line-height:1.35;
+.sr-h1{font-size:20px;font-weight:600;line-height:1.35;
 margin:0 0 6px;color:var(--sr-text);}
 .sr-h2{font-size:15px;font-weight:600;line-height:1.5;margin:0 0 8px;
 color:var(--sr-text);}
-.sr-display{font-size:28px;font-weight:700;letter-spacing:-0.4px;
+.sr-display{font-size:28px;font-weight:700;
 line-height:1.2;color:var(--sr-text);}
 .sr-sub{font-size:13px;color:var(--sr-text2);margin:0 0 28px;}
-.sr-label{font-size:12px;color:var(--sr-text2);letter-spacing:0.2px;}
+.sr-label{font-size:12px;color:var(--sr-text2);}
 .sr-muted{color:var(--sr-text2);}
 .sr-hairline{height:1px;background:var(--sr-border);margin:20px 0;border:0;}
-.sr-section{font-size:12px;font-weight:600;letter-spacing:0.8px;
+.sr-section{font-size:12px;font-weight:600;
 color:var(--sr-text2);margin:32px 0 4px;padding-bottom:8px;
 border-bottom:1px solid var(--sr-border);}
 .sr-card{background:var(--sr-card);border:1px solid var(--sr-border);
@@ -77,7 +76,7 @@ color:var(--sr-text);text-decoration:none;}
 .sr-kv{padding:7px 0;}
 .sr-kv .sr-k{display:inline-block;min-width:96px;color:var(--sr-text2);font-size:12px;}
 .sr-kv .sr-v{color:var(--sr-text);font-size:14px;}
-.sr-num{font-size:24px;font-weight:600;letter-spacing:-0.3px;color:var(--sr-text);}
+.sr-num{font-size:24px;font-weight:600;color:var(--sr-text);}
 .sr-btn{display:inline-block;padding:7px 16px;border:1px solid var(--sr-border);
 border-radius:6px;color:var(--sr-text);background:transparent;
 text-decoration:none;font-size:13px;font-weight:500;margin-right:8px;}
@@ -185,7 +184,8 @@ std::string theme_vars(const theme::ThemeTokens& t)
 {
     std::string css = ":root{";
     css += "--sr-bg:" + rgb_hex(t.window_bg) + ";";
-    css += "--sr-card:" + rgb_hex(t.content_bg) + ";";
+    // 卡片底 = 抬升面（与自绘卡同一 token）；content_bg 是正文页底，Paper 下与 body 同色 CR 1.00。
+    css += "--sr-card:" + rgb_hex(t.bg_elevated) + ";";
     css += "--sr-inset:" + rgb_hex(t.status_bg) + ";";
     css += "--sr-sunken:" + rgb_hex(t.surface_sunken) + ";";
     css += "--sr-hover:" + rgb_hex(t.hover_bg) + ";";
@@ -214,10 +214,9 @@ std::string theme_vars(const theme::ThemeTokens& t)
     css += "--sr-st-hover:" + rgb_hex(t.hover_bg) + ";";
     css += "--sr-st-press:" + rgb_hex(mix_rgb(t.window_bg, t.text_primary, 0.06f)) + ";";
     css += "--sr-st-disabled:" + rgb_hex(mix_rgb(t.text_muted, t.window_bg, 0.55f)) + ";";
-    // 错误页图标环（design-spec §8 给的是 Paper / Ink 两支具体色）——两支都等于
-    // 「bg 与 ink 按 25% 混合」（与规范差 ≤2/255），所以 Sepia 用同一比例派生，
-    // 不新增 token、也不在页面里写死颜色。
-    css += "--sr-ring:" + rgb_hex(mix_rgb(t.window_bg, t.text_primary, 0.25f)) + ";";
+    // 错误页图标环 = 焦点环 token（五套预设各自 CR ≥ 3.0；旧的
+    // 「bg 与 ink 按 25% 混合」在五套主题上只有 1.57–2.03）。
+    css += "--sr-ring:" + rgb_hex(t.focus_ring) + ";";
     css += "}";
     return css;
 }
