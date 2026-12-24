@@ -65,8 +65,9 @@ namespace ui_portable {
 namespace {
 
 // 主题/夜间态指纹：任一影响帧像素的主题字段变化即令像素缓存失效。
-// 覆盖全部 token：缓存键必须包含它绘制所依赖的每一项颜色，否则只改文字/强调/
-// 边框的自定义主题会命中旧栅格，呈现「颜色只对了一部分」的半错状态。
+// 覆盖 ThemeTokens 的全部 token（kFieldCount 的 static_assert 会挡住新增字段漏登记）。
+// 缓存键必须包含它绘制所依赖的每一项颜色，否则只改某个 token 的自定义主题会命中
+// 旧栅格，呈现「颜色只对了一部分」的半错状态。
 std::uint64_t content_theme_key()
 {
     const auto& t = theme::current();
@@ -76,16 +77,26 @@ std::uint64_t content_theme_key()
         mix(c.r); mix(c.g); mix(c.b); mix(c.a);
     };
     const auto mixf = [&mix](const Color4F& c) {
-        mix(static_cast<std::uint8_t>(c.r * 255.0f));
-        mix(static_cast<std::uint8_t>(c.g * 255.0f));
-        mix(static_cast<std::uint8_t>(c.b * 255.0f));
-        mix(static_cast<std::uint8_t>(c.a * 255.0f));
+        const float vals[4] = { c.r, c.g, c.b, c.a };
+        for (float v : vals) {
+            std::uint32_t bits = 0;
+            std::memcpy(&bits, &v, sizeof(bits));
+            mix(static_cast<std::uint8_t>(bits & 0xFFu));
+            mix(static_cast<std::uint8_t>((bits >> 8) & 0xFFu));
+            mix(static_cast<std::uint8_t>((bits >> 16) & 0xFFu));
+            mix(static_cast<std::uint8_t>((bits >> 24) & 0xFFu));
+        }
     };
     mix8(t.window_bg); mix8(t.text_primary); mix8(t.text_secondary);
     mix8(t.accent); mix8(t.border); mix8(t.hover_bg); mix8(t.selection_bg);
     mix8(t.find_popup_bg); mix8(t.find_popup_border); mix8(t.find_popup_focus);
-    mix8(t.status_bg); mix8(t.accent_soft); mix8(t.track_bg);
+    mix8(t.status_bg); mix8(t.accent_soft); mix8(t.track_bg); mix8(t.hit_bg);
+    mix8(t.text_muted); mix8(t.rule_strong); mix8(t.surface_sunken);
+    mix8(t.danger); mix8(t.warning); mix8(t.success);
+    mix8(t.ink_1); mix8(t.ink_2); mix8(t.ink_3); mix8(t.rule_hairline); mix8(t.accent_hit);
+    mix8(t.bg_elevated); mix8(t.bg_row_active); mix8(t.focus_ring); mix8(t.shadow_rgb);
     mixf(t.content_bg);
+    mix(t.is_dark ? 1u : 0u);
     mix(night_remap_on() ? 1u : 0u);
     return h;
 }
