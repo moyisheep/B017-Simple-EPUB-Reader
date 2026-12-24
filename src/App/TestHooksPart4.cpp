@@ -1,6 +1,7 @@
 // SIMP-34 重构：TestHooks.cpp 的 poll_test_hooks_body() 按区段拆分（纯机械搬移）。
 // 本文件承载原 body 的第 4/4 段，块顺序与原文一致；没有任何逻辑改动。
 #include "TestHooksSupport.h"
+#include "NoticePage.h"
 
 #if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
 
@@ -1338,6 +1339,158 @@ void poll_hooks_part4(const std::string& dir)
             std::ofstream rf(dir + "sr_test_recflush_done.txt", std::ios::trunc);
             rf << "rec_id=" << (g_recorder ? g_recorder->m_book_record.id : -1) << "\n";
             rf << "done=1\n";
+        }
+    }
+    {
+        // SIMP-98：自绘提示页（错误页/空章页）取证。
+        // sr_test_notice_png.txt：首行输出名（落 shots/），第二行可选 宽x高。
+        if (std::filesystem::exists(dir + "sr_test_notice_png.txt")) {
+            std::string name, geom;
+            {
+                std::ifstream f(dir + "sr_test_notice_png.txt");
+                std::getline(f, name);
+                std::getline(f, geom);
+            }
+            std::filesystem::remove(dir + "sr_test_notice_png.txt", hookEc);
+            while (!name.empty() && (name.back() == 13 || name.back() == 10)) name.pop_back();
+            while (!geom.empty() && (geom.back() == 13 || geom.back() == 10)) geom.pop_back();
+            if (normalize_shot_name(name)) {
+                int lw = 0, lh = 0;
+                if (std::sscanf(geom.c_str(), "%dx%d", &lw, &lh) != 2 || lw <= 0 || lh <= 0) {
+                    const wxSize cs = g_host.canvas ? g_host.canvas->GetClientSize()
+                                                    : wxSize(1280, 800);
+                    lw = std::max(1, cs.GetWidth());
+                    lh = std::max(1, cs.GetHeight());
+                }
+                const double scale = g_host.canvas
+                    ? static_cast<double>(g_host.canvas->GetContentScaleFactor()) : 1.0;
+                const int pw = std::max(1, static_cast<int>(std::lround(lw * scale)));
+                const int ph = std::max(1, static_cast<int>(std::lround(lh * scale)));
+                std::string d = dir;
+                while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
+                const std::string out = fs_parent_u8(d) + "/shots/" + name;
+                bool ok = false;
+                {
+                    wxBitmap bmp(pw, ph, 24);
+                    if (bmp.IsOk()) {
+                        wxMemoryDC mdc(bmp);
+                        notice::panel().Paint(mdc, wxRect(0, 0, pw, ph), 0.0f, scale);
+                        mdc.SelectObject(wxNullBitmap);
+                        wxImage img = bmp.ConvertToImage();
+                        ok = img.IsOk() && img.SaveFile(wxString::FromUTF8(out.c_str()),
+                                                        wxBITMAP_TYPE_PNG);
+                    }
+                }
+                const notice::Panel& np = notice::panel();
+                std::ofstream rd(dir + "sr_test_notice_png_result.txt", std::ios::trunc);
+                if (rd) {
+                    rd << "ok=" << (ok ? 1 : 0) << " w=" << pw << " h=" << ph
+                       << " scale=" << scale << " kind=" << np.data().kind
+                       << " content_h=" << np.ContentHeight()
+                       << " col_w=" << np.col_width()
+                       << " ring=" << np.geom_ring().x << "," << np.geom_ring().y << ","
+                       << np.geom_ring().width << "," << np.geom_ring().height
+                       << " title_px=" << np.title_design_px() << " ring_px=" << np.ring_design_px()
+                       << " btn_h=" << np.button_design_h()
+                       << " title=" << np.geom_title().x << "," << np.geom_title().y << ","
+                       << np.geom_title().width << "," << np.geom_title().height
+                       << " body_lines=" << np.body_lines() << " path_lines=" << np.path_lines()
+                       << " actions=" << np.action_count();
+                    for (int i = 0; i < np.action_count(); ++i) {
+                        const wxRect a = np.geom_action(i);
+                        rd << " act" << i << "=" << a.x << "," << a.y << "," << a.width
+                           << "," << a.height << ":" << np.data().actions[static_cast<size_t>(i)].label;
+                    }
+                    rd << " out=" << out;
+                }
+                if (!ok) { std::string why; shot_written(out, why); }
+            }
+        }
+        // sr_test_notice_key.txt：每行一条 tab / shift-tab / enter / esc / dump。
+        // 走真键盘事件（WXK_* → 画布 KEY_DOWN handler），逐条记录提示页状态。
+        if (std::filesystem::exists(dir + "sr_test_notice_key.txt")) {
+            std::vector<std::string> cmds;
+            {
+                std::ifstream f(dir + "sr_test_notice_key.txt");
+                std::string line;
+                while (std::getline(f, line)) {
+                    while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+                    if (!line.empty()) cmds.push_back(line);
+                }
+            }
+            std::filesystem::remove(dir + "sr_test_notice_key.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_notice_key_done.txt", std::ios::trunc);
+            for (const std::string& c : cmds) {
+                int code = 0;
+                bool shift = false;
+                if (c == "tab") code = WXK_TAB;
+                else if (c == "shift-tab") { code = WXK_TAB; shift = true; }
+                else if (c == "enter") code = WXK_RETURN;
+                else if (c == "esc") code = WXK_ESCAPE;
+                if (code != 0 && g_host.canvas) {
+                    wxKeyEvent ev(wxEVT_KEY_DOWN, code);
+                    ev.SetEventObject(g_host.canvas);
+                    if (shift) ev.m_flags |= wxMouseEvent::FL_SHIFT;
+                    g_host.canvas->ProcessEvent(ev);
+                    if (wxTheApp) wxTheApp->Yield(true);
+                }
+                if (rf) {
+                    rf << "cmd=" << c
+                       << " kind=" << (g_host.active ? g_host.active->noticePage : -1)
+                       << " focus=" << notice::panel().Focus()
+                       << " home=" << ((g_host.active && g_host.active->homeActive) ? 1 : 0)
+                       << " book=" << ((g_host.active && g_host.active->book) ? 1 : 0)
+                       << " err=" << ((g_host.active && !g_host.active->lastError.empty()) ? 1 : 0)
+                       << "\n";
+                    rf.flush();
+                }
+            }
+            if (rf) rf << "done=1\n";
+        }
+        // sr_test_notice_timing.txt：首行路径；量从 open_book 到错误页状态就绪的毫秒数。
+        if (std::filesystem::exists(dir + "sr_test_notice_timing.txt")) {
+            std::string path;
+            {
+                std::ifstream f(dir + "sr_test_notice_timing.txt");
+                std::getline(f, path);
+            }
+            while (!path.empty() && (path.back() == '\r' || path.back() == '\n')) path.pop_back();
+            std::filesystem::remove(dir + "sr_test_notice_timing.txt", hookEc);
+            const auto t0 = std::chrono::steady_clock::now();
+            open_book(path);
+            double ms = -1.0;
+            for (int i = 0; i < 600; ++i) {
+                if (g_host.active && g_host.active->noticePage == notice::kPageError) {
+                    ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - t0).count();
+                    break;
+                }
+                if (wxTheApp) wxTheApp->Yield(true);
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            std::ofstream rf(dir + "sr_test_notice_timing_done.txt", std::ios::trunc);
+            if (rf) {
+                rf << "ms=" << ms
+                   << " kind=" << (g_host.active ? g_host.active->noticePage : -1)
+                   << " book=" << ((g_host.active && g_host.active->book) ? 1 : 0)
+                   << " err=" << ((g_host.active && !g_host.active->lastError.empty()) ? 1 : 0)
+                   << " actions=" << notice::panel().action_count() << "\n";
+            }
+        }
+        // sr_test_notice_legacy_html.txt：旧 HTML 错误页对照（首行 error/empty）。
+        // 只供取证/行数对比；生产链路已全部改自绘。
+        if (std::filesystem::exists(dir + "sr_test_notice_legacy_html.txt")) {
+            std::string which;
+            {
+                std::ifstream f(dir + "sr_test_notice_legacy_html.txt");
+                std::getline(f, which);
+            }
+            std::filesystem::remove(dir + "sr_test_notice_legacy_html.txt", hookEc);
+            const std::string html = (which == "empty")
+                ? compose_empty_chapter_html()
+                : compose_error_html(g_host.active->lastFailure);
+            std::ofstream f(dir + "sr_test_notice_legacy.html", std::ios::binary);
+            if (f) f.write(html.data(), static_cast<std::streamsize>(html.size()));
         }
     }
 }

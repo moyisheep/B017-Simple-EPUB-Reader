@@ -110,6 +110,12 @@ ThemeTokens build(const ColorRGBA8& bg, const ColorRGBA8& fg, const ColorRGBA8& 
     // 目录三级文字栈 + 发丝线：按**本主题自己的 window_bg / bg_row_active** 单源派生，
     // 不读全局预设（否则自定义浅色主题会拿 Paper 档色配自己的底，实测 CR 3.86）。
     theme::derive_toc_tiers(t);
+    // 控件边界：对窗底 ≥3.0（WCAG 1.4.11），最小混合比例反解。
+    t.border_control = fg;
+    for (int i = 1; i <= 24; ++i) {
+        ColorRGBA8 c = mix(bg, fg, static_cast<float>(i) / 24.0f);
+        if (theme::contrast_ratio(c, bg) >= 3.0f) { t.border_control = c; break; }
+    }
     return t;
 }
 

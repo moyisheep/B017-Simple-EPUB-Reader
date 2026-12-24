@@ -16,7 +16,7 @@ WidgetStyle style_for(WidgetState state, WidgetRole role, const theme::ThemeToke
 {
     WidgetStyle s;
     s.fill = t.window_bg;
-    s.border = t.rule_strong;
+    s.border = t.border_control;
     s.text = t.text_secondary;
     s.focus_ring = kNoRing;
     s.draw_border = true;
@@ -32,7 +32,7 @@ WidgetStyle style_for(WidgetState state, WidgetRole role, const theme::ThemeToke
         break;
     case WidgetRole::text_action:
         s.fill = t.window_bg;
-        s.border = t.rule_strong;
+        s.border = t.border_control;
         s.text = t.text_secondary;
         s.draw_border = false;
         break;

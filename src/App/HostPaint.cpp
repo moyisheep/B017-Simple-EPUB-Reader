@@ -15,6 +15,7 @@
 #include "AppTheme.h"        // 阶段B/E：主题应用与配置镜像回写
 #include "SettingsWindow.h"  // 设置页独立窗口（全自绘）
 #include "UiKit.h"           // 自绘控件套件（查找浮层）
+#include "NoticePage.h"      // 错误页/空章页自绘面板
 #include "UiScrollBar.h"        // 自绘滚动条（不抢 wx 焦点）
 #include "ScrollMarks.h"       // 轨道上的章节分隔刻度（纯几何）
 #include "UiMenuBar.h"          // 自绘菜单顶栏 + 主题化右键菜单弹层
@@ -95,6 +96,7 @@ std::uint64_t content_theme_key()
     mix8(t.danger); mix8(t.warning); mix8(t.success);
     mix8(t.ink_1); mix8(t.ink_2); mix8(t.ink_3); mix8(t.rule_hairline); mix8(t.accent_hit);
     mix8(t.bg_elevated); mix8(t.bg_row_active); mix8(t.focus_ring); mix8(t.shadow_rgb);
+    mix8(t.border_control);
     mixf(t.content_bg);
     mix(t.is_dark ? 1u : 0u);
     mix(night_remap_on() ? 1u : 0u);
@@ -1373,6 +1375,13 @@ void on_paint_impl(wxPaintEvent&) {
     const bool openingWait = !g_host.active->homeActive && open_first_frame_pending() &&
                              !g_host.active->doc && g_host.active->book != nullptr &&
                              g_host.active->lastError.empty();
+
+    // 自绘提示页（错误页/空章页）：与主页同口径，不走 litehtml / 目标缓冲。
+    if (g_host.active->noticePage != 0) {
+        notice::panel().Paint(dc, wxRect(0, 0, w, h), g_host.active->scroll_y,
+                              static_cast<double>(dsf));
+        return;
+    }
 
     // 自绘主页：不走 Skia 目标缓冲（无 litehtml 文档），直接用画布 DC 绘制整页。
     if (g_host.active->homeActive || openingWait) {

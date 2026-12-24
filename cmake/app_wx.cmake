@@ -109,6 +109,7 @@ if(SIMPLEADER_BUILD_WX)
         src/App/PrelayoutController.cpp
         src/App/TocPanel.cpp
         src/App/HomePanel.cpp
+        src/App/NoticePage.cpp
         src/App/TabsController.cpp
         src/App/TestHooks.cpp
         src/App/TestHooksPart1.cpp
@@ -147,6 +148,7 @@ if(SIMPLEADER_BUILD_WX)
             src/App/PrelayoutController.cpp
             src/App/TocPanel.cpp
             src/App/HomePanel.cpp
+            src/App/NoticePage.cpp
             src/App/TabsController.cpp
             src/App/TestHooks.cpp
             src/App/HostImageUtil.cpp

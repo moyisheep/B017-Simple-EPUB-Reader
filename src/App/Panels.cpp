@@ -15,6 +15,7 @@
 #include "SettingsWindow.h"          // 设置页：全自绘界面（PNG 取证）
 #include "StatsWindow.h"             // 统计页：全自绘界面（书目/章节拆分与排序）
 #include "UiKit.h"                   // 查找命中列表：统一字体与配色
+#include "NoticePage.h"               // 错误页/空章页：自绘面板的数据构造
 #include "ErrorReport.h"              // 错误页：结构化失败字段（错误码/阶段/文件/细节）
 #include "../Platform/DebugLog.h"     // 排障：错误页几何链路日志（SR_ERR_TRACE=1）
 #include <wx/app.h>                  // CallAfter（litehtml 事件栈外处理动作）
@@ -1330,3 +1331,54 @@ bool dump_about_page_png(const std::string& path_utf8, int w, int h)
 }
 
 } // namespace ui_portable
+
+// ---------------------------------------------------------------------------
+// 自绘提示页的数据构造（文案与旧 HTML 页同源：pick_error_copy + lang）。
+// ---------------------------------------------------------------------------
+namespace notice {
+
+Data build_error_data(const notify::LoadFailureInfo& failure)
+{
+    using namespace ui_portable;
+    const ErrorCopy copy = pick_error_copy(failure.kind);
+    Data d;
+    d.kind = kPageError;
+    d.eyebrow = std::string(lang::tr_or("msg.err_state_prefix", "错误")) + " · " +
+                std::string(lang::tr_or("msg.err_state_kind", copy.state));
+    d.title = std::string(lang::tr_or("msg.err_title", copy.title));
+    d.body = std::string(copy.desc);
+    d.cause = std::string(lang::tr_or("msg.err.cause_label", "可能原因")) + "：" +
+              std::string(lang::tr_or(copy.causeKey, copy.causeDef));
+    const std::string shown = errorreport::shorten_path(failure.file);
+    if (!shown.empty()) {
+        d.fileLabel = std::string(lang::tr_or("msg.err.label_file", "涉及文件"));
+        d.filePath = shown;
+    }
+    const std::string lblRetry = std::string(lang::tr_or("msg.err.action_retry", "重试"));
+    const std::string lblOpen = std::string(lang::tr_or("msg.err.action_open", "打开其他文件"));
+    const std::string lblCopy = std::string(lang::tr_or("msg.err.action_copy", "复制错误信息"));
+    const std::string lblHome = std::string(lang::tr_or("msg.err.action_home", "返回首页"));
+    if (!shown.empty()) d.actions.push_back({ lblRetry, "sr://error/retry", true });
+    d.actions.push_back({ lblOpen, "sr://open", shown.empty() });
+    d.actions.push_back({ lblCopy, "sr://error/copy", false });
+    d.actions.push_back({ lblHome, "sr://home", false });
+    d.hint = "Esc " + lblHome;
+    return d;
+}
+
+Data build_empty_chapter_data()
+{
+    using namespace ui_portable;
+    Data d;
+    d.kind = kPageEmptyChapter;
+    d.eyebrow = std::string(lang::tr_or("chapter.empty.eyebrow", "空章节"));
+    d.title = std::string(lang::tr_or("chapter.empty.title", "本章无内容"));
+    d.body = std::string(lang::tr_or("chapter.empty.text",
+                                     "该章节没有可显示的文本内容。可尝试翻到上一章/下一章，或检查书籍文件是否完整。"));
+    d.actions.push_back({ std::string(lang::tr_or("chapter.empty.prev", "上一章")), "sr://prev", false });
+    d.actions.push_back({ std::string(lang::tr_or("chapter.empty.next", "下一章")), "sr://next", false });
+    d.hint = std::string("Esc ") + std::string(lang::tr_or("msg.err.action_home", "返回首页"));
+    return d;
+}
+
+} // namespace notice

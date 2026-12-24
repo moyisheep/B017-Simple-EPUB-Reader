@@ -346,6 +346,10 @@ struct TabState {
 
     // 状态位
     bool homeActive = false;
+    // 自绘提示页整页模式（0 无 / 1 错误页 / 2 空章页，见 NoticePage.h）：与 homeActive 同级，
+    // 不建 litehtml 文档；noticeSpine 记该空章页对应的 spine（换章即退出提示页）。
+    int noticePage = 0;
+    int noticeSpine = -1;
     std::string lastError;
     int lastErrorKind = 0;
     // 结构化失败信息（错误码/阶段/涉及文件/技术细节）；空 = 本次失败未带结构化信息，

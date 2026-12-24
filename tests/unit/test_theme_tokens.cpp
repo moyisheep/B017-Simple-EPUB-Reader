@@ -66,7 +66,8 @@ Expect expect_for(int id)
     case theme::GREEN:
         return Expect{ rgb(86, 97, 74), rgb(150, 48, 31), rgb(110, 76, 14), rgb(53, 102, 63) };
     case theme::CONTRAST:
-        return Expect{ rgb(168, 168, 168), rgb(163, 51, 39), rgb(122, 84, 16), rgb(44, 99, 64) };
+        // SIMP-65：Contrast 语义色对纯黑从 2.97–3.10 提到 ≥6.9。
+        return Expect{ rgb(168, 168, 168), rgb(233, 112, 94), rgb(224, 137, 74), rgb(127, 203, 152) };
     default:
         return Expect{ rgb(110, 110, 110), rgb(163, 51, 39), rgb(122, 84, 16), rgb(44, 99, 64) };
     }
@@ -92,6 +93,7 @@ void check_alive(const theme::ThemeTokens& t, const char* who)
         { "hit_bg", &t.hit_bg },
         { "text_muted", &t.text_muted },
         { "rule_strong", &t.rule_strong },
+        { "border_control", &t.border_control },
         { "surface_sunken", &t.surface_sunken },
         { "danger", &t.danger },
         { "warning", &t.warning },
@@ -142,6 +144,8 @@ void check_alive(const theme::ThemeTokens& t, const char* who)
         { "rule_hairline/bg_row_active", t.rule_hairline, t.bg_row_active, 1.15f },
         { "accent_hit/accent_soft", t.accent_hit, t.accent_soft, 4.5f },
         { "accent_hit/window_bg", t.accent_hit, t.window_bg, 4.5f },
+        // 控件边界（输入框/按钮/复选）对窗底 ≥3.0（WCAG 1.4.11）。
+        { "border_control/window_bg", t.border_control, t.window_bg, 3.0f },
     };
     for (const CrCheck& c : checks) {
         const float v = theme::contrast_ratio(c.fg, c.bg);
