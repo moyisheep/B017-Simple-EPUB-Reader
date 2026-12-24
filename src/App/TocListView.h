@@ -229,6 +229,7 @@ private:
     int ContentW() const;
     int RowAt(const wxPoint& p) const;
     wxRect BarRect() const;
+    wxRect BarHitRect() const;   // SIMP-97：≥24 DIP 透明热区（视觉条宽不变）
     wxRect ThumbRect() const;
     // 右侧折叠列：20 DIP（比 8 DIP 图标宽，鼠标/手指都够得着）。
     // 标题截断、指示器绘制与点击判定共用它，所以三者不会错位。

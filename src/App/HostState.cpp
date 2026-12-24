@@ -480,6 +480,56 @@ ReadingAnchor capture_reading_anchor()
     return anchor;
 }
 
+// SIMP-97：视口最上方可见文本项的首字节偏移（重排保位置锚点）。
+bool visible_top_text_offset(std::uint32_t& out)
+{
+    TabState* a = g_host.active;
+    if (!a || !a->book || !a->doc) return false;
+    ensure_text_index();
+    const ChapterTextIndex& ix = a->textIndex;
+    if (!ix.ready || ix.item_count() == 0 || ix.doc != a->doc.get()) return false;
+    const float y = a->scroll_y;
+    int best = -1;
+    float bestY = 1.0e9f;
+    for (std::size_t i = 0; i < ix.item_count(); ++i) {
+        if (ix.bh[i] <= 0.0f) continue;
+        if (ix.by[i] + ix.bh[i] <= y + 0.5f) continue;
+        if (ix.by[i] < bestY) { bestY = ix.by[i]; best = static_cast<int>(i); }
+    }
+    if (best < 0) return false;
+    out = ix.item_begin[static_cast<std::size_t>(best)];
+    return true;
+}
+
+// SIMP-97：重排保位置锚点。改排版前取当前视口最上方可见文本项的首字节偏移；
+// 重排后按同一偏移回滚（nav_go_anchor 是导航单一出口）。反臂 SR_KEEP_POS_OLD=1。
+void capture_reflow_anchor()
+{
+    TabState* a = g_host.active;
+    if (!a) return;
+    a->reflowAnchorValid = false;
+    a->reflowAnchorSpine = a->cur_spine;
+    if (std::getenv("SR_KEEP_POS_OLD")) return;
+    std::uint32_t off = 0;
+    if (!visible_top_text_offset(off)) return;
+    a->reflowAnchorValid = true;
+    a->reflowAnchorOffset = off;
+}
+
+void apply_reflow_anchor_if_pending()
+{
+    TabState* a = g_host.active;
+    if (!a || !a->reflowAnchorValid) return;
+    if (!a->book || !a->doc || a->cur_spine != a->reflowAnchorSpine) return;
+    float y = 0.0f;
+    if (!text_offset_y(a->reflowAnchorOffset, y)) {
+        a->reflowAnchorValid = false;
+        return;
+    }
+    a->reflowAnchorValid = false;
+    nav_go_anchor(a->cur_spine, static_cast<double>(y));
+}
+
 void update_anchor_record()
 {
     if (!g_recorder) return;

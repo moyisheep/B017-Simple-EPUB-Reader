@@ -245,6 +245,12 @@ struct TabState {
     double navTargetLocal = 0.0;
     double navTargetLineH = 0.0;   // 目标行的行高（验收判据「误差 ≤1 行高」用）
 
+    // SIMP-97：字号/行距/版宽变化保位置——改前抓视口首字符 (spine, 文本字节偏移)，
+    // 重排落地后按 text_offset_y 回到同一字符（reading-view-plan §二.4）。
+    bool          reflowAnchorValid = false;
+    int           reflowAnchorSpine = -1;
+    std::uint32_t reflowAnchorOffset = 0;
+
     // 左键手势：按下点（客户区）+ 是否已越过拖动阈值。点击与拖动分离后，
     // 单击不再清选区/起选区，链接点击不受影响。
     bool      selArmed = false;

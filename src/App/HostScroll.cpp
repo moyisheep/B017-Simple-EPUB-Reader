@@ -376,6 +376,8 @@ static void smooth_dbg_log(const char* tag, double dt, int step, float y) {
 
 static bool smooth_scroll_allowed() {
     if (!g_cfg.enableScrollAnimation) return false;
+    // SIMP-97（WCAG 动效降级）：系统「减少动画」时平滑滚动直接跳落点。
+    if (plat::ui_reduce_motion()) return false;
     if (!g_host.canvas || !g_host.active || !g_host.active->doc) return false;
     if (g_host.active->homeActive) return false;
     if (g_cfg.autoscroll_px > 0) return false;

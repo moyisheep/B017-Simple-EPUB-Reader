@@ -57,6 +57,10 @@ enum class Action {
     LineRight,
     DocTop,
     DocBottom,
+    DocTopGlobal,      // Ctrl+Home：全书首（两模式都生效）
+    DocBottomGlobal,   // Ctrl+End：全书末（两模式都生效）
+    LineSpacingNext,   // Ctrl+Shift+=：行距三档 +1
+    LineSpacingPrev,   // Ctrl+Shift+-：行距三档 -1
     FindNext,
     FindPrev,
     CopySelection,

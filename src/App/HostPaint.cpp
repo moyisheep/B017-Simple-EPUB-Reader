@@ -34,6 +34,8 @@
 #include <filesystem>
 #include <fstream>
 #include <cmath>
+#include <cstdlib>
+#include <wx/graphics.h>
 #include <thread>
 #include <chrono>
 #include <condition_variable>
@@ -1329,6 +1331,8 @@ void on_paint(wxPaintEvent& e)
     }
 }
 
+static wxTimer* g_openRingTimer = nullptr;   // SIMP-97：加载环重绘节拍（仅等待期运行）
+
 void on_paint_impl(wxPaintEvent&) {
     const auto t0 = std::chrono::steady_clock::now();
     if (!g_host.canvas) return;
@@ -1371,9 +1375,12 @@ void on_paint_impl(wxPaintEvent&) {
     // 首帧内容能画的那一刻才切走（就是原来的 homeActive = false 时机，本笔不改状态机）。
     // 为什么在画布侧而不是状态侧：等待期主线程本来就空着（实测 5 帧、每帧
     // text=0/draw=0），所以这里多画一页正好填上那段白屏，且不会拖慢建档路径。
-    const bool openingWait = !g_host.active->homeActive && open_first_frame_pending() &&
+    const bool openingWait = (!g_host.active->homeActive && open_first_frame_pending() &&
                              !g_host.active->doc && g_host.active->book != nullptr &&
-                             g_host.active->lastError.empty();
+                             g_host.active->lastError.empty()) ||
+                            // 取证旋钮：在书已加载后强制进入等待期画面（只测 150/1500 门控）。
+                            (std::getenv("SR_FORCE_OPENING_WAIT") != nullptr &&
+                             g_host.active->book != nullptr && g_host.active->lastError.empty());
 
     // 自绘主页：不走 Skia 目标缓冲（无 litehtml 文档），直接用画布 DC 绘制整页。
     if (g_host.active->homeActive || openingWait) {
@@ -1389,17 +1396,80 @@ void on_paint_impl(wxPaintEvent&) {
             plat::debug_log(buf);
             std::fputs(buf, stderr);
         }
+        if (!openingWait && g_openRingTimer && g_openRingTimer->IsRunning()) g_openRingTimer->Stop();
         if (openingWait) {
-            // 一行状态：次要色、副信息字号，不弹窗、不遮罩、不加框（ui-design-rules §1/§2）。
-            wxString name = wxString::FromUTF8(g_host.active->title.c_str());
-            const int dot = name.Find(wxT('.'), true);
-            if (dot > 0) name = name.Left(static_cast<std::size_t>(dot));
-            const wxString line = wxString::FromUTF8("正在打开《") + name + wxString::FromUTF8("》…");
-            dc.SetTextForeground(uikit::Col(theme::current().text_secondary));
-            dc.SetFont(uikit::FontPxExact(design_metrics::legacy::kFont13));
-            dc.SetBackgroundMode(wxBRUSHSTYLE_TRANSPARENT);
-            const wxSize ts = dc.GetTextExtent(line);
-            dc.DrawText(line, std::max(0, (w - ts.x) / 2), 24);
+            // SIMP-97（reading-view-plan §二.4）：等待期反馈按 150 ms / 1500 ms 门控——
+            // <150 不出任何东西；≥150 出 14 DIP 细环（§18.2，描边 1.5，800 ms/圈）；
+            // ≥1500 再出「正在打开《…》…」一行（环在文案左 8 DIP）。reduce-motion 下停转。
+            double waitMs = open_wait_elapsed_ms();
+            if (const char* fake = std::getenv("SR_OPEN_WAIT_FAKE_MS"))
+                waitMs = std::atof(fake);
+            const bool reduce = plat::ui_reduce_motion();
+            const bool wantRing = waitMs >= 150.0;
+            if (g_host.canvas && !reduce && (openingWait)) {
+                if (!g_openRingTimer) {
+                    g_openRingTimer = new wxTimer(g_host.canvas, wxID_HIGHEST + 118);
+                    g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) {
+                        if (g_host.canvas) g_host.canvas->Refresh(false);
+                    }, wxID_HIGHEST + 118);
+                }
+                if (!wantRing && !g_openRingTimer->IsRunning()) {
+                    // 150 ms 之前也要有一次唤醒：到点把环画出来。
+                    g_openRingTimer->Start(std::max(1, static_cast<int>(150.0 - waitMs) + 1), true);
+                } else if (wantRing && !g_openRingTimer->IsRunning()) {
+                    g_openRingTimer->Start(60);
+                }
+            } else if (!wantRing && g_openRingTimer && g_openRingTimer->IsRunning()) {
+                g_openRingTimer->Stop();
+            }
+            if (wantRing) {
+                wxString name = wxString::FromUTF8(g_host.active->title.c_str());
+                const int dot = name.Find(wxT('.'), true);
+                if (dot > 0) name = name.Left(static_cast<std::size_t>(dot));
+                const wxString line = wxString::FromUTF8("正在打开《") + name + wxString::FromUTF8("》…");
+                const bool showText = waitMs >= 1500.0;
+                const int ringD = 14;
+                int tx = 0, ty = 24;
+                int textW = 0, textH = 0;
+                if (showText) {
+                    dc.SetFont(uikit::Font(13.0));
+                    const wxSize ts = dc.GetTextExtent(line);
+                    textW = ts.x;
+                    textH = ts.y;
+                    const int total = ringD + 8 + textW;
+                    tx = std::max(0, (w - total) / 2) + ringD + 8;
+                }
+                const int ringX = showText ? std::max(0, (w - (ringD + 8 + textW)) / 2)
+                                           : std::max(0, (w - ringD) / 2);
+                const int ringY = 24 + std::max(0, (textH - ringD) / 2);
+                const double cx = ringX + ringD / 2.0;
+                const double cy = ringY + ringD / 2.0;
+                const double r = (ringD - 1.5) / 2.0;
+                const double phase = reduce ? 0.0
+                    : std::fmod(waitMs / 800.0, 1.0) * 2.0 * 3.14159265358979323846;
+                // SdlCompat 的 wxGraphicsPath 没有 AddArc：用 24 段折线画 270° 弧。
+                if (wxGraphicsContext* gc = wxGraphicsContext::Create(dc)) {
+                    gc->SetPen(wxPen(uikit::Col(theme::current().text_secondary), 2));
+                    const int seg = 24;
+                    double px = cx + r * std::cos(phase);
+                    double py = cy + r * std::sin(phase);
+                    for (int i = 1; i <= seg; ++i) {
+                        const double a = phase + 1.5 * 3.14159265358979323846 *
+                                                     static_cast<double>(i) / seg;
+                        const double nx = cx + r * std::cos(a);
+                        const double ny = cy + r * std::sin(a);
+                        gc->DrawLine(px, py, nx, ny);
+                        px = nx;
+                        py = ny;
+                    }
+                    delete gc;
+                }
+                if (showText) {
+                    dc.SetTextForeground(uikit::Col(theme::current().text_secondary));
+                    dc.SetBackgroundMode(wxBRUSHSTYLE_TRANSPARENT);
+                    dc.DrawText(line, tx, ty);
+                }
+            }
         }
         g_paintHome.fetch_add(1, std::memory_order_relaxed);
         paint_stats_log(0.0, 0.0, 0.0, 0.0, 0.0, homeMs, 0.0, 3);

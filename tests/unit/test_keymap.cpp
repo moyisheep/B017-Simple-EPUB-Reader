@@ -85,9 +85,13 @@ int main()
     b = hit(g(' ', false, true));
     check(b && b->action == keymap::Action::PagePrev, "Shift+Space -> page_prev");
     b = hit(g(cmds::Key_Home, true));
-    check(b && b->action == keymap::Action::DocTop, "Ctrl+Home -> doc_top");
+    check(b && b->action == keymap::Action::DocTopGlobal, "Ctrl+Home -> doc_top_global");
     b = hit(g(cmds::Key_End, true));
-    check(b && b->action == keymap::Action::DocBottom, "Ctrl+End -> doc_bottom");
+    check(b && b->action == keymap::Action::DocBottomGlobal, "Ctrl+End -> doc_bottom_global");
+    b = hit(g('=', true, true));
+    check(b && b->action == keymap::Action::LineSpacingNext, "Ctrl+Shift+= -> line_spacing_next");
+    b = hit(g('-', true, true));
+    check(b && b->action == keymap::Action::LineSpacingPrev, "Ctrl+Shift+- -> line_spacing_prev");
     b = hit(g(cmds::Key_F3));
     check(b && b->action == keymap::Action::FindNext, "F3 -> find_next");
     b = hit(g(cmds::Key_F3, false, true));

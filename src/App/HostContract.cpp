@@ -262,6 +262,16 @@ float viewport_h_doc() {
 }
 void update_viewport_geometry();  // 声明见 HostInternal.h（SIMP-22：视图接缝也要调它）
 
+// reading-view-plan §二.3：步长按行高取整（f16/1.7 => 27.2 DIP；滚轮 3×、PgDn 重叠 1×）。
+// 不设上限：夹到 120 会让 f72 单格只走 0.98 行（plan §二.3 明示）。
+float reading_line_h_doc() {
+    return static_cast<float>(g_cfg.font_size) * std::max(1.0f, g_cfg.line_height);
+}
+
+int wheel_notch_step_px() {
+    return std::max(40, static_cast<int>(std::lround(3.0 * static_cast<double>(reading_line_h_doc()))));
+}
+
 // 分页设计 B：连续/分页正交轴（setting.toml [reading_view] continuous 为权威）。
 // 与四模式自由组合；page_mode 只是本轴向既有 pg_*/scroll 链路的镜像。
 bool continuous_active() {
@@ -389,7 +399,45 @@ bool repeat_owns_action(keymap::Action a)
 // Esc 链在本块之后定义（它要看画布之外的窗口/浮层状态）。
 static bool esc_chain();
 static bool toggle_fullscreen_bridge();
+void jump_to_global(double g);
 
+// reading-view-plan §二.2/§二.5：全书首末与行距三档（键位在 KeyMap.cpp）。
+static constexpr float kLineSpacingTiers[3] = { 1.2f, 1.7f, 2.2f };
+
+static void book_edge_jump(bool bottom)
+{
+    TabState* a = g_host.active;
+    if (!a || !a->book) return;
+    ensure_book_metrics();
+    if (book_metrics_active()) {
+        const double vh = static_cast<double>(viewport_h_doc());
+        jump_to_global(bottom ? std::max(0.0, a->bookMetrics.total() - vh) : 0.0);
+        return;
+    }
+    const int n = static_cast<int>(a->book->get_spine().size());
+    if (n <= 0) return;
+    a->cur_spine = bottom ? n - 1 : 0;
+    a->scroll_y = 0.0f;
+    render_current_chapter();
+    if (bottom) {
+        a->scroll_y = std::max(0.0f, a->doc_h - viewport_h_doc());
+        sync_nav();
+        if (g_host.canvas) g_host.canvas->Refresh(false);
+    }
+}
+
+static void line_spacing_step(int dir)
+{
+    int idx = 1;
+    float best = 1.0e9f;
+    for (int i = 0; i < 3; ++i) {
+        const float d = std::fabs(g_cfg.line_height - kLineSpacingTiers[i]);
+        if (d < best) { best = d; idx = i; }
+    }
+    const int next = std::clamp(idx + dir, 0, 2);
+    g_cfg.line_height = kLineSpacingTiers[next];
+    reading_state_commit_and_redraw();
+}
 
 static bool dispatch_reading_action(keymap::Action a)
 {
@@ -418,11 +466,13 @@ static bool dispatch_reading_action(keymap::Action a)
         if (pg_is_paged() || fxl_page_active()) { page_delta(+1); return true; }
         return false;
     case keymap::Action::DocTop:
+        if (continuous_active() && g_host.active->book) { book_edge_jump(false); return true; }
         g_host.active->scroll_y = 0.0f;
         if (g_host.canvas) g_host.canvas->Refresh(false);
         sync_nav();
         return true;
     case keymap::Action::DocBottom: {
+        if (continuous_active() && g_host.active->book) { book_edge_jump(true); return true; }
         const float vh = viewport_h_doc();
         g_host.active->scroll_y = std::clamp(g_host.active->doc_h, 0.0f,
                                              std::max(0.0f, g_host.active->doc_h - vh));
@@ -430,6 +480,18 @@ static bool dispatch_reading_action(keymap::Action a)
         sync_nav();
         return true;
     }
+    case keymap::Action::DocTopGlobal:
+        book_edge_jump(false);
+        return true;
+    case keymap::Action::DocBottomGlobal:
+        book_edge_jump(true);
+        return true;
+    case keymap::Action::LineSpacingNext:
+        line_spacing_step(+1);
+        return true;
+    case keymap::Action::LineSpacingPrev:
+        line_spacing_step(-1);
+        return true;
     case keymap::Action::FindNext:      find_next_impl(true);   return true;
     case keymap::Action::FindPrev:      find_next_impl(false);  return true;
     case keymap::Action::CopySelection: copy_selection_impl();  return true;
@@ -1308,6 +1370,8 @@ void render_current_chapter() {
                      g_host.active->lastError.empty() ? 0 : 1);
     // R3：首帧排版完成后按指纹 → 比例 → 像素三级降级恢复阅读位置。
     apply_pending_anchor();
+    // SIMP-97：字号/行距/版宽重排后回到改前视口首字符。
+    apply_reflow_anchor_if_pending();
     // A1-1：跨章命中跳转——排版完成后按章内偏移比例定位（显式命中让位锚点恢复之后）。
     if (g_host.active->pendingHit) {
         g_host.active->pendingHit = false;
@@ -2454,11 +2518,15 @@ wxWindow* create_host(wxWindow* parent) {
             zoom_delta(e.GetWheelRotation() > 0 ? 1.1f : (1.0f / 1.1f));
             return;
         }
-        // 滚轮增量按比例换算物理 px（Windows 单格 120 → 80px），语义分派统一在
+        // 滚轮单格 = round(3×行高)（下限 40 DIP，不设上限）；语义分派统一在
         // wheel_step（翻页/双页/竖排/FXL/平滑滚动），测试钩子走同一入口。
         const int rot = e.GetWheelRotation();
-        int step = -static_cast<int>(static_cast<long long>(rot) * 80 / 120);
-        if (rot == 0) step = 80;                           // 无轴向增量：沿用旧兜底
+        const int base = wheel_notch_step_px();
+        int step = (rot == 0)
+                       ? base
+                       : -static_cast<int>(std::lround(static_cast<double>(rot) *
+                                                       static_cast<double>(base) / 120.0));
+        if (step == 0 && rot != 0) step = rot > 0 ? -base : base;
         wheel_step(step);
     };
     g_host.canvas->Bind(wxEVT_MOUSEWHEEL, on_wheel);

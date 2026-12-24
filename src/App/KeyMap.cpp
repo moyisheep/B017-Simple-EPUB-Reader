@@ -45,11 +45,18 @@ const std::vector<Binding>& table()
         { Scope::Reading, g_(cmds::Key_Left),  Action::LineLeft,  false, cmds::Cmd::Reload, "line_left" },
         { Scope::Reading, g_(cmds::Key_Right), Action::LineRight, false, cmds::Cmd::Reload, "line_right" },
 
-        // — 文档首尾（Home/End 与 Ctrl+Home/Ctrl+End 同义）。
-        { Scope::Reading, g_(cmds::Key_Home),               Action::DocTop,    false, cmds::Cmd::Reload, "doc_top" },
-        { Scope::Reading, g_(cmds::Key_End),                Action::DocBottom, false, cmds::Cmd::Reload, "doc_bottom" },
-        { Scope::Reading, g_(cmds::Key_Home, true),         Action::DocTop,    false, cmds::Cmd::Reload, "doc_top" },
-        { Scope::Reading, g_(cmds::Key_End, true),          Action::DocBottom, false, cmds::Cmd::Reload, "doc_bottom" },
+        // — 文档首尾：Home/End 按模式（分页=章首/章末，连续=全书首/全书末）；
+        //   Ctrl+Home/Ctrl+End 两模式都直达全书首/全书末（reading-view-plan §二.2）。
+        { Scope::Reading, g_(cmds::Key_Home),               Action::DocTop,         false, cmds::Cmd::Reload, "doc_top" },
+        { Scope::Reading, g_(cmds::Key_End),                Action::DocBottom,      false, cmds::Cmd::Reload, "doc_bottom" },
+        { Scope::Reading, g_(cmds::Key_Home, true),         Action::DocTopGlobal,   false, cmds::Cmd::Reload, "doc_top_global" },
+        { Scope::Reading, g_(cmds::Key_End, true),          Action::DocBottomGlobal, false, cmds::Cmd::Reload, "doc_bottom_global" },
+
+        // — 行距三档循环：Ctrl+Shift+= / Ctrl+Shift+-（1.2 / 1.7 / 2.2）。
+        { Scope::Reading, g_('=', true, true),  Action::LineSpacingNext, false, cmds::Cmd::Reload, "line_spacing_next" },
+        { Scope::Reading, g_('+', true, true),  Action::LineSpacingNext, false, cmds::Cmd::Reload, "line_spacing_next" },
+        { Scope::Reading, g_('-', true, true),  Action::LineSpacingPrev, false, cmds::Cmd::Reload, "line_spacing_prev" },
+        { Scope::Reading, g_('_', true, true),  Action::LineSpacingPrev, false, cmds::Cmd::Reload, "line_spacing_prev" },
 
         // — 搜索跳转：F3/Shift+F3 与 n/N（无修饰）同义。
         { Scope::Reading, g_(cmds::Key_F3),              Action::FindNext, false, cmds::Cmd::Reload, "find_next" },
@@ -103,6 +110,10 @@ const char* action_id(Action a)
     case Action::LineRight:        return "line_right";
     case Action::DocTop:           return "doc_top";
     case Action::DocBottom:        return "doc_bottom";
+    case Action::DocTopGlobal:     return "doc_top_global";
+    case Action::DocBottomGlobal:  return "doc_bottom_global";
+    case Action::LineSpacingNext:  return "line_spacing_next";
+    case Action::LineSpacingPrev:  return "line_spacing_prev";
     case Action::FindNext:         return "find_next";
     case Action::FindPrev:         return "find_prev";
     case Action::CopySelection:    return "copy_selection";
@@ -126,7 +137,9 @@ bool self_check(std::string* err)
     static const Action kAll[] = {
         Action::Dismiss, Action::PageNext, Action::PagePrev,
         Action::LineUp, Action::LineDown, Action::LineLeft, Action::LineRight,
-        Action::DocTop, Action::DocBottom, Action::FindNext, Action::FindPrev,
+        Action::DocTop, Action::DocBottom, Action::DocTopGlobal, Action::DocBottomGlobal,
+        Action::LineSpacingNext, Action::LineSpacingPrev,
+        Action::FindNext, Action::FindPrev,
         Action::CopySelection, Action::ToggleFullscreen,
     };
     for (Action a : kAll) {
