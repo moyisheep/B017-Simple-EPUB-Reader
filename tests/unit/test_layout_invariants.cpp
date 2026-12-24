@@ -703,56 +703,78 @@ void invariant_negative_indent(const Config& c)
 }
 
 // ============================================================================
-// I4：词内折行（SIMP-100/101）：63 字德语复合词在 f24 下每行右缘 ≤ 版心宽
+// I4：词内折行（SIMP-100/101）：63 字德语复合词在 f24 / 568 版心（墨迹宽 725px）下折行，
+// 每行右缘 ≤ 版心宽。
 // ============================================================================
 // 判据来自评审门：f16 放得下，f24 必须 overflow-wrap:break-word 词内折行。
-// 断言两件事：① 真的排出了 ≥2 行（否则是没折行/被裁，空断言）；② 每行右缘不越界。
+// 真实离屏渲染后按墨迹判：① 至少两条墨迹行带（真的折了，空断言守卫）；
+// ② 最右墨迹列 ≤ 版心宽（被切/溢出即红）。
 void invariant_long_word_wrap()
 {
-    Config c;
-    c.seed = 101;
-    c.font_px = 24;
-    c.width = 916;
-    c.cjk_gap_em = 0.0f;
-    c.punct_cluster = false;
-    c.text = "Rindfleischetikettierungsüberwachungsaufgabenübertragungsgesetz";
-    Harness h(c, 1600);
-    if (!h.layout(build_html(c, "p{overflow-wrap:break-word;}"))) {
-        check(false, "I4 layout(doc) != null", __LINE__);
-        print_config("I4", c, "文档创建失败");
+    const int box_w = 568;
+    const int canvas_w = box_w + 60;
+    const int canvas_h = 260;
+    const std::string html =
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>"
+        "html,body{margin:0;padding:0;}"
+        "body{font-family:sans-serif;font-size:24px;line-height:1.6;width:568px;"
+        "overflow-wrap:break-word;}"
+        "p{margin:0;}"
+        "</style></head><body><p>"
+        "Rindfleischetikettierungsüberwachungsaufgabenübertragungsgesetz"
+        "</p></body></html>";
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path dir = probe_dir();
+    const fs::path ppm = dir / "layout_invariants_longword.ppm";
+    if (!render::render_html_to_ppm(html, ppm.string(), canvas_w, canvas_h)) {
+        check(false, "I4 render_html_to_ppm 成功", __LINE__);
         return;
     }
-    const std::vector<Item> items = h.text_items();
-    if (items.empty()) {
-        check(false, "I4 text items > 0 (空断言守卫)", __LINE__);
+    std::ifstream f(ppm, std::ios::binary);
+    std::string magic;
+    int w = 0, h = 0, maxv = 0;
+    f >> magic >> w >> h >> maxv;
+    if (magic != "P6" || w <= 0 || h <= 0) {
+        check(false, "I4 PPM 头合法", __LINE__);
         return;
     }
-    float line_ys[8] = {};
-    float line_right[8] = {};
-    int line_count = 0;
-    for (const Item& it : items) {
-        int idx = -1;
-        for (int i = 0; i < line_count; ++i)
-            if (std::fabs(line_ys[i] - it.by) <= 0.5f) { idx = i; break; }
-        if (idx < 0 && line_count < 8) {
-            idx = line_count++;
-            line_ys[idx] = it.by;
-            line_right[idx] = 0.0f;
+    f.get();
+    std::vector<unsigned char> px(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 3);
+    f.read(reinterpret_cast<char*>(px.data()), static_cast<std::streamsize>(px.size()));
+    fs::remove(ppm, ec);
+    auto dark = [&](int x, int y) {
+        const std::size_t i =
+            (static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)) * 3;
+        const int lum = (px[i] * 299 + px[i + 1] * 587 + px[i + 2] * 114) / 1000;
+        return lum < 128;
+    };
+    int ink = 0, max_x = -1, bands = 0;
+    bool in_band = false;
+    int blank_rows = 0;
+    for (int y = 0; y < h; ++y) {
+        bool row_ink = false;
+        for (int x = 0; x < w; ++x) {
+            if (!dark(x, y)) continue;
+            row_ink = true;
+            ++ink;
+            if (x > max_x) max_x = x;
         }
-        if (idx >= 0) line_right[idx] = std::max(line_right[idx], it.bx + it.bw);
-    }
-    check(line_count >= 2, "I4 63 字德语词在 f24 下真的折成了多行（空断言守卫）", __LINE__);
-    const float allow = 0.5f;
-    for (int i = 0; i < line_count; ++i) {
-        if (line_right[i] > static_cast<float>(c.width) + allow) {
-            char extra[160];
-            std::snprintf(extra, sizeof(extra), "line %d right=%.2f > %d", i,
-                          static_cast<double>(line_right[i]), c.width);
-            print_config("I4", c, extra);
+        if (row_ink) {
+            if (!in_band) { ++bands; in_band = true; }
+            blank_rows = 0;
+        } else if (in_band) {
+            if (++blank_rows >= 2) in_band = false;
         }
-        check(line_right[i] <= static_cast<float>(c.width) + allow,
-              "I4 折行后每行右缘 ≤ 版心宽（+0.5px 容差）", __LINE__);
     }
+    check(ink > 0, "I4 渲染真的画出了墨迹（空断言守卫）", __LINE__);
+    check(bands >= 2, "I4 63 字德语词在 f24 下真的折成了多行（空断言守卫）", __LINE__);
+    if (max_x + 1 > box_w + 1) {
+        char extra[160];
+        std::snprintf(extra, sizeof(extra), "bands=%d max_x=%d box_w=%d ink=%d", bands, max_x, box_w, ink);
+        std::printf("  repro[I4] %s\n", extra);
+    }
+    check(max_x + 1 <= box_w + 1, "I4 折行后最右墨迹 ≤ 版心宽（+1px 抗锯齿容差）", __LINE__);
 }
 
 // ---- 参数组合：固定种子 + 边界值（最小/最大字号与宽）+ 反向用例 ----
