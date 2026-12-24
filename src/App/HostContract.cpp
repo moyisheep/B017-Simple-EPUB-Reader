@@ -10,6 +10,7 @@
 #include "AppTheme.h"        // 阶段B/E：主题应用与配置镜像回写
 #include "SettingsWindow.h"  // 设置页独立窗口（全自绘）
 #include "UiKit.h"           // 自绘控件套件（查找浮层）
+#include "NoticePage.h"      // 错误页/空章页自绘面板
 #include "UiScrollBar.h"        // 自绘滚动条（不抢 wx 焦点）
 #include "ScrollMarks.h"       // 轨道上的章节分隔刻度（纯几何）
 #include "UiMenuBar.h"          // 自绘菜单顶栏 + 主题化右键菜单弹层
@@ -1088,8 +1089,45 @@ void release_active_document() {
     clear_selection();
 }
 
+// 自绘提示页（错误页 / 空章页）：与主页同口径——不建 litehtml 文档，只量版式 + 置页状态。
+void show_notice_page(int kind, const notify::LoadFailureInfo& failure)
+{
+    if (!g_host.canvas || !g_host.active) return;
+    g_host.active->noticePage = kind;
+    g_host.active->noticeSpine = g_host.active->cur_spine;
+    g_host.active->homeActive = false;
+    g_host.active->doc.reset();
+    g_host.active->zoom = 1.0f;
+    g_host.active->scroll_y = 0.0f;
+    invalidate_base_frame();
+    invalidate_hover_cache();
+    notice::panel().SetData(kind == notice::kPageError ? notice::build_error_data(failure)
+                                                       : notice::build_empty_chapter_data());
+    const wxSize sz = g_host.canvas->GetClientSize();
+    const double scale = g_host.canvas->GetContentScaleFactor();
+    g_host.active->doc_h = static_cast<float>(notice::panel().Measure(
+        std::max(1, sz.GetWidth()), std::max(1, sz.GetHeight()), scale));
+    apply_toc_visibility();
+    if (g_host.canvas) g_host.canvas->Refresh(false);
+    update_status_context();
+    if (g_host.active->book) sync_nav();
+}
+
 void render_current_chapter() {
     if (!g_host.canvas) return;
+    // 自绘提示页仍指向同一页时只重量版式；换章/状态变化则退出提示页走正常取章路径。
+    if (g_host.active->noticePage != 0) {
+        const bool errorStill = g_host.active->noticePage == notice::kPageError &&
+                                !g_host.active->book && !g_host.active->lastError.empty();
+        const bool emptyStill = g_host.active->noticePage == notice::kPageEmptyChapter &&
+                                g_host.active->book &&
+                                g_host.active->cur_spine == g_host.active->noticeSpine;
+        if (errorStill || emptyStill) {
+            show_notice_page(g_host.active->noticePage, g_host.active->lastFailure);
+            return;
+        }
+        g_host.active->noticePage = 0;
+    }
     invalidate_base_frame();    // P1：换章 / 重排 / 文档重建 → 基帧与 hover 缓存失效
     invalidate_hover_cache();
     footnoteui::close();        // 文档重建后脚注浮层的目标元素已失效
@@ -1158,12 +1196,13 @@ void render_current_chapter() {
     if (html.empty()) {
         // B5：无书兜底 = 主页（或错误页）；有书但本章解包为空 = 显式「本章无内容」
         // 提示，不再伪装成主页（诊断 §5：空章被误表现为主页，加重空白困惑）。
+        // 自绘提示页：不走 litehtml（失败路径不依赖可能出错的渲染管线）。
         if (g_host.active->book) {
-            html = compose_empty_chapter_html();
-            // homeActive 已在上面 book 分支置 false，此处不覆盖。
+            show_notice_page(notice::kPageEmptyChapter, g_host.active->lastFailure);
+            return;
         } else if (!g_host.active->lastError.empty()) {
-            html = compose_error_html(g_host.active->lastFailure);
-            g_host.active->homeActive = false;
+            show_notice_page(notice::kPageError, g_host.active->lastFailure);
+            return;
         } else {
             // 主页改为自绘：不生成 HTML、不进 litehtml 解析与预处理（首帧省掉整条排版链）。
             g_host.active->homeActive = true;
@@ -1883,7 +1922,7 @@ private:
             const int hot = (i == 0 ? 5 : 6);
             const bool on = hover_ == hot;
             cv.Round(r, S(design_metrics::legacy::kRadius9), uikit::Col(on ? t.hover_bg : t.find_popup_bg));
-            cv.RoundStroke(r, S(design_metrics::legacy::kRadius9), uikit::Col(on ? t.accent : t.border), on ? 1.5 : 1.1);
+            cv.RoundStroke(r, S(design_metrics::legacy::kRadius9), uikit::Col(on ? t.accent : t.border_control), on ? 1.5 : 1.1);
             const wxString s2 = tr_label(i == 0 ? "ui.find.prev" : "ui.find.next");
             cv.Text(s2, r.x + (r.width - cv.Measure(s2, f).x) / 2,
                     r.y + (r.height - cv.Measure(s2, f).y) / 2, f,
@@ -1892,7 +1931,7 @@ private:
 
         // 输入字段（12pt：原 10.5 在 125% 缩放下偏小，选中/光标都难辨认）
         cv.Round(search_, S(design_metrics::legacy::kRadius10), uikit::Col(t.window_bg));
-        cv.RoundStroke(search_, S(design_metrics::legacy::kRadius10), uikit::Col(focus ? t.find_popup_focus : t.border), focus ? 1.6 : 1.0);
+        cv.RoundStroke(search_, S(design_metrics::legacy::kRadius10), uikit::Col(focus ? t.find_popup_focus : t.border_control), focus ? 1.6 : 1.0);
         const wxString val = g_host.findText ? g_host.findText->GetValue() : wxString();
         const long caret = g_host.findText
             ? std::clamp<long>(g_host.findText->GetInsertionPoint(), 0,
@@ -2011,7 +2050,7 @@ private:
             }
             if (g_host.fbsCancelVisible) {
                 cv.Round(cancel_, S(design_metrics::legacy::kRadius7), uikit::Col(t.find_popup_bg));
-                cv.RoundStroke(cancel_, S(design_metrics::legacy::kRadius7), uikit::Col(hover_ == 2 ? t.accent : t.border), hover_ == 2 ? 1.5 : 1.1);
+                cv.RoundStroke(cancel_, S(design_metrics::legacy::kRadius7), uikit::Col(hover_ == 2 ? t.accent : t.border_control), hover_ == 2 ? 1.5 : 1.1);
                 const wxString s = tr_label("ui.find.cancel");
                 cv.Text(s, cancel_.x + (cancel_.width - cv.Measure(s, fm).x) / 2,
                         cancel_.y + (cancel_.height - cv.Measure(s, fm).y) / 2,
@@ -2564,6 +2603,8 @@ wxWindow* create_host(wxWindow* parent) {
     // 链接点击不受影响；同步 litehtml 激活态（供锚点点击 / 伪类通道）。
     // 自绘主页的按下命中（跨 lambda 共享）：抬起时与命中一致才激活。
     static int homePress = home::kActNone;
+    // 自绘提示页（错误/空章）的按下命中：抬起时与命中一致才激活。
+    static int noticePress = -1;
     // 双击选词：wx 的真实事件顺序是 DOWN → UP → DCLICK → UP，选中是 DCLICK 那一刻建立的，
     // 紧随其后的这次抬起必须放过它，否则刚选中的词在同一毫秒内被 clear_selection 抹掉
     // （用户看到的就是「闪一下就没」）。标志只在「双击 → 其抬起」之间有效。
@@ -2596,6 +2637,12 @@ wxWindow* create_host(wxWindow* parent) {
         }
         if (e.GetClickCount() < 2) selKeepAfterUp = false;
         hide_tooltip();
+        if (g_host.active->noticePage != 0) {
+            if (g_host.canvas) g_host.canvas->SetFocus();
+            noticePress = notice::panel().Hit(e.GetX(), e.GetY());
+            if (g_host.canvas) g_host.canvas->Refresh(false);
+            return;
+        }
         if (g_host.active->homeActive) {
             if (g_host.canvas) g_host.canvas->SetFocus();
             homePress = home::panel().Hit(e.GetX(), e.GetY());
@@ -2628,6 +2675,16 @@ wxWindow* create_host(wxWindow* parent) {
     });
     // L1-b：拖动更新选区；悬停命中（手型光标 / 锚点激活）走 litehtml 既有命中测试。
     g_host.canvas->Bind(wxEVT_MOTION, [](wxMouseEvent& e) {
+        if (g_host.active->noticePage != 0) {
+            const int id = notice::panel().Hit(e.GetX(), e.GetY());
+            if (id != notice::panel().Hover()) {
+                notice::panel().SetHover(id);
+                if (g_host.canvas) g_host.canvas->Refresh(false);
+            }
+            if (g_host.canvas) g_host.canvas->SetCursor(id >= 0 ? wxCursor(wxCURSOR_HAND)
+                                                                : wxCursor(wxCURSOR_ARROW));
+            return;
+        }
         if (g_host.active->homeActive) {
             const int id = home::panel().Hit(e.GetX(), e.GetY());
             if (id != home::panel().Hover()) {
@@ -2734,6 +2791,13 @@ wxWindow* create_host(wxWindow* parent) {
     });
     g_host.canvas->Bind(wxEVT_LEAVE_WINDOW, [](wxMouseEvent&) {
         hide_tooltip();
+        if (g_host.active->noticePage != 0) {
+            if (notice::panel().Hover() != -1) {
+                notice::panel().SetHover(-1);
+                if (g_host.canvas) g_host.canvas->Refresh(false);
+            }
+            return;
+        }
         if (g_host.active->homeActive) {
             if (home::panel().Hover() != home::kActNone) {
                 home::panel().SetHover(home::kActNone);
@@ -2750,6 +2814,14 @@ wxWindow* create_host(wxWindow* parent) {
     });
     // L1-b：抬起结束拖动态；锚点点击经 litehtml on_lbutton_up → on_anchor_click sink 导航。
     g_host.canvas->Bind(wxEVT_LEFT_UP, [](wxMouseEvent& e) {
+        if (g_host.active->noticePage != 0) {
+            const int id = notice::panel().Hit(e.GetX(), e.GetY());
+            const int pressed = noticePress;
+            noticePress = -1;
+            if (id >= 0 && id == pressed) notice::activate(id);
+            else if (g_host.canvas) g_host.canvas->Refresh(false);
+            return;
+        }
         if (g_host.active->homeActive) {
             const int id = home::panel().Hit(e.GetX(), e.GetY());
             const int pressed = homePress;
@@ -2864,6 +2936,25 @@ wxWindow* create_host(wxWindow* parent) {
             const int key = e.GetKeyCode();
             if (key == 'N' || key == WXK_F3) {
                 find_next_impl(!e.ShiftDown());   // n / F3 = 下一条；N / Shift+F3 = 上一条
+                return;
+            }
+        }
+        // 自绘提示页（错误页/空章页）：Tab/Shift+Tab 移焦点，Enter/Space 激活，Esc 回主页。
+        if (g_host.active && g_host.active->noticePage != 0) {
+            const int key = e.GetKeyCode();
+            if (key == WXK_TAB) {
+                notice::panel().StepFocus(e.ShiftDown() ? -1 : 1);
+                if (g_host.canvas) g_host.canvas->Refresh(false);
+                return;
+            }
+            if (key == WXK_RETURN || key == WXK_NUMPAD_ENTER || key == WXK_SPACE) {
+                const int id = notice::panel().Focus();
+                if (id >= 0) { notice::activate(id); return; }
+                e.Skip();
+                return;
+            }
+            if (key == WXK_ESCAPE) {
+                navigate_link("sr://home");
                 return;
             }
         }

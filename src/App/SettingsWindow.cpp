@@ -1059,7 +1059,7 @@ private:
                 cv.Checkmark(bx, by, bs, bs, OnAccent(t), S(2));
             } else {
                 cv.Round(wxRect(bx, by, bs, bs), S(design_metrics::kRadius6), Col(t.window_bg));
-                cv.RoundStroke(wxRect(bx, by, bs, bs), S(design_metrics::kRadius6), Col(it.enabled ? t.border : t.track_bg), 1.2);
+                cv.RoundStroke(wxRect(bx, by, bs, bs), S(design_metrics::kRadius6), Col(it.enabled ? t.border_control : t.track_bg), 1.2);
             }
             cv.Text(U8(it.label), bx + bs + S(14),
                     r.y + (r.height - cv.Measure(U8(it.label), fBody).y) / 2, fBody, textC);
@@ -1075,7 +1075,7 @@ private:
             wxColour bg = Col(t.window_bg);
             if (!it.enabled) bg = Col(t.status_bg);
             cv.Round(wxRect(fx, fy, fw, fh), S(design_metrics::kRadius8), bg);
-            cv.RoundStroke(wxRect(fx, fy, fw, fh), S(design_metrics::kRadius8), Col(active ? t.accent : (it.enabled ? t.border : t.track_bg)), active ? 1.8 : 1.1);
+            cv.RoundStroke(wxRect(fx, fy, fw, fh), S(design_metrics::kRadius8), Col(active ? t.accent : (it.enabled ? t.border_control : t.track_bg)), active ? 1.8 : 1.1);
 
             cv.Text(U8(it.label), r.x,
                     r.y + (r.height - cv.Measure(U8(it.label), fBody).y) / 2, fBody, textC);
@@ -1107,7 +1107,7 @@ private:
             it.ctrl = wxRect(cx, it.rect.y + (r.height - ch) / 2, cw, ch);
             const bool hot = hoverIdx_ == idx;
             cv.Round(wxRect(cx, cy, cw, ch), S(design_metrics::kRadius8), Col(it.enabled ? t.window_bg : t.status_bg));
-            cv.RoundStroke(wxRect(cx, cy, cw, ch), S(design_metrics::kRadius8), Col(hot && it.enabled ? t.accent : (it.enabled ? t.border : t.track_bg)), hot && it.enabled ? 1.6 : 1.1);
+            cv.RoundStroke(wxRect(cx, cy, cw, ch), S(design_metrics::kRadius8), Col(hot && it.enabled ? t.accent : (it.enabled ? t.border_control : t.track_bg)), hot && it.enabled ? 1.6 : 1.1);
             cv.Text(U8(it.value), cx + S(13), cy + (ch - cv.Measure(U8(it.value), f).y) / 2,
                     f, textC);
             cv.Chevron(cx + cw - S(17), cy + ch / 2, S(9), true,
@@ -1132,7 +1132,7 @@ private:
                     cv.CircleStroke(ox + rr, oy, rr, Col(t.accent), S(2));
                     cv.Circle(ox + rr, oy, S(4), Col(t.accent));
                 } else {
-                    cv.CircleStroke(ox + rr, oy, rr, Col(t.border), 1.4);
+                    cv.CircleStroke(ox + rr, oy, rr, Col(t.border_control), 1.4);
                 }
                 cv.Text(U8(it.opts[k].second), ox + rr * 2 + S(10),
                         o.y + (o.height - cv.Measure(U8(it.opts[k].second), f).y) / 2,
@@ -1185,7 +1185,7 @@ private:
                 wxRect a = it.actRects[k]; a.y -= scroll_;
                 const bool hot = hoverActIdx_ == idx && hoverAct_ == static_cast<int>(k);
                 cv.Round(a, S(design_metrics::kRadius8), Col(hot ? t.accent_soft : t.window_bg));
-                cv.RoundStroke(a, S(design_metrics::kRadius8), Col(hot ? t.accent : t.border), hot ? 1.5 : 1.0);
+                cv.RoundStroke(a, S(design_metrics::kRadius8), Col(hot ? t.accent : t.border_control), hot ? 1.5 : 1.0);
                 const wxString label = U8(it.opts[k].second);
                 cv.Text(label, a.x + (a.width - cv.Measure(label, f).x) / 2,
                         a.y + (a.height - cv.Measure(label, f).y) / 2, f,

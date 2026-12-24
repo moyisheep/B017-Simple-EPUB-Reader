@@ -48,7 +48,8 @@ struct ThemeTokens {
     // text_muted / danger / warning / success 必须逐预设硬写（语义色不能靠混合得出）；
     // surface_sunken / rule_strong 由 derive_surface_tokens 派生，自定义主题也自动正确。
     ColorRGBA8 text_muted;     // = ink-3 微型注释、页码（≥4.5:1，不用于正文）
-    ColorRGBA8 rule_strong;    // 区块边线/输入框边（派生于 window_bg/text_primary）
+    ColorRGBA8 rule_strong;    // 区块边线（派生于 window_bg/text_primary）
+    ColorRGBA8 border_control; // 控件边界（输入框/按钮/复选）：对底色 ≥3.0（WCAG 1.4.11）
     ColorRGBA8 surface_sunken; // 下陷块底（细节块/轨道，派生于 window_bg/text_primary）
     ColorRGBA8 danger;         // 错误标记、错误码
     ColorRGBA8 warning;        // 警告、截断提示
@@ -78,7 +79,7 @@ struct ThemeTokens {
     // 编译失败——v3 加 token 时五套预设的聚合初始化没跟上，导致 text_muted 变
     // (0,0,0,0) 整片不可见，这条守卫就是为那次事故加的。
     // v4：末尾多了 bool is_dark（结构体按 4 字节对齐补齐，故 +sizeof(int)）。
-    static constexpr int kFieldCount = 30;
+    static constexpr int kFieldCount = 31;
 };
 
 static_assert(sizeof(ThemeTokens) ==

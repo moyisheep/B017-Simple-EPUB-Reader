@@ -2,6 +2,7 @@
 // C2：任务改投统一 JobQueue（Jump/Current=Interactive，Prefetch=Normal），
 //     关停走 job_queue_stop() 的取消+join，不再自持线程。
 #include "HostInternal.h"
+#include "NoticePage.h"
 #include "JobQueue.h"
 #include "../Platform/Platform.h"   // plat::ui_scale_factor：行高按设备像素取整
 #include "../Engine/MathLayout.h"   // srmath::rewrite_mathjax_scripts
@@ -248,7 +249,7 @@ private:
             std::string html = std::move(cc.html);
             std::string base = std::move(cc.base_dir);
             if (html.empty() && job.purpose == PlPurpose::Current)
-                html = compose_empty_chapter_html();
+                res->emptyChapter = true;   // 自绘空章页：不建文档，回投时置页状态
             res->container->set_book_at(job.ctx->book, base);
             res->container->mirror_context_from(*job.ctx->templ);
             res->container->set_config_snapshot(job.ctx->font_size, job.ctx->font_name,
@@ -973,6 +974,13 @@ void prelayout_on_ready(std::shared_ptr<PrelaidDoc> res) {
     if (res->purpose == PlPurpose::Jump && spine == g_plJumpSpine) {
         // SR_FORCE_STALE_JUMP=1 把「结果已过期」这条路强制走一遍（兜底分支的可达性验证）。
         static const bool forceStale = std::getenv("SR_FORCE_STALE_JUMP") != nullptr;
+        if (res->emptyChapter && g_plCtx && res->key == g_plCtx->key && !forceStale) {
+            g_plJumpPending = false;
+            g_plJumpSpine = -1;
+            g_host.active->cur_spine = spine;
+            show_notice_page(notice::kPageEmptyChapter, g_host.active->lastFailure);
+            return;
+        }
         if (res->doc && g_plCtx && res->key == g_plCtx->key && !forceStale) {
             (void)prelayout_adopt_main(std::move(res), static_cast<float>(g_plJumpLocal));
             return;
@@ -984,6 +992,18 @@ void prelayout_on_ready(std::shared_ptr<PrelaidDoc> res) {
                                  " key=" + ((g_plCtx && res->key == g_plCtx->key) ? "same"
                                                                                   : "changed"));
         render_current_chapter();
+        return;
+    }
+    // 空章：worker 不建档，回投时直接进自绘空章页（不重入 worker）。
+    if (res->purpose == PlPurpose::Current && res->emptyChapter) {
+        if (g_plCurrentPending && spine == g_plCurrentSpine) {
+            g_plCurrentPending = false;
+            g_plCurrentSubmittedKey = 0;
+            if (res->key == g_plCurrentKey) {
+                g_host.active->cur_spine = spine;
+                show_notice_page(notice::kPageEmptyChapter, g_host.active->lastFailure);
+            }
+        }
         return;
     }
     if (!res->doc) return;

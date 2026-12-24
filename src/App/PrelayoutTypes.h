@@ -60,6 +60,8 @@ struct PrelaidDoc {
     int layout_w = 0;
     std::string plain;
     PlPurpose purpose = PlPurpose::Prefetch;
+    // 当前章解包为空：不建 litehtml 文档，回投后直接走自绘空章页（NoticePage）。
+    bool emptyChapter = false;
 };
 // ---- 方案 A 批次 A2：预排版服务 per-tab 分池 ----
 // 每标签一份预排版上下文/缓存/在途请求/跳转与当前章状态；g_pl* 全局名保留为

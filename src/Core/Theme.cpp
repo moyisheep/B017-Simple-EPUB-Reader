@@ -55,6 +55,7 @@ ThemeTokens make_light()
     // 规范里「区块边线」就是 borderHi：派生值 mix(bg, ink, 16%) = #D8D8D8 差 4 级，
     // 按规范钉死。
     t.rule_strong = rgb(212, 212, 212);
+    t.border_control = rgb(148, 148, 148);    // #949494，对窗底 3.03（控件边界 ≥3.0）
     // 别名口径（v4）：强描边与弹层边线是同一个语义，只留 rule_strong 一份值。
     t.find_popup_border = t.rule_strong;
     return t;
@@ -67,7 +68,7 @@ ThemeTokens make_sepia()
     ThemeTokens t;
     t.window_bg = rgb(241, 233, 216);
     t.text_primary = rgb(59, 50, 38);
-    t.text_secondary = rgb(122, 108, 85);
+    t.text_secondary = rgb(105, 92, 71);      // #695C47（对窗底 5.40，SIMP-65）
     t.accent = rgb(140, 90, 36);
     t.border = rgb(222, 211, 188);
     t.hover_bg = rgb(235, 226, 206);
@@ -90,6 +91,7 @@ ThemeTokens make_sepia()
     // 就地填满：预设不允许留空字段，读 token 的一方不必假设「先 derive 再用」。
     derive_surface_tokens(t);
     t.rule_strong = rgb(199, 191, 169);       // borderHi（规范值）
+    t.border_control = rgb(142, 133, 119);    // #8E8577，对窗底 3.01
     // 别名口径（v4）：强描边与弹层边线是同一个语义，只留 rule_strong 一份值。
     t.find_popup_border = t.rule_strong;
     return t;
@@ -127,6 +129,7 @@ ThemeTokens make_dark()
     // 就地填满：预设不允许留空字段，读 token 的一方不必假设「先 derive 再用」。
     derive_surface_tokens(t);
     t.rule_strong = rgb(66, 66, 66);          // borderHi（规范值）
+    t.border_control = rgb(100, 100, 99);     // #646463，对窗底 3.03
     // 别名口径（v4）：强描边与弹层边线是同一个语义，只留 rule_strong 一份值。
     t.find_popup_border = t.rule_strong;
     return t;
@@ -138,7 +141,7 @@ ThemeTokens make_green()
     ThemeTokens t;
     t.window_bg = rgb(230, 234, 223);
     t.text_primary = rgb(39, 48, 42);
-    t.text_secondary = rgb(92, 107, 92);
+    t.text_secondary = rgb(81, 96, 81);       // #516051（对窗底 5.47，SIMP-65）
     t.accent = rgb(79, 94, 58);
     t.border = rgb(207, 216, 197);
     t.hover_bg = rgb(224, 230, 216);
@@ -160,6 +163,7 @@ ThemeTokens make_green()
     // 派生面（accent_soft / track_bg / selection_bg / rule_strong / surface_sunken）
     // 就地填满：预设不允许留空字段，读 token 的一方不必假设「先 derive 再用」。
     derive_surface_tokens(t);
+    t.border_control = rgb(129, 135, 127);    // #81877F，对窗底 3.01
     // 别名口径（v4）：强描边与弹层边线是同一个语义，只留 rule_strong 一份值。
     t.find_popup_border = t.rule_strong;
     return t;
@@ -187,12 +191,13 @@ ThemeTokens make_contrast()
     t.focus_ring = rgb(255, 200, 0);
     t.shadow_rgb = rgb(0, 0, 0);
     t.is_dark = true;
-    t.danger = rgb(163, 51, 39);
-    t.warning = rgb(122, 84, 16);
-    t.success = rgb(44, 99, 64);
+    t.danger = rgb(233, 112, 94);    // #E9705E，对纯黑 6.94
+    t.warning = rgb(224, 137, 74);   // #E0894A，对纯黑 7.85
+    t.success = rgb(127, 203, 152);  // #7FCB98，对纯黑 10.90
     // 派生面（accent_soft / track_bg / selection_bg / rule_strong / surface_sunken）
     // 就地填满：预设不允许留空字段，读 token 的一方不必假设「先 derive 再用」。
     derive_surface_tokens(t);
+    t.border_control = rgb(90, 90, 90);       // #5A5A5A，对纯黑 3.05
     // 别名口径（v4）：强描边与弹层边线是同一个语义，只留 rule_strong 一份值。
     t.find_popup_border = t.rule_strong;
     return t;
@@ -282,6 +287,12 @@ void derive_surface_tokens(ThemeTokens& t)
     // v3：下陷块底与强边线也走派生，自定义主题自动正确（规范 §4.3）。
     t.surface_sunken = mix_rgb(t.window_bg, t.text_primary, 0.045f);
     t.rule_strong = mix_rgb(t.window_bg, t.text_primary, 0.16f);
+    // 控件边界：对窗底 ≥3.0（WCAG 1.4.11）；预设随后用锁定值覆盖。
+    t.border_control = t.text_primary;
+    for (int i = 1; i <= 24; ++i) {
+        ColorRGBA8 c = mix_rgb(t.window_bg, t.text_primary, static_cast<float>(i) / 24.0f);
+        if (contrast_ratio(c, t.window_bg) >= 3.0f) { t.border_control = c; break; }
+    }
     // v4：hover 底改**中性叠色**（向正文色混合），不再向 accent 混。
     // 旧口径 mix(bg, accent, 0.12) 在彩色主题（青/琥珀）下会把每一行都染上强调色，
     // 强调色只留给 selection_bg（选中）与 focus_ring（焦点）。

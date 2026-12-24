@@ -427,7 +427,7 @@ private:
                          OnAccent(t), S(2));
         } else {
             cv.Round(checkRect_, S(design_metrics::kRadius6), Col(t.window_bg));
-            cv.RoundStroke(checkRect_, S(design_metrics::kRadius6), Col(t.border), 1.2);
+            cv.RoundStroke(checkRect_, S(design_metrics::kRadius6), Col(t.border_control), 1.2);
         }
         const wxString label = U8(Tr("dlg.prefs.override_font",
             "覆盖书内字体族（强制使用所选系统字体）"));
@@ -438,7 +438,8 @@ private:
 
         // 取消（描边）
         cv.Round(cancelRect_, S(design_metrics::legacy::kRadius9), Col(t.window_bg));
-        cv.RoundStroke(cancelRect_, S(design_metrics::legacy::kRadius9), Col(doneHot_ ? t.accent : t.border), doneHot_ ? 1.5 : 1.1);
+        cv.RoundStroke(cancelRect_, S(design_metrics::legacy::kRadius9),
+                       Col(doneHot_ ? t.accent : t.border_control), doneHot_ ? 1.5 : 1.1);
         {
             const wxString s = U8(Tr("dlg.cancel", "取消"));
             cv.Text(s, cancelRect_.x + (cancelRect_.width - cv.Measure(s, f).x) / 2,
