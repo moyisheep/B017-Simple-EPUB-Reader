@@ -109,6 +109,51 @@ bool is_closing_punct(std::uint32_t cp)
     }
 }
 
+bool is_small_kana(std::uint32_t cp)
+{
+    switch (cp) {
+        // 平假名小写 / 促音
+        case 0x3041:   // ぁ
+        case 0x3043:   // ぃ
+        case 0x3045:   // ぅ
+        case 0x3047:   // ぇ
+        case 0x3049:   // ぉ
+        case 0x3063:   // っ
+        case 0x3083:   // ゃ
+        case 0x3085:   // ゅ
+        case 0x3087:   // ょ
+        case 0x308E:   // ゎ
+        case 0x3095:   // ゕ
+        case 0x3096:   // ゖ
+        // 片假名小写 / 促音
+        case 0x30A1:   // ァ
+        case 0x30A3:   // ィ
+        case 0x30A5:   // ゥ
+        case 0x30A7:   // ェ
+        case 0x30A9:   // ォ
+        case 0x30C3:   // ッ
+        case 0x30E3:   // ャ
+        case 0x30E5:   // ュ
+        case 0x30E7:   // ョ
+        case 0x30EE:   // ヮ
+        case 0x30F5:   // ヵ
+        case 0x30F6:   // ヶ
+        // 半角片假名小写 / 促音
+        case 0xFF67:   // ｧ
+        case 0xFF68:   // ｨ
+        case 0xFF69:   // ｩ
+        case 0xFF6A:   // ｪ
+        case 0xFF6B:   // ｫ
+        case 0xFF6C:   // ｬ
+        case 0xFF6D:   // ｭ
+        case 0xFF6E:   // ｮ
+        case 0xFF6F:   // ｯ
+            return true;
+        default:
+            return false;
+    }
+}
+
 bool is_opening_punct(std::uint32_t cp)
 {
     switch (cp) {
@@ -217,6 +262,22 @@ void split_text_kinsoku(const char* text, const std::function<void(const char*)>
                 continue;
             }
             append_utf8(cur, cp);
+            continue;
+        }
+        if (is_small_kana(cp)) {
+            // 小假名不得落行首（JLREQ 3.8/3.9）：与收尾标点同侧，贴到前一个词元上，
+            // 「き」+「ゃ」合成一个词元，断行器不会在两者之间断。
+            if (cur.empty() && !pending.empty()) {
+                append_utf8(pending, cp);
+                continue;
+            }
+            append_utf8(cur, cp);
+            continue;
+        }
+        if (cp == 0x00AD) {
+            // 软连字符（U+00AD）：只提供断行机会，本身不落字（UAX #14 BA）。
+            // 收掉当前词元即形成一个可断点；软连字符不进任何词元。
+            flush();
             continue;
         }
         if (is_cjk_char(cp)) {

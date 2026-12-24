@@ -22,6 +22,8 @@ namespace render {
 
 // 收尾标点：不允许出现在行首。
 bool is_closing_punct(std::uint32_t cp);
+// 小假名 / 促音（JLREQ 3.8–3.9）：不得落在行首，贴前一个词元（「きゃ」不拆行）。
+bool is_small_kana(std::uint32_t cp);
 // 开首标点：不允许出现在行尾。
 bool is_opening_punct(std::uint32_t cp);
 // 中文/CJK 语段（含全角标点区）：逐字可断。
