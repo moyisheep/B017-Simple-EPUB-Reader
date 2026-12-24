@@ -37,6 +37,7 @@ set(APPCORE_SOURCES
     src/App/GotoCommands.cpp
     src/App/GotoResolver.cpp
     src/App/TocListView.cpp
+    src/App/TocProbe.cpp
     src/App/TocHoverTip.cpp
     src/App/ScrollMetrics.cpp
     src/App/FlowPlan.cpp
