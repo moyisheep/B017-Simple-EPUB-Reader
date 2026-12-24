@@ -1,9 +1,10 @@
 // UIUX2：首页模板渲染回归。
 //   1) 合法语料：全部 {{key}} 占位符被 Vars 替换，无残留占位符，token/文案/统计落位。
 //   2) 回退路径：空串 / 损坏模板（缺 {{title}} 标记）均回退内置最简版，不崩溃。
-//   3) 人话时长格式化：中/英两语，零值分段省略。
+//   3) 人话时长格式化（已并入 Core/DurationFormat.h）：中/英两语，零值分段省略。
 
 #include "../App/HomepageTemplate.h"
+#include "../Core/DurationFormat.h"
 
 #include <cstdio>
 #include <string>
@@ -84,13 +85,15 @@ static void test_fallback()
 
 static void test_format_time()
 {
-    CHECK(homepage::format_total_time(0, true) == "0 秒");
-    CHECK(homepage::format_total_time(95, true) == "1 分钟 35 秒");
-    CHECK(homepage::format_total_time(3600 * 2 + 15 * 60, true) == "2 小时 15 分钟");
-    CHECK(homepage::format_total_time(0, false) == "0s");
-    CHECK(homepage::format_total_time(95, false) == "1m 35s");
-    CHECK(homepage::format_total_time(3600 * 2 + 15 * 60, false) == "2h 15m");
-    CHECK(homepage::format_total_time(-10, true) == "0 秒");
+    const duration_format::TotalTimeWords zh{ "%lld 小时 %lld 分钟", "%lld 分钟 %lld 秒", "%lld 秒" };
+    const duration_format::TotalTimeWords en{ "%lldh %lldm", "%lldm %llds", "%llds" };
+    CHECK(duration_format::format_total_time(0, zh) == "0 秒");
+    CHECK(duration_format::format_total_time(95, zh) == "1 分钟 35 秒");
+    CHECK(duration_format::format_total_time(3600 * 2 + 15 * 60, zh) == "2 小时 15 分钟");
+    CHECK(duration_format::format_total_time(0, en) == "0s");
+    CHECK(duration_format::format_total_time(95, en) == "1m 35s");
+    CHECK(duration_format::format_total_time(3600 * 2 + 15 * 60, en) == "2h 15m");
+    CHECK(duration_format::format_total_time(-10, zh) == "0 秒");
     std::printf("[FORMAT_TIME] %s\n", g_fail == 0 ? "OK" : "FAIL");
 }
 

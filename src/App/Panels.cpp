@@ -574,9 +574,12 @@ namespace {
 // 状态标签形如「错误 · 文件损坏」；正文不出现书名、错误码、路径（这些只写日志）。
 struct ErrorCopy
 {
-    const char* state;   // 状态标签后半（拼在「错误 · 」之后）
-    const char* title;   // 标题（32px 唯一焦点）
-    const char* desc;    // 一句说明（限 22em）
+    const char* stateKey;   // 状态标签后半（拼在「错误 · 」之后）
+    const char* stateDef;
+    const char* titleKey;   // 标题（32px 唯一焦点）
+    const char* titleDef;
+    const char* descKey;    // 一句说明（限 22em）
+    const char* descDef;
     const char* causeKey;  // 可能原因（H9 三段式的第二段）
     const char* causeDef;
 };
@@ -586,24 +589,36 @@ ErrorCopy pick_error_copy(int errorKind)
     switch (static_cast<LoadErrorKind>(errorKind))
     {
     case LoadErrorKind::NotFound:
-        return {"文件不存在", "文件不存在", "可能已被移动、重命名或删除。",
+        return {"msg.err.state.not_found", "文件不存在",
+                "msg.err.title.not_found", "文件不存在",
+                "msg.err.desc.not_found", "可能已被移动、重命名或删除。",
                 "msg.err.cause_not_found", "文件被移动、重命名或删除，或所在磁盘/网络位置当前不可访问。"};
     case LoadErrorKind::Unsupported:
-        return {"格式不支持", "格式不支持", "无法读取该文件。",
+        return {"msg.err.state.unsupported", "格式不支持",
+                "msg.err.title.unsupported", "格式不支持",
+                "msg.err.desc.unsupported", "无法读取该文件。",
                 "msg.err.cause_unsupported", "扩展名与实际格式不符，或是本版本尚未支持的格式。"};
     // 说明不含「第 N 章」：页族书（PDF/DjVu/CBZ/CBR）没有章的概念，且这只是
     // 一处占位文案，不能冒充具体定位信息。
     case LoadErrorKind::Corrupt:
-        return {"文件损坏", "文件已损坏", "文件中的部分内容无法读取。",
+        return {"msg.err.state.corrupt", "文件损坏",
+                "msg.err.title.corrupt", "文件已损坏",
+                "msg.err.desc.corrupt", "文件中的部分内容无法读取。",
                 "msg.err.cause_corrupt", "下载不完整、拷贝中断，或文件被其他工具改写。"};
     case LoadErrorKind::Encrypted:
-        return {"内容受保护", "内容受 DRM 保护", "无法解密该文件的内容。",
+        return {"msg.err.state.encrypted", "内容受保护",
+                "msg.err.title.encrypted", "内容受 DRM 保护",
+                "msg.err.desc.encrypted", "无法解密该文件的内容。",
                 "msg.err.cause_encrypted", "文件带 DRM 保护，需先移除保护或在原阅读器中打开。"};
     case LoadErrorKind::Io:
-        return {"读取失败", "读取失败", "文件正被其他程序占用。",
+        return {"msg.err.state.io", "读取失败",
+                "msg.err.title.io", "读取失败",
+                "msg.err.desc.io", "文件正被其他程序占用。",
                 "msg.err.cause_io", "文件被其他程序占用、权限不足，或所在磁盘已满/只读。"};
     default:
-        return {"加载失败", "文件加载失败", "无法读取该文件。",
+        return {"msg.err.state.default", "加载失败",
+                "msg.err.title.default", "文件加载失败",
+                "msg.err.desc.default", "无法读取该文件。",
                 "msg.err.cause_default", "格式或文件状态异常，具体原因记在错误日志里。"};
     }
 }
@@ -613,9 +628,10 @@ std::string render_error_page(int errorKind, const std::string& bodyText,
 {
     const ErrorCopy copy = pick_error_copy(errorKind);
     // 正文优先用调用方给的具体说明；为空则退回类别说明。
-    const std::string desc = bodyText.empty() ? std::string(copy.desc) : bodyText;
+    const std::string desc = bodyText.empty()
+        ? std::string(lang::tr_or(copy.descKey, copy.descDef)) : bodyText;
     const std::string state = std::string(lang::tr_or("msg.err_state_prefix", "错误")) + " · " +
-                              std::string(lang::tr_or("msg.err_state_kind", copy.state));
+                              std::string(lang::tr_or(copy.stateKey, copy.stateDef));
     // 纵向定位：整组高 175（实测：标记 44 + 16 + 标签行盒 16 + 12 + 标题行盒 40 + 20 + 说明 27），
     // 纯留白居中后整体上移 24（§11.1 光学居中）。不用 vh/height:100%——本版 litehtml
     // 下百分比高度会按文档自身高度解析，算出远超视口的高度（实测画布 3.75 倍视口）。
@@ -656,7 +672,7 @@ std::string render_error_page(int errorKind, const std::string& bodyText,
         {"theme_vars", ui_css::theme_vars(theme::current())},
         {"pad_top", std::to_string(pad_top)},
         {"eyebrow", escape_html(state)},
-        {"title", escape_html(std::string(lang::tr_or("msg.err_title", copy.title)))},
+        {"title", escape_html(std::string(lang::tr_or(copy.titleKey, copy.titleDef)))},
         {"body", escape_html(desc)},
         {"path_row", pathRow},
         {"action_open", escape_html(std::string(lang::tr_or("msg.err.action_open", "打开其他文件")))},

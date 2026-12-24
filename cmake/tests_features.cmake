@@ -193,9 +193,12 @@ add_test(NAME reading_stats COMMAND test_reading_stats)
 # SIMP-18 S6：统计页数字排版（等宽/小数点对齐/单位弱化/缺失写「—」，含证伪对照）。
 add_executable(test_stat_number_format
     tests/unit/test_stat_number_format.cpp
-    src/App/StatNumberFormat.cpp)
+    src/App/StatNumberFormat.cpp
+    src/Core/Lang.cpp)
 target_include_directories(test_stat_number_format PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/App)
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/App
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Core)
+target_link_libraries(test_stat_number_format PRIVATE platform)
 target_compile_features(test_stat_number_format PRIVATE cxx_std_17)
 add_test(NAME stat_number_format COMMAND test_stat_number_format)
 

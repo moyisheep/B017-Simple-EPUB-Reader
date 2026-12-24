@@ -1,7 +1,5 @@
 #include "HomepageTemplate.h"
 
-#include <sstream>
-
 namespace homepage {
 namespace {
 
@@ -16,34 +14,6 @@ void replace_all(std::string& src, const std::string& key, const std::string& va
 }
 
 }  // namespace
-
-std::string format_total_time(int64_t sec, bool zh)
-{
-    if (sec < 0) sec = 0;
-    const int64_t h = sec / 3600;
-    const int64_t m = (sec % 3600) / 60;
-    const int64_t s = sec % 60;
-
-    std::ostringstream out;
-    if (zh) {
-        if (h > 0) {
-            out << h << " 小时 " << m << " 分钟";
-        } else if (m > 0) {
-            out << m << " 分钟 " << s << " 秒";
-        } else {
-            out << s << " 秒";
-        }
-    } else {
-        if (h > 0) {
-            out << h << "h " << m << "m";
-        } else if (m > 0) {
-            out << m << "m " << s << "s";
-        } else {
-            out << s << "s";
-        }
-    }
-    return out.str();
-}
 
 std::string fallback(const Vars& v)
 {

@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -184,6 +185,31 @@ int main()
         const Split k = run_kinsoku("，开头就是标点。");
         CHECK(!k.words.empty());
         CHECK(first_cp(k.words.front()) == 0xFF0C || first_cp(k.words.front()) == U',');
+    }
+
+    // 小假名（JLREQ 3.8/3.9）：小假名不得落行首，「きゃ」不得在中间断开。
+    {
+        CHECK(render::is_small_kana(0x3083));    // ゃ
+        CHECK(render::is_small_kana(0x30C3));    // ッ
+        CHECK(render::is_small_kana(0xFF6F));    // ｯ
+        CHECK(!render::is_small_kana(0x304D));   // き（普通假名）
+        const Split k = run_kinsoku("きゃくしゃ");
+        CHECK(index_of(k.words, "きゃ") >= 0);
+        CHECK(index_of(k.words, "く") >= 0);
+        CHECK(index_of(k.words, "しゃ") >= 0);
+        for (std::size_t i = 1; i < k.words.size(); ++i)
+            CHECK(!render::is_small_kana(first_cp(k.words[i])));
+    }
+
+    // 软连字符 U+00AD：形成合法断点，自身不落字（不进词元）。
+    {
+        const Split k = run_kinsoku("Donau\xC2\xAD" "dampf");
+        CHECK(k.words.size() == 2);
+        CHECK(index_of(k.words, "Donau") >= 0);
+        CHECK(index_of(k.words, "dampf") >= 0);
+        std::string rebuilt;
+        run_kinsoku("Donau\xC2\xAD" "dampf", &rebuilt);
+        CHECK(rebuilt == "Donaudampf");
     }
 
     std::printf(g_fail ? "kinsoku_split: %d FAIL\n" : "kinsoku_split: OK\n", g_fail);

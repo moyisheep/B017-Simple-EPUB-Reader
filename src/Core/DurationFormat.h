@@ -94,4 +94,30 @@ inline std::string format(int64_t sec, const Words& w)
     return detail::render1(w.secs, detail::num(ss));
 }
 
+// 首页总时长的紧凑格式（原 HomepageTemplate::format_total_time）：只取最大的两个
+// 单位、不补零；措辞来自 homepage.dur.*（"2 小时 15 分钟" / "2h 15m"）。
+struct TotalTimeWords {
+    const char* hoursMins;  // homepage.dur.hours_mins
+    const char* minsSecs;   // homepage.dur.mins_secs
+    const char* secs;       // homepage.dur.secs
+};
+
+inline TotalTimeWords total_time_from_lang()
+{
+    return TotalTimeWords{ lang::tr("homepage.dur.hours_mins"),
+                           lang::tr("homepage.dur.mins_secs"),
+                           lang::tr("homepage.dur.secs") };
+}
+
+inline std::string format_total_time(int64_t sec, const TotalTimeWords& w)
+{
+    if (sec < 0) sec = 0;
+    const long long hh = static_cast<long long>(sec / 3600);
+    const long long mm = static_cast<long long>((sec % 3600) / 60);
+    const long long ss = static_cast<long long>(sec % 60);
+    if (hh > 0) return detail::render2(w.hoursMins, detail::num(hh), detail::num(mm));
+    if (mm > 0) return detail::render2(w.minsSecs, detail::num(mm), detail::num(ss));
+    return detail::render1(w.secs, detail::num(ss));
+}
+
 } // namespace duration_format

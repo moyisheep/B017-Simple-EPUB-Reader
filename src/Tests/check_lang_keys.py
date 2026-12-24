@@ -6,11 +6,13 @@
   1. zh-CN / en-US 两份键集完全对称（防只加一份导致英文界面回退 key）；
   2. 单份文件内无重复 key（后者会静默覆盖前者）；
   3. 本批次新增 key 两份都在（防漏加）；
-  4. 所有 value 非空、文件为合法 UTF-8。
+  4. 源码引用键（形如 `dlg./stats./msg./...` 的字符串字面量）⊆ 语言包；
+  5. 所有 value 非空、文件为合法 UTF-8。
 
 用法：python src/Tests/check_lang_keys.py   （从仓库根目录或任意目录均可）
 """
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -56,6 +58,76 @@ REQUIRED_PLACEHOLDERS = {
     "stats.db.recovered": "%s",
     "status.db_recovered": "%s",
 }
+
+# 源码引用键守护（SIMP-101）：静态扫描 src/ 中形如 `stats.kpi.books` 的字面量。
+# 旧守护只查两份对称，源码引用而两份都缺的 61 个键恒绿 —— 运行时靠 tr_or 的中文
+# fallback 兜底，英文界面直接说中文。这里把「源码引用键 ⊆ 语言包」变成硬断言。
+# 只扫前缀像键的字面量；注释里的示例不算；测试源码（src/Tests、TestHooks、Diag*）
+# 不是产品文案来源，排除。
+SOURCE_KEY_PREFIXES = (
+    "dlg.", "stats.", "msg.", "theme.", "shortcut.", "popup.", "menu.", "status.",
+    "ui.", "home.", "export.", "search.", "palette.", "bookfmt.",
+)
+SOURCE_KEY_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$")
+
+
+def strip_comments(text):
+    """去掉 // 与 /* */ 注释，保留字符串字面量（不把字符串里的 // 当注释）。"""
+    out = []
+    i = 0
+    n = len(text)
+    quote = None
+    while i < n:
+        c = text[i]
+        if quote is None:
+            if c == "/" and i + 1 < n and text[i + 1] == "/":
+                j = text.find("\n", i)
+                i = n if j < 0 else j
+                continue
+            if c == "/" and i + 1 < n and text[i + 1] == "*":
+                j = text.find("*/", i + 2)
+                i = n if j < 0 else j + 2
+                continue
+            if c == '"' or c == "'":
+                quote = c
+            out.append(c)
+            i += 1
+            continue
+        if c == "\\":
+            out.append(c)
+            if i + 1 < n:
+                out.append(text[i + 1])
+            i += 2
+            continue
+        if c == quote:
+            quote = None
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def scan_source_keys():
+    """返回 {key: [file:line, ...]}：源码引用但不在语言包里的候选键。"""
+    src_root = os.path.join(ROOT, "src")
+    lit = re.compile(r'"([^"]*)"')
+    found = {}
+    for dirpath, _dirs, files in os.walk(src_root):
+        for name in files:
+            if not name.endswith((".cpp", ".h")):
+                continue
+            path = os.path.join(dirpath, name)
+            rel = os.path.relpath(path, ROOT).replace("\\", "/")
+            if (rel.startswith("src/Tests") or rel.startswith("src/App/TestHooks")
+                    or "Diag" in rel):
+                continue
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                body = strip_comments(fh.read())
+            for lineno, line in enumerate(body.split("\n"), 1):
+                for m in lit.finditer(line):
+                    value = m.group(1)
+                    if value.startswith(SOURCE_KEY_PREFIXES) and SOURCE_KEY_RE.match(value):
+                        found.setdefault(value, []).append("%s:%d" % (rel, lineno))
+    return found
 
 
 def load(path):
@@ -127,6 +199,15 @@ def main():
                 elif not table[full].strip():
                     errors.append("%s: constructed key has empty value: %s" % (label, full))
 
+    # 源码引用键 ⊆ 语言包（SIMP-101）：源码引用了、两份语言包都没有的键，运行时
+    # 只能落到 tr_or 的中文 fallback（英文界面出中文）。这里逐键列出，一并给出首个引用点。
+    referenced = scan_source_keys()
+    for key in sorted(referenced):
+        if key in zh:
+            continue
+        errors.append("source-referenced key missing from lang packs: %s (e.g. %s)"
+                      % (key, referenced[key][0]))
+
     if errors:
         for e in errors:
             print("FAIL:", e)
@@ -134,8 +215,9 @@ def main():
         return 1
 
     print("check_lang_keys: %d keys per file, symmetric; %d required new keys present; "
-          "%d constructed-key prefixes checked"
-          % (len(zh), len(REQUIRED_NEW_KEYS), sum(len(v) for v in CONSTRUCTED_KEY_PREFIXES.values())))
+          "%d constructed-key prefixes checked; %d source-referenced key literals covered"
+          % (len(zh), len(REQUIRED_NEW_KEYS), sum(len(v) for v in CONSTRUCTED_KEY_PREFIXES.values()),
+             sum(1 for k in referenced if k in zh)))
     return 0
 
 

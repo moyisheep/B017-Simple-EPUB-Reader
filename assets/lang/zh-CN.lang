@@ -762,3 +762,87 @@ stats.book.col.title|书名
 stats.book.col.pct|占比
 stats.book.col.dur|时长
 stats.chapters.jumped|已跳到该章
+
+# ---------- SIMP-101: source-referenced keys (was missing) + unit/homepage/error keys ----------
+dlg.prefs.book_custom|本书使用自定义设置
+dlg.prefs.cjk_font|中文字体
+dlg.prefs.cjk_font_song|思源宋体
+dlg.prefs.cjk_font_system|系统衬线
+dlg.prefs.cjk_font_yahei|雅黑
+dlg.prefs.image_dim|图片亮度（夜间）
+dlg.prefs.image_dim_darker|更暗
+dlg.prefs.image_dim_dim|调暗
+dlg.prefs.image_dim_hint|只在暗色主题下压暗插图、漫画与封面（黑场保持不动），亮色主题一律原样；文字与公式线稿不参与，改完立即生效。
+dlg.prefs.image_dim_off|原样
+dlg.prefs.ui_scale|界面缩放（DPI）
+dlg.prefs.ui_scale_follow|跟随系统
+dlg.prefs.ui_scale_follow_short|跟随系统
+dlg.prefs.ui_scale_hint|界面缩放只改变界面与正文在屏幕上的物理大小，不改变字号设置值；「跟随系统」即使用 Windows 缩放。改完立即生效，无需重启。
+dlg.prefs.width_overflow|当前窗口放不下该版心宽度（右侧会被裁切）：可切到「适应窗口」，或用 Shift+滚轮 / 中键拖动横向查看。
+msg.err_state_prefix|错误
+popup.footnote|注释
+popup.footnote.jump|跳转到注释原文
+shortcut.help.hint|可在 设置 → 快捷键 中修改
+shortcut.help.unit|项
+stats.book.first_open|首次 
+stats.book.title2|单册时长
+stats.calendar.recent|（最近半年）
+stats.calendar.title|阅读日历
+stats.chapters.unlocatable|该书记录的章节与当前结构不一致，无法定位
+stats.completion.abandoned|弃读
+stats.completion.finished|读完
+stats.completion.in_progress|在读
+stats.completion.title|完成情况
+stats.completion.unknown|未知
+stats.day_unit|天
+stats.empty.hint|读几分钟再回来，这里会开始有数据。
+stats.empty.title|还没有阅读记录
+stats.hours.title|时段分布
+stats.kpi.active_days|活跃天数
+stats.kpi.avg_session|平均单次
+stats.kpi.best_day|最佳单日
+stats.kpi.books|累计书目
+stats.kpi.longest_session|最长单次
+stats.kpi.median_session|中位单次
+stats.kpi.speed|读速
+stats.kpi.speed_low|样本不足
+stats.loading|正在统计…
+stats.loading.all|正在统计全部记录
+stats.overview.active|活跃
+stats.range.all|全部
+stats.range.month|近 30 天
+stats.range.week|近 7 天
+stats.trend.pages|阅读页数趋势
+stats.trend.time|阅读时长趋势
+stats.unit.cpm|字/分
+theme.custom.accent|强调色
+theme.custom.apply|应用并保存
+theme.custom.bg|背景色
+theme.custom.fg|前景/正文色
+theme.custom.pick|选择…
+theme.custom.preview|预览
+theme.custom.sample|山不在高，有仙则名。The quick brown fox jumps over the lazy dog. 0123456789
+theme.custom.sample_accent|强调色示例 Accent
+msg.err.state.not_found|文件不存在
+msg.err.title.not_found|文件不存在
+msg.err.desc.not_found|可能已被移动、重命名或删除。
+msg.err.state.unsupported|格式不支持
+msg.err.title.unsupported|格式不支持
+msg.err.desc.unsupported|无法读取该文件。
+msg.err.state.corrupt|文件损坏
+msg.err.title.corrupt|文件已损坏
+msg.err.desc.corrupt|文件中的部分内容无法读取。
+msg.err.state.encrypted|内容受保护
+msg.err.title.encrypted|内容受 DRM 保护
+msg.err.desc.encrypted|无法解密该文件的内容。
+msg.err.state.io|读取失败
+msg.err.title.io|读取失败
+msg.err.desc.io|文件正被其他程序占用。
+msg.err.state.default|加载失败
+msg.err.title.default|文件加载失败
+msg.err.desc.default|无法读取该文件。
+stats.unit.words_10k|万字
+stats.unit.day|天
+homepage.dur.hours_mins|%lld 小时 %lld 分钟
+homepage.dur.mins_secs|%lld 分钟 %lld 秒
+homepage.dur.secs|%lld 秒

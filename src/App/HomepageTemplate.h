@@ -75,9 +75,6 @@ struct Vars {
     std::string brandMark;
 };
 
-// 人话时长：zh=true → "X 小时 Y 分钟"（零值分段省略）；否则英文 "Xh Ym"。
-std::string format_total_time(int64_t sec, bool zh);
-
 // 用 vars 替换 tpl 内 {{key}} 占位符；tpl 为空或损坏（缺 {{title}} 标记）时回退内置最简版。
 std::string render(const std::string& tpl, const Vars& v);
 
