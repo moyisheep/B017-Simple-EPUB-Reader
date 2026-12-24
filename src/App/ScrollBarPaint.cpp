@@ -15,21 +15,6 @@ constexpr float kAlphaHover = 0.52f;
 constexpr float kAlphaDrag = 0.68f;
 constexpr float kAlphaTick = 0.30f;
 
-// 不透明混色（+0.5 四舍五入，与历来自绘滚动条的取色一致）。ColorRGBA8 的构造序是
-// (a,r,g,b)，这里逐字段赋值，避免把 alpha 串进红通道。
-ColorRGBA8 mix_rgb(const ColorRGBA8& a, const ColorRGBA8& b, float t)
-{
-    const auto lerp = [t](std::uint8_t x, std::uint8_t y) -> std::uint8_t {
-        return static_cast<std::uint8_t>(x + (y - x) * t + 0.5f);
-    };
-    ColorRGBA8 c;
-    c.a = 255;
-    c.r = lerp(a.r, b.r);
-    c.g = lerp(a.g, b.g);
-    c.b = lerp(a.b, b.b);
-    return c;
-}
-
 wxRect to_wx(const Rect& r) { return wxRect(r.x, r.y, r.w, r.h); }
 
 } // namespace
@@ -95,11 +80,11 @@ Palette palette(const theme::ThemeTokens& t)
     const ColorRGBA8& bg = t.window_bg;
     const ColorRGBA8& ink = t.text_primary;
     Palette p;
-    p.track = mix_rgb(bg, ink, kAlphaTrack);
-    p.thumb = mix_rgb(bg, ink, kAlphaThumb);
-    p.hover = mix_rgb(bg, ink, kAlphaHover);
-    p.drag = mix_rgb(bg, ink, kAlphaDrag);
-    p.tick = mix_rgb(bg, ink, kAlphaTick);
+    p.track = theme::mix_rgb(bg, ink, kAlphaTrack);
+    p.thumb = theme::mix_rgb(bg, ink, kAlphaThumb);
+    p.hover = theme::mix_rgb(bg, ink, kAlphaHover);
+    p.drag = theme::mix_rgb(bg, ink, kAlphaDrag);
+    p.tick = theme::mix_rgb(bg, ink, kAlphaTick);
     return p;
 }
 

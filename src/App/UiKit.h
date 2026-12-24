@@ -65,6 +65,20 @@ private:
 // 按指定字体测量并尾部省略（Canvas 文字绘制前调用，避免依赖 DC 残留字体）。
 wxString Ellipsize(Canvas& cv, const wxString& s, const wxFont& f, int maxW);
 
+// ---- 焦点环（C26：全仓唯一实现）----
+// 四处调用点的差异全部落成参数：颜色（统一 focus_ring）/ 线宽 / 四边外扩量 / 圆角 / 点线。
+// inset*：正 = 向矩形外扩，负 = 向内缩（像素）。wxDC 版不做抗锯齿（目录、顶栏原口径），
+// Canvas 版走 wxGraphicsContext（设置、统计原口径）——两个重载是同一份几何与参数契约。
+struct FocusRing {
+    wxColour color;
+    double width = 1.0;
+    int insetLeft = 0, insetTop = 0, insetRight = 0, insetBottom = 0;
+    double radius = 0.0;
+    bool dotted = false;   // 仅 wxDC 版有效（Canvas 无虚线笔）
+};
+void DrawFocusRing(wxDC& dc, const wxRect& base, const FocusRing& ring);
+void DrawFocusRing(Canvas& cv, const wxRect& base, const FocusRing& ring);
+
 // 自绘输入框里的输入法组字串：文字 + 下划线（与已提交文本区分），从 x 起画。
 // 返回占用宽度，调用方据此把插入符画在组字光标之后。
 int DrawPreedit(Canvas& cv, int x, int y, const wxString& preedit, const wxFont& f,

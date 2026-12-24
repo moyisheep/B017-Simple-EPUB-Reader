@@ -5,6 +5,7 @@
 // 绘制元素（勾、单选点、子菜单箭头）全部矢量，不依赖符号字体。
 #include "UiMenuBar.h"
 #include "ChromeMetrics.h"
+#include "UiKit.h"
 
 #include "../Core/Theme.h"
 #include "../Platform/Platform.h"   // plat::ui_scale_factor：探针按设备像素分配位图
@@ -30,14 +31,6 @@ namespace {
 wxColour rgba(const ColorRGBA8& c)
 {
     return wxColour(c.r, c.g, c.b);
-}
-
-wxColour mix(const ColorRGBA8& a, const ColorRGBA8& b, float t)
-{
-    const auto lerp = [t](std::uint8_t x, std::uint8_t y) -> std::uint8_t {
-        return static_cast<std::uint8_t>(x + (y - x) * t + 0.5f);
-    };
-    return wxColour(lerp(a.r, b.r), lerp(a.g, b.g), lerp(a.b, b.b));
 }
 
 // 顶级标题 / 条目标签的助记符：单个 & 后字符为大写 ASCII 字母时返回之。
@@ -1305,9 +1298,15 @@ void UiMenuBar::OnPaint(wxPaintEvent&)
     // 键盘焦点提示（F10 进入顶栏后）
     if (HasFocus() && m_hover >= 0 && m_hover < static_cast<int>(m_entries.size())) {
         const wxRect& r = m_entries[static_cast<size_t>(m_hover)].rect;
-        dc.SetPen(wxPen(cFocus, 1, wxPENSTYLE_DOT));
-        dc.SetBrush(*wxTRANSPARENT_BRUSH);
-        dc.DrawRectangle(r.x + FromDIP(2), FromDIP(3), r.width - FromDIP(4), sz.y - FromDIP(7));
+        uikit::FocusRing ring;
+        ring.color = cFocus;
+        ring.width = 1;
+        ring.insetLeft = -FromDIP(2);
+        ring.insetTop = -FromDIP(3);
+        ring.insetRight = -FromDIP(2);
+        ring.insetBottom = -FromDIP(4);
+        ring.dotted = true;
+        uikit::DrawFocusRing(dc, wxRect(r.x, 0, r.width, sz.y), ring);
     }
 }
 

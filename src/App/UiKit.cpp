@@ -155,6 +155,32 @@ void Canvas::RoundStroke(const wxRect& r, double radius, const wxColour& c, doub
                               std::max(0.0, r.height - width), radius);
 }
 
+namespace {
+
+wxRect focus_ring_rect(const wxRect& base, const uikit::FocusRing& ring)
+{
+    return wxRect(base.x - ring.insetLeft, base.y - ring.insetTop,
+                  base.width + ring.insetLeft + ring.insetRight,
+                  base.height + ring.insetTop + ring.insetBottom);
+}
+
+} // namespace
+
+void DrawFocusRing(wxDC& dc, const wxRect& base, const FocusRing& ring)
+{
+    const wxRect r = focus_ring_rect(base, ring);
+    dc.SetBrush(*wxTRANSPARENT_BRUSH);
+    dc.SetPen(wxPen(ring.color, std::max(1, static_cast<int>(ring.width)),
+                    ring.dotted ? wxPENSTYLE_DOT : wxPENSTYLE_SOLID));
+    if (ring.radius > 0.0) dc.DrawRoundedRectangle(r, static_cast<int>(ring.radius));
+    else dc.DrawRectangle(r);
+}
+
+void DrawFocusRing(Canvas& cv, const wxRect& base, const FocusRing& ring)
+{
+    cv.RoundStroke(focus_ring_rect(base, ring), ring.radius, ring.color, ring.width);
+}
+
 void Canvas::Line(int x1, int y1, int x2, int y2, const wxColour& c, double width)
 {
     FlushGc();

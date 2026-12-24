@@ -1,7 +1,7 @@
 // WidgetState.cpp —— 控件状态 → 颜色映射实现（见 WidgetState.h 与规范 §12.1）。
 #include "WidgetState.h"
 
-#include "UiCss.h"   // mix_rgb：派生色唯一来源
+#include "../Core/Theme.h"   // theme::mix_rgb：派生色唯一来源
 
 namespace ui_state {
 
@@ -21,8 +21,8 @@ WidgetStyle style_for(WidgetState state, WidgetRole role, const theme::ThemeToke
     s.focus_ring = kNoRing;
     s.draw_border = true;
 
-    const ColorRGBA8 press = ui_css::mix_rgb(t.window_bg, t.text_primary, 0.06f);
-    const ColorRGBA8 disabled_text = ui_css::mix_rgb(t.text_muted, t.window_bg, 0.55f);
+    const ColorRGBA8 press = theme::mix_rgb(t.window_bg, t.text_primary, 0.06f);
+    const ColorRGBA8 disabled_text = theme::mix_rgb(t.text_muted, t.window_bg, 0.55f);
 
     switch (role) {
     case WidgetRole::primary:

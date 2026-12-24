@@ -31,25 +31,6 @@ std::string i64(int64_t v)
     return buf;
 }
 
-// 秒 → 人话时长（与宿主 stats_fmt_duration 同口径的中性实现，避免依赖 wx/i18n）。
-std::string fmt_duration(int64_t sec)
-{
-    if (sec <= 0) return "0 分钟";
-    const int64_t dd = sec / 86400;
-    const int64_t hh = (sec % 86400) / 3600;
-    const int64_t mm = (sec % 3600) / 60;
-    const int64_t ss = sec % 60;
-    char buf[96]{};
-    if (dd > 0)      std::snprintf(buf, sizeof(buf), "%lld 天 %lld 小时",
-                                   static_cast<long long>(dd), static_cast<long long>(hh));
-    else if (hh > 0) std::snprintf(buf, sizeof(buf), "%lld 小时 %lld 分钟",
-                                   static_cast<long long>(hh), static_cast<long long>(mm));
-    else if (mm > 0) std::snprintf(buf, sizeof(buf), "%lld 分钟 %lld 秒",
-                                   static_cast<long long>(mm), static_cast<long long>(ss));
-    else             std::snprintf(buf, sizeof(buf), "%lld 秒", static_cast<long long>(ss));
-    return buf;
-}
-
 void append_table_header(std::ostream& out, const std::vector<std::string>& cols)
 {
     out << "|";
@@ -68,8 +49,9 @@ void append_table_row(std::ostream& out, const std::vector<std::string>& cols)
 
 } // namespace
 
-std::string build_report(const stats_csv::Report& r)
+std::string build_report(const stats_csv::Report& r, const duration_format::Words& dur)
 {
+    const auto fmt_duration = [&dur](int64_t sec) { return duration_format::format(sec, dur); };
     std::ostringstream out;
 
     out << "# SimpleReader 阅读统计\n\n";

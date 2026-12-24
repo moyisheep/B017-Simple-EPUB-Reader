@@ -3,7 +3,8 @@
 
 #include "HostImageUtil.h"
 #include "UiKit.h"                 // 统一应用图标
-#include "../Book/StatsMarkdown.h"   // F13：统计 Markdown 导出
+#include "../Book/StatsMarkdown.h"
+#include "../Core/DurationFormat.h"   // C26：时长格式化唯一实现   // F13：统计 Markdown 导出
 #include "AppTheme.h"              // 阶段B：主题应用（Core token + 配置镜像回写）
 #include "SettingsWindow.h"        // 偏好设置入口：复用 HTML 设置窗
 
@@ -222,7 +223,7 @@ bool export_pick_path(bool csv, std::string& path8)
 void export_write_report(bool csv, const stats_csv::Report& rep, const std::string& path8)
 {
     const std::string text = csv ? stats_csv::build_report(rep)
-                                 : stats_markdown::build_report(rep);
+                                 : stats_markdown::build_report(rep, duration_format::from_lang());
     FILE* f = plat::fopen_utf8(path8, "wb");
     if (!f) {
         set_status_text(csv ? std::string(lang::tr("stats.export.csv.fail"))
