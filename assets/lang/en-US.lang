@@ -581,6 +581,15 @@ ui.bookinfo.no_features|No recognized features reported by this parser.
 ui.bookinfo.raw|Parser Details
 ui.bookinfo.no_raw|No raw parser data available.
 ui.bookinfo.footer|SimpleReader - read locally, read freely.
+ui.bookinfo.not_provided|Not provided
+ui.bookinfo.not_applicable|Not applicable
+ui.bookinfo.unreadable|Unreadable
+ui.bookinfo.copy|Copy parser details
+ui.bookinfo.copied|Copied
+ui.bookinfo.group_content|Content & parsing
+ui.bookinfo.group_layout|Reading layout
+ui.bookinfo.group_resources|Resources & styling
+ui.bookinfo.group_text|Text & language
 menu.tools.bookinfo|Book Information
 stats.tab.html|Quick View
 stats.html.no_books|No reading data yet.
