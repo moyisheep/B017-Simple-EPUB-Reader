@@ -856,3 +856,5 @@ stats.unit.day|天
 homepage.dur.hours_mins|%lld 小时 %lld 分钟
 homepage.dur.mins_secs|%lld 分钟 %lld 秒
 homepage.dur.secs|%lld 秒
+
+imgview.title|查看图片

@@ -153,6 +153,26 @@ bool fragment_y(const std::string& fragment, float& y_out)
         for (const auto& c : el->children()) walk(c);
     };
     walk(g_host.active->doc->root());
+    if (!found) {
+        // KF8 常见形态：正文链接写 href="#<aid>"，而目标标签只有 aid="<aid>"（没有
+        // 同名 id）；addAidAnchors 给的是 id="aid-<aid>"，两边对不上就点了不跳。
+        // 这里按 aid 属性兜底匹配，两种写法（裸值 / aid- 前缀）都认。
+        const std::string bare = fragment.rfind("aid-", 0) == 0 ? fragment.substr(4) : std::string();
+        std::function<void(const std::shared_ptr<litehtml::element>&)> walkAid =
+            [&](const std::shared_ptr<litehtml::element>& el) {
+            if (found || !el) return;
+            const char* aid = el->get_attr("aid");
+            if (aid && *aid) {
+                const std::string a(aid);
+                if (fragment == a || fragment == "aid-" + a || (!bare.empty() && bare == a)) {
+                    found = el;
+                    return;
+                }
+            }
+            for (const auto& c : el->children()) walkAid(c);
+        };
+        walkAid(g_host.active->doc->root());
+    }
     if (!found) return false;
     const litehtml::position pos = absolute_box_for_element(found);
     y_out = static_cast<float>(pos.y);
@@ -807,19 +827,27 @@ std::uint32_t item_byte_at(const ChapterTextIndex& ix, std::size_t i, float doc_
         if (ce > cb + 1) {
             const float* base = ix.cum.data() + cb;
             const std::size_t last = static_cast<std::size_t>(ce - cb) - 1;
-            if (base[last] <= doc_x) return b1;
+            // 前缀表是项内相对推进（0..项宽）；doc_x 是文档绝对坐标，先减项左缘。
+            // 旧实现直接拿 doc_x 比相对宽度，项宽较小时永远命中「到项尾」分支，
+            // 表现为拖选起点/终点吸到词尾（SIMP-117 用户「选择文字不准确」）。
+            const float rel = doc_x - x0;
+            if (base[last] <= rel) return b1;
             std::size_t lo = 0, hi = last;
             while (lo + 1 < hi) {
                 const std::size_t mid = (lo + hi) / 2;
-                if (base[mid] <= doc_x) lo = mid;
+                if (base[mid] <= rel) lo = mid;
                 else hi = mid;
             }
-            if (lo == 0) return b0;
-            // lo = 第 lo 个字符边界（0 基）：项内第 lo 个 UTF-8 首字节。
+            // 与无前缀表路径同口径：落在两字符边界中点前半归左、后半归右。
+            const float xa = base[lo], xb = base[hi];
+            const std::size_t wantChar =
+                (rel < (xa + xb) * 0.5f) ? lo : hi;
+            // wantChar = 第 wantChar 个字符边界（0 基）：项内第 wantChar 个 UTF-8 首字节。
+            if (wantChar >= static_cast<std::size_t>(last)) return b1;
             std::size_t seen = 0;
             for (std::size_t k = 0; k < len; ++k) {
                 if ((static_cast<unsigned char>(ix.text[b0 + k]) & 0xC0) == 0x80) continue;
-                if (seen++ == lo) return b0 + static_cast<std::uint32_t>(k);
+                if (seen++ == wantChar) return b0 + static_cast<std::uint32_t>(k);
             }
             return b1;
         }

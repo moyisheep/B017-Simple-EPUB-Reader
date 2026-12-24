@@ -1,6 +1,7 @@
 // C1：从 HostContract.cpp 拆出的标签控制器（逻辑等价，lambda→自由函数）。
 #include "HostInternal.h"
 #include "Commands.h"
+#include "ImageViewer.h"
 #include "../Book/TextUtil.h"
 
 #include <algorithm>
@@ -188,6 +189,7 @@ void tabs_set_mode_impl(bool enabled)
 bool tabs_switch_impl(int idx) {
     const auto plan = uitabs::plan_switch(make_tab_view(), idx);
     if (plan.kind == uitabs::SwitchKind::Invalid) return false;
+    imgview::close();   // 切标签换书：插图弹窗随之收起
     try {
         // SIMP-81：先把「上次 tick 到现在」的时长记在旧会话（旧书）上，再落盘。
         // 之后新书的计时从换绑时刻起算，两本书的时长不会跨过切换点互相借账。
@@ -261,6 +263,7 @@ void tabs_close_impl(int idx) {
     if (!plan.valid) return;
     TabState* closing = tab_state_at(idx);
     const bool wasActive = plan.wasActive;
+    if (wasActive) imgview::close();   // 关掉当前书：插图弹窗不得变孤儿窗
     // 关闭正在开书的标签：作废在途代际，否则回投会把已关闭标签重新登记复活。
     if (plan.cancelPending) {
         g_host.openGeneration.next();

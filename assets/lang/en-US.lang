@@ -856,3 +856,5 @@ stats.unit.day|d
 homepage.dur.hours_mins|%lldh %lldm
 homepage.dur.mins_secs|%lldm %llds
 homepage.dur.secs|%llds
+
+imgview.title|Image Viewer

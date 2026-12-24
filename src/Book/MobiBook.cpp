@@ -1425,6 +1425,7 @@ namespace mobi {
                     }
                 }
             }
+            addAidAnchors(body);   // 与骨架重建分支同口径：aid → id="aid-X"
             body = rewriteHtml(body);
             }
         }

@@ -681,13 +681,10 @@ void imgview_script_step(const std::string& dir) {
         if (what.rfind("synth:", 0) == 0) {
             int w = 0, h = 0;
             if (std::sscanf(what.c_str() + 6, "%dx%d", &w, &h) == 2 && w > 0 && h > 0 &&
-                g_host.canvas && g_host.canvas->GetParent()) {
-                const wxPoint pos = g_host.canvas->GetPosition();
-                const wxSize sz = g_host.canvas->GetSize();
-                ok = imgview::open(imgview_synth(w, h), w, h, g_host.canvas->GetParent(),
-                                   pos.x, pos.y, sz.GetWidth(), sz.GetHeight(), [] {
-                                       if (g_host.canvas) g_host.canvas->SetFocus();
-                                   });
+                g_host.canvas) {
+                ok = imgview::open(imgview_synth(w, h), w, h, g_host.canvas, [] {
+                    if (g_host.canvas) g_host.canvas->SetFocus();
+                });
             }
         } else {
             ok = imgview::open_from_cache(what, [] {
@@ -896,7 +893,10 @@ void imgview_script_step(const std::string& dir) {
         const std::string out = fs_parent_u8(d) + "/shots/" + name;
         const bool dirReady = ensure_shot_dir(out, shotErr);
         bool ok = false;
-        if (dirReady && g_host.canvas) {
+        if (dirReady && imgview::visible()) {
+            // 查看器是独立顶层弹窗：抓它自己的窗口表面（上屏像素）。
+            ok = imgview::save_surface_png(out);
+        } else if (dirReady && g_host.canvas) {
             for (int i = 0; i < 2; ++i) {
                 g_host.canvas->Refresh(false);
                 g_host.canvas->Update();

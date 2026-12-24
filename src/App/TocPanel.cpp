@@ -221,6 +221,11 @@ void collect_anchor_ys(const std::shared_ptr<litehtml::render_item>& ri,
         if (id && *id) out.emplace(id, y);
         const char* nm = el->get_attr("name");
         if (nm && *nm) out.emplace(nm, y);
+        const char* aid = el->get_attr("aid");
+        if (aid && *aid) {
+            out.emplace(aid, y);
+            out.emplace(std::string("aid-") + aid, y);
+        }
     }
     for (const auto& ch : ri->children()) collect_anchor_ys(ch, out);
 }
@@ -251,10 +256,21 @@ int toc_item_for_viewport() {
     const int sid = g_host.active->cur_spine;
     if (sid < 0) return -1;
 
+    const toc_model::Model& m = g_host.toc->GetModel();
+    // 在途锚点跳转（跨章目录项/内链）：目标节点由 pendingFragment 明确指定，
+    // 此时锚点表可能还是上一份文档的——先按 fragment 命中，别把当前项闪回章首
+    //（父项）再等排版完成后才改回所点的子项。
+    if (!g_host.active->pendingFragment.empty()) {
+        for (size_t i = 0; i < m.nodes.size(); ++i) {
+            const toc_model::Node& n = m.nodes[i];
+            if (n.note || n.spine != sid) continue;
+            if (fragment_of_href(n.href) == g_host.active->pendingFragment) return static_cast<int>(i);
+        }
+    }
+
     const std::unordered_map<std::string, float>& anchorY = anchor_ys_for_current_doc();
 
     const float y = g_host.active->scroll_y;
-    const toc_model::Model& m = g_host.toc->GetModel();
     int best = -1, first = -1;
     float bestY = -1.0f, firstY = 0.0f;
     for (size_t i = 0; i < m.nodes.size(); ++i) {

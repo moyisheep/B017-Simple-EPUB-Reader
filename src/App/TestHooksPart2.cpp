@@ -178,6 +178,89 @@ void poll_hooks_part2(const std::string& dir)
         }
     }
     {
+        // 诊断钩子：按链接文字/ href 子串列出当前章内锚点，并报告 fragment 目标是否在树中。
+        // 输入：needle（可为空=列出前 30 条）；输出 sr_test_anchors_dump.txt。
+        if (std::filesystem::exists(dir + "sr_test_anchors.txt")) {
+            std::string needle;
+            { std::ifstream f(dir + "sr_test_anchors.txt"); std::getline(f, needle); }
+            std::filesystem::remove(dir + "sr_test_anchors.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_anchors_dump.txt", std::ios::trunc);
+            int listed = 0;
+            if (g_host.active && g_host.active->doc) {
+                std::function<void(const litehtml::element::ptr&)> walk =
+                    [&](const litehtml::element::ptr& el) {
+                        if (!el || listed >= 40) return;
+                        const char* href = el->get_attr("href");
+                        if (href && *href) {
+                            std::string text;
+                            try { text = el->get_inner_text(); } catch (...) {}
+                            const std::string h(href);
+                            if (needle.empty() || h.find(needle) != std::string::npos ||
+                                text.find(needle) != std::string::npos) {
+                                std::string frag;
+                                const size_t hash = h.find('#');
+                                if (hash != std::string::npos) frag = h.substr(hash + 1);
+                                int id_hits = 0, aid_hits = 0;
+                                std::string target_tag;
+                                if (!frag.empty()) {
+                                    std::function<void(const litehtml::element::ptr&)> find =
+                                        [&](const litehtml::element::ptr& n) {
+                                            if (!n) return;
+                                            const char* id = n->get_attr("id");
+                                            const char* nm = n->get_attr("name");
+                                            if (id && frag == id) { ++id_hits; if (target_tag.empty()) target_tag = n->get_tagName(); }
+                                            if (nm && frag == nm) { ++id_hits; if (target_tag.empty()) target_tag = n->get_tagName(); }
+                                            if (id && std::string(id).find(frag) != std::string::npos) ++aid_hits;
+                                            for (const auto& c : n->children()) find(c);
+                                        };
+                                    find(g_host.active->doc->root());
+                                }
+                                rf << "href=[" << h << "] text=[" << text.substr(0, 60) << "] frag=["
+                                   << frag << "] id_hits=" << id_hits << " id_contains=" << aid_hits
+                                   << " tag=[" << target_tag << "]\n";
+                                ++listed;
+                            }
+                        }
+                        for (const auto& c : el->children()) walk(c);
+                    };
+                walk(g_host.active->doc->root());
+            }
+            rf << "listed=" << listed << "\n";
+            rf.flush();
+            // 原始章节 HTML 片段（定位 id 缺失是转换层丢的还是 DOM 层丢的）。
+            if (g_host.active && g_host.active->book && g_host.active->cur_spine >= 0) {
+                const auto& sp = g_host.active->book->get_spine();
+                if (g_host.active->cur_spine < static_cast<int>(sp.size())) {
+                    const std::string raw =
+                        g_host.active->book->get_content(sp[static_cast<size_t>(g_host.active->cur_spine)].href).html;
+                    std::ofstream rawf(dir + "sr_test_anchors_raw.txt", std::ios::trunc);
+                    if (rawf) {
+                        auto dumpAround = [&](const std::string& key) {
+                            size_t p = raw.find(key);
+                            int occ = 0;
+                            while (p != std::string::npos && occ < 6) {
+                                ++occ;
+                                rawf << "key=[" << key << "] at=" << static_cast<long long>(p) << "\n";
+                                const size_t a = p > 200 ? p - 200 : 0;
+                                rawf << raw.substr(a, 500) << "\n----\n";
+                                p = raw.find(key, p + key.size());
+                            }
+                            if (occ == 0) rawf << "key=[" << key << "] absent\n";
+                        };
+                        dumpAround("Fig. 5.13");
+                        if (!needle.empty()) dumpAround(needle);
+                        if (!needle.empty()) {
+                            // 搜索 needle 之后出现的所有 id/aid 片段里的随机 id 候选。
+                            const size_t hash = needle.find('#');
+                            if (hash != std::string::npos) dumpAround(needle.substr(hash + 1));
+                        }
+                        rawf.flush();
+                    }
+                }
+            }
+        }
+    }
+    {
         // 冒烟钩子：合成左键点击文档中 href 含指定子串的链接（覆盖 litehtml 锚点
         // 点击 → 导航链路；回归“点击后跳转/不崩溃”）。结果写 sr_test_clicklink_done.txt。
         if (std::filesystem::exists(dir + "sr_test_clicklink.txt")) {

@@ -1733,6 +1733,8 @@ void register_portable_contract()
     c.tabs_last_switch_us = [] { return 0; };   // 快照存储无实例切换计时
 
     c.destroy_host = [] {
+        // 插图查看器是独立顶层弹窗：宿主拆毁前必须静默收掉，避免孤儿窗口。
+        imgview::close(false);
         // A2：退出前冲刷当前书目录展开状态（随后壳层 save_global 一并落盘）。
         flush_toc_state();
         g_host.tocStateBookPath.clear();
@@ -4469,6 +4471,7 @@ void show_homepage()
 {
     g_host.startupOpening = false;
     g_host.startupOpeningTitle.clear();
+    imgview::close();         // 回主页：插图弹窗不得留在桌面
     cancel_fullbook_impl();  // A1-1：回主页终止在扫的全书扫描
     g_host.active->book.reset();
     // 回主页重算一次书目/统计（阅读时长与最近打开时间可能已变）。

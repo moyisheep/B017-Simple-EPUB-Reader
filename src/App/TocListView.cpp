@@ -611,6 +611,7 @@ void TocListView::SetExpandedRow(int row)
     if (row < 0) {
         if (m_tip.Visible()) ++m_tipHides;
         m_tip.Hide();
+        HideTipOverlay();   // 画在画布上的浮层同样必须收起，不能留到正文重绘时又冒出来
     } else {
         ShowHoverTip(row);
     }
@@ -1033,6 +1034,7 @@ void TocListView::OnHoverTimer(wxTimerEvent&)
         m_tipEverShown = true;
     } else {
         m_tip.Hide();
+        HideTipOverlay();
         m_tipHiddenAtMs = TipNowMs();
     }
     Refresh(false);
@@ -1631,6 +1633,7 @@ void TocListView::ScrollTo(int top)
     // 滚动后光标下的行已换成别的条目：收起浮层，避免「浮层属于谁」变得含糊。
     m_hoverTimer.Stop();
     m_expandRow = -1;
+    HideTipOverlay();
     Refresh(false);
 }
 
@@ -2158,6 +2161,7 @@ void TocListView::OnMotion(wxMouseEvent& e)
         m_hover = row;
         m_hoverTimer.Stop();
         m_expandRow = -1;                       // 离开即收起
+        HideTipOverlay();                        // 换行/移到滚动条/空白：旧浮层立即撤掉
         // `toc_popup_dwell_ms`：同会话首次 400 ms，其后 0 ms（当帧直出）；
         // 隐藏后 500 ms 内重入也算 0 ms。滚动中取消未到点定时器见 ScrollTo。
         if (row >= 0 && row < static_cast<int>(m_truncated.size()) &&
@@ -2191,6 +2195,7 @@ void TocListView::OnLeaveWindow(wxMouseEvent&)
     m_tipHiddenAtMs = TipNowMs();
     if (m_tip.Visible()) ++m_tipHides;
     m_tip.Hide();
+    HideTipOverlay();   // 离开目录栏（移到正文/滚动条）：画布上的浮层一并清除
     Refresh(false);
     if (OnLeave) OnLeave();
 }

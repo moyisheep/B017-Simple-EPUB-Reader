@@ -1,6 +1,7 @@
 // C1：从 HostContract.cpp 机械搬迁的开书控制器（纯搬迁，行为不变）。
 // C2：开书加载/延迟字数改投统一 JobQueue（Background 优先级）。
 #include "HostInternal.h"
+#include "ImageViewer.h"
 #include "JobQueue.h"
 #include "BookCache.h"   // B4：冷启动 TOC/字符数/字数缓存
 #include "../Book/BookPosition.h"   // SIMP-30：结构版本变化时的位置迁移
@@ -279,6 +280,7 @@ static std::shared_ptr<Book> tab_book_cache_take(const std::string& path,
 static void apply_open_book(std::shared_ptr<OpenBookJob> job);
 
 bool open_book(const std::string& path) {
+    imgview::close();   // 换书：先收掉上一本书打开的插图弹窗
     // B-P1-1：create+load 重活移到后台线程，本函数仅派发并立即返回（请求已接受）。
     // 快速连续开书：每次递增 generation，旧任务完成回调因代际过期被丢弃（last-wins）；
     // 开书中关窗：destroy_host 递增代际，在途回调不再触碰任何控件。
