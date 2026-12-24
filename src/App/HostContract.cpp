@@ -1931,7 +1931,7 @@ private:
         const int segW = mode_.width / 2;
         const wxString seg[2] = { tr_label("ui.find.mode_chapter"),
                                   tr_label("ui.find.mode_full") };
-        const wxColour onAccent = OnAccent(t);
+        const wxColour onAccent = uikit::OnAccent(t);
         const wxFont f = uikit::FontPx(design_metrics::kFontControl);
         for (int i = 0; i < 2; ++i) {
             const bool on = (i == 1) == g_host.fbsModeFull;

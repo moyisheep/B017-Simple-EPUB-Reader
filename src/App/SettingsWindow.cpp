@@ -1052,7 +1052,7 @@ private:
             it.ctrl = wxRect(bx, it.rect.y + (r.height - bs) / 2, bs, bs);
             if (it.on) {
                 cv.Round(wxRect(bx, by, bs, bs), S(design_metrics::kRadius6), Col(t.accent));
-                cv.Checkmark(bx, by, bs, bs, OnAccent(t), S(2));
+                cv.Checkmark(bx, by, bs, bs, uikit::OnAccent(t), S(2));
             } else {
                 cv.Round(wxRect(bx, by, bs, bs), S(design_metrics::kRadius6), Col(t.window_bg));
                 cv.RoundStroke(wxRect(bx, by, bs, bs), S(design_metrics::kRadius6), Col(it.enabled ? t.border_control : t.track_bg), 1.2);
