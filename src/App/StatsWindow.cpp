@@ -127,12 +127,6 @@ int ChartStepOf(int64_t v, int64_t max)
     return 3;
 }
 
-// accent 面上的文字（design-spec §1「反色文字取 bg」）：三套主题都取窗口底色。
-wxColour OnAccent(const theme::ThemeTokens& t)
-{
-    return Col(t.window_bg);
-}
-
 struct ColGeom {
     bool shown = false;
     int x = 0;
@@ -1637,14 +1631,6 @@ private:
                 Col(t.text_muted));
     }
 
-    // accent 面上的文字：三套主题都取窗口底色（design-spec §1「反色文字取 bg」）。
-    // 旧写法按 accent 亮度在「正文色 / 纯白」之间挑，Ink 主题 accent 是浅灰，
-    // 于是选了浅色正文色 —— 浅字压浅底，空态按钮文字整颗消失（截图实测）。
-    wxColour OnAccentColour(const theme::ThemeTokens& t) const
-    {
-        return Col(t.window_bg);
-    }
-
     // 空态：一句说明 + 一个主操作（ui-design-rules §5）。
     // 骨架与记录态同卡同高，不出现「只剩标题的空块」。按钮命中区记在 btnEmpty_。
     void DrawEmptyBlock(uikit::Canvas& cv, const theme::ThemeTokens& t,
@@ -1675,7 +1661,7 @@ private:
         const wxRect btn(card.x + S(24), card.y + h - S(60), bw, S(36));
         cv.Round(btn, S(18), Col(t.accent));
         cv.Text(lab, btn.x + (bw - lw) / 2, btn.y + (S(36) - cv.Measure(lab, bf).y) / 2, bf,
-                OnAccentColour(t));
+                uikit::OnAccent(t));
         btnEmpty_ = btn;
         emptyAct_ = actId;
     }

@@ -6,6 +6,7 @@
 // ============================================================
 #include "HtmlPanel.h"
 #include "UiCss.h"
+#include "../Core/TextUtil.h"
 #include "../Render/LitehtmlClip.h"
 #include "../Render/LitehtmlContainerBase.h"
 
@@ -403,19 +404,7 @@ std::string theme_css(const ThemeVars& v)
 
 std::string escape_html(const std::string& s)
 {
-    std::string out;
-    out.reserve(s.size());
-    for (char c : s) {
-        switch (c) {
-            case '&':  out += "&amp;";  break;
-            case '<':  out += "&lt;";   break;
-            case '>':  out += "&gt;";   break;
-            case '"':  out += "&quot;"; break;
-            case '\'': out += "&#39;";  break;
-            default:   out += c;        break;
-        }
-    }
-    return out;
+    return textutil::escape_html(s);
 }
 
 HtmlDocumentView::HtmlDocumentView(int width_px, int height_px)

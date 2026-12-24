@@ -8,6 +8,7 @@
 // 路径边界统一 UTF-8 窄串；wstring 旧助手已随 Book::load 收窄移除。
 
 #include <cstring>
+#include "../Core/TextUtil.h"
 #include "../Platform/Platform.h"
 
 #include <cctype>
@@ -164,21 +165,11 @@ inline bool detect_and_convert(const std::vector<uint8_t>& raw, std::string& out
 // F6：把 s 就地转义后追加到 out，避免每行产生 seg/esc 两个中间副本与反复扩容。
 // 调用方通常已为 out 预留容量；转义只在 & < > 三处膨胀，额外预留由调用方决定。
 inline void append_escaped_html(std::string& out, const std::string& s) {
-    for (char ch : s) {
-        switch (ch) {
-        case '&': out += "&amp;"; break;
-        case '<': out += "&lt;"; break;
-        case '>': out += "&gt;"; break;
-        default: out.push_back(ch);
-        }
-    }
+    textutil::append_escaped_html(out, s, textutil::HtmlEscape::Markup);
 }
 
 inline std::string escape_html_txt(const std::string& s) {
-    std::string out;
-    out.reserve(s.size() + 16);
-    append_escaped_html(out, s);
-    return out;
+    return textutil::escape_html(s, textutil::HtmlEscape::Markup);
 }
 
 // 百分号 URL 解码（仅处理 %HH；非法/不完整序列原样保留）。

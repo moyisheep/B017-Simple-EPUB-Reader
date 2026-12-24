@@ -1798,7 +1798,7 @@ private:
         const int segW = mode_.width / 2;
         const wxString seg[2] = { tr_label("ui.find.mode_chapter"),
                                   tr_label("ui.find.mode_full") };
-        const wxColour onAccent = OnAccent(t);
+        const wxColour onAccent = uikit::OnAccent(t);
         const wxFont f = uikit::Font(11.0);
         for (int i = 0; i < 2; ++i) {
             const bool on = (i == 1) == g_host.fbsModeFull;
@@ -1993,13 +1993,6 @@ private:
             PositionSink();
         }
         Refresh(false);
-    }
-
-    static wxColour OnAccent(const theme::ThemeTokens& t)
-    {
-        const double lum = (0.2126 * t.accent.r + 0.7152 * t.accent.g +
-                            0.0722 * t.accent.b) / 255.0;
-        return lum > 0.62 ? uikit::Col(t.text_primary) : wxColour(255, 255, 255);
     }
 
     void OnMotion(wxMouseEvent& e)

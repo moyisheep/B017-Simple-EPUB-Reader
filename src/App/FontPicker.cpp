@@ -40,12 +40,6 @@ std::string Tr(const char* key, const char* def)
     return std::string(lang::tr_or(key, def));
 }
 
-wxColour OnAccent(const theme::ThemeTokens& t)
-{
-    const double lum = (0.2126 * t.accent.r + 0.7152 * t.accent.g + 0.0722 * t.accent.b) / 255.0;
-    return lum > 0.62 ? Col(t.text_primary) : wxColour(255, 255, 255);
-}
-
 wxDialog* g_fontDlg = nullptr;
 wxArrayString s_fontFaces;
 std::string s_fontQuery;
@@ -426,7 +420,7 @@ private:
         if (override_) {
             cv.Round(checkRect_, S(6), Col(t.accent));
             cv.Checkmark(checkRect_.x, checkRect_.y, checkRect_.width, checkRect_.height,
-                         OnAccent(t), S(2));
+                         uikit::OnAccent(t), S(2));
         } else {
             cv.Round(checkRect_, S(6), Col(t.window_bg));
             cv.RoundStroke(checkRect_, S(6), Col(t.border), 1.2);
@@ -455,7 +449,7 @@ private:
             const wxString s = U8(Tr("dlg.ok", "确定"));
             cv.Text(s, okRect_.x + (okRect_.width - cv.Measure(s, fb).x) / 2,
                     okRect_.y + (okRect_.height - cv.Measure(s, fb).y) / 2,
-                    fb, s_fontSel.empty() ? Col(t.text_secondary) : OnAccent(t));
+                    fb, s_fontSel.empty() ? Col(t.text_secondary) : uikit::OnAccent(t));
         }
     }
 

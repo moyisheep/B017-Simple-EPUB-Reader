@@ -1,4 +1,5 @@
 #include "UiPages.h"
+#include "../Core/TextUtil.h"
 
 #include "../Platform/Platform.h"
 
@@ -68,18 +69,7 @@ const std::string* find_var(const std::vector<std::pair<std::string, std::string
 
 std::string html_escape(const std::string& s)
 {
-    std::string out;
-    out.reserve(s.size());
-    for (char c : s) {
-        switch (c) {
-        case '&': out += "&amp;"; break;
-        case '<': out += "&lt;"; break;
-        case '>': out += "&gt;"; break;
-        case '"': out += "&quot;"; break;
-        default: out.push_back(c);
-        }
-    }
-    return out;
+    return textutil::escape_html(s, textutil::HtmlEscape::Attribute);
 }
 
 } // namespace

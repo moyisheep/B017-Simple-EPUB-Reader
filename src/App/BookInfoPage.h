@@ -15,6 +15,7 @@
 
 #include "../Book/Book.h"
 #include "../Core/Lang.h"
+#include "../Core/TextUtil.h"
 
 #include <string>
 #include <utility>
@@ -22,22 +23,11 @@
 
 namespace bookinfopage {
 
-// 与 htmlpanel::escape_html / aboutpage::escape_html 同语义（& < > " '）。
+// 与 htmlpanel::escape_html / aboutpage::escape_html 同语义（& < > " '），
+// 实现在 Core/TextUtil.h（全仓唯一）。
 inline std::string escape_html(const std::string& s)
 {
-    std::string out;
-    out.reserve(s.size());
-    for (char c : s) {
-        switch (c) {
-            case '&':  out += "&amp;";  break;
-            case '<':  out += "&lt;";   break;
-            case '>':  out += "&gt;";   break;
-            case '"':  out += "&quot;"; break;
-            case '\'': out += "&#39;";  break;
-            default:   out += c;        break;
-        }
-    }
-    return out;
+    return textutil::escape_html(s);
 }
 
 struct BookInfoVars {

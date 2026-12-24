@@ -5,6 +5,7 @@
 // 绘制元素（勾、单选点、子菜单箭头）全部矢量，不依赖符号字体。
 #include "UiMenuBar.h"
 #include "ChromeMetrics.h"
+#include "UiKit.h"
 
 #include "../Core/Theme.h"
 #include "../Platform/Platform.h"   // plat::ui_scale_factor：探针按设备像素分配位图
@@ -317,19 +318,6 @@ public:
     }
 
 private:
-    static wxString Ellipsize(wxDC& dc, const wxString& s, int maxW)
-    {
-        if (maxW <= 0) return wxString();
-        if (dc.GetTextExtent(s).x <= maxW) return s;
-        const wxString ell(wxT("\u2026"));
-        wxString out = s;
-        while (!out.empty()) {
-            out.erase(out.length() - 1);
-            if (dc.GetTextExtent(out + ell).x <= maxW) return out + ell;
-        }
-        return ell;
-    }
-
     int dip(int v) const { return m_anchor ? m_anchor->FromDIP(v) : v; }
 
     // 计算屏幕落点与截断后尺寸；结果同时缓存到 m_clientW/m_clientH，
@@ -673,7 +661,7 @@ private:
             dc.SetTextForeground(enabled ? cText : fade(cDim, cBg, theme::disabled_ink_alpha()));
             const int textY = midY - dc.GetCharHeight() / 2;
             const int textMaxW = std::max(0, textRightLimit - textX);
-            dc.DrawText(Ellipsize(dc, r.text, textMaxW), textX, textY);
+            dc.DrawText(uikit::Ellipsize(dc, r.text, textMaxW), textX, textY);
             // 快捷键：右对齐到容器右内边距、固定列宽 60、11/16 ink3（spec §9）。
             if (!r.shortcut.empty()) {
                 const wxFont back = dc.GetFont();
