@@ -162,6 +162,10 @@ uint32_t vertical_punct_form(uint32_t cp);
 // 句读（、。，：；！？）不旋转，走靠右上定位。
 bool is_vertical_rotatable_punct(uint32_t cp);
 
+// 竖排阶段 1 边界：章节含图/表/MathML/SVG 等块级图形元素时整章回退横排
+//（不做假竖排、不静默丢内容）。纯标签扫描，大小写不敏感。
+bool html_has_vertical_unsupported(const std::string& html);
+
 class IVerticalMetrics {
 public:
     virtual ~IVerticalMetrics() = default;

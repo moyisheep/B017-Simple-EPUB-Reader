@@ -158,6 +158,7 @@ status.ready|就绪
 status.loading|正在加载...
 status.loading_other_files|正在加载其他文件，请稍候…
 status.loaded|加载完成
+status.vertical_fallback_graphics|本章含图表，已按横排显示
 status.unsupported_format|不支持的文件格式（支持 epub/mobi/azw/azw3/prc/pdf/djvu/txt/html/chm/cbz/cbr/md）
 status.text_not_found|未找到该文本
 status.total_progress|总进度：

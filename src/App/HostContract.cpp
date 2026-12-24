@@ -1292,6 +1292,19 @@ void render_current_chapter() {
         }
     }
 
+    // 竖排阶段 1 边界：本章含图/表/MathML/SVG 时整章回退横排并提示（不静默丢内容）。
+    g_host.active->chapterHasGraphics = g_host.active->book != nullptr &&
+                                        reading::html_has_vertical_unsupported(html);
+    if (g_host.active->viewPrefs.vertical && g_host.active->chapterHasGraphics &&
+        g_host.active->book && !g_host.active->book->is_paged() &&
+        !g_host.active->book->is_fxl()) {
+        g_host.active->verticalScrollX = 0.0f;
+        g_host.active->verticalPanX = 0.0f;
+        g_host.active->verticalLandEnd = false;
+        g_host.active->verticalLayoutValid = false;
+        show_toast(std::string(lang::tr("status.vertical_fallback_graphics")), false);
+    }
+
     // N2：无书时为宿主合成页（主页/错误页），颜色已按 Theme token 适配，关闭文档重映射。
     if (g_host.active->container) g_host.active->container->set_host_page(g_host.active->book == nullptr);
 

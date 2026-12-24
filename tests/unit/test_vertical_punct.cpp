@@ -163,6 +163,24 @@ int main(int argc, char** argv) {
         check(!reading::is_vertical_rotatable_punct(U'。'), "non-rotatable: 。 (stays upright/dot)");
     }
 
+    // ---------------- 竖排回退横排：含图/表/MathML 章节边界 ----------------
+    {
+        check(reading::html_has_vertical_unsupported("<p>x</p><img src='a.png'>"),
+              "fallback: <img> triggers horizontal fallback");
+        check(reading::html_has_vertical_unsupported("<TABLE><tr><td>x</td></tr></TABLE>"),
+              "fallback: uppercase <TABLE> triggers fallback");
+        check(reading::html_has_vertical_unsupported("<p><math><mi>x</mi></math></p>"),
+              "fallback: <math> triggers fallback");
+        check(reading::html_has_vertical_unsupported("<svg viewBox='0 0 1 1'></svg>"),
+              "fallback: <svg> triggers fallback");
+        check(!reading::html_has_vertical_unsupported("<p>甲乙丙，丁戊。</p>"),
+              "fallback: plain text chapter stays vertical");
+        check(!reading::html_has_vertical_unsupported("<p>the image of a math table</p>"),
+              "fallback: tag names only in text do not trigger fallback");
+        check(!reading::html_has_vertical_unsupported("<imgx></imgx>"),
+              "fallback: unknown tag prefix does not trigger fallback");
+    }
+
     // ---------------- G10② 小假名 / 拗音全量表覆盖 ----------------
     {
         // 平假名小假名·拗音

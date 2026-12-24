@@ -233,6 +233,8 @@ struct TabState {
     // 查找/选区
     std::vector<size_t> hitOffsets;
     std::string chapterPlain;
+    // 竖排阶段 1 边界：当前章含图/表/MathML → 整章回退横排（reading_vertical_active 读它）。
+    bool chapterHasGraphics = false;
     int findSel = -1;
     sel::Range  selection;   // 矩形语义：DjVu zone 划选 / spread 槽位反算
     sel::TextRange textSel;  // 字符级：章节扁平文本的字节区间（正文默认路径）

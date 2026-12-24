@@ -1068,7 +1068,8 @@ bool reading_vertical_active() {
     // 竖排仅作用于流式文本书（EPUB/TXT/HTML/MD）；图像漫画走 F6 双页；
     // FXL 固定版式走 F5 双 spine 并排，不做竖排重排。
     return g_host.active->viewPrefs.vertical && g_host.active->book && !g_host.active->homeActive &&
-           !g_host.active->book->is_paged() && !g_host.active->book->is_fxl();
+           !g_host.active->book->is_paged() && !g_host.active->book->is_fxl() &&
+           !g_host.active->chapterHasGraphics;
 }
 
 // 竖排版心宽（一个「页」的列向可见宽度）：视口宽减两侧版心边距，与横排同一份口径

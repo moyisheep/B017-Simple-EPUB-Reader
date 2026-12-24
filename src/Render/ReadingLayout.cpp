@@ -389,6 +389,32 @@ uint32_t vertical_form_base(uint32_t cp) {
     }
 }
 
+bool html_has_vertical_unsupported(const std::string& html) {
+    static const char* kTags[] = {"img", "image", "svg", "table", "math",
+                                  "picture", "object", "canvas", "video"};
+    for (std::size_t i = 0; i + 1 < html.size(); ++i) {
+        if (html[i] != '<') continue;
+        const std::size_t j = i + 1;
+        if (j >= html.size()) break;
+        if (html[j] == '/' || html[j] == '!' || html[j] == '?') continue;
+        for (const char* tag : kTags) {
+            std::size_t k = 0;
+            while (tag[k] && j + k < html.size()) {
+                const unsigned char c = static_cast<unsigned char>(html[j + k]);
+                const char lc = static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c);
+                if (lc != tag[k]) break;
+                ++k;
+            }
+            if (!tag[k]) {
+                const char nxt = (j + k < html.size()) ? html[j + k] : ' ';
+                if (nxt == '>' || nxt == '/' || nxt == ' ' || nxt == '\t' || nxt == '\n' || nxt == '\r')
+                    return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool is_kinsoku_no_start(uint32_t cp) {
     // 行首禁则（不得出现在一列的最顶部）：闭合标点 + 日文小假名 + 长音符号。
     switch (cp) {

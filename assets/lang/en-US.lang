@@ -158,6 +158,7 @@ status.ready|Ready
 status.loading|Loading...
 status.loading_other_files|Loading another file, please wait…
 status.loaded|Loaded
+status.vertical_fallback_graphics|This chapter has figures or tables and is shown horizontally
 status.unsupported_format|Unsupported file format (supported: epub/mobi/azw/azw3/prc/pdf/djvu/txt/html/chm/cbz/cbr/md)
 status.text_not_found|Text not found
 status.total_progress|Total progress: 
