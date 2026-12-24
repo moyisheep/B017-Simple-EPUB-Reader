@@ -211,6 +211,11 @@ if(SIMPLEADER_BUILD_WX)
             "/MANIFEST:EMBED"
             "/MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/assets/res/app.manifest"
         )
+        # 崩溃行号（SIMP-68 前置）：Release 也出 PDB 并用完整调试链接（FASTLINK 不给行号）。
+        if(MSVC)
+            target_compile_options(app_wx PRIVATE $<$<CONFIG:Release>:/Zi>)
+            target_link_options(app_wx PRIVATE $<$<CONFIG:Release>:/DEBUG>)
+        endif()
 
         # 运行时部署（lang/res/pdfium/app.ico + 按真实 PE 导入闭包拷贝第三方 DLL）。
         # 2026-11-30 精简：旧逻辑 glob 整个 vcpkg bin/*.dll（约 114 个，含 SDL/sfml/

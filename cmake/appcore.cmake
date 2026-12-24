@@ -43,6 +43,10 @@ set(APPCORE_SOURCES
 )
 
 add_library(appcore STATIC ${APPCORE_SOURCES})
+# 崩溃行号（SIMP-68 前置）：Release 也带 PDB，app_wx 的 /DEBUG 才能把栈翻成 文件:行。
+if(MSVC)
+    target_compile_options(appcore PRIVATE $<$<CONFIG:Release>:/Zi>)
+endif()
 
 # wx 兼容层（SDL3+Skia 实现）：<wx/...> 命中 src/Platform/SdlCompat/wx 头
 target_include_directories(appcore

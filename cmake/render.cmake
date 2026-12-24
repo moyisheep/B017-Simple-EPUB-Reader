@@ -18,6 +18,9 @@ set(RENDER_SOURCES
 )
 
 add_library(render STATIC ${RENDER_SOURCES})
+if(MSVC)
+    target_compile_options(render PRIVATE $<$<CONFIG:Release>:/Zi>)
+endif()
 
 target_include_directories(render
     PUBLIC

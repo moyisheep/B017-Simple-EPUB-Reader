@@ -41,6 +41,10 @@ list(APPEND CORE_BOOK_SOURCES
 add_library(core STATIC
     ${CORE_BOOK_SOURCES}
 )
+# 崩溃行号（SIMP-68 前置）：Release 也带 PDB。
+if(MSVC)
+    target_compile_options(core PRIVATE $<$<CONFIG:Release>:/Zi>)
+endif()
 
 source_group("book" FILES ${CORE_BOOK_SOURCES})
 
