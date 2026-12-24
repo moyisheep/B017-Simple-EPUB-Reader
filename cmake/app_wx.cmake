@@ -96,6 +96,8 @@ if(SIMPLEADER_BUILD_WX)
         src/App/FindFullBook.cpp
         src/App/NavSelection.cpp
         src/App/HostContract.cpp
+        src/App/FindBar.cpp
+        src/App/Cursor.cpp
         src/App/WindowTitle.cpp
         src/App/HostContract_Reading.cpp
         src/App/HostNav.cpp
@@ -137,6 +139,8 @@ if(SIMPLEADER_BUILD_WX)
             src/App/FindFullBook.cpp
             src/App/NavSelection.cpp
             src/App/HostContract.cpp
+        src/App/FindBar.cpp
+        src/App/Cursor.cpp
         src/App/WindowTitle.cpp
             src/App/HostContract_Reading.cpp
             src/App/HostNav.cpp

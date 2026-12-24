@@ -448,6 +448,8 @@ void refresh_palette_rows();
 void close_palette_impl();
 void activate_palette_row(int idx);
 std::string window_book_title(Book* b, const std::string& path);
+// 查找浮层工厂（实现在 FindBar.cpp；宿主只拿 widgets::Widget*）。
+widgets::Widget* create_find_bar(widgets::Widget* parent);
 // D6：窗口标题唯一文本口径与唯一写入出口（控制字符剔除 + 空白折叠 + 码点截断至
 // 64 并以 U+2026 收尾）。开书入口与状态更新同用一份，SetTitle 入参有界。
 std::string window_title_text(const std::string& book, const std::string& chapter);
