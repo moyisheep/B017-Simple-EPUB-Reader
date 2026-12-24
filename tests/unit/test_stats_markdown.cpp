@@ -14,6 +14,12 @@ static int g_fail = 0;
     std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_fail; \
 } } while (0)
 
+static duration_format::Words zh_duration_words()
+{
+    return duration_format::Words{ "0 秒", "%lld 天 %lld 小时", "%lld 小时 %02lld 分",
+                                   "%lld 分 %02lld 秒", "%lld 秒" };
+}
+
 static bool contains(const std::string& s, const std::string& needle)
 {
     return s.find(needle) != std::string::npos;
@@ -68,7 +74,7 @@ static stats_csv::Report sample_report()
 
 static void test_sample()
 {
-    const std::string md = stats_markdown::build_report(sample_report());
+    const std::string md = stats_markdown::build_report(sample_report(), zh_duration_words());
     CHECK(contains(md, "# SimpleReader 阅读统计"));
     CHECK(contains(md, "## 总览"));
     CHECK(contains(md, "## 书目明细"));
@@ -94,7 +100,7 @@ static void test_sample()
 static void test_empty()
 {
     stats_csv::Report empty;
-    const std::string md = stats_markdown::build_report(empty);
+    const std::string md = stats_markdown::build_report(empty, zh_duration_words());
     CHECK(contains(md, "# SimpleReader 阅读统计"));
     CHECK(contains(md, "## 总览"));
     CHECK(contains(md, "## 书目明细"));
