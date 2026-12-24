@@ -52,7 +52,9 @@ Runtime& runtime()
 Rect abs_rect(Widget* w)
 {
     Rect r = w->rect();
-    for (Widget* p = w->parent(); p; p = p->parent()) {
+    // 顶层 rect 的 x/y 是窗口屏幕位置而非客户区原点（paint_top 也不平移顶层），
+    // 因此窗口内绝对原点只累加各子控件相对父节点的位移。
+    for (Widget* p = w->parent(); p && p->parent(); p = p->parent()) {
         r.x += p->rect().x;
         r.y += p->rect().y;
     }
@@ -80,10 +82,34 @@ Widget* detail::top_of(Widget* w)
     return w;
 }
 
+static SDL_Event to_client_coords(Widget* w, const SDL_Event& e)
+{
+    SDL_Event out = e;
+    float ox = 0.0f, oy = 0.0f;
+    if (w && w->parent()) {
+        const Rect ar = abs_rect(w);
+        ox = static_cast<float>(ar.x);
+        oy = static_cast<float>(ar.y);
+    }
+    if (e.type == SDL_EVENT_MOUSE_MOTION) {
+        out.motion.x -= ox;
+        out.motion.y -= oy;
+    } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+        out.button.x -= ox;
+        out.button.y -= oy;
+    } else if (e.type == SDL_EVENT_MOUSE_WHEEL) {
+        out.wheel.mouse_x -= ox;
+        out.wheel.mouse_y -= oy;
+    }
+    return out;
+}
+
 bool detail::deliver_event(Widget* target, const SDL_Event& e)
 {
     for (Widget* w = target; w; w = w->parent()) {
-        if (w->on_event(e)) return true;
+        // 冒泡到父控件时也要换算成父控件客户区坐标。
+        const SDL_Event local = to_client_coords(w, e);
+        if (w->on_event(local)) return true;
     }
     return false;
 }
@@ -151,6 +177,9 @@ Widget::Widget(Widget* parent, Rect geom, uint32_t flags)
 
 Widget::~Widget()
 {
+    // 顶层/弹窗销毁时同步清掉全局焦点与鼠标捕获，避免下次按键/移动分发到悬垂指针。
+    if (detail::runtime().focus == this) detail::runtime().focus = nullptr;
+    if (detail::runtime().capture == this) detail::runtime().capture = nullptr;
     auto* im = impl_of(this);
     if (im->window) {
         SDL_DestroyWindow(im->window);
@@ -219,6 +248,18 @@ void Widget::set_rect(Rect r)
 {
     const bool sized = r.w != rect_.w || r.h != rect_.h;
     rect_ = r;
+    if (!parent_) {
+        if (SDL_Window* win = impl_of(this)->window) {
+            int cx = 0, cy = 0;
+            SDL_GetWindowPosition(win, &cx, &cy);
+            if (cx != r.x || cy != r.y) SDL_SetWindowPosition(win, r.x, r.y);
+            if (flags_ & kPopup) {
+                int cw = 0, ch = 0;
+                SDL_GetWindowSize(win, &cw, &ch);
+                if (cw != r.w || ch != r.h) SDL_SetWindowSize(win, r.w, r.h);
+            }
+        }
+    }
     invalidate();
     if (sized) on_size_changed();
 }
@@ -238,6 +279,8 @@ bool Widget::show(bool visible)
             if (flags_ & kPopup) wf |= SDL_WINDOW_UTILITY | SDL_WINDOW_TOOLTIP;
             im->window = SDL_CreateWindow("SimpleReader", rect_.w > 0 ? rect_.w : 960,
                                           rect_.h > 0 ? rect_.h : 640, wf);
+            if (im->window && (rect_.x != 0 || rect_.y != 0))
+                SDL_SetWindowPosition(im->window, rect_.x, rect_.y);
             if (im->window) {
                 const double want = plat::ui_scale();
                 im->scale = want > 0.0 ? want : SDL_GetWindowDisplayScale(im->window);
@@ -392,8 +435,6 @@ void paint_top(Widget* t)
     // 画布（RGBA straight）→ SDL 表面
     c.present(im->surface);
     SDL_UpdateWindowSurface(im->window);
-    im->dirty.clear();
-    im->dirty_all = false;
 }
 
 namespace detail {
@@ -402,6 +443,19 @@ void sdlui_paint_toplevels()
     for (Widget* t : detail::runtime().tops) {
         if (t->visible()) paint_top(t);
     }
+}
+
+static Widget* top_for_window_id(Uint32 wid)
+{
+    auto& tops = detail::runtime().tops;
+    if (tops.empty()) return nullptr;
+    if (wid != 0) {
+        for (Widget* t : tops) {
+            SDL_Window* win = window_of(t);
+            if (win && SDL_GetWindowID(win) == wid) return t;
+        }
+    }
+    return tops.front();
 }
 
 // 事件分发入口（Core 的 SDL_PollEvent 循环调用）
@@ -414,10 +468,19 @@ bool sdlui_dispatch_event(const SDL_Event& e)
     case SDL_EVENT_MOUSE_WHEEL: {
         if (detail::runtime().capture) return detail::deliver_event(detail::runtime().capture, e);
         if (detail::runtime().tops.empty()) return false;
-        Widget* t = detail::runtime().tops.front();
+        Uint32 wid = 0;
         float x = 0, y = 0;
-        if (e.type == SDL_EVENT_MOUSE_WHEEL) { x = e.wheel.mouse_x; y = e.wheel.mouse_y; }
-        else { x = e.motion.x; y = e.motion.y; }
+        if (e.type == SDL_EVENT_MOUSE_WHEEL) {
+            wid = e.wheel.windowID;
+            x = e.wheel.mouse_x; y = e.wheel.mouse_y;
+        } else if (e.type == SDL_EVENT_MOUSE_MOTION) {
+            wid = e.motion.windowID;
+            x = e.motion.x; y = e.motion.y;
+        } else {
+            wid = e.button.windowID;
+            x = e.button.x; y = e.button.y;
+        }
+        Widget* t = top_for_window_id(wid);
         Widget* hit = detail::hit_test(t, static_cast<int>(x), static_cast<int>(y));
         if (hit) return detail::deliver_event(hit, e);
         return detail::deliver_event(t, e);
@@ -426,18 +489,23 @@ bool sdlui_dispatch_event(const SDL_Event& e)
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
     case SDL_EVENT_WINDOW_MAXIMIZED:
     case SDL_EVENT_WINDOW_RESTORED: {
-        // 顶层窗口尺寸变了：把新尺寸写回顶层 Widget 的 rect（子窗布局据此重排）。
-        for (Widget* t : detail::runtime().tops) {
-            auto* im = impl_of(t);
-            if (!im->window) continue;
+        // 顶层窗口尺寸变了：只更新事件所属窗口的 rect（不再拿第一个窗口覆盖弹窗尺寸）。
+        Widget* t = top_for_window_id(e.window.windowID);
+        if (!t) return false;
+        auto* im = impl_of(t);
+        if (im->window) {
             int ww = 0, wh = 0;
-            if (!SDL_GetWindowSize(im->window, &ww, &wh)) continue;
-            if (t->rect().w != ww || t->rect().h != wh)
+            if (SDL_GetWindowSize(im->window, &ww, &wh) &&
+                (t->rect().w != ww || t->rect().h != wh))
                 t->set_rect(Rect(t->rect().x, t->rect().y, ww, wh));
         }
-        if (!detail::runtime().tops.empty()) return detail::deliver_event(detail::runtime().tops.front(), e);
-        return false;
+        return detail::deliver_event(t, e);
     }
+    case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+    case SDL_EVENT_WINDOW_FOCUS_GAINED:
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+        return detail::deliver_event(top_for_window_id(e.window.windowID), e);
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:
     case SDL_EVENT_TEXT_INPUT:
@@ -447,8 +515,8 @@ bool sdlui_dispatch_event(const SDL_Event& e)
         return false;
     }
     default:
-        if (!detail::runtime().tops.empty()) return detail::deliver_event(detail::runtime().tops.front(), e);
-        return false;
+        if (detail::runtime().tops.empty()) return false;
+        return detail::deliver_event(top_for_window_id(0), e);
     }
 }
 

@@ -116,3 +116,7 @@ third_party/pdfium/pdfium.dll
 *.orig
 *.bak
 *~
+
+test-output/
+scripts/
+_testtmp/

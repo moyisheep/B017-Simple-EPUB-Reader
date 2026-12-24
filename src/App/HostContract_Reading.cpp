@@ -1,4 +1,5 @@
 #include "HostInternal.h"
+#include "DocGraveyard.h"
 #include "FlowPlan.h"
 
 #include "../Book/ImageBudget.h"   // S5：解码前尺寸预检（80MP 上限）
@@ -363,6 +364,52 @@ litehtml::document* stream_ensure_doc(int spine, float& out_height) {
     return stream_pool_doc(spine, out_height);
 }
 
+// 窗口池保留区间：按「视口 + 上下各约 0.75 屏余量」覆盖到的 spine 区间计算，
+// 不再固定保留 cur±r。单章 HTML 过 MB 时渲染高度可达数十万像素、DOM 常驻数百 MB，
+// 固定半径会把 7~19 章同时压在内存里，顶爆物理内存触发系统换页。
+void stream_keep_range(int& first, int& last)
+{
+    TabState* a = g_host.active;
+    const int cur = a ? a->cur_spine : 0;
+    first = last = cur;
+    if (!a || !a->book) return;
+    const int n = static_cast<int>(a->book->get_spine().size());
+    if (n <= 0) return;
+    const float vh = viewport_h_doc();
+    if (book_metrics_active() && vh > 0.0f) {
+        const double g = stream_global_y();
+        const double bandStart = std::max(0.0, g - static_cast<double>(vh) * 0.75);
+        const double bandSpan = static_cast<double>(vh) * 2.5;
+        int f = -1, l = -1;
+        a->bookMetrics.visible_range(bandStart, bandSpan, f, l);
+        if (f >= 0 && l >= f) {
+            first = std::min(first, f);
+            last = std::max(last, l);
+        }
+    }
+    first = std::clamp(first, 0, n - 1);
+    last = std::clamp(last, 0, n - 1);
+}
+
+void stream_pool_trim(int protect)
+{
+    TabState* a = g_host.active;
+    if (!a || a->contStream.empty()) return;
+    int first = 0, last = 0;
+    stream_keep_range(first, last);
+    bool changed = false;
+    for (auto it = a->contStream.begin(); it != a->contStream.end(); ) {
+        if (it->first != protect && (it->first < first || it->first > last)) {
+            DocGraveyard::instance().push(std::move(it->second));
+            it = a->contStream.erase(it);
+            changed = true;
+        } else {
+            ++it;
+        }
+    }
+    if (changed) ++a->contStreamEpoch;
+}
+
 // 装入窗口单元文档（worker 回投 / 同步排版共用）。container 随文档保活；
 // 同步排版的文档建在 tab 级容器上，container 传空即可。
 static void stream_pool_put(int spine, litehtml::document::ptr doc,
@@ -375,19 +422,18 @@ static void stream_pool_put(int spine, litehtml::document::ptr doc,
     slot.height = height;
     slot.layoutW = a->container ? a->container->layout_width() : 0;
     slot.book = a->book.get();
+    auto oldIt = a->contStream.find(spine);
+    if (oldIt != a->contStream.end()) {
+        DocGraveyard::instance().push(std::move(oldIt->second));
+        a->contStream.erase(oldIt);
+    }
     a->contStream[spine] = std::move(slot);
     ++a->contStreamEpoch;
     // 实测回投：单元高进高度索引 → prefix 更新 → 全局坐标与绘制位置一致。
     // 跨页连续（SpreadStack）单元 = 行：spine 与文档高都不对应行单元，
     // 行高只由 paint_spread_stream / paint_doc_row_stream 实测回投。
     if (!spread_units_active()) metrics_record_measurement(spine, height);
-    // 窗口外旧单元释放（只保留锚点附近，内存不随书增长）。
-    const int cur = a->cur_spine;
-    const int keep = std::max(2, stream_window_radius() + 1);
-    for (auto it = a->contStream.begin(); it != a->contStream.end(); ) {
-        if (std::abs(it->first - cur) > keep) it = a->contStream.erase(it);
-        else ++it;
-    }
+    stream_pool_trim(spine);
 }
 
 void stream_install_doc(int spine, litehtml::document::ptr doc,
@@ -414,16 +460,13 @@ void stream_request_window() {
     // 页族/FXL 单元走按需同步排版（stream_ensure_doc），此处不急切请求，
     // 避免滚动帧内同步排版抖动。
     if (resolve_scroll_mode() != ScrollMode::ChapterStream) return;
-    const int n = static_cast<int>(a->book->get_spine().size());
-    const int cur = a->cur_spine;
-    const int r = stream_window_radius();
-    for (int d = 1; d <= r; ++d) {
-        const int cands[2] = { cur - d, cur + d };
-        for (int s : cands) {
-            if (s < 0 || s >= n) continue;
-            if (a->contStream.count(s)) continue;   // 池里已有
-            prelayout_submit_spine(s, false);
-        }
+    int first = 0, last = 0;
+    stream_keep_range(first, last);
+    stream_pool_trim();
+    for (int s = first; s <= last; ++s) {
+        if (s == a->cur_spine) continue;
+        if (a->contStream.count(s)) continue;   // 池里已有
+        prelayout_submit_spine(s, false);
     }
 }
 
@@ -492,6 +535,7 @@ bool paint_flow_slices(int w, int h) {
         a->target->pop_clip();
         painted = true;
     }
+
     return painted;
 }
 

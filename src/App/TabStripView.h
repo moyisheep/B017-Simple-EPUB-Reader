@@ -69,10 +69,10 @@ private:
         int x = 8 - m_scroll;
         for (size_t i = 0; i < m_titles.size(); ++i) {
             const int textW = c.measure_text(m_titles[i]).x;
-            int w = std::min(MaxTabW(), textW + TabPadX() * 2);
-            if (m_titles.size() > 1) w += CloseZoneW();
+            int w = std::max(96, textW + TabPadX() * 2);
+            w = std::min(MaxTabW(), w + (m_titles.size() > 1 ? CloseZoneW() : 0));
             m_rects[i] = widgets::Rect(x, 0, w, std::max(1, client_size().y - 1));
-            x += w + 2;
+            x += w + 4;
         }
     }
 

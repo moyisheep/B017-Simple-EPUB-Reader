@@ -51,14 +51,14 @@ public:
             return false;
         case SDL_EVENT_MOUSE_BUTTON_UP:
             if (e.button.button == SDL_BUTTON_LEFT) {
-                OnClick(widgets::Point(static_cast<int>(e.button.x) - rect().x,
-                                       static_cast<int>(e.button.y) - rect().y));
+                OnClick(widgets::Point(static_cast<int>(e.button.x),
+                                       static_cast<int>(e.button.y)));
                 return true;
             }
             return false;
         case SDL_EVENT_MOUSE_MOTION:
-            OnMotion(widgets::Point(static_cast<int>(e.motion.x) - rect().x,
-                                    static_cast<int>(e.motion.y) - rect().y));
+            OnMotion(widgets::Point(static_cast<int>(e.motion.x),
+                                    static_cast<int>(e.motion.y)));
             return false;
         case SDL_EVENT_WINDOW_MOUSE_LEAVE:
             hover_ = -1;

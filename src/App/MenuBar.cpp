@@ -15,7 +15,36 @@
 #include <cmath>
 #include <cstring>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "gdi32.lib")
+#endif
+
 namespace {
+
+void apply_popup_region(SDL_Window* win, int radiusPx, int clientW, int& lastW, int& lastH)
+{
+#ifdef _WIN32
+    if (!win) return;
+    SDL_Surface* surf = SDL_GetWindowSurface(win);
+    if (!surf || surf->w <= 0 || surf->h <= 0 || clientW <= 0) return;
+    if (lastW == surf->w && lastH == surf->h) return;
+    HWND hwnd = static_cast<HWND>(SDL_GetPointerProperty(
+        SDL_GetWindowProperties(win), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+    if (!hwnd) return;
+    const int r = std::max(1, static_cast<int>(std::lround(
+        static_cast<double>(radiusPx) * surf->w / std::max(1, clientW))));
+    HRGN rgn = CreateRoundRectRgn(0, 0, surf->w + 1, surf->h + 1, r * 2, r * 2);
+    if (SetWindowRgn(hwnd, rgn, TRUE)) { lastW = surf->w; lastH = surf->h; }
+    else DeleteObject(rgn);
+#else
+    (void)win; (void)radiusPx; (void)clientW; (void)lastW; (void)lastH;
+#endif
+}
 
 // 颜色换算统一走 draw::Col（原先每个文件各写一份 draw::Col()）。
 
@@ -120,6 +149,7 @@ public:
     // 展开：placeRight=true 为子菜单（锚点右侧展开，越界翻到左侧）。
     void ShowAt(const widgets::Rect& anchorScreen, bool placeRight)
     {
+        m_closed = false;
         Build();
         const widgets::Rect g = Place(anchorScreen, placeRight);
         set_rect(g);
@@ -135,6 +165,7 @@ public:
     void SwitchAt(widgets::Menu* menu, const widgets::Rect& anchorScreen, bool placeRight)
     {
         if (!menu) { CloseChain(); return; }
+        m_closed = false;
         CloseChild();
         m_hoverTimer.stop();
         const widgets::Rect before = rect();
@@ -166,8 +197,17 @@ public:
             m_child = nullptr;
             c->CloseChain();
         }
+        m_hoverTimer.stop();
         NotifyClosed();
         show(false);
+        // 延迟到主循环 drain_post（事件分发栈已退栈）再 delete：CloseChain 可能由
+        // 自身鼠标/键盘回调或宿主 Activate 回调触发，立即自删会 UAF。
+        // 此前只 show(false) 从不释放，主菜单/右键菜单/子菜单每开关一次泄漏一个
+        // 顶层 Widget + SDL_Window + Menu/MenuItem。
+        if (!m_deletePosted) {
+            m_deletePosted = true;
+            widgets::App::instance().post([this] { delete this; });
+        }
     }
 
     static MenuPopup* root_popup() { return g_root; }
@@ -445,8 +485,7 @@ private:
         const theme::ThemeTokens& tk = theme::current();
         const widgets::Size sz(m_clientW, m_clientH);
         const theme::SurfaceSpec spec = theme::surface_spec(tk, theme::Elevation::Overlay);
-        c.set_brush(draw::Col(tk.window_bg));
-        c.fill_rect(widgets::Rect(0, 0, sz.x, sz.y));
+        apply_popup_region(sdl_window(), dip(kPopupCornerDip), sz.x, m_rgnW, m_rgnH);
         c.set_pen(draw::Col(spec.border), 1);
         c.set_brush(draw::Col(spec.fill));
         c.fill_round(widgets::Rect(0, 0, sz.x, sz.y), dip(kPopupCornerDip));
@@ -633,6 +672,7 @@ public:
     int m_shortW = 0;
     int m_clientW = 160;
     int m_clientH = 28;
+    int m_rgnW = 0, m_rgnH = 0;
     int m_contentH = 0;
     int m_scroll = 0;
     int m_maxScroll = 0;
@@ -641,6 +681,7 @@ public:
     MenuPopup* m_child = nullptr;
     widgets::Timer m_hoverTimer;
     bool m_closed = false;
+    bool m_deletePosted = false;
 };
 
 MenuPopup* MenuPopup::g_root = nullptr;
@@ -1004,7 +1045,7 @@ void MenuBar::on_paint(widgets::Canvas& c)
     const widgets::Color cIdle = draw::Col(tk.text_secondary);
     const widgets::Color cHotText = draw::Col(tk.text_primary);
     const widgets::Color cHoverBg = draw::Col(tk.hover_bg);
-    const widgets::Color cOpenBg = draw::Col(tk.border);
+    const widgets::Color cOpenBg = draw::Col(tk.bg_row_active);
     const widgets::Color cFocus = draw::Col(tk.focus_ring);
     const bool showMn = MnemonicVisible();
     const int midY = sz.y / 2;
@@ -1044,7 +1085,7 @@ void MenuBar::on_paint(widgets::Canvas& c)
         ring.insetTop = -3;
         ring.insetRight = -2;
         ring.insetBottom = -4;
-        ring.dotted = true;
+        ring.dotted = false;
         draw::DrawFocusRing(c, widgets::Rect(r.x, 0, r.width, sz.y), ring);
     }
 }
@@ -1053,14 +1094,14 @@ bool MenuBar::on_event(const SDL_Event& e)
 {
     switch (e.type) {
     case SDL_EVENT_MOUSE_BUTTON_DOWN: {
-        const widgets::Point p(static_cast<int>(e.button.x) - rect().x,
-                               static_cast<int>(e.button.y) - rect().y);
+        const widgets::Point p(static_cast<int>(e.button.x),
+                               static_cast<int>(e.button.y));
         OnDown(p);
         return false;
     }
     case SDL_EVENT_MOUSE_MOTION: {
-        const widgets::Point p(static_cast<int>(e.motion.x) - rect().x,
-                               static_cast<int>(e.motion.y) - rect().y);
+        const widgets::Point p(static_cast<int>(e.motion.x),
+                               static_cast<int>(e.motion.y));
         OnMotion(p);
         return false;
     }

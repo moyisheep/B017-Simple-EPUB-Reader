@@ -56,9 +56,10 @@ inline long long ns_since(std::chrono::steady_clock::time_point t0)
                std::chrono::steady_clock::now() - t0)
         .count();
 }
-inline bool tp_counting() { return t_in_text_draw; }
+inline bool tp_counting() { return text_path_prof_on() && t_in_text_draw; }
 } // namespace
 
+static bool backend_trace_on_ft() { static const bool on = std::getenv("SR_BACKEND_TRACE") != nullptr; return on; }
 bool text_path_prof_on()
 {
     static const bool on = [] {
@@ -260,7 +261,7 @@ bool FontLibrary::match_system(const std::string& family, bool bold, bool italic
         }
         FcPatternDestroy(match);
     }
-    if (std::getenv("SR_BACKEND_TRACE")) {
+    if (backend_trace_on_ft()) {
         std::fprintf(stderr, "[fc] match family='%s' ok=%d file='%s'\n",
                      family.c_str(), ok ? 1 : 0, file.c_str());
         std::fflush(stderr);
@@ -435,7 +436,7 @@ FT_Face fc_cover_face(FontLibrary& lib, const std::vector<std::string>& families
 
 FT_Face FontLibrary::covering_face(const SdlFontRec& rec, std::uint32_t cp)
 {
-    g_cover_lookups.fetch_add(1, std::memory_order_relaxed);
+    if (text_path_prof_on()) g_cover_lookups.fetch_add(1, std::memory_order_relaxed);
     const bool tp = tp_counting();
     const auto tp_t0 = tp ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     struct TpAdd { bool on; std::chrono::steady_clock::time_point t0;
@@ -585,6 +586,20 @@ FT_Face FontLibrary::thread_face_locked(FT_Face canonical)
 FT_Face thread_face(FT_Face canonical)
 {
     if (!canonical) return nullptr;
+    // 无锁命中快路径：池是 thread_local，本线程独占读写；命中克隆面后由 lease_face
+    // 释放 g_ft_mtx 使用，与「未持锁使用克隆面」语义一致。文本绘制逐 run 调用这里，
+    // 原实现每次都抢全局递归锁 g_ft_mtx，多线程排版+绘制时会排成长队。
+    {
+        TlFacePool& pool = tl_pool();
+        const std::uint64_t gen = g_face_gen.load(std::memory_order_relaxed);
+        if (pool.gen == gen && pool.limit != 0) {
+            auto it = pool.clone_of.find(canonical);
+            if (it != pool.clone_of.end()) {
+                pool.last_use[canonical] = ++pool.tick;
+                return it->second;
+            }
+        }
+    }
     const bool tp = tp_counting();
     const auto tw0 = tp ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     {
@@ -648,11 +663,24 @@ FaceLease lease_face(FT_Face canonical)
 // 两次取整落到不同整数上：125% 缩放下 14px 文字的字形宽比版式盒宽 2.9%，
 // 11.5px 窄 6.7%；字号台阶还会互相塌陷（14 与 14.5 画成同一号）。改为分数字号后
 // 绘制尺寸恒等于测量尺寸×缩放，误差只剩单字的 hinting 舍入。
+namespace {
+std::unordered_map<FT_Face, long>& char_size_cache()
+{
+    static thread_local std::unordered_map<FT_Face, long> m;
+    return m;
+}
+} // namespace
+
 bool set_size(FT_Face face, float px)
 {
     if (!face || !(px > 0.0f)) return false;
     const long height26 = std::lround(static_cast<double>(px) * 64.0);
-    return FT_Set_Char_Size(face, 0, height26, 72, 72) == 0;
+    auto& m = char_size_cache();
+    auto it = m.find(face);
+    if (it != m.end() && it->second == height26) return true;
+    if (FT_Set_Char_Size(face, 0, height26, 72, 72) != 0) return false;
+    m[face] = height26;
+    return true;
 }
 
 void set_face_size(FT_Face face, float px)
@@ -810,21 +838,17 @@ struct LinearAdvanceHash {
 float linear_advance_css(FT_Face canonical, FT_UInt glyph, float css_px)
 {
     if (!canonical || !(css_px > 0.0f)) return 0.0f;
-    static std::mutex mtx;
-    static std::unordered_map<LinearAdvanceKey, float, LinearAdvanceHash> cache;
+    static thread_local std::unordered_map<LinearAdvanceKey, float, LinearAdvanceHash> cache;
     const LinearAdvanceKey key{canonical, glyph, static_cast<int>(css_px * 64.0f + 0.5f)};
-    {
-        std::lock_guard<std::mutex> lk(mtx);
-        const auto it = cache.find(key);
-        if (it != cache.end()) return it->second;
-    }
+    const auto it = cache.find(key);
+    if (it != cache.end()) return it->second;
     FT_Face face = thread_face(canonical);
     if (!face) face = canonical;
     FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(css_px + 0.5f));
+    char_size_cache().erase(face);
     FT_Fixed advance = 0;
     const float value = FT_Get_Advance(face, glyph, FT_LOAD_NO_HINTING, &advance) == 0
         ? static_cast<float>(advance) / 65536.0f : 0.0f;
-    std::lock_guard<std::mutex> lk(mtx);
     if (cache.size() > 65536) cache.clear();   // 防御：极端多字体/多字号场景不无界增长
     cache.emplace(key, value);
     return value;
@@ -1381,19 +1405,20 @@ std::vector<FontSegment> plan_segments(const SdlFontRec& rec, const char* text,
 {
     std::vector<FontSegment> segs;
     if (!text || n == 0) return segs;
-    g_shape_calls.fetch_add(1, std::memory_order_relaxed);
+    if (text_path_prof_on()) g_shape_calls.fetch_add(1, std::memory_order_relaxed);
     FontLibrary& lib = font_library();
 
     // 先整段解码：中文标点是否跟随汉字取决于**邻接**码点，逐码点原地决定看不到后一个字符。
     struct Decoded { std::size_t begin; std::size_t end; std::uint32_t cp; };
-    std::vector<Decoded> cps;
+    static thread_local std::vector<Decoded> cps;
+    cps.clear();
     cps.reserve(n);
     for (std::size_t i = 0; i < n; ) {
         std::uint32_t cp = 0;
         const std::size_t adv = utf8_next_cp(text, n, i, &cp);
         cps.push_back(Decoded{i, i + adv, cp});
         i += adv;
-        g_shape_codepoints.fetch_add(1, std::memory_order_relaxed);
+        if (text_path_prof_on()) g_shape_codepoints.fetch_add(1, std::memory_order_relaxed);
     }
 
     // 汉字字面：首次需要时解析一次（覆盖 U+4E2D 的字面就是本段正文的汉字字面）。

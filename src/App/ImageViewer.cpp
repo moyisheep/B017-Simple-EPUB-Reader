@@ -244,8 +244,8 @@ public:
             if (dy == 0.0f) return false;
             const int ticks = static_cast<int>(std::lround(dy));
             if (ticks == 0) return false;
-            zoom_wheel_at(static_cast<int>(e.wheel.mouse_x) - rect().x,
-                          static_cast<int>(e.wheel.mouse_y) - rect().y, ticks);
+            zoom_wheel_at(static_cast<int>(e.wheel.mouse_x),
+                          static_cast<int>(e.wheel.mouse_y), ticks);
             return true;
         }
         default:

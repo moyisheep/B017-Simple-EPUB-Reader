@@ -12,6 +12,12 @@ namespace litehtml
      */
     class render_item_inline_context : public render_item_block
     {
+      protected:
+        const std::vector<std::shared_ptr<render_item>>& non_inline_pass_children() const override
+        {
+            return m_nonTextChildren;
+        }
+      public:
         /**
          *	Structure contains elements with display: inline
          *	members:
@@ -38,6 +44,8 @@ namespace litehtml
 
       protected:
         template <class Callback> void for_each_inline_impl(Callback&& callback, bool const_process) const;
+
+        std::vector<std::shared_ptr<render_item>> m_nonTextChildren;
 
         std::vector<litehtml::line_box> m_line_boxes;
         // Line boxes recycled from a previous layout pass, so their item storage is reused.
@@ -75,6 +83,15 @@ namespace litehtml
         std::shared_ptr<render_item> clone() override
         {
             return std::make_shared<render_item_inline_context>(src_el());
+        }
+
+        void add_child(const std::shared_ptr<render_item>& ri) override
+        {
+            render_item_block::add_child(ri);
+            if(ri->src_el() && !ri->src_el()->is_text())
+            {
+                m_nonTextChildren.push_back(ri);
+            }
         }
 
         void draw_children(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip, draw_flag flag, int zindex,

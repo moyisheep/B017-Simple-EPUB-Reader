@@ -95,7 +95,9 @@ if(SIMPLEADER_BUILD_WX)
         src/App/Dialogs.cpp
         src/App/FindFullBook.cpp
         src/App/NavSelection.cpp
+        src/App/HoverTooltip.cpp
         src/App/HostContract.cpp
+        src/App/SelectionAutoScroll.cpp
         src/App/FindBar.cpp
         src/App/Cursor.cpp
         src/App/WindowTitle.cpp
@@ -138,7 +140,9 @@ if(SIMPLEADER_BUILD_WX)
             src/App/Dialogs.cpp
             src/App/FindFullBook.cpp
             src/App/NavSelection.cpp
+            src/App/HoverTooltip.cpp
             src/App/HostContract.cpp
+            src/App/SelectionAutoScroll.cpp
         src/App/FindBar.cpp
         src/App/Cursor.cpp
         src/App/WindowTitle.cpp

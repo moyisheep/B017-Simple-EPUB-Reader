@@ -132,6 +132,8 @@ static void pump_event(const SDL_Event& e)
         if (t) t->fire();
         return;
     }
+    // App::post 唤醒哨兵：事件本身无需处理，下一轮循环顶部会 drain_post。
+    if (e.type == SDL_EVENT_USER && e.user.code == 0x5353) return;
     detail::sdlui_dispatch_event(e);
 }
 
@@ -164,12 +166,28 @@ App& App::instance()
     return app;
 }
 
-void App::quit() { loop_state().quit.store(true); }
+static void push_wake_event()
+{
+    SDL_Event e{};
+    e.type = SDL_EVENT_USER;
+    e.user.code = 0x5353;
+    SDL_PushEvent(&e);
+}
+
+void App::quit()
+{
+    loop_state().quit.store(true);
+    push_wake_event();
+}
 
 void App::post(std::function<void()> fn)
 {
-    std::lock_guard<std::mutex> lk(loop_state().post_mtx);
-    loop_state().post.push_back(std::move(fn));
+    {
+        std::lock_guard<std::mutex> lk(loop_state().post_mtx);
+        loop_state().post.push_back(std::move(fn));
+    }
+    // 唤醒阻塞在 SDL_WaitEventTimeout 的主线程，否则平滑滚动 tick 会被拖到超时才执行。
+    push_wake_event();
 }
 
 bool App::clipboard_text(std::wstring& out)
@@ -196,7 +214,9 @@ int App::run()
     loop_state().quit.store(false);
     while (!loop_state().quit.load()) {
         SDL_Event e;
-        while (SDL_PollEvent(&e)) pump_event(e);
+        while (SDL_PollEvent(&e)) {
+            pump_event(e);
+        }
         pump_frame(16);
     }
     SDL_Quit();

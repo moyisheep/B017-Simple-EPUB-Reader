@@ -1051,6 +1051,16 @@ void litehtml::render_item_inline_context::draw_children(uint_ptr hdc, pixel_t x
 
     for(auto& line : m_line_boxes)
     {
+        if(clip)
+        {
+            const float lt = static_cast<float>((pos.y + line.top()).value()) - 128.0f;
+            const float lb = static_cast<float>((pos.y + line.bottom()).value()) + 128.0f;
+            if(lb < static_cast<float>(clip->y.value()) ||
+               lt > static_cast<float>((clip->y + clip->height).value()))
+            {
+                continue;
+            }
+        }
         for(auto& item : line.items())
         {
             const auto& el = item.get_el();

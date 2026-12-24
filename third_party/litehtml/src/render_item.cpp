@@ -2280,12 +2280,31 @@ void litehtml::render_item::draw_children(uint_ptr hdc, pixel_t x, pixel_t y, co
     const clipping* child_fixed_clipping = has_transform() ? child_cur_clipping : fixed_clipping;
 
     std::vector<std::shared_ptr<render_item>> ordered_children;
-    const auto&                               children = children_in_paint_order(ordered_children);
+    const auto&                               raw_children = non_inline_pass_children();
+    const auto&                               children = (flag != draw_inlines && raw_children.data() != m_children.data())
+                                                     ? raw_children
+                                                     : children_in_paint_order(ordered_children);
     for(const auto& el : children)
     {
+        if((flag == draw_block || flag == draw_outline) && el->src_el()->is_inline() && m_children.size() >= 0 && el->children().empty())
+        {
+            continue;
+        }
         if(flag == draw_positioned && !el->is_stacked_member() && !el->m_has_stacked_descendants)
         {
             continue;
+        }
+        if(clip && flag != draw_positioned)
+        {
+            const position& cb = el->m_pos;
+            const position box(static_cast<float>(cb.x.value() + pos.x.value()),
+                               static_cast<float>(cb.y.value() + pos.y.value()) - 256.0f,
+                               static_cast<float>(cb.width.value()),
+                               static_cast<float>(cb.height.value()) + 512.0f);
+            if(!clip->does_intersect(&box))
+            {
+                continue;
+            }
         }
         // Only the element's own box is gated by visibility: a hidden element still has its
         // subtree traversed because a descendant can restore visibility (CSS 2.1 11.2).

@@ -510,6 +510,8 @@ litehtml::document* stream_ensure_doc(int spine, float& out_height);
 void stream_install_doc(int spine, litehtml::document::ptr doc,
                         std::shared_ptr<PortableContainer> container, float height);
 void stream_request_window();                      // 按视口跨章数向 worker 申请预排版
+void stream_keep_range(int& first, int& last);      // 视口+余量覆盖的保留 spine 区间
+void stream_pool_trim(int protect = -1);           // 释放保留区间外的窗口池文档
 void stream_apply_pending();                       // 邻章到位后继续挂起的全局目标
 bool paint_flow_slices(int w, int h);              // 连续流统一切片绘制（flow::plan）
 // 文档系纵坐标对齐整设备像素（整帧重绘与条带复用共用同一像素网格）。
@@ -698,6 +700,8 @@ void text_prefetch_neighbors();
 // SIMP-39 阶段四 D 块：绘制/落屏层（HostPaint.cpp）与 HostContract.cpp 共用。
 // flush_selection_pending 原在匿名命名空间内（倦选区与绘制都调用），定义已移到 ui_portable 作用域。
 void flush_selection_pending(bool force);
+void selection_refresh_region_ui();
+void selection_update_scroll_timer_ui(float speed);
 // 跨页帧分段计时：SegStat 定义在 PrelayoutTypes.height，实例定义在 HostContract.cpp。
 extern SegStat g_segStrip;
 

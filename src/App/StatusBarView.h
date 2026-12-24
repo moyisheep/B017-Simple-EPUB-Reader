@@ -50,8 +50,8 @@ public:
     bool on_event(const SDL_Event& e) override
     {
         if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT) {
-            const widgets::Point p(static_cast<int>(e.button.x) - rect().x,
-                                   static_cast<int>(e.button.y) - rect().y);
+            const widgets::Point p(static_cast<int>(e.button.x),
+                                   static_cast<int>(e.button.y));
             const int hx0 = kPadX - kGapAfterAlert, hx1 = hx0 + 24;
             if (m_alert && p.x >= hx0 && p.x < hx1 && p.y >= 0 && p.y < kBarHeight) {
                 if (m_onAlertClick) m_onAlertClick();

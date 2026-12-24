@@ -37,10 +37,14 @@ public:
         }
         cv_.notify_all();
     }
+    bool finished() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return done_;
+    }
 
 private:
     std::atomic<bool> cancelled_{ false };
-    std::mutex mu_;
+    mutable std::mutex mu_;
     std::condition_variable cv_;
     bool done_ = false;
 };

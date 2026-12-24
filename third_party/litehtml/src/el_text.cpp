@@ -529,9 +529,18 @@ void litehtml::el_text::draw(uint_ptr hdc, pixel_t x, pixel_t y, const position*
     }
     if(has_frags)
     {
+        const pixel_t cull_margin = 512_px;
         for(const auto& frag : *frags)
         {
             if(!frag.item || frag.item->skip() || frag.offset >= full_text.size())
+            {
+                continue;
+            }
+            position fbox = frag.item->pos();
+            fbox.x       += x;
+            fbox.y       += y - cull_margin;
+            fbox.height  += cull_margin * 2;
+            if(clip && !fbox.does_intersect(clip))
             {
                 continue;
             }

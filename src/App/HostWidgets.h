@@ -225,8 +225,8 @@ public:
     {
         switch (e.type) {
         case SDL_EVENT_MOUSE_MOTION:
-            m_hover = HitTest(widgets::Point(static_cast<int>(e.motion.x) - rect().x,
-                                             static_cast<int>(e.motion.y) - rect().y));
+            m_hover = HitTest(widgets::Point(static_cast<int>(e.motion.x),
+                                             static_cast<int>(e.motion.y)));
             invalidate();
             return false;
         case SDL_EVENT_WINDOW_MOUSE_LEAVE:
@@ -235,8 +235,8 @@ public:
             return false;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
             if (e.button.button == SDL_BUTTON_LEFT) {
-                const int r = HitTest(widgets::Point(static_cast<int>(e.button.x) - rect().x,
-                                                     static_cast<int>(e.button.y) - rect().y));
+                const int r = HitTest(widgets::Point(static_cast<int>(e.button.x),
+                                                     static_cast<int>(e.button.y)));
                 if (r >= 0) { SetSelection(r); if (OnSelect) OnSelect(r); }
                 return true;
             }
@@ -327,8 +327,8 @@ public:
     {
         switch (e.type) {
         case SDL_EVENT_MOUSE_MOTION:
-            m_hover = HitTest(widgets::Point(static_cast<int>(e.motion.x) - rect().x,
-                                             static_cast<int>(e.motion.y) - rect().y));
+            m_hover = HitTest(widgets::Point(static_cast<int>(e.motion.x),
+                                             static_cast<int>(e.motion.y)));
             invalidate();
             return false;
         case SDL_EVENT_WINDOW_MOUSE_LEAVE:
@@ -337,8 +337,8 @@ public:
             return false;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
             if (e.button.button == SDL_BUTTON_LEFT) {
-                const int r = HitTest(widgets::Point(static_cast<int>(e.button.x) - rect().x,
-                                                     static_cast<int>(e.button.y) - rect().y));
+                const int r = HitTest(widgets::Point(static_cast<int>(e.button.x),
+                                                     static_cast<int>(e.button.y)));
                 if (r >= 0) { SetSelection(r); if (OnActivate) OnActivate(r); }
                 return true;
             }

@@ -59,27 +59,37 @@ void TabStripView::on_paint(widgets::Canvas& c)
         const ui_state::WidgetStyle sty =
             ui_state::style_for(st, ui_state::WidgetRole::tab, tk, active);
 
+        const widgets::Rect pill(r.x + 3, 4, std::max(0, r.width - 6), std::max(0, sz.y - 11));
         if (active) {
-            c.set_brush(col(tk.accent_soft));
-            c.fill_rect(widgets::Rect(r.x, 0, r.width, r.height));
-            c.set_brush(col(tk.accent));
-            c.fill_rect(widgets::Rect(r.x, r.height - 2, r.width, 2));
+            c.set_brush(col(tk.bg_elevated));
+            c.fill_round(pill, 6);
+            c.set_pen(col(tk.border), 1);
+            c.stroke_round(pill, 6);
+            const int indW = std::min(pill.width - 12, 28);
+            if (indW > 4) {
+                c.set_brush(col(tk.accent));
+                c.fill_round(widgets::Rect(pill.x + (pill.width - indW) / 2, sz.y - 4, indW, 2), 1);
+            }
         } else if (st == ui_state::WidgetState::pressed || st == ui_state::WidgetState::hover) {
-            c.set_brush(col(sty.fill));
-            c.fill_rect(widgets::Rect(r.x, 0, r.width, r.height));
+            c.set_brush(col(st == ui_state::WidgetState::pressed ? tk.bg_row_active : tk.hover_bg));
+            c.fill_round(pill, 6);
         }
 
         c.set_clip(r);
         c.set_font(active ? bold : base);
-        c.set_text_color(col(active ? tk.text_primary : sty.text));
+        c.set_text_color(col(active ? tk.text_primary : tk.text_secondary));
         int closeW = m_titles.size() > 1 ? CloseZoneW() : 0;
         const std::wstring label = draw::Ellipsize(
             c, m_titles[static_cast<size_t>(i)], std::max(10, r.width - TabPadX() * 2 - closeW));
-        c.draw_text(label, r.x + TabPadX(), (r.height - textH) / 2);
+        c.draw_text(label, r.x + TabPadX(), pill.y + (pill.height - textH) / 2);
 
         if (closeW > 0) {
             const int cx = r.x + r.width - TabPadX() - closeW / 2;
-            const int cy = r.height / 2;
+            const int cy = pill.y + pill.height / 2;
+            if (hover && m_hoverClose) {
+                c.set_brush(col(tk.bg_row_active));
+                c.fill_round(widgets::Rect(cx - 8, cy - 8, 16, 16), 8);
+            }
             c.set_pen(col(hover && m_hoverClose ? tk.text_primary : tk.text_secondary), 1);
             const int arm = 3;
             c.line(cx - arm, cy - arm, cx + arm, cy + arm);
@@ -96,8 +106,8 @@ bool TabStripView::on_event(const SDL_Event& e)
 {
     switch (e.type) {
     case SDL_EVENT_MOUSE_BUTTON_DOWN: {
-        const widgets::Point p(static_cast<int>(e.button.x) - rect().x,
-                               static_cast<int>(e.button.y) - rect().y);
+        const widgets::Point p(static_cast<int>(e.button.x),
+                               static_cast<int>(e.button.y));
         if (e.button.button == SDL_BUTTON_LEFT) OnDown(p);
         else if (e.button.button == SDL_BUTTON_RIGHT) OnRight(p);
         return true;
@@ -106,8 +116,8 @@ bool TabStripView::on_event(const SDL_Event& e)
         if (e.button.button == SDL_BUTTON_LEFT) OnUp();
         return true;
     case SDL_EVENT_MOUSE_MOTION: {
-        const widgets::Point p(static_cast<int>(e.motion.x) - rect().x,
-                               static_cast<int>(e.motion.y) - rect().y);
+        const widgets::Point p(static_cast<int>(e.motion.x),
+                               static_cast<int>(e.motion.y));
         OnMotion(p);
         return false;
     }
@@ -151,7 +161,11 @@ void TabStripView::OnRight(const widgets::Point& p)
 {
     const int tab = HitTab(p);
     if (OnContextMenu) {
-        widgets::Point screen(p.x + rect().x, p.y + rect().y);
+        widgets::Point screen(p);
+        for (widgets::Widget* q = this; q && q->parent(); q = q->parent()) {
+            screen.x += q->rect().x;
+            screen.y += q->rect().y;
+        }
         if (SDL_Window* w = sdl_window()) {
             int wx = 0, wy = 0;
             SDL_GetWindowPosition(w, &wx, &wy);

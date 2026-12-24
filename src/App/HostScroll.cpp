@@ -809,6 +809,14 @@ void on_scroll_anim_tick() {
                                  std::max(0.05, g_scrollCost.bucketMs)));
     const int capDev = static_cast<int>(std::clamp(budgetBuckets, 1.0, 8.0) * 32.0);
 
+    // 卡顿补偿：主线程若因换页/排版停顿了数百毫秒，按绝对墙上时钟推进曲线会在恢复帧
+    // 一次补跳 100+ px 并立即 ended 停表（观感为瞬移）。把超出的停顿时间平移回 t0，
+    // 让曲线按正常帧步走完剩余行程。
+    if (ss.lastMs > 0.0) {
+        const double dtMs = now - static_cast<double>(ss.lastMs);
+        if (dtMs > 50.0) g_curve.t0 += (dtMs - 16.7);
+    }
+
     const bool ended = (now - g_curve.t0) >= g_curve.Td;
     const double wantPos = ended ? g_curve.p1 : curve_pos(g_curve, now);
     const double dbgCur = static_cast<double>(g_host.active->scroll_y);
@@ -894,6 +902,7 @@ void on_scroll_anim_tick() {
         // 不用两端各自换算时钟（跨进程时钟不可比）。
         smooth_dbg_log("firstpix", tFirst - g_lastInputMs, 0, static_cast<float>(tFirst));
     }
+
     const int rows = std::abs(moved);
     if (rows > 0) {
         // 成本模型必须是「固定 + 线性」两段：total = P + c_row·rows。

@@ -71,8 +71,8 @@ bool Splitter::on_event(const SDL_Event& e)
     const widgets::Rect s = SashRect();
     switch (e.type) {
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
-        if (e.button.button == SDL_BUTTON_LEFT && e.button.x >= rect().x + s.x - 3 &&
-            e.button.x <= rect().x + s.x + kSashW + 3) {
+        if (e.button.button == SDL_BUTTON_LEFT && e.button.x >= s.x - 3 &&
+            e.button.x <= s.x + kSashW + 3) {
             dragging_ = true;
             capture_mouse();
             return true;
@@ -80,7 +80,7 @@ bool Splitter::on_event(const SDL_Event& e)
         return false;
     case SDL_EVENT_MOUSE_MOTION:
         if (dragging_) {
-            sash_ = std::clamp(static_cast<int>(e.motion.x) - rect().x, kSplitMin,
+            sash_ = std::clamp(static_cast<int>(e.motion.x), kSplitMin,
                                std::max(kSplitMin, rect().w - kSplitMin - kSashW));
             Layout();
             return true;

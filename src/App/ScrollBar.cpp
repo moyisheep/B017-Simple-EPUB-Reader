@@ -338,8 +338,8 @@ void ScrollBar::paint(widgets::Canvas& c)
 
 bool ScrollBar::on_left_down(const SDL_Event& e)
 {
-    const int x = static_cast<int>(e.button.x) - rect().x;
-    const int y = static_cast<int>(e.button.y) - rect().y;
+    const int x = static_cast<int>(e.button.x);
+    const int y = static_cast<int>(e.button.y);
     // 热区之外不接管（文字保护带以内属于画布）：本窗落在正文右侧的独立窄列里，
     // 正常情况下整窗都在热区内，只有净空被压到极窄时才会有这一小块。
     if (!hot_zone_hit(x, y)) return false;
@@ -361,8 +361,8 @@ bool ScrollBar::on_left_down(const SDL_Event& e)
 
 bool ScrollBar::on_motion(const SDL_Event& e)
 {
-    const int x = static_cast<int>(e.motion.x) - rect().x;
-    const int y = static_cast<int>(e.motion.y) - rect().y;
+    const int x = static_cast<int>(e.motion.x);
+    const int y = static_cast<int>(e.motion.y);
     if (m_dragging) {
         // 抓住滑块顶的偏移拖：y 换成「指针 − 抓取偏移」再交给共用换算式。
         const int next = scrollbar::pos_from_y(geometry(), range(), y, m_drag_grab);

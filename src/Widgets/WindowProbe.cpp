@@ -11,10 +11,14 @@
 
 namespace plat {
 
+static Uint32 g_probe_window_id = 0;
+
 static void probe_mouse(Uint32 type, float x, float y, Uint8 button, Uint8 clicks, Uint32 state)
 {
     SDL_Event ev{};
     ev.type = type;
+    if (type == SDL_EVENT_MOUSE_MOTION) ev.motion.windowID = g_probe_window_id;
+    else if (type == SDL_EVENT_MOUSE_BUTTON_DOWN || type == SDL_EVENT_MOUSE_BUTTON_UP) ev.button.windowID = g_probe_window_id;
     if (type == SDL_EVENT_MOUSE_MOTION) {
         ev.motion.x = x;
         ev.motion.y = y;
@@ -38,6 +42,7 @@ static void to_window_coords(void* canvas, int cx, int cy, float* ox, float* oy)
         const widgets::Rect r = widgets::detail::abs_rect(w);
         *ox += static_cast<float>(r.x);
         *oy += static_cast<float>(r.y);
+        if (SDL_Window* win = w->sdl_window()) g_probe_window_id = SDL_GetWindowID(win);
     }
 }
 

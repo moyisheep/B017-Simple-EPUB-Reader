@@ -154,6 +154,11 @@ namespace litehtml
         // CSS Flexbox 5.4.5 / CSS Grid 5.4: flex and grid items paint in order-modified document
         // order. Returns m_children when no reordering is needed; otherwise fills `storage` with
         // in-flow children sorted by `order` in the slots they originally occupied.
+        virtual const std::vector<std::shared_ptr<render_item>>& non_inline_pass_children() const
+        {
+            return m_children;
+        }
+
         const std::vector<std::shared_ptr<render_item>>& children_in_paint_order(
             std::vector<std::shared_ptr<render_item>>& storage) const;
 
@@ -798,7 +803,7 @@ namespace litehtml
             return m_element->css();
         }
 
-        void add_child(const std::shared_ptr<render_item>& ri)
+        virtual void add_child(const std::shared_ptr<render_item>& ri)
         {
             m_children.push_back(ri);
             ri->parent(shared_from_this());

@@ -50,14 +50,26 @@ public:
         if (panel_) panel_->set_focus();
     }
 
+    ~NotePopup() override
+    {
+        if (g_popup == this) g_popup = nullptr;
+        // ~Widget 不删子控件：面板连同它的 litehtml 文档在这里显式释放。
+        delete panel_;
+        panel_ = nullptr;
+    }
+
     void Dismiss()
     {
         if (dismissed_) return;
         dismissed_ = true;
+        if (g_popup == this) g_popup = nullptr;
         show(false);
         widgets::Widget* back = prev_focus_;
         prev_focus_ = nullptr;
         if (back && back != panel_ && widgets::Widget::focus_widget() == panel_) back->set_focus();
+        // 与 CloseChain 同理：Dismiss 可能来自 litehtml 链接回调或 ESC 事件栈，延后析构。
+        // 此前每次打开脚注都 new 一个顶层窗+HtmlPanel 而从不 delete。
+        widgets::App::instance().post([this] { delete this; });
         if (jump_ && jump_on_) {
             auto cb = jump_on_;
             jump_on_ = nullptr;
@@ -85,10 +97,9 @@ public:
         }
         if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
             // 点浮层外部关闭（弹层不自动消失，这里按原生弹层语义补上）。
-            const int mx = static_cast<int>(e.button.x) + rect().x;
-            const int my = static_cast<int>(e.button.y) + rect().y;
-            if (mx < rect().x || my < rect().y || mx >= rect().x + rect().width ||
-                my >= rect().y + rect().height) {
+            const int mx = static_cast<int>(e.button.x);
+            const int my = static_cast<int>(e.button.y);
+            if (mx < 0 || my < 0 || mx >= client_size().width || my >= client_size().height) {
                 Dismiss();
                 return true;
             }

@@ -9,8 +9,8 @@ namespace scrollbar {
 namespace {
 
 // 四档混合量（spec §16 表）：轨道 0.10 / 常态滑块 0.36 / hover 0.52 / 拖动 0.68。
-constexpr float kAlphaTrack = 0.10f;
-constexpr float kAlphaThumb = 0.36f;
+constexpr float kAlphaTrack = 0.055f;
+constexpr float kAlphaThumb = 0.38f;
 constexpr float kAlphaHover = 0.52f;
 constexpr float kAlphaDrag = 0.68f;
 constexpr float kAlphaTick = 0.30f;
@@ -23,7 +23,7 @@ Metrics metrics_for(int gutterRight)
 {
     Metrics m;
     if (gutterRight >= kDegradeGutter) return m;
-    m.trackW = 3;        // 窄窗：3 DIP 轨，1 DIP 省给正文
+    m.trackW = 4;        // 窄窗：3 DIP 轨，1 DIP 省给正文
     m.rightInset = 2;
     m.textGuard = 4;     // 与墨迹的最小距离从 2 抬到 4
     m.degraded = true;
@@ -102,8 +102,14 @@ void draw(draw::Canvas& cv, const Geometry& g, const State& s, const Palette& p,
         }
     }
     if (g.thumb.empty()) return;
-    cv.Round(to_wx(g.thumb), g.radius,
-             draw::Col(s.drag ? p.drag : (s.hover ? p.hover : p.thumb)));
+    Rect thumb = g.thumb;
+    if (s.hover || s.drag) {
+        const int extra = 2;
+        thumb.w += extra;
+        thumb.x -= extra;
+    }
+    const int rad = std::max(1, std::min(g.radius + (s.hover || s.drag ? 1 : 0), thumb.width / 2));
+    cv.Round(to_wx(thumb), rad, draw::Col(s.drag ? p.drag : (s.hover ? p.hover : p.thumb)));
 }
 
 Rect hit_rect(const Rect& area, const Metrics& m, int textRight)

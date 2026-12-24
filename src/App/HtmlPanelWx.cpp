@@ -141,8 +141,8 @@ void HtmlPanel::on_mouse_wheel(const SDL_Event& e)
 {
     const float dy = e.wheel.y;
     if (dy == 0.0f) return;
-    const float mx = e.wheel.mouse_x - rect().x;
-    const float my = e.wheel.mouse_y - rect().y;
+    const float mx = e.wheel.mouse_x;
+    const float my = e.wheel.mouse_y;
     // 每滚轮档 3 行 × 20px；正 y = 向上滚动。
     const int step = (dy > 0.0f ? -1 : 1) * std::max(1, static_cast<int>(std::lround(std::fabs(dy)))) * 60;
     if (core_->scroll_content(static_cast<int>(mx), static_cast<int>(my), step) != 0) {
@@ -404,8 +404,8 @@ void HtmlPanel::deactivate_editor()
 
 void HtmlPanel::on_motion(const SDL_Event& e)
 {
-    const widgets::Point pt(static_cast<int>(e.motion.x) - rect().x,
-                            static_cast<int>(e.motion.y) - rect().y);
+    const widgets::Point pt(static_cast<int>(e.motion.x),
+                            static_cast<int>(e.motion.y));
     if (dragging_) {
         if ((e.motion.state & SDL_BUTTON_LMASK) == 0) {
             dragging_ = false;
@@ -525,15 +525,15 @@ bool HtmlPanel::on_event(const SDL_Event& e)
     switch (e.type) {
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
         if (e.button.button == SDL_BUTTON_LEFT) {
-            on_left_down(widgets::Point(static_cast<int>(e.button.x) - rect().x,
-                                        static_cast<int>(e.button.y) - rect().y));
+            on_left_down(widgets::Point(static_cast<int>(e.button.x),
+                                        static_cast<int>(e.button.y)));
             return true;
         }
         return false;
     case SDL_EVENT_MOUSE_BUTTON_UP:
         if (e.button.button == SDL_BUTTON_LEFT) {
-            on_left_up(widgets::Point(static_cast<int>(e.button.x) - rect().x,
-                                      static_cast<int>(e.button.y) - rect().y));
+            on_left_up(widgets::Point(static_cast<int>(e.button.x),
+                                      static_cast<int>(e.button.y)));
             return true;
         }
         return false;

@@ -96,6 +96,7 @@ public:
 
     // 事件钩子：返回 true 表示已消费
     virtual void on_paint(Canvas& c) {}
+    // 鼠标坐标已是本控件客户区局部坐标（顶层为其窗口客户区坐标），勿再减 rect()。
     virtual bool on_event(const SDL_Event& e) { (void)e; return false; }
     virtual void on_focus(bool got) { (void)got; }
 

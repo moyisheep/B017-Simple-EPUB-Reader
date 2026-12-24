@@ -99,22 +99,22 @@ public:
             invalidate();
             return false;
         case SDL_EVENT_MOUSE_MOTION: {
-            const widgets::Point p(static_cast<int>(e.motion.x) - rect().x,
-                                   static_cast<int>(e.motion.y) - rect().y);
+            const widgets::Point p(static_cast<int>(e.motion.x),
+                                   static_cast<int>(e.motion.y));
             OnMotion(p);
             return false;
         }
         case SDL_EVENT_MOUSE_BUTTON_UP:
             if (e.button.button == SDL_BUTTON_LEFT) {
-                const widgets::Point p(static_cast<int>(e.button.x) - rect().x,
-                                       static_cast<int>(e.button.y) - rect().y);
+                const widgets::Point p(static_cast<int>(e.button.x),
+                                       static_cast<int>(e.button.y));
                 OnLeftUp(p);
                 return true;
             }
             return false;
         case SDL_EVENT_MOUSE_WHEEL: {
-            const widgets::Point p(static_cast<int>(e.wheel.mouse_x) - rect().x,
-                                   static_cast<int>(e.wheel.mouse_y) - rect().y);
+            const widgets::Point p(static_cast<int>(e.wheel.mouse_x),
+                                   static_cast<int>(e.wheel.mouse_y));
             OnWheel(p, e.wheel.y);
             return true;
         }

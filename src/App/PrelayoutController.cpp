@@ -2,6 +2,7 @@
 // C2：任务改投统一 JobQueue（Jump/Current=Interactive，Prefetch=Normal），
 //     关停走 job_queue_stop() 的取消+join，不再自持线程。
 #include "HostInternal.h"
+#include "DocGraveyard.h"
 #include "NoticePage.h"
 #include "JobQueue.h"
 #include "../Platform/Platform.h"   // plat::ui_scale_factor：行高按设备像素取整
@@ -22,6 +23,23 @@ namespace ui_portable {
 std::map<int, std::shared_ptr<PrelaidDoc>> g_prelaidDocs;
 std::map<int, uint64_t> g_prelaidRequested;
 std::vector<std::shared_ptr<PrelaidDoc>> g_prelaidAlive;
+
+static void prelayout_drop_prelaid(std::shared_ptr<PrelaidDoc>& p)
+{
+    if (p) DocGraveyard::instance().push(std::move(p));
+}
+
+static void prelayout_erase_doc_entry(std::map<int, std::shared_ptr<PrelaidDoc>>::iterator it)
+{
+    prelayout_drop_prelaid(it->second);
+    g_prelaidDocs.erase(it);
+}
+
+static void prelayout_clear_doc_map()
+{
+    for (auto& kv : g_prelaidDocs) prelayout_drop_prelaid(kv.second);
+    g_prelaidDocs.clear();
+}
 std::shared_ptr<PlContext> g_plCtx;
 bool g_plJumpPending = false;
 int g_plJumpSpine = -1;
@@ -192,18 +210,71 @@ public:
         job.user_css = std::move(user_css);
         job.purpose = purpose;
         job.tSubmit = std::chrono::steady_clock::now();
+        // 令牌在途去重与取消：单章排版可能耗时数十秒，原逻辑 5s 超时重投且不取消旧
+        // token，会让同一章的全量 render 在 worker 上重复堆积；样式键变化后排队的旧
+        // Prefetch 也会白跑几十秒再因 key 不符被丢弃。只保留未取消且未完成的任务。
+        for (auto it = m_tokens.begin(); it != m_tokens.end(); ) {
+            if (!it->token || it->token->finished() || it->token->cancelled())
+                it = m_tokens.erase(it);
+            else
+                ++it;
+        }
+        const void* bookKey = ctx ? static_cast<const void*>(ctx->book.get()) : nullptr;
+        const uint64_t cfgKey = ctx ? ctx->key : 0;
+        for (const auto& e : m_tokens) {
+            if (e.book == bookKey && e.spine == spine && e.key == cfgKey && e.purpose == purpose)
+                return;   // 完全相同的任务已在队列或执行中
+        }
+        for (auto& e : m_tokens) {
+            if (e.book != bookKey || !e.token) continue;
+            // 同章 Prefetch 换新配置（或同章已有新 Prefetch）：取消旧任务。
+            if (purpose == PlPurpose::Prefetch && e.purpose == PlPurpose::Prefetch &&
+                e.spine == spine)
+                e.token->cancel();
+            // 同书当前章配置已变（字号/版宽/主题）：旧配置的 Current/Jump 结果不再可用。
+            if ((purpose == PlPurpose::Current || purpose == PlPurpose::Jump) &&
+                (e.purpose == PlPurpose::Current || e.purpose == PlPurpose::Jump) &&
+                e.key != cfgKey)
+                e.token->cancel();
+        }
+        for (auto it = m_tokens.begin(); it != m_tokens.end(); ) {
+            if (it->token->cancelled()) it = m_tokens.erase(it);
+            else ++it;
+        }
         const JobPriority prio = (purpose == PlPurpose::Jump ||
                                   purpose == PlPurpose::Current)
                                      ? JobPriority::Interactive
                                      : JobPriority::Normal;
-        job_queue().submit(prio, [this, job = std::move(job)](const JobToken& token) {
+        auto tok = job_queue().submit(prio, [this, job = std::move(job)](const JobToken& token) {
             run(job, token);
         });
+        m_tokens.push_back(TokenEntry{ bookKey, spine, cfgKey, purpose, std::move(tok) });
     }
 
-    void stop() { job_queue_stop(); }
+    void cancel_prefetches()
+    {
+        for (auto it = m_tokens.begin(); it != m_tokens.end(); ) {
+            if (it->purpose == PlPurpose::Prefetch && it->token && !it->token->finished())
+                it->token->cancel();
+            if (!it->token || it->token->finished() || it->token->cancelled())
+                it = m_tokens.erase(it);
+            else
+                ++it;
+        }
+    }
+
+    void stop() { m_tokens.clear(); job_queue_stop(); }
 
 private:
+    struct TokenEntry {
+        const void* book = nullptr;
+        int spine = -1;
+        uint64_t key = 0;
+        PlPurpose purpose = PlPurpose::Prefetch;
+        std::shared_ptr<JobToken> token;
+    };
+    std::vector<TokenEntry> m_tokens;   // 仅 UI 线程访问（submit/stop/cancel_prefetches）
+
     struct Job {
         std::shared_ptr<PlContext> ctx;
         int spine = -1;
@@ -449,39 +520,58 @@ std::string build_user_css(bool body_margin_zero) {
 // ---- worker 预排版：UI 侧上下文/提交/采纳 -----------------------------------
 
 void prelayout_trim_caches() {
-    while (g_prelaidDocs.size() > 8) {
+    // 流式下预排版结果会直接装进窗口池，g_prelaidDocs 只是短暂中转，上限压到 2；
+    // 非流式保留少量近期文档供翻页/翻章零排版采纳。
+    const std::size_t maxDocs = stream_scroll_active() ? 2 : 4;
+    // 字节预算兜底：CJK 逐字切词（el_text），实测大章 DOM 驻留约为正文 UTF-8 字节的 320 倍，
+    // 仅按份数封顶会让 4 章缓存吃掉 ~2GB。超预算优先驱逐离当前章最远的条目。
+    constexpr std::size_t kByteBudget = 192ull * 1048576ull;
+    auto estBytes = [](const std::shared_ptr<PrelaidDoc>& p) -> std::size_t {
+        if (!p || !p->doc) return 0;
+        return p->plain.size() * 320 + (1u << 20);
+    };
+    for (;;) {
+        std::size_t totalBytes = 0;
+        for (const auto& kv : g_prelaidDocs) totalBytes += estBytes(kv.second);
+        if (g_prelaidDocs.size() <= maxDocs && totalBytes <= kByteBudget) break;
         auto victim = g_prelaidDocs.begin();
         int victimDist = -1;
+        const int curSpine = g_host.active ? g_host.active->cur_spine : 0;
         for (auto it = g_prelaidDocs.begin(); it != g_prelaidDocs.end(); ++it) {
-            const int d = std::abs(it->first - g_host.active->cur_spine);
+            const int d = std::abs(it->first - curSpine);
             if (d > victimDist) { victimDist = d; victim = it; }
         }
-        g_prelaidDocs.erase(victim);
+        prelayout_erase_doc_entry(victim);
     }
-    while (g_prelaidAlive.size() > 12) {
-        bool removed = false;
-        for (auto it = g_prelaidAlive.begin(); it != g_prelaidAlive.end(); ++it) {
-            litehtml::document::ptr d = (*it) ? (*it)->doc_weak.lock()
-                                              : litehtml::document::ptr();
-            // 弱引用已失效 = 文档被换下并析构；仍在安装位上的条目强引用未断，lock 必非空。
-            if (!d || (d != g_host.active->doc && d != g_host.active->contNextDoc &&
-                       d != g_host.active->contPrevDoc && !stream_pool_holds(d.get()))) {
-                g_prelaidAlive.erase(it);
-                removed = true;
-                break;
-            }
+    // 先无条件清掉失效项（旧实现只在超上限时才清，且每轮只删 1 个、不足 12 个时
+    // 残留 PrelaidDoc 会一直占着 plain 纯文本与 metrics/target 引用）。
+    for (auto it = g_prelaidAlive.begin(); it != g_prelaidAlive.end(); ) {
+        litehtml::document::ptr d = (*it) ? (*it)->doc_weak.lock()
+                                          : litehtml::document::ptr();
+        // 弱引用已失效 = 文档被换下并析构；仍在安装位上的条目强引用未断，lock 必非空。
+        if (!d || (d != g_host.active->doc && d != g_host.active->contNextDoc &&
+                   d != g_host.active->contPrevDoc && !stream_pool_holds(d.get()))) {
+            prelayout_drop_prelaid(*it);
+            it = g_prelaidAlive.erase(it);
+        } else {
+            ++it;
         }
-        if (!removed) break;
+    }
+    while (g_prelaidAlive.size() > 6) {
+        prelayout_drop_prelaid(*g_prelaidAlive.begin());
+        g_prelaidAlive.erase(g_prelaidAlive.begin());
     }
 }
 
 void prelayout_clear_unadopted() {
-    g_prelaidDocs.clear();
+    PrelayoutService::get().cancel_prefetches();
+    prelayout_clear_doc_map();
     g_prelaidRequested.clear();
     s_reqSubmitMs.clear();
     // P1b：模式切换（连续/分页、样式键变化）后旧窗口文档作废（排版口径已变）。
     // 注意：不重置 contDocContainer——锚点文档此刻仍在用，其容器必须保活。
     if (g_host.active) {
+        for (auto& kv : g_host.active->contStream) DocGraveyard::instance().push(std::move(kv.second));
         g_host.active->contStream.clear();
         g_host.active->contPendingG = -1.0;
     }
@@ -554,7 +644,7 @@ void prelayout_refresh_context() {
     ctx->layout_w = layoutW;
     ctx->key = key;
     g_plCtx = std::move(ctx);
-    g_prelaidDocs.clear();
+    prelayout_clear_doc_map();
     g_prelaidRequested.clear();
     s_reqSubmitMs.clear();
 }
@@ -669,11 +759,12 @@ void request_current_chapter_worker() {
         cachedIt->second->doc && cachedIt->second->key == g_plCtx->key &&
         cachedIt->second->book == g_host.active->book.get()) {
         auto res = cachedIt->second;
-        g_prelaidDocs.erase(cachedIt);
+        prelayout_erase_doc_entry(cachedIt);
         if (prelayout_adopt_current(std::move(res))) return;
     }
     if (!hasOld) {
         // 首开占位：清旧文档，按估算高显示滚动范围；worker 完成后采纳。
+        defer_doc(g_host.active->contDocContainer, std::move(g_host.active->doc));
         g_host.active->doc.reset();
         g_host.active->chapterPlain.clear();
         g_host.active->doc_h = static_cast<float>(
@@ -708,6 +799,7 @@ bool prelayout_adopt_current(std::shared_ptr<PrelaidDoc> res) {
     const double local = g_plCurrentLocal;
     const bool useRatio = g_plCurrentUseRatio;
     prelayout_prepare_container(*res);
+    defer_doc(g_host.active->contDocContainer, std::move(g_host.active->doc));
     g_host.active->doc = std::move(res->doc);
     g_host.active->doc_h = unit_height_from_doc(res->height);
     // P1b：锚点章文档的容器随文档保活（litehtml 文档只持容器裸指针）。
@@ -715,6 +807,7 @@ bool prelayout_adopt_current(std::shared_ptr<PrelaidDoc> res) {
     g_host.active->cur_spine = res->spine;
     g_host.active->verticalScrollX = 0.0f;
     g_host.active->chapterPlain = res->plain;
+    std::string().swap(res->plain);
     g_host.active->cacheBook = nullptr;
     g_host.active->cacheSpine = -1;
     g_host.active->preBook = nullptr;
@@ -765,12 +858,16 @@ bool prelayout_adopt_current(std::shared_ptr<PrelaidDoc> res) {
     g_prelaidAlive.push_back(res);
     g_plCurrentPending = false;
     g_plCurrentSubmittedKey = 0;
-    prelayout_install_neighbor(res->spine + 1);
-    prelayout_install_neighbor(res->spine - 1);
-    prelayout_submit_spine(res->spine + 1, false);
-    prelayout_submit_spine(res->spine - 1, false);
-    // P1b 连续流式：视口可跨多章 → 按视口跨章数补齐窗口预排版。
-    stream_request_window();
+    if (stream_scroll_active()) {
+        // 流式只按视口覆盖区间请求，不再固定双向预取 ±1 外再扩一圈。
+        stream_pool_trim();
+        stream_request_window();
+    } else {
+        prelayout_install_neighbor(res->spine + 1);
+        prelayout_install_neighbor(res->spine - 1);
+        prelayout_submit_spine(res->spine + 1, false);
+        prelayout_submit_spine(res->spine - 1, false);
+    }
     prelayout_trim_caches();
     if (g_recorder) {
         g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;
@@ -825,18 +922,25 @@ void prelayout_install_neighbor(int spine) {
     auto it = g_prelaidDocs.find(spine);
     if (it == g_prelaidDocs.end() || !it->second || !it->second->doc) return;
     auto res = it->second;
-    if (res->book != g_host.active->book.get()) { g_prelaidDocs.erase(it); return; }
+    if (res->book != g_host.active->book.get()) { prelayout_erase_doc_entry(it); return; }
     prelayout_prepare_container(*res);
     if (stream_scroll_active()) {
-        // P1b 连续流式：装入视口窗口池（锚点之外的任何可视章），不再受 ±1 章限制；
+        int keepFirst = 0, keepLast = 0;
+        stream_keep_range(keepFirst, keepLast);
+        if (spine < keepFirst || spine > keepLast) {
+            // 已超出视口保留区间：直接丢弃结果，不占窗口池也不进保活表。
+            prelayout_erase_doc_entry(it);
+            return;
+        }
+        // P1b 连续流式：装入视口窗口池（锚点之外的可视章）；
         // 容器随文档进池，保证 litehtml 文档的容器不先于文档析构。
         litehtml::document::ptr doc = std::move(res->doc);
-        res->doc_weak = doc;
         const float h = res->height;
         std::shared_ptr<PortableContainer> ctr = std::move(res->container);
-        g_prelaidDocs.erase(it);
+        prelayout_erase_doc_entry(it);
+        // doc 所有权归窗口池（doc_weak 在池释放前仍有效），不把只剩 plain/metrics
+        // 的空壳 PrelaidDoc 再塞进 g_prelaidAlive 白占纯文本内存。
         stream_install_doc(spine, std::move(doc), std::move(ctr), h);
-        g_prelaidAlive.push_back(std::move(res));
         prelayout_trim_caches();
         // 邻章就绪后必须重绘：否则屏上仍是旧帧（空白带）。
         if (g_host.canvas) g_host.canvas->invalidate();
@@ -862,8 +966,9 @@ void prelayout_install_neighbor(int spine) {
     res->doc_weak = (spine == g_host.active->cur_spine + 1)
         ? g_host.active->contNextDoc : g_host.active->contPrevDoc;
     metrics_record_measurement(spine, res->height);
+    std::string().swap(res->plain);   // 邻居文档不再用于 chapterPlain，释放纯文本副本
     g_prelaidAlive.push_back(std::move(res));
-    g_prelaidDocs.erase(it);
+    prelayout_erase_doc_entry(it);
     prelayout_trim_caches();
     // 邻章就绪后必须重绘：带缓存会按邻章快照失配，但没有事件会主动触发下一次
     // 绘制；不刷新则“邻章 pending 时烘出的空白带”会一直贴在屏上。
@@ -874,6 +979,7 @@ void prelayout_install_neighbor(int spine) {
 bool prelayout_adopt_main(std::shared_ptr<PrelaidDoc> res, float local) {
     if (!res || !res->doc) return false;
     prelayout_prepare_container(*res);
+    defer_doc(g_host.active->contDocContainer, std::move(g_host.active->doc));
     g_host.active->doc = std::move(res->doc);
     g_host.active->doc_h = unit_height_from_doc(res->height);
     // P1b：锚点章文档的容器随文档保活。
@@ -881,6 +987,7 @@ bool prelayout_adopt_main(std::shared_ptr<PrelaidDoc> res, float local) {
     g_host.active->cur_spine = res->spine;
     g_host.active->verticalScrollX = 0.0f;
     g_host.active->chapterPlain = res->plain;
+    std::string().swap(res->plain);
     const float vh = viewport_h_doc();
     // P1b 连续流式：锚点局部偏移上限为章高（非章内可滚跨度）。
     const float localMax = stream_scroll_active()
@@ -900,12 +1007,16 @@ bool prelayout_adopt_main(std::shared_ptr<PrelaidDoc> res, float local) {
     res->doc_weak = g_host.active->doc;
     g_prelaidAlive.push_back(res);
     // 安装两侧已缓存的 worker 文档，供后续页带晋升零排版。
-    prelayout_install_neighbor(res->spine + 1);
-    prelayout_install_neighbor(res->spine - 1);
-    prelayout_submit_spine(res->spine + 1, false);
-    prelayout_submit_spine(res->spine - 1, false);
-    // P1b 连续流式：视口可跨多章 → 按视口跨章数补齐窗口预排版。
-    stream_request_window();
+    if (stream_scroll_active()) {
+        // 流式只按视口覆盖区间请求，不再固定双向预取 ±1 外再扩一圈。
+        stream_pool_trim();
+        stream_request_window();
+    } else {
+        prelayout_install_neighbor(res->spine + 1);
+        prelayout_install_neighbor(res->spine - 1);
+        prelayout_submit_spine(res->spine + 1, false);
+        prelayout_submit_spine(res->spine - 1, false);
+    }
     prelayout_trim_caches();
     sync_nav();
     if (g_host.canvas) g_host.canvas->invalidate();
@@ -923,15 +1034,17 @@ bool prelayout_try_adopt_paged(int spine) {
     if (it == g_prelaidDocs.end() || !it->second || !it->second->doc) return false;
     auto res = it->second;
     if (res->book != g_host.active->book.get() || !g_plCtx || res->key != g_plCtx->key) {
-        g_prelaidDocs.erase(it);
+        prelayout_erase_doc_entry(it);
         return false;
     }
     prelayout_prepare_container(*res);
+    defer_doc(g_host.active->contDocContainer, std::move(g_host.active->doc));
     g_host.active->doc = std::move(res->doc);
     g_host.active->doc_h = unit_height_from_doc(res->height);
     g_host.active->cur_spine = res->spine;
     g_host.active->verticalScrollX = 0.0f;
     g_host.active->chapterPlain = res->plain;
+    std::string().swap(res->plain);
     g_host.active->cacheBook = nullptr;
     g_host.active->cacheSpine = -1;
     g_host.active->preBook = nullptr;
@@ -943,10 +1056,14 @@ bool prelayout_try_adopt_paged(int spine) {
     metrics_record_measurement(res->spine, g_host.active->doc_h);
     res->doc_weak = g_host.active->doc;
     g_prelaidAlive.push_back(std::move(res));
-    g_prelaidDocs.erase(it);
+    prelayout_erase_doc_entry(it);
     prelayout_trim_caches();
-    prelayout_submit_spine(spine + 1, false);
-    prelayout_submit_spine(spine - 1, false);
+    if (!stream_scroll_active()) {
+        prelayout_submit_spine(spine + 1, false);
+        prelayout_submit_spine(spine - 1, false);
+    } else {
+        stream_request_window();
+    }
     sync_nav();
     if (g_host.canvas) g_host.canvas->invalidate();
     reading_features_sync();
@@ -1019,11 +1136,18 @@ void prelayout_on_ready(std::shared_ptr<PrelaidDoc> res) {
         return;
     }
     if (!g_plCtx || res->key != g_plCtx->key) return;
+    if (stream_scroll_active()) {
+        int keepFirst = 0, keepLast = 0;
+        stream_keep_range(keepFirst, keepLast);
+        if (spine < keepFirst || spine > keepLast) return;   // 视口区间外的迟到预取直接丢弃
+        g_prelaidDocs[spine] = std::move(res);
+        prelayout_install_neighbor(spine);
+        sync_nav();
+        if (g_host.canvas) g_host.canvas->invalidate();
+        return;
+    }
     if (continuous_active() && continuous_handoff_eligible() &&
-        (spine == g_host.active->cur_spine + 1 || spine == g_host.active->cur_spine - 1 ||
-         // P1b 连续流式：窗口半径内的章都装进视口窗口池（视口可跨多章）。
-         (stream_scroll_active() &&
-          std::abs(spine - g_host.active->cur_spine) <= kStreamWindowRadius))) {
+        (spine == g_host.active->cur_spine + 1 || spine == g_host.active->cur_spine - 1)) {
         g_prelaidDocs[spine] = std::move(res);
         prelayout_install_neighbor(spine);
         sync_nav();

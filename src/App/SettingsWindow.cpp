@@ -265,8 +265,8 @@ public:
     {
         switch (e.type) {
         case SDL_EVENT_MOUSE_MOTION: {
-            const int h = Hit(widgets::Point(static_cast<int>(e.motion.x) - rect().x,
-                                             static_cast<int>(e.motion.y) - rect().y));
+            const int h = Hit(widgets::Point(static_cast<int>(e.motion.x),
+                                             static_cast<int>(e.motion.y)));
             if (h != hover_) { hover_ = h; invalidate(); }
             return false;
         }
@@ -276,8 +276,8 @@ public:
             return false;
         case SDL_EVENT_MOUSE_BUTTON_UP: {
             if (e.button.button != SDL_BUTTON_LEFT) return false;
-            const int h = Hit(widgets::Point(static_cast<int>(e.button.x) - rect().x,
-                                             static_cast<int>(e.button.y) - rect().y));
+            const int h = Hit(widgets::Point(static_cast<int>(e.button.x),
+                                             static_cast<int>(e.button.y)));
             if (h >= 0 && onPick) onPick(h);
             return true;
         }
@@ -412,23 +412,23 @@ public:
             invalidate();
             return false;
         case SDL_EVENT_MOUSE_MOTION:
-            OnMotion(widgets::Point(static_cast<int>(e.motion.x) - rect().x,
-                                    static_cast<int>(e.motion.y) - rect().y));
+            OnMotion(widgets::Point(static_cast<int>(e.motion.x),
+                                    static_cast<int>(e.motion.y)));
             return false;
         case SDL_EVENT_WINDOW_MOUSE_LEAVE:
             SetHover(-1, -1);
             return false;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
             if (e.button.button == SDL_BUTTON_LEFT) {
-                OnLeftDown(widgets::Point(static_cast<int>(e.button.x) - rect().x,
-                                          static_cast<int>(e.button.y) - rect().y));
+                OnLeftDown(widgets::Point(static_cast<int>(e.button.x),
+                                          static_cast<int>(e.button.y)));
                 return true;
             }
             return false;
         case SDL_EVENT_MOUSE_BUTTON_UP:
             if (e.button.button == SDL_BUTTON_LEFT) {
-                OnLeftUp(widgets::Point(static_cast<int>(e.button.x) - rect().x,
-                                        static_cast<int>(e.button.y) - rect().y));
+                OnLeftUp(widgets::Point(static_cast<int>(e.button.x),
+                                        static_cast<int>(e.button.y)));
                 return true;
             }
             return false;

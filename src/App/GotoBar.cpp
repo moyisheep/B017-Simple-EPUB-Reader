@@ -60,8 +60,8 @@ bool GotoBar::on_event(const SDL_Event& e)
     switch (e.type) {
     case SDL_EVENT_MOUSE_BUTTON_DOWN: {
         if (e.button.button != SDL_BUTTON_LEFT) return false;
-        const widgets::Point p(static_cast<int>(e.button.x) - rect().x,
-                               static_cast<int>(e.button.y) - rect().y);
+        const widgets::Point p(static_cast<int>(e.button.x),
+                               static_cast<int>(e.button.y));
         const int row = HitRow(p);
         if (row >= 0) {
             SelectRow(row);
@@ -72,8 +72,8 @@ bool GotoBar::on_event(const SDL_Event& e)
         return true;
     }
     case SDL_EVENT_MOUSE_MOTION: {
-        const widgets::Point p(static_cast<int>(e.motion.x) - rect().x,
-                               static_cast<int>(e.motion.y) - rect().y);
+        const widgets::Point p(static_cast<int>(e.motion.x),
+                               static_cast<int>(e.motion.y));
         const int row = HitRow(p);
         if (row != m_hover) {
             m_hover = row;

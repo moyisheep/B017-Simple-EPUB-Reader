@@ -4,6 +4,7 @@
 //      因为校验统计出口 pl_jump_refine_stats() 仍在 HostContract.cpp；
 //   2) text_prefetch_neighbors() 仍定义在 HostContract.cpp（该文件 1346 行也在用），此处按 extern 调用。
 #include "HostInternal.h"
+#include "DocGraveyard.h"
 #include "FlowPlan.h"   // 全局坐标换算（flow::clamp_global / global_at / ratio_of / max_global）
 
 #include <algorithm>
@@ -202,6 +203,10 @@ void cont_promote(int delta, float new_scroll, int new_spine)
     }
     g_host.active->cur_spine = new_spine;
     g_host.active->scroll_y = new_scroll;
+    if (stream_scroll_active()) {
+        stream_pool_trim();
+        stream_request_window();
+    }
     g_host.active->verticalScrollX = 0.0f;
     // FXL 连续：晋升后当前页换人，容器资源基址同步到新页（相对资源解析口径）。
     // SVG 外链图在排版期已内联为 data URI，此处保证其余相对资源同样正确。
@@ -234,7 +239,7 @@ void cont_promote(int delta, float new_scroll, int new_spine)
     const int cur = g_host.active->cur_spine;
     // 异步补齐缺失一侧的邻居文档（不占滚动帧）；lambda 只读取 g_host 状态，
     // 复用既有 ensure_* 缓存判重，重复调度安全。
-    if (cur + 1 < n || cur > 0) {
+    if (!stream_scroll_active() && (cur + 1 < n || cur > 0)) {
         widgets::App::instance().post([cur, n]() {
             float hh = 0.0f;
             if (cur + 1 < n) (void)ensure_cont_next_doc(cur + 1, hh);
@@ -331,7 +336,11 @@ static void jump_to_global_impl(double g, bool refining) {
             it->second->book == g_host.active->book.get() && g_plCtx &&
             it->second->key == g_plCtx->key) {
             auto res = it->second;
-            g_prelaidDocs.erase(it);
+            {
+                std::shared_ptr<PrelaidDoc> dropP = std::move(it->second);
+                g_prelaidDocs.erase(it);
+                DocGraveyard::instance().push(std::move(dropP));
+            }
             (void)prelayout_adopt_main(std::move(res), local);
             return;
         }

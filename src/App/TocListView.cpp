@@ -1427,8 +1427,8 @@ void TocListView::on_paint(widgets::Canvas& dc)
             // 1 DIP 硬切描边：与表头发丝线共用实色（toc_hairline），装饰性补充，
             // 不按 WCAG 1.4.11 的 3:1（键盘可达路径由 focus ring 承担）。
             // 用 round-rect 描边而非 4 条 DrawRectangle：后者在 x.5 相位会整条消失。
+            dc.set_pen(col(tk.rule_strong), std::max(1, static_cast<int>(std::lround(1 * DpiS()))));
             dc.stroke_round(widgets::Rect(bx, y, bw, std::max(1, rowH - 1)), brad);
-            dc.set_pen(col(tk.rule_hairline), std::max(1, static_cast<int>(std::lround(1 * DpiS()))));
 
         }
 
@@ -1659,8 +1659,8 @@ bool TocListView::on_event(const SDL_Event& e)
 {
     switch (e.type) {
     case SDL_EVENT_MOUSE_BUTTON_DOWN: {
-        const widgets::Point p(static_cast<int>(e.button.x) - rect().x,
-                               static_cast<int>(e.button.y) - rect().y);
+        const widgets::Point p(static_cast<int>(e.button.x),
+                               static_cast<int>(e.button.y));
         if (e.button.button == SDL_BUTTON_RIGHT) {
             OnContext(to_screen(this, p));
             return true;
@@ -1672,14 +1672,14 @@ bool TocListView::on_event(const SDL_Event& e)
         return false;
     }
     case SDL_EVENT_MOUSE_BUTTON_UP: {
-        const widgets::Point p(static_cast<int>(e.button.x) - rect().x,
-                               static_cast<int>(e.button.y) - rect().y);
+        const widgets::Point p(static_cast<int>(e.button.x),
+                               static_cast<int>(e.button.y));
         OnUp(p);
         return false;
     }
     case SDL_EVENT_MOUSE_MOTION: {
-        const widgets::Point p(static_cast<int>(e.motion.x) - rect().x,
-                               static_cast<int>(e.motion.y) - rect().y);
+        const widgets::Point p(static_cast<int>(e.motion.x),
+                               static_cast<int>(e.motion.y));
         OnMotion(p);
         return false;
     }

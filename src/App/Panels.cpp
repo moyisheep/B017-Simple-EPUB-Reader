@@ -1284,8 +1284,8 @@ public:
             }
         }
         if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
-            const int x = static_cast<int>(e.button.x) - rect().x;
-            const int y = static_cast<int>(e.button.y) - rect().y;
+            const int x = static_cast<int>(e.button.x);
+            const int y = static_cast<int>(e.button.y);
             for (int i = 0; i < 3; ++i) {
                 const int top = 20 + i * 40;
                 if (y >= top && y < top + 30) {

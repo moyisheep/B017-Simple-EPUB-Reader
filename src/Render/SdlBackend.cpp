@@ -34,6 +34,7 @@ namespace render {
 // ---- SR_PAINT_STATS 绘制段计时（文本/图片）----
 namespace {
 DrawProfile g_sdl_prof;
+inline bool backend_trace_on() { static const bool on = std::getenv("SR_BACKEND_TRACE") != nullptr; return on; }
 inline double prof_ms(std::chrono::steady_clock::time_point a) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
 }
@@ -213,7 +214,7 @@ bool SdlRenderTarget::begin(int width_px, int height_px, bool clear)
 void SdlRenderTarget::end()
 {
     pixels_dirty_ = true;
-    if (std::getenv("SR_BACKEND_TRACE")) {
+    if (backend_trace_on()) {
         static int frames = 0;
         if ((frames++ % 100) == 0) {
             size_t dark = 0, nonwhite = 0;
@@ -470,7 +471,7 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
         ++g_text_prof.calls;
         ++g_text_prof.strings[std::string(text)];
     }
-    if (std::getenv("SR_BACKEND_TRACE")) {
+    if (backend_trace_on()) {
         static int calls = 0;
         if ((calls++ % 200) == 0) {
             std::fprintf(stderr, "[sdltext] call#%d text='%.20s' pos=(%.1f,%.1f) base=%p size=%.1f kx=%.2f\n",

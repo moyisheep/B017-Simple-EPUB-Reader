@@ -35,12 +35,12 @@ constexpr int kDegradeGutter = 16;
 // 尺寸（DIP）：轨 4 / 滑块 4（同宽）/ 圆角 2 / 右缩 4 / 上下留 4 / 滑块最小高 28 /
 // 热区向左扩 8（死守 2 DIP 文字保护带）。
 struct Metrics {
-    int trackW = 4;
-    int radius = 2;
-    int rightInset = 4;
-    int topInset = 4;
-    int bottomInset = 4;
-    int thumbMinH = 28;
+    int trackW = 6;
+    int radius = 3;
+    int rightInset = 3;
+    int topInset = 6;
+    int bottomInset = 6;
+    int thumbMinH = 32;
     int hitExpand = 20;   // SIMP-97：热区 ≥24 DIP（视觉轨道宽不变）
     int textGuard = 2;
     bool degraded = false;

@@ -43,24 +43,34 @@ widgets::Widget* uimenu_test_popup(bool deepest);
 
 namespace {
 
-void post_mouse(widgets::Widget* target, Uint32 type, int x, int y)
+widgets::Point window_client_point(widgets::Widget* t, int x, int y)
+{
+    for (widgets::Widget* q = t; q && q->parent(); q = q->parent()) {
+        x += q->rect().x;
+        y += q->rect().y;
+    }
+    return {x, y};
+}
+
+void post_mouse(widgets::Widget* target, Uint32 type, int x, int y, int clicks = 1)
 {
     if (!target) return;
     SDL_Window* win = target->sdl_window();
     if (!win) return;
+    const widgets::Point wc = window_client_point(target, x, y);
     SDL_Event ev{};
     ev.type = type;
     if (type == SDL_EVENT_MOUSE_MOTION) {
         ev.motion.windowID = SDL_GetWindowID(win);
-        ev.motion.x = static_cast<float>(x + target->rect().x);
-        ev.motion.y = static_cast<float>(y + target->rect().y);
+        ev.motion.x = static_cast<float>(wc.x);
+        ev.motion.y = static_cast<float>(wc.y);
     } else {
         ev.button.windowID = SDL_GetWindowID(win);
         ev.button.button = SDL_BUTTON_LEFT;
         ev.button.down = (type == SDL_EVENT_MOUSE_BUTTON_DOWN);
-        ev.button.clicks = 1;
-        ev.button.x = static_cast<float>(x + target->rect().x);
-        ev.button.y = static_cast<float>(y + target->rect().y);
+        ev.button.clicks = static_cast<Uint8>(clicks);
+        ev.button.x = static_cast<float>(wc.x);
+        ev.button.y = static_cast<float>(wc.y);
     }
     SDL_PushEvent(&ev);
     widgets::App::instance().yield();
@@ -76,10 +86,10 @@ void post_click(widgets::Widget* target, int x, int y)
 void post_dclick(widgets::Widget* target, int x, int y)
 {
     post_mouse(target, SDL_EVENT_MOUSE_MOTION, x, y);
-    post_mouse(target, SDL_EVENT_MOUSE_BUTTON_DOWN, x, y);
-    post_mouse(target, SDL_EVENT_MOUSE_BUTTON_UP, x, y);
-    post_mouse(target, SDL_EVENT_MOUSE_BUTTON_DOWN, x, y);
-    post_mouse(target, SDL_EVENT_MOUSE_BUTTON_UP, x, y);
+    post_mouse(target, SDL_EVENT_MOUSE_BUTTON_DOWN, x, y, 1);
+    post_mouse(target, SDL_EVENT_MOUSE_BUTTON_UP, x, y, 1);
+    post_mouse(target, SDL_EVENT_MOUSE_BUTTON_DOWN, x, y, 2);
+    post_mouse(target, SDL_EVENT_MOUSE_BUTTON_UP, x, y, 2);
 }
 
 void post_key(widgets::Widget* target, SDL_Keycode key)
@@ -96,23 +106,24 @@ void post_key(widgets::Widget* target, SDL_Keycode key)
 
 namespace testhooks {
 
-void send_mouse(widgets::Widget* t, Uint32 type, int x, int y, bool leftDown)
+void send_mouse(widgets::Widget* t, Uint32 type, int x, int y, bool leftDown, int clicks)
 {
     if (!t) return;
     SDL_Event ev{};
     ev.type = type;
+    const widgets::Point wc = window_client_point(t, x, y);
     if (type == SDL_EVENT_MOUSE_MOTION) {
         ev.motion.windowID = SDL_GetWindowID(t->sdl_window());
-        ev.motion.x = static_cast<float>(x + t->rect().x);
-        ev.motion.y = static_cast<float>(y + t->rect().y);
+        ev.motion.x = static_cast<float>(wc.x);
+        ev.motion.y = static_cast<float>(wc.y);
         ev.motion.state = leftDown ? SDL_BUTTON_LMASK : 0;
     } else {
         ev.button.windowID = SDL_GetWindowID(t->sdl_window());
         ev.button.button = SDL_BUTTON_LEFT;
         ev.button.down = (type == SDL_EVENT_MOUSE_BUTTON_DOWN);
-        ev.button.clicks = 1;
-        ev.button.x = static_cast<float>(x + t->rect().x);
-        ev.button.y = static_cast<float>(y + t->rect().y);
+        ev.button.clicks = static_cast<Uint8>(clicks);
+        ev.button.x = static_cast<float>(wc.x);
+        ev.button.y = static_cast<float>(wc.y);
     }
     SDL_PushEvent(&ev);
     widgets::App::instance().yield();

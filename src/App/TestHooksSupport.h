@@ -48,7 +48,7 @@ widgets::Widget* uimenu_test_popup(bool deepest);
 namespace testhooks {
 
 // 合成 SDL 鼠标 / 键盘事件并投递给目标控件（坐标是控件内 DIP）。
-void send_mouse(widgets::Widget* t, Uint32 type, int x, int y, bool leftDown = false);
+void send_mouse(widgets::Widget* t, Uint32 type, int x, int y, bool leftDown = false, int clicks = 1);
 void send_key(widgets::Widget* t, SDL_Keycode key, unsigned mods = 0);
 
 } // namespace testhooks

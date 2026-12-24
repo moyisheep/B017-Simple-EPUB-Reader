@@ -18,7 +18,11 @@ void poll_hooks_part3(const std::string& dir)
             { std::ifstream f(dir + "sr_test_dclick.txt"); if (f) f >> x >> y; }
             std::filesystem::remove(dir + "sr_test_dclick.txt", hookEc);
             if (g_host.canvas) {
-                testhooks::send_mouse(g_host.canvas, SDL_EVENT_MOUSE_BUTTON_DOWN, static_cast<int>(x), static_cast<int>(y), true);
+                testhooks::send_mouse(g_host.canvas, SDL_EVENT_MOUSE_MOTION, static_cast<int>(x), static_cast<int>(y), false);
+                testhooks::send_mouse(g_host.canvas, SDL_EVENT_MOUSE_BUTTON_DOWN, static_cast<int>(x), static_cast<int>(y), true, 1);
+                testhooks::send_mouse(g_host.canvas, SDL_EVENT_MOUSE_BUTTON_UP, static_cast<int>(x), static_cast<int>(y), false, 1);
+                testhooks::send_mouse(g_host.canvas, SDL_EVENT_MOUSE_BUTTON_DOWN, static_cast<int>(x), static_cast<int>(y), true, 2);
+                testhooks::send_mouse(g_host.canvas, SDL_EVENT_MOUSE_BUTTON_UP, static_cast<int>(x), static_cast<int>(y), false, 2);
             }
         }
     }
