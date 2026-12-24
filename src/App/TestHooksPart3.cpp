@@ -650,6 +650,65 @@ void poll_hooks_part3(const std::string& dir)
         }
     }
     {
+        // 目录点击当前项逐帧追踪：从别的章点子项，按帧采样 SelectedNode，确认不先闪父项。
+        if (std::filesystem::exists(dir + "sr_test_toc_clicktrace.txt")) {
+            std::string needle;
+            { std::ifstream f(dir + "sr_test_toc_clicktrace.txt"); std::getline(f, needle); }
+            while (!needle.empty() && (needle.back() == '\r' || needle.back() == '\n'))
+                needle.pop_back();
+            std::filesystem::remove(dir + "sr_test_toc_clicktrace.txt", hookEc);
+            std::ofstream rf(dir + "sr_test_toc_clicktrace_result.txt", std::ios::trunc);
+            int found = -1;
+            if (g_host.toc && !needle.empty()) {
+                const toc_model::Model& m = g_host.toc->GetModel();
+                for (size_t i = 0; i < m.nodes.size(); ++i) {
+                    if (m.nodes[i].note) continue;
+                    if (m.nodes[i].label.find(needle) != std::string::npos) {
+                        found = static_cast<int>(i);
+                        break;
+                    }
+                }
+            }
+            rf << "target=" << found << " spine0=" << g_host.active->cur_spine;
+            if (found >= 0 && g_host.toc) {
+                const toc_model::Model& m0 = g_host.toc->GetModel();
+                if (found < static_cast<int>(m0.nodes.size()))
+                    rf << " href=[" << m0.nodes[static_cast<size_t>(found)].href << "] spineN="
+                       << m0.nodes[static_cast<size_t>(found)].spine;
+            }
+            rf << "\n";
+            if (found >= 0 && g_host.toc) {
+                g_host.toc->SetSelectedNode(found, true);
+                if (g_host.toc->OnActivate) g_host.toc->OnActivate(found);
+                rf << "after_onactivate sel=" << g_host.toc->SelectedNode()
+                   << " pending=[" << g_host.active->pendingFragment << "]"
+                   << " spine=" << g_host.active->cur_spine
+                   << " scroll=" << g_host.active->scroll_y << "\n";
+                for (int i = 0; i < 120 && wxTheApp; ++i) {
+                    wxTheApp->Yield(true);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    rf << "t" << i << " sel=" << g_host.toc->SelectedNode()
+                       << " spine=" << g_host.active->cur_spine
+                       << " scroll=" << static_cast<int>(g_host.active->scroll_y)
+                       << " doc_h=" << static_cast<int>(g_host.active->doc_h)
+                       << " pending=" << (!g_host.active->pendingFragment.empty() ? 1 : 0) << "\n";
+                }
+                const toc_model::Model& m = g_host.toc->GetModel();
+                for (int d = -2; d <= 2; ++d) {
+                    const int ni = found + d;
+                    if (ni < 0 || ni >= static_cast<int>(m.nodes.size())) continue;
+                    const std::string& href = m.nodes[static_cast<size_t>(ni)].href;
+                    const size_t hash = href.find('#');
+                    float y = -1.0f;
+                    bool hit = false;
+                    if (hash != std::string::npos) hit = fragment_y(href.substr(hash + 1), y);
+                    rf << "node" << ni << " href=[" << href << "] fy=" << (hit ? 1 : 0)
+                       << " y=" << y << " label=[" << m.nodes[static_cast<size_t>(ni)].label << "]\n";
+                }
+            }
+        }
+    }
+    {
         // 取证钩子：转储状态栏显隐判定与标签内容（诊断状态栏/页码不可见）。
         // 本块是 `sr_test_status.txt` 的**唯一**消费者：两区布局取证（缺陷②：章名压页码）
         // 并入这里一次输出，`layout=[...]`。两处消费同一个请求文件会让后一处永远读不到

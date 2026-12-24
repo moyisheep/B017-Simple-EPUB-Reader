@@ -3181,6 +3181,19 @@ wxWindow* create_host(wxWindow* parent) {
         if (g_host.active->pendingFragment.empty())
             g_host.active->scroll_y = 0.0f;
         render_current_chapter();   // 排版挂接点应用 pendingFragment
+        // 首次排版/采纳后锚点坐标才最终稳定：若此刻文档已就位而落点仍偏差，
+        // 按最终盒再次落到锚点并保持目录选中项在，避免首点停在章内别处/高亮父项。
+        if (!paged && !frag.empty() && g_host.active->doc &&
+            g_host.active->cur_spine == n.spine) {
+            float ay = 0.0f;
+            if (fragment_y(frag, ay)) {
+                const float maxY = std::max(0.0f, g_host.active->doc_h - viewport_h_doc());
+                g_host.active->scroll_y = std::clamp(ay, 0.0f, maxY);
+                if (g_host.toc) g_host.toc->SetSelectedNode(node, true);
+                if (g_host.canvas) g_host.canvas->Refresh(false);
+                sync_nav();
+            }
+        }
     };
     // B5：目录悬停 → 状态栏章节名 + tooltip 延迟弹层（#4/#11 通道接线）。
     g_host.toc->OnHover = [](const std::string& label, const wxPoint& screenPos) {
