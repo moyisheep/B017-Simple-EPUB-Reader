@@ -164,6 +164,7 @@ add_test(NAME image_scaler COMMAND test_image_scaler)
 add_executable(test_ui_css
     tests/unit/test_ui_css.cpp
     src/App/UiCss.cpp
+    src/Core/Theme.cpp          # UiCss 经 theme::mix_rgb 取派生色
 )
 target_include_directories(test_ui_css PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/App

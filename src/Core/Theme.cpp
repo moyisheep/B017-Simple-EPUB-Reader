@@ -303,8 +303,9 @@ float luma(const ColorRGBA8& c)
 
 ColorRGBA8 mix_rgb(const ColorRGBA8& a, const ColorRGBA8& b, float k, MixRounding rounding)
 {
-    auto ch = [k, rounding](int x, int y) -> std::uint8_t {
-        const float v = static_cast<float>(x) + (static_cast<float>(y) - static_cast<float>(x)) * k;
+    const float kk = k < 0.0f ? 0.0f : (k > 1.0f ? 1.0f : k);
+    auto ch = [kk, rounding](int x, int y) -> std::uint8_t {
+        const float v = static_cast<float>(x) + (static_cast<float>(y) - static_cast<float>(x)) * kk;
         const float q = rounding == MixRounding::Truncate ? v : v + 0.5f;
         const float c = q < 0.0f ? 0.0f : (q > 255.0f ? 255.0f : q);
         return static_cast<std::uint8_t>(c);

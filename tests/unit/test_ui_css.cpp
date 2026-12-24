@@ -60,15 +60,15 @@ int main()
     {
         const ColorRGBA8 a{ 10, 20, 30, 255 };
         const ColorRGBA8 b{ 200, 100, 40, 255 };
-        const ColorRGBA8 k0 = ui_css::mix_rgb(a, b, 0.f);
-        const ColorRGBA8 k1 = ui_css::mix_rgb(a, b, 1.f);
+        const ColorRGBA8 k0 = theme::mix_rgb(a, b, 0.f);
+        const ColorRGBA8 k1 = theme::mix_rgb(a, b, 1.f);
         CHECK(k0.r == a.r && k0.g == a.g && k0.b == a.b);          // 边界：k=0 严格等于 a
         CHECK(k1.r == b.r && k1.g == b.g && k1.b == b.b);          // 边界：k=1 严格等于 b
-        const ColorRGBA8 kNeg = ui_css::mix_rgb(a, b, -5.f);
-        const ColorRGBA8 kBig = ui_css::mix_rgb(a, b, 5.f);
+        const ColorRGBA8 kNeg = theme::mix_rgb(a, b, -5.f);
+        const ColorRGBA8 kBig = theme::mix_rgb(a, b, 5.f);
         CHECK(kNeg.r == a.r && kNeg.b == a.b);                     // 反向：越界下夹紧到 a
         CHECK(kBig.r == b.r && kBig.b == b.b);                     // 反向：越界上夹紧到 b
-        const ColorRGBA8 kMid = ui_css::mix_rgb(a, b, 0.5f);
+        const ColorRGBA8 kMid = theme::mix_rgb(a, b, 0.5f);
         CHECK(kMid.r > a.r && kMid.r < b.r);                       // 中值落在两端之间
     }
 
