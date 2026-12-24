@@ -5,6 +5,7 @@
 //   4) 幂等：两次调用结果一致。
 
 #include "../App/UiCss.h"
+#include "../Core/Theme.h"
 
 #include <cstdio>
 #include <string>
@@ -81,6 +82,24 @@ int main()
 
     // 4) 圆角统一 6px
     CHECK(contains(css, "border-radius:6px"));
+
+    // 5) 内置换底与部署 assets/ui/base.css 同一事实（SIMP-94）：letter-spacing 在 12-22
+    //    已从 assets 全部删除，内置副本若留着就会在「base.css 缺失」时改变字距。
+    CHECK(!contains(css, "letter-spacing"));
+
+    // 6) 主题变量（SIMP-94 配色门）：卡片底取抬升面（与自绘卡同 token）；图标环取焦点环。
+    //    旧实现分别是 content_bg（Paper 下与 body 同色，CR 1.00）与 mix(bg,ink,25%)。
+    {
+        theme::ThemeTokens t{};
+        t.window_bg = ColorRGBA8::rgb(255, 255, 255);
+        t.content_bg = Color4F{ 1.f, 1.f, 1.f, 1.f };
+        t.bg_elevated = ColorRGBA8::rgb(250, 250, 250);
+        t.focus_ring = ColorRGBA8::rgb(60, 60, 60);
+        const std::string vars = ui_css::theme_vars(t);
+        CHECK(contains(vars, "--sr-card:#FAFAFA;"));
+        CHECK(!contains(vars, "--sr-card:#FFFFFF;"));   // content_bg 不得再进 --sr-card
+        CHECK(contains(vars, "--sr-ring:#3C3C3C;"));
+    }
 
     if (g_fail == 0) std::printf("test_ui_css: OK\n");
     return g_fail == 0 ? 0 : 1;
