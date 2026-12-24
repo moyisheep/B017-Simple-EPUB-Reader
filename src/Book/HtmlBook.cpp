@@ -199,6 +199,8 @@ struct HtmlBook::Impl {
     // 脚本标记：分块成功后会释放整册 html（见 load_from_html 末尾），此后
     // format_info()/has_script() 无法再扫全文，故加载时算一次并存下。
     bool script_found = false;
+    // 文档里确有 <title>（title 回退文件名不算元数据）。
+    bool has_title_meta = false;
     // 线程安全（debt-s2 P1-5）：UI 线程查询与 worker 线程加载/取块可能并发访问
     // 同一实例；递归锁允许 load() 持锁后调用 clear()/set_paths()/load_from_html()。
     std::recursive_mutex mtx;
@@ -217,6 +219,7 @@ struct HtmlBook::Impl {
         spine.clear();
         headings_truncated = false;
         script_found = false;
+        has_title_meta = false;
         error.clear();
         error_kind = LoadErrorKind::None;
         total_words = 0;
@@ -345,6 +348,7 @@ bool HtmlBook::load_from_html(std::string html_utf8, const std::string& display_
 
     // 标题：<title> 回退 display_name（去扩展名）
     impl->title = extract_title(impl->html);
+    impl->has_title_meta = !impl->title.empty();
     if (impl->title.empty()) {
         std::string name = display_name;
         const size_t ps = name.find_last_of("/\\");
@@ -657,21 +661,29 @@ BookFormatInfo HtmlBook::format_info() const {
     info.format_name = "HTML";
     info.features.push_back(bookfmt::kTextLayer);
     info.features.push_back(bookfmt::kReflow);
+    // 文本格式统一经 detect_and_convert 推断编码（Markdown 同管线继承此特性）。
+    info.features.push_back(bookfmt::kEncodingDetect);
     const bool script = impl->script_found;
     if (script) info.features.push_back(bookfmt::kScript);
     size_t css_count = 0;
     for (const auto& m : impl->package.manifest)
         if (m.media_type == "text/css") ++css_count;
     if (css_count) info.features.push_back(bookfmt::kCss);
-    if (!impl->title.empty()) info.features.push_back(bookfmt::kMetadata);
+    if (impl->has_title_meta) info.features.push_back(bookfmt::kMetadata);
 
     info.raw_info["dom_style"] = "html";
     info.raw_info["script"] = script ? "1" : "0";
     info.raw_info["stylesheet_count"] = std::to_string(css_count);
     if (impl->package.toc.size() > 1) info.features.push_back(bookfmt::kOutline);
+    {
+        bool deep = false;
+        for (const auto& n : impl->package.toc)
+            if (n.order > 0) { deep = true; break; }
+        if (deep) info.features.push_back(bookfmt::kTocHierarchy);
+    }
     info.raw_info["spine_count"] = std::to_string(impl->spine.size());
     info.raw_info["toc_count"] = std::to_string(impl->package.toc.size());
-    if (!impl->title.empty()) info.raw_info["title"] = impl->title;
+    if (impl->has_title_meta) info.raw_info["title"] = impl->title;
     return info;
 }
 

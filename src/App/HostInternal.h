@@ -598,7 +598,7 @@ void pl_jump_refine_stats(int& calls, int& hidden, int& ran, double& maxResid,
 void zoom_perf_stats(int& calls, long long& totalUs, long long& maxUs);
 int current_page_number();
 bool status_page_span(int& first, int& last, int& total);
-std::string status_text_encoding(Book& book);
+std::string status_text_encoding(const BookFormatInfo& fi);
 // 开书四段计时：排版段闭合（首个 doc 就绪）与首帧段闭合（这一帧真正画完）。
 void open_trace_layout_done();
 // 首帧优先：提交开书 → 内容就绪 → 首帧画完。与 SR_TRACE 无关，供非关键工作让路。

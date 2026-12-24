@@ -34,13 +34,36 @@ inline void deobfuscate(std::vector<uint8_t>& data, const std::string& key, bool
     }
 }
 
+// sfnt 表目录合理性：只验 4 字节魔数时，两个候选密钥若尾部相同（去 urn:uuid: /
+// 连字符得到的形态）会同时通过，错密钥会把 1040 字节里的后续内容解成乱码。
+inline bool plausible_sfnt(const std::vector<uint8_t>& d) {
+    if (d.size() < 12) return false;
+    const unsigned nt = (unsigned(d[4]) << 8) | d[5];
+    if (nt == 0 || nt > 512) return false;
+    if (12ull + 16ull * nt > d.size()) return false;
+    for (unsigned i = 0; i < nt; ++i) {
+        const size_t r = 12 + size_t(i) * 16;
+        for (int k = 0; k < 4; ++k) {
+            const unsigned char c = d[r + k];
+            if (c < 0x20 || c > 0x7E) return false;
+        }
+        const uint32_t off = (uint32_t(d[r + 8]) << 24) | (uint32_t(d[r + 9]) << 16) |
+                             (uint32_t(d[r + 10]) << 8) | uint32_t(d[r + 11]);
+        const uint32_t len = (uint32_t(d[r + 12]) << 24) | (uint32_t(d[r + 13]) << 16) |
+                             (uint32_t(d[r + 14]) << 8) | uint32_t(d[r + 15]);
+        if (off > d.size() || len > d.size() - off) return false;
+    }
+    return true;
+}
+
 // 字体魔数识别：OTTO / TrueType(0x00010000) / true / ttc / wOFF / wOF2。
 inline bool looks_font(const std::vector<uint8_t>& d) {
     if (d.size() < 4) return false;
-    return (d[0] == 'O' && d[1] == 'T' && d[2] == 'T' && d[3] == 'O')
+    const bool sfnt = (d[0] == 'O' && d[1] == 'T' && d[2] == 'T' && d[3] == 'O')
         || (d[0] == 0 && d[1] == 1 && d[2] == 0 && d[3] == 0)
-        || (d[0] == 't' && d[1] == 'r' && d[2] == 'u' && d[3] == 'e')
-        || (d[0] == 't' && d[1] == 't' && d[2] == 'c' && d[3] == 'f')
+        || (d[0] == 't' && d[1] == 'r' && d[2] == 'u' && d[3] == 'e');
+    if (sfnt) return plausible_sfnt(d);
+    return (d[0] == 't' && d[1] == 't' && d[2] == 'c' && d[3] == 'f')
         || (d[0] == 'w' && d[1] == 'O' && d[2] == 'F' && d[3] == 'F')
         || (d[0] == 'w' && d[1] == 'O' && d[2] == 'F' && d[3] == '2');
 }

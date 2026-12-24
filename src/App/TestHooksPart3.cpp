@@ -728,7 +728,7 @@ void poll_hooks_part3(const std::string& dir)
                          if (!status_page_span(a, b, t)) return std::string("-");
                          return std::to_string(a) + "-" + std::to_string(b) + "/" + std::to_string(t);
                      }() << "]"
-                  << " enc=[" << (g_host.active->book ? status_text_encoding(*g_host.active->book) : std::string()) << "]"
+                  << " enc=[" << (g_host.active->book ? status_text_encoding(g_host.active->formatInfoCache.get(*g_host.active->book)) : std::string()) << "]"
                   << " continuous=" << (continuous_active() ? 1 : 0)
                   << " singleGeom=" << (single_page_geometry_active() ? 1 : 0)
                   << " offY=" << g_host.active->offset_y_doc

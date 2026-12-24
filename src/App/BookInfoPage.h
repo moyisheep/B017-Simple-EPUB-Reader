@@ -99,14 +99,40 @@ inline const char* template_html()
         "</div></body></html>";
 }
 
-inline void replace_all(std::string& src, const std::string& key, const std::string& value)
+// 单遍占位符替换：扫描模板自身的 {{key}}，替换值不再参与后续扫描。
+// 顺序 replace_all 会让书内容（如标题里的 {{footer}}）被二次替换成模板文本。
+inline std::string render_template_once(
+    const std::string& tpl,
+    const std::vector<std::pair<std::string, std::string>>& subs)
 {
-    if (key.empty()) return;
-    std::size_t pos = 0;
-    while ((pos = src.find(key, pos)) != std::string::npos) {
-        src.replace(pos, key.size(), value);
-        pos += value.size();
+    std::string out;
+    out.reserve(tpl.size() + 512);
+    std::size_t i = 0;
+    while (i < tpl.size()) {
+        const std::size_t open = tpl.find("{{", i);
+        if (open == std::string::npos) {
+            out.append(tpl, i, std::string::npos);
+            break;
+        }
+        out.append(tpl, i, open - i);
+        const std::size_t close = tpl.find("}}", open + 2);
+        if (close == std::string::npos) {
+            out.append(tpl, open, std::string::npos);
+            break;
+        }
+        const std::string key = tpl.substr(open + 2, close - open - 2);
+        bool replaced = false;
+        for (const auto& kv : subs) {
+            if (kv.first == key) {
+                out += kv.second;
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced) out.append(tpl, open, close + 2 - open);
+        i = close + 2;
     }
+    return out;
 }
 
 // ---------- 双语回退文案（lang 表缺键时仍可用；测试不依赖 lang 初始化） ----------
@@ -145,41 +171,17 @@ inline LabelSet labels(bool english)
     };
 }
 
-// 19 个 bookfmt::k* 能力键的双语文案（Book.h 实际定义 19 个；按 key 映射）。
-inline const char* feature_label(const std::string& key, bool english)
+// 能力键展示文案的唯一权威源是 assets/lang 的 bookfmt.<key>（C26）：
+// 本组件不再内置第二份文案表；缺键时回退为原始键（已转义）。
+inline std::string feature_label(const std::string& key)
 {
-    struct Entry { const char* key; const char* zh; const char* en; };
-    static const Entry kTable[] = {
-        { bookfmt::kEncryption,     "内容加密 / DRM",     "Encryption / DRM" },
-        { bookfmt::kTextLayer,      "可提取文本层",         "Extractable text layer" },
-        { bookfmt::kTextZones,      "文本坐标区（可划选）", "Text zones (selectable)" },
-        { bookfmt::kScript,         "内嵌脚本（不执行）",   "Embedded scripts (not run)" },
-        { bookfmt::kOutline,        "章节大纲",             "Chapter outline" },
-        { bookfmt::kTocHierarchy,   "多级目录",             "Hierarchical TOC" },
-        { bookfmt::kPaged,          "分页阅读",             "Paged layout" },
-        { bookfmt::kReflow,         "流式重排",             "Reflowable layout" },
-        { bookfmt::kFixedLayout,    "固定版式（FXL）",      "Fixed layout (FXL)" },
-        { bookfmt::kProgressive,    "渐进解码",             "Progressive decoding" },
-        { bookfmt::kCover,          "封面",                 "Cover image" },
-        { bookfmt::kMetadata,       "元数据",               "Metadata" },
-        { bookfmt::kCss,            "样式表（CSS）",        "Cascading stylesheets" },
-        { bookfmt::kFont,           "内嵌字体",             "Embedded fonts" },
-        { bookfmt::kImageOnly,      "纯图像序列",           "Image-only pages" },
-        { bookfmt::kCompression,    "内容压缩",             "Compression" },
-        { bookfmt::kEncodingDetect, "编码自动探测",         "Encoding detection" },
-        { bookfmt::kRtl,            "右开阅读方向",         "Right-to-left reading" },
-        { bookfmt::kGfm,            "GFM Markdown 方言",    "GFM Markdown dialect" },
-    };
-    for (const auto& e : kTable) {
-        if (key == e.key) return english ? e.en : e.zh;
-    }
-    return key.c_str();  // 未知键原样展示（已转义）
+    const std::string lk = "bookfmt." + key;
+    return lang::tr_or(lk.c_str(), key.c_str());
 }
 
 inline std::string lang_or(const char* key, const char* fallback)
 {
-    const std::string tr = lang::tr(key);
-    return (!tr.empty() && tr != key) ? tr : fallback;
+    return lang::tr_or(key, fallback);
 }
 
 // 由 BookFormatInfo 生成变量。use_lang=true 时以 lang 表覆盖内建回退。
@@ -224,11 +226,7 @@ inline BookInfoVars vars_from(const BookFormatInfo& info, bool english, bool use
     } else {
         std::string rows = "<ul class=\"tags\">";
         for (const auto& key : info.features) {
-            std::string label = feature_label(key, english);
-            if (use_lang) {
-                const std::string lk = "bookfmt." + key;
-                label = lang_or(lk.c_str(), label.c_str());
-            }
+            const std::string label = feature_label(key);
             rows += "<li><span>" + escape_html(label) + "</span>"
                     "<code>" + escape_html(key) + "</code></li>";
         }
@@ -268,20 +266,21 @@ inline BookInfoVars vars_from_book(const BookFormatInfo& info)
 // 纯渲染：所有动态字段转义；模板占位符零残留。
 inline std::string book_info_page_html(const BookInfoVars& v)
 {
-    std::string out = template_html();
-    replace_all(out, "{{lang}}",           escape_html(v.lang));
-    replace_all(out, "{{title}}",          escape_html(v.title));
-    replace_all(out, "{{hint}}",           escape_html(v.hint));
-    replace_all(out, "{{format_label}}",   escape_html(v.format_label));
-    replace_all(out, "{{format_name}}",    escape_html(v.format_name));
-    replace_all(out, "{{version_label}}",  escape_html(v.version_label));
-    replace_all(out, "{{version}}",        escape_html(v.version));
-    replace_all(out, "{{features_label}}", escape_html(v.features_label));
-    replace_all(out, "{{features_html}}",  v.features_html);   // 拼装阶段已逐字段转义
-    replace_all(out, "{{raw_label}}",      escape_html(v.raw_label));
-    replace_all(out, "{{raw_html}}",       v.raw_html);        // 拼装阶段已逐字段转义
-    replace_all(out, "{{footer}}",         escape_html(v.footer));
-    return out;
+    const std::vector<std::pair<std::string, std::string>> subs = {
+        {"lang",           escape_html(v.lang)},
+        {"title",          escape_html(v.title)},
+        {"hint",           escape_html(v.hint)},
+        {"format_label",   escape_html(v.format_label)},
+        {"format_name",    escape_html(v.format_name)},
+        {"version_label",  escape_html(v.version_label)},
+        {"version",        escape_html(v.version)},
+        {"features_label", escape_html(v.features_label)},
+        {"features_html",  v.features_html},   // 拼装阶段已逐字段转义
+        {"raw_label",      escape_html(v.raw_label)},
+        {"raw_html",       v.raw_html},        // 拼装阶段已逐字段转义
+        {"footer",         escape_html(v.footer)},
+    };
+    return render_template_once(template_html(), subs);
 }
 
 // 无头测试便捷入口：显式语言，不依赖 lang 表初始化。

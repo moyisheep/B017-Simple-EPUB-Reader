@@ -746,7 +746,8 @@ BookFormatInfo CBRBook::format_info() const {
         if (e.solid) ++solid;
     }
     if (encrypted) info.features.push_back(bookfmt::kEncryption);
-    if (!impl->title.empty()) info.features.push_back(bookfmt::kMetadata);
+    // title 是文件名回退，不是元数据；有 ComicInfo.xml 才算真元数据。
+    if (impl->comic_info.present) info.features.push_back(bookfmt::kMetadata);
 
     info.raw_info["rar_version"] = impl->is_rar5 ? "RAR5" : "RAR4";
     info.raw_info["page_count"] = std::to_string(impl->page_idx.size());

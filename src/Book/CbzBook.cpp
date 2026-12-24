@@ -80,6 +80,7 @@ struct CBZBook::Impl {
     std::shared_ptr<std::vector<uint8_t>> zip_mem;
     std::vector<std::string> page_names;    // 页 → zip 条目名（自然排序）
     size_t unsafe_entries = 0;              // S3：被名字闸拒掉的条目数（0 = 没遇见畸形）
+    size_t encrypted_entries = 0;           // SIMP-110：ZIP 条目加密位（无密码无法解压）
     OCFPackage package;
     std::vector<OCFRef> spine;
     // B6：最近一次 load 失败类别与可展示文案（成功后清空）。
@@ -109,6 +110,7 @@ struct CBZBook::Impl {
         zip_mem.reset();   // init_mem 通道：缓冲区归本类持有
         zip = mz_zip_archive{};
         page_names.clear();
+        encrypted_entries = 0;
         package = OCFPackage();
         spine.clear();
         error.clear();
@@ -201,6 +203,12 @@ bool CBZBook::load(const bookio::Source& source) {
 
     // 收集图像条目
     const unsigned n = mz_zip_reader_get_num_files(&impl->zip);
+    // ZIP 加密标志扫描（general purpose bit 0）：miniz 无法解密，至少要在特性页如实上报。
+    for (unsigned i = 0; i < n; ++i) {
+        mz_zip_archive_file_stat st{};
+        if (mz_zip_reader_file_stat(&impl->zip, i, &st) && st.m_is_encrypted)
+            ++impl->encrypted_entries;
+    }
     for (unsigned i = 0; i < n; ++i) {
         char name[512] = {};
         if (!mz_zip_reader_get_filename(&impl->zip, i, name, sizeof(name))) continue;
@@ -425,9 +433,13 @@ BookFormatInfo CBZBook::format_info() const {
     info.features.push_back(bookfmt::kPaged);
     info.features.push_back(bookfmt::kImageOnly);
     info.features.push_back(bookfmt::kCompression);
-    if (!impl->title.empty()) info.features.push_back(bookfmt::kMetadata);
+    if (impl->encrypted_entries > 0) info.features.push_back(bookfmt::kEncryption);
+    // title 是文件名回退，不是元数据；有 ComicInfo.xml 才算真元数据。
+    if (impl->comic_info.present) info.features.push_back(bookfmt::kMetadata);
     info.raw_info["container"] = "ZIP";
     info.raw_info["page_count"] = std::to_string(impl->page_names.size());
+    if (impl->encrypted_entries > 0)
+        info.raw_info["encrypted_entries"] = std::to_string(impl->encrypted_entries);
     if (impl->truncated_pages > 0)
         info.raw_info["pages_truncated"] = std::to_string(impl->truncated_pages);
     if (impl->comic_info.present) {

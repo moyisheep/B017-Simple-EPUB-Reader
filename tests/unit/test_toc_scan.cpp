@@ -459,24 +459,9 @@ bool run_one(const fs::path& fp, const std::string& kind, int repeat, bool verbo
                     } else if (bin.size() >= 2 && bin[0] == 'B' && bin[1] == 'M') {
                         kindstr = "bmp-placeholder";
                     }
-                    int rot = 0;
-                    if (auto* dj = dynamic_cast<DjVuBook*>(&fresh))
-                        rot = dj->page_rotation(static_cast<int>(pg));
-                    std::printf("@@PAGE book=%s page=%zu/%zu kind=%s %dx%d rot=%d html=%.1fms bin=%.1fms bytes=%zu htmlbytes=%zu\n",
-                                fname_u8(fp).c_str(), pg + 1, total, kindstr, pw, ph, rot,
+                    std::printf("@@PAGE book=%s page=%zu/%zu kind=%s %dx%d html=%.1fms bin=%.1fms bytes=%zu htmlbytes=%zu\n",
+                                fname_u8(fp).c_str(), pg + 1, total, kindstr, pw, ph,
                                 html_ms, bin_ms, bin.size(), html.size());
-                }
-                // 全页旋转统计（不触发解码）：0/1/2/3 → 0/90/180/270。
-                if (auto* dj = dynamic_cast<DjVuBook*>(&fresh)) {
-                    size_t rot_pages = 0, first_rot = 0;
-                    for (size_t pi = 0; pi < total; ++pi) {
-                        if (dj->page_rotation(static_cast<int>(pi)) != 0) {
-                            if (rot_pages == 0) first_rot = pi + 1;
-                            ++rot_pages;
-                        }
-                    }
-                    std::printf("@@ROT book=%s rot_pages=%zu/%zu first=%zu\n",
-                                fname_u8(fp).c_str(), rot_pages, total, first_rot);
                 }
             }
             if (const char* at = std::getenv("SR_TOC_HTML_AT")) {

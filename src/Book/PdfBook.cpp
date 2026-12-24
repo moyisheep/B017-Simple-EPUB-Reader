@@ -625,6 +625,8 @@ struct PDFBook::Impl {
     OCFPackage package;
     int bookmark_count = 0;   // 真实书签条数（package.toc 含无书签兜底项）
     int bookmark_depth = 0;   // 最大书签嵌套深度
+    bool has_metadata = false;   // 文档内确有 Title/Author 元数据（不含文件名回退）
+    bool has_text_layer = false; // 实际能提取到非空白文本（不是引擎能力）
 
     // 页面 PNG 缓存（字节预算 + LRU，上限随全局内存预算缩放）
     mem::BoundedLruCache<int, std::shared_ptr<std::vector<uint8_t>>> img_cache{
@@ -871,6 +873,41 @@ struct PDFBook::Impl {
         text_cache.put(page0, out, out.size());
         return out;
     }
+
+    // 实际文本层探测：逐页尝试提取，首个含非空白字符的页即命中。
+    // 只用引擎能力（api.has_text）会把扫描件也标成有文本层。
+    bool detect_text_layer() {
+        const PdfiumApi& api = pdfium_api();
+        if (!api.ok || !doc || !api.has_text) return false;
+        for (int i = 0; i < page_count; ++i) {
+            FPDF_PAGE page = api.LoadPage(doc, i);
+            if (!page) continue;
+            bool found = false;
+            FPDF_TEXTPAGE tp = api.Text_LoadPage(page);
+            if (tp) {
+                const int n = api.Text_CountChars(tp);
+                if (n > 0) {
+                    std::vector<unsigned short> buf(static_cast<size_t>(n) + 1);
+                    const int got = api.Text_GetText(tp, 0, n, buf.data());
+                    if (got > 1) {
+                        const std::string text = plat::utf16_bytes_to_utf8(
+                            reinterpret_cast<const unsigned char*>(buf.data()),
+                            static_cast<size_t>(got - 1) * 2, false);
+                        for (unsigned char c : text) {
+                            if (c != ' ' && c != '\t' && c != '\r' && c != '\n') {
+                                found = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                api.Text_ClosePage(tp);
+            }
+            api.ClosePage(page);
+            if (found) return true;
+        }
+        return false;
+    }
 };
 
 // ==================== 加载 ====================
@@ -1004,6 +1041,7 @@ bool PDFBook::load(const bookio::Source& source) {
         if (!t.empty()) impl->title = t;
         if (!a.empty()) impl->author = a;
     }
+    impl->has_metadata = !impl->title.empty() || !impl->author.empty();
 
     // 书签目录（递归展开，层级 = 嵌套深度）
     std::vector<OCFNavPoint> bookmark_toc;
@@ -1073,6 +1111,8 @@ bool PDFBook::load(const bookio::Source& source) {
     }
     pkg.toc_path = "#toc";
     booktoc::resolve_targets(pkg.toc, pkg.spine);
+
+    impl->has_text_layer = impl->detect_text_layer();
 
     pdf_dbg("loaded %s: %d pages, %zu bookmarks, pdf version %d",
             path8.c_str(), impl->page_count, pkg.toc.size(), impl->file_version);
@@ -1178,11 +1218,10 @@ BookFormatInfo PDFBook::format_info() const {
     }
     const PdfiumApi& api = pdfium_api();
     info.features.push_back(bookfmt::kPaged);
-    if (api.has_text) info.features.push_back(bookfmt::kTextLayer);
+    if (impl->has_text_layer) info.features.push_back(bookfmt::kTextLayer);
     if (impl->bookmark_count > 0) info.features.push_back(bookfmt::kOutline);
     if (impl->bookmark_depth > 0) info.features.push_back(bookfmt::kTocHierarchy);
-    if (!impl->title.empty() || !impl->author.empty())
-        info.features.push_back(bookfmt::kMetadata);
+    if (impl->has_metadata) info.features.push_back(bookfmt::kMetadata);
 
     info.raw_info["pdf_file_version"] = std::to_string(impl->file_version);
     info.raw_info["page_count"] = std::to_string(impl->page_count);
@@ -1210,6 +1249,19 @@ std::string PDFBook::get_page_text(int page_1based) {
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     if (page_1based < 1 || page_1based > impl->page_count) return {};
     return impl->page_text(page_1based - 1);
+}
+
+// 全文搜索/字数统计走的统一文本通道：PDF 的 spine 一项 = 一页，
+// 页文本就是纯文本，不再走默认的 get_string（那是页面 PNG 的 HTML 壳）。
+std::string PDFBook::get_plain_text(int spine) {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    if (!impl->loaded || spine < 0 || spine >= impl->page_count) return {};
+    return impl->page_text(spine);
+}
+
+bool PDFBook::supports_text_search() const {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    return impl->loaded && impl->has_text_layer;
 }
 
 bool PDFBook::get_page_bgra(int page_1based, int* width, int* height,
@@ -1326,6 +1378,8 @@ void PDFBook::clear() {
     impl->package = OCFPackage();
     impl->bookmark_count = 0;
     impl->bookmark_depth = 0;
+    impl->has_metadata = false;
+    impl->has_text_layer = false;
     impl->img_cache.clear();
     impl->text_cache.clear();
 }

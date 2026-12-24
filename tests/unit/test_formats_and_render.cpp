@@ -19,11 +19,15 @@
 // 这里直接包含；对应分区在 fixture 缺失时打印 [SKIP]。
 #include "../Book/DjvuBook.h"
 #include "../Book/PdfBook.h"
+#include "../Book/FontObfuscation.h"
+#include "../Book/BookSource.h"
 #include "../Engine/MathLayout.h"   // EPUB 修复批次：SVG 外部图片 data URI 内联工具
 
 #include <algorithm>
 #include <cassert>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -87,6 +91,248 @@ std::size_t count_ci(const std::string& hay, const char* needle) {
     }
     return n;
 }
+
+// ==================== SIMP-110 合成夹具（全部走内存，不落盘） ====================
+namespace simp110 {
+
+void put16(std::vector<uint8_t>& v, uint16_t x) {
+    v.push_back(static_cast<uint8_t>(x >> 8));
+    v.push_back(static_cast<uint8_t>(x & 0xFF));
+}
+void put32(std::vector<uint8_t>& v, uint32_t x) {
+    v.push_back(static_cast<uint8_t>(x >> 24));
+    v.push_back(static_cast<uint8_t>(x >> 16));
+    v.push_back(static_cast<uint8_t>(x >> 8));
+    v.push_back(static_cast<uint8_t>(x & 0xFF));
+}
+uint32_t crc32_bytes(const uint8_t* p, size_t n) {
+    uint32_t c = 0xFFFFFFFFu;
+    for (size_t i = 0; i < n; ++i) {
+        c ^= p[i];
+        for (int k = 0; k < 8; ++k)
+            c = (c & 1) ? ((c >> 1) ^ 0xEDB88320u) : (c >> 1);
+    }
+    return ~c;
+}
+
+struct ZipEntry {
+    std::string name;
+    std::vector<uint8_t> data;
+    uint16_t flags = 0;
+};
+std::vector<uint8_t> build_zip(const std::vector<ZipEntry>& entries) {
+    std::vector<uint8_t> out;
+    auto le16 = [&out](uint16_t x) { out.push_back(x & 0xFF); out.push_back(x >> 8); };
+    auto le32 = [&out](uint32_t x) {
+        out.push_back(x & 0xFF); out.push_back((x >> 8) & 0xFF);
+        out.push_back((x >> 16) & 0xFF); out.push_back(x >> 24);
+    };
+    struct CD { uint32_t crc, size, off; uint16_t flags, nlen; };
+    std::vector<CD> cd;
+    for (const auto& e : entries) {
+        const uint32_t off = static_cast<uint32_t>(out.size());
+        const uint32_t crc = crc32_bytes(e.data.data(), e.data.size());
+        le32(0x04034b50u); le16(20); le16(e.flags);
+        le16(0); le16(0); le16(0);
+        le32(crc); le32(static_cast<uint32_t>(e.data.size()));
+        le32(static_cast<uint32_t>(e.data.size()));
+        le16(static_cast<uint16_t>(e.name.size())); le16(0);
+        out.insert(out.end(), e.name.begin(), e.name.end());
+        out.insert(out.end(), e.data.begin(), e.data.end());
+        cd.push_back({crc, static_cast<uint32_t>(e.data.size()), off, e.flags,
+                      static_cast<uint16_t>(e.name.size())});
+    }
+    const uint32_t cd_off = static_cast<uint32_t>(out.size());
+    for (size_t i = 0; i < entries.size(); ++i) {
+        le32(0x02014b50u); le16(20); le16(20);
+        le16(cd[i].flags); le16(0); le16(0); le16(0);
+        le32(cd[i].crc); le32(cd[i].size); le32(cd[i].size);
+        le16(cd[i].nlen); le16(0); le16(0); le16(0);
+        le16(0); le32(0); le32(cd[i].off);
+        out.insert(out.end(), entries[i].name.begin(), entries[i].name.end());
+    }
+    const uint32_t cd_size = static_cast<uint32_t>(out.size()) - cd_off;
+    le32(0x06054b50u); le16(0); le16(0);
+    le16(static_cast<uint16_t>(entries.size()));
+    le16(static_cast<uint16_t>(entries.size()));
+    le32(cd_size); le32(cd_off); le16(0);
+    return out;
+}
+
+std::string build_pdf(bool with_text) {
+    const std::string body = with_text
+        ? "BT /F1 12 Tf 20 100 Td (Hello) Tj ET"
+        : "0 0 1 rg 10 10 20 20 re f";
+    std::vector<std::string> objs = {
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R "
+        "/Resources << /Font << /F1 5 0 R >> >> >>",
+        "<< /Length " + std::to_string(body.size()) + " >>\nstream\n" + body + "\nendstream",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+    };
+    std::string out = "%PDF-1.4\n";
+    std::vector<size_t> offs;
+    for (size_t i = 0; i < objs.size(); ++i) {
+        offs.push_back(out.size());
+        out += std::to_string(i + 1) + " 0 obj\n" + objs[i] + "\nendobj\n";
+    }
+    const size_t xref = out.size();
+    out += "xref\n0 " + std::to_string(objs.size() + 1) + "\n0000000000 65535 f \n";
+    for (size_t o : offs) {
+        char b[32];
+        std::snprintf(b, sizeof(b), "%010zu 00000 n \n", o);
+        out += b;
+    }
+    out += "trailer\n<< /Size " + std::to_string(objs.size() + 1) +
+           " /Root 1 0 R >>\nstartxref\n" + std::to_string(xref) + "\n%%EOF\n";
+    return out;
+}
+
+const char* kEpubContainer =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<container xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\" version=\"1.0\">\n"
+    "<rootfiles><rootfile full-path=\"OEBPS/content.opf\" "
+    "media-type=\"application/oebps-package+xml\"/></rootfiles></container>\n";
+const char* kEpubOpf =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\">\n"
+    "<metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n"
+    "<dc:identifier id=\"uid\">urn:uuid:12345678-1234-1234-1234-123456789012</dc:identifier>\n"
+    "<dc:title>Test EPUB</dc:title><dc:creator>Author</dc:creator><dc:language>en</dc:language>\n"
+    "</metadata>\n<manifest>\n"
+    "<item id=\"ch1\" href=\"chapter.xhtml\" media-type=\"application/xhtml+xml\"/>\n"
+    "<item id=\"font1\" href=\"font.ttf\" media-type=\"font/ttf\"/>\n"
+    "</manifest>\n<spine><itemref idref=\"ch1\"/></spine>\n</package>\n";
+const char* kEpubChapter =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Ch</title></head>"
+    "<body><h1>Chapter One</h1><p>Hello EPUB text.</p></body></html>\n";
+
+std::vector<uint8_t> build_font_plain() {
+    std::vector<uint8_t> plain(1200, 0);
+    plain[0] = 'O'; plain[1] = 'T'; plain[2] = 'T'; plain[3] = 'O';
+    // sfnt 头：numTables=1，searchRange/entrySelector/rangeShift 任意
+    plain[5] = 1;
+    plain[7] = 0x10;
+    // 唯一表目录项：tag "head"，offset 28，length 16
+    plain[12] = 'h'; plain[13] = 'e'; plain[14] = 'a'; plain[15] = 'd';
+    plain[27] = 28;
+    plain[31] = 16;
+    for (size_t i = 1040; i < plain.size(); ++i)
+        plain[i] = static_cast<uint8_t>(i & 0xFF);
+    return plain;
+}
+std::vector<uint8_t> build_font_obfuscated(const std::vector<uint8_t>& plain) {
+    std::vector<uint8_t> obf = plain;
+    obf::deobfuscate(obf, "12345678123412341234123456789012", true);
+    return obf;
+}
+std::vector<uint8_t> build_epub(const std::string& encryption_xml,
+                                bool include_font) {
+    std::vector<ZipEntry> es;
+    es.push_back({"mimetype", std::vector<uint8_t>{'a','p','p','l','i','c','a','t','i','o','n','/','e','p','u','b','+','z','i','p'}, 0});
+    es.push_back({"META-INF/container.xml", std::vector<uint8_t>(kEpubContainer, kEpubContainer + std::strlen(kEpubContainer)), 0});
+    es.push_back({"OEBPS/content.opf", std::vector<uint8_t>(kEpubOpf, kEpubOpf + std::strlen(kEpubOpf)), 0});
+    es.push_back({"OEBPS/chapter.xhtml", std::vector<uint8_t>(kEpubChapter, kEpubChapter + std::strlen(kEpubChapter)), 0});
+    if (include_font) {
+        const auto obf = build_font_obfuscated(build_font_plain());
+        es.push_back({"OEBPS/font.ttf", obf, 0});
+    }
+    if (!encryption_xml.empty())
+        es.push_back({"META-INF/encryption.xml",
+                      std::vector<uint8_t>(encryption_xml.begin(), encryption_xml.end()), 0});
+    return build_zip(es);
+}
+std::string epub_enc_xml(const std::string& uri, const std::string& algorithm) {
+    return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+           "<encryption xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\" "
+           "xmlns:enc=\"http://www.w3.org/2001/04/xmlenc#\">\n"
+           "<enc:EncryptedData>\n"
+           "<enc:EncryptionMethod Algorithm=\"" + algorithm + "\"/>\n"
+           "<enc:CipherData><enc:CipherReference URI=\"" + uri + "\"/></enc:CipherData>\n"
+           "</enc:EncryptedData>\n</encryption>\n";
+}
+
+std::vector<uint8_t> build_mobi(bool with_exth, uint32_t cover_offset) {
+    const std::string text = "<html><body><h1>One</h1><p>Hello MOBI text</p></body></html>";
+    const std::string title = "Test MOBI";
+    const std::vector<uint8_t> img1 = {0x89,'P','N','G',0x0D,0x0A,0x1A,0x0A,'1'};
+    const std::vector<uint8_t> img2 = {0x89,'P','N','G',0x0D,0x0A,0x1A,0x0A,'2'};
+
+    std::vector<uint8_t> exth;
+    if (with_exth) {
+        const std::string author = "Author";
+        std::vector<uint8_t> r100;
+        put32(r100, 100); put32(r100, static_cast<uint32_t>(8 + author.size()));
+        r100.insert(r100.end(), author.begin(), author.end());
+        std::vector<uint8_t> r201;
+        put32(r201, 201); put32(r201, 12); put32(r201, cover_offset);
+        const uint32_t total = static_cast<uint32_t>(12 + r100.size() + r201.size());
+        exth.insert(exth.end(), {'E','X','T','H'});
+        put32(exth, total); put32(exth, 2);
+        exth.insert(exth.end(), r100.begin(), r100.end());
+        exth.insert(exth.end(), r201.begin(), r201.end());
+    }
+
+    std::vector<uint8_t> rec0;
+    put16(rec0, 1);           // compression = none
+    put16(rec0, 0);
+    put32(rec0, static_cast<uint32_t>(text.size()));
+    put16(rec0, 1);           // text record count
+    put16(rec0, 4096);
+    put16(rec0, 0);           // encryption_type
+    put16(rec0, 0);
+    const size_t mobi_off = rec0.size();
+    std::vector<uint8_t> mobi(232, 0);
+    std::memcpy(mobi.data(), "MOBI", 4);
+    auto w32 = [&](size_t off, uint32_t v) {
+        mobi[off] = uint8_t(v >> 24); mobi[off+1] = uint8_t(v >> 16);
+        mobi[off+2] = uint8_t(v >> 8); mobi[off+3] = uint8_t(v & 0xFF);
+    };
+    w32(4, 232);
+    w32(8, 2);
+    w32(12, 65001);
+    w32(20, 6);               // file version 6
+    w32(64, 2);               // first non-book index
+    w32(68, static_cast<uint32_t>(mobi_off + 232 + exth.size())); // full_name_offset
+    w32(72, static_cast<uint32_t>(title.size()));
+    w32(92, 2);               // first_image_index
+    w32(112, with_exth ? 0x40u : 0u); // exth_flags
+    rec0.insert(rec0.end(), mobi.begin(), mobi.end());
+    rec0.insert(rec0.end(), exth.begin(), exth.end());
+    rec0.insert(rec0.end(), title.begin(), title.end());
+
+    std::vector<std::vector<uint8_t>> recs;
+    recs.push_back(std::move(rec0));
+    recs.push_back(std::vector<uint8_t>(text.begin(), text.end()));
+    recs.push_back(img1);
+    recs.push_back(img2);
+
+    std::vector<uint8_t> out(78, 0);
+    std::memcpy(out.data(), "SIMP110MOBI", 11);
+    std::memcpy(out.data() + 60, "BOOK", 4);
+    std::memcpy(out.data() + 64, "MOBI", 4);
+    out[76] = static_cast<uint8_t>(recs.size() >> 8);
+    out[77] = static_cast<uint8_t>(recs.size() & 0xFF);
+    uint32_t off = static_cast<uint32_t>(78 + recs.size() * 8);
+    std::vector<uint8_t> table;
+    for (const auto& r : recs) {
+        put32(table, off);
+        table.push_back(0);
+        table.insert(table.end(), {0, 0, 0});
+        off += static_cast<uint32_t>(r.size());
+    }
+    out.insert(out.end(), table.begin(), table.end());
+    for (const auto& r : recs) out.insert(out.end(), r.begin(), r.end());
+    return out;
+}
+
+bool has_feature(const BookFormatInfo& fi, const char* key) {
+    return std::find(fi.features.begin(), fi.features.end(), key) != fi.features.end();
+}
+
+} // namespace simp110
 } // namespace
 
 int main_impl(const std::vector<std::string>& args) {
@@ -594,6 +840,211 @@ int main_impl(const std::vector<std::string>& args) {
             return 1;
         }
         std::cout << "[PASS] EPUB fix batch (xml_local_name / SVG data URI / empty format_info)\n";
+    }
+
+    // ---------------- SIMP-110：书籍特性数据层（合成夹具，全内存） ----------------
+    {
+        int f110 = 0;
+        auto need = [&](bool ok, const char* what) {
+            if (!ok) { std::cerr << "[FAIL][SIMP-110] " << what << "\n"; ++f110; }
+        };
+        auto has_f = [](const BookFormatInfo& i, const char* k) {
+            return std::find(i.features.begin(), i.features.end(), k) != i.features.end();
+        };
+
+        // PDF：文本层按实际提取结果判定 + get_plain_text 接通 + 元数据不靠文件名回退
+        {
+            PDFBook blank;
+            const std::string blankPdf = simp110::build_pdf(false);
+            const bool okB = blank.load(bookio::Source::from_memory(blankPdf, "blank.pdf"));
+            need(okB, "blank PDF fixture loads");
+            if (!okB) std::cerr << "  blank PDF err: " << blank.last_error() << "\n";
+            if (okB) {
+                const BookFormatInfo fi = blank.format_info();
+                need(!has_f(fi, bookfmt::kTextLayer), "blank PDF: kTextLayer absent");
+                need(!blank.supports_text_search(), "blank PDF: supports_text_search false");
+                need(blank.get_plain_text(0).empty(), "blank PDF: get_plain_text empty");
+                need(!has_f(fi, bookfmt::kMetadata), "blank PDF: kMetadata absent (filename fallback excluded)");
+            }
+            PDFBook textPdf;
+            const std::string textPdfBytes = simp110::build_pdf(true);
+            const bool okT = textPdf.load(bookio::Source::from_memory(textPdfBytes, "text.pdf"));
+            need(okT, "text PDF fixture loads");
+            if (!okT) std::cerr << "  text PDF err: " << textPdf.last_error() << "\n";
+            if (okT) {
+                const BookFormatInfo fi = textPdf.format_info();
+                need(has_f(fi, bookfmt::kTextLayer), "text PDF: kTextLayer present");
+                need(textPdf.supports_text_search(), "text PDF: supports_text_search true");
+                need(textPdf.get_plain_text(0).find("Hello") != std::string::npos,
+                     "text PDF: get_plain_text contains Hello");
+            }
+        }
+
+        // MOBI：EXTH 201 是 0 基封面偏移（应为 +1）；无真实 INDX 不报 outline；kMetadata 看 EXTH
+        {
+            mobi::MobiBook m;
+            const auto bytes = simp110::build_mobi(true, 1);
+            const bool ok = m.load(bookio::Source::from_memory(bytes, "t.mobi"));
+            need(ok, "MOBI synthetic fixture loads");
+            if (ok) {
+                const BookFormatInfo fi = m.format_info();
+                need(has_f(fi, bookfmt::kTextLayer), "MOBI: kTextLayer");
+                need(has_f(fi, bookfmt::kMetadata), "MOBI: kMetadata from EXTH");
+                need(!has_f(fi, bookfmt::kOutline), "MOBI: no kOutline without real INDX toc");
+                need(!has_f(fi, bookfmt::kTocHierarchy), "MOBI: no kTocHierarchy without real INDX");
+                need(!has_f(fi, bookfmt::kEncryption), "MOBI: no kEncryption dead branch");
+                need(has_f(fi, bookfmt::kCover), "MOBI: kCover from EXTH 201 mapping");
+                const std::vector<uint8_t> expect = {0x89,'P','N','G',0x0D,0x0A,0x1A,0x0A,'2'};
+                need(m.get_cover() == expect, "MOBI EXTH201=1 selects second image (recindex 2)");
+            }
+            mobi::MobiBook m2;
+            const auto bytes2 = simp110::build_mobi(false, 0);
+            const bool ok2 = m2.load(bookio::Source::from_memory(bytes2, "t2.mobi"));
+            need(ok2, "MOBI no-EXTH fixture loads");
+            if (ok2) {
+                const BookFormatInfo fi = m2.format_info();
+                need(!has_f(fi, bookfmt::kMetadata), "MOBI no EXTH: kMetadata absent");
+                need(!has_f(fi, bookfmt::kCover), "MOBI no EXTH: kCover absent");
+            }
+        }
+
+        // EPUB：字体混淆不算 DRM 且能还原字体；正文加密仍拒绝
+        {
+            const std::string idpfAlg = "http://www.idpf.org/2008/embedding";
+            const std::string aesAlg  = "http://www.w3.org/2001/04/xmlenc#aes128-ctr";
+
+            EPUBBook e;
+            const auto plainBytes = simp110::build_epub("", false);
+            const bool okP = e.load(bookio::Source::from_memory(plainBytes, "plain.epub"));
+            need(okP, "EPUB plain fixture loads");
+            if (!okP) std::cerr << "  EPUB plain err: " << e.get_error() << "\n";
+            if (okP) {
+                const BookFormatInfo fi = e.format_info();
+                need(!has_f(fi, bookfmt::kEncryption), "EPUB plain: no kEncryption");
+                need(has_f(fi, bookfmt::kMetadata), "EPUB plain: kMetadata");
+            }
+
+            EPUBBook ef;
+            const auto obfBytes = simp110::build_epub(
+                simp110::epub_enc_xml("OEBPS/font.ttf", idpfAlg), true);
+            const bool okF = ef.load(bookio::Source::from_memory(obfBytes, "obf.epub"));
+            need(okF, "EPUB obfuscated-font fixture loads");
+            if (!okF) std::cerr << "  EPUB obf err: " << ef.get_error() << "\n";
+            if (okF) {
+                need(!has_f(ef.format_info(), bookfmt::kEncryption),
+                     "EPUB font obfuscation: not reported as encryption");
+                const auto font = ef.get_binary("OEBPS/chapter.xhtml", "font.ttf");
+                const auto expectPlain = simp110::build_font_plain();
+                if (font != expectPlain) {
+                    std::cerr << "  font size=" << font.size()
+                              << " first=" << (font.empty() ? -1 : int(font[0]))
+                              << (font.size() > 1 ? int(font[1]) : -1)
+                              << (font.size() > 2 ? int(font[2]) : -1)
+                              << (font.size() > 3 ? int(font[3]) : -1)
+                              << " expect size=" << expectPlain.size() << "\n";
+                }
+                need(font == expectPlain,
+                     "EPUB IDPF font obfuscation restored to plain bytes");
+            }
+
+            EPUBBook ex;
+            const auto xBytes = simp110::build_epub(
+                simp110::epub_enc_xml("OEBPS/pic.jpg", aesAlg), false);
+            const bool okX = ex.load(bookio::Source::from_memory(xBytes, "x.epub"));
+            need(okX, "EPUB non-spine AES fixture loads");
+            if (!okX) std::cerr << "  EPUB x err: " << ex.get_error() << "\n";
+            if (okX) need(!has_f(ex.format_info(), bookfmt::kEncryption),
+                          "EPUB non-spine AES resource: not kEncryption");
+
+            EPUBBook ec;
+            const auto cBytes = simp110::build_epub(
+                simp110::epub_enc_xml("OEBPS/chapter.xhtml", aesAlg), false);
+            const bool okC = ec.load(bookio::Source::from_memory(cBytes, "c.epub"));
+            need(!okC && ec.load_error_kind() == LoadErrorKind::Encrypted,
+                 "EPUB spine AES rejected as Encrypted");
+        }
+
+        // HTML / Markdown：encoding_detect 与 toc_hierarchy 上报
+        {
+            const std::string bigHtml =
+                "<html><head><title>Meta Title</title></head><body><h1>Top</h1><p>" +
+                std::string(40000, 'a') + "</p><h2>Sub</h2><p>tail</p></body></html>";
+            HtmlBook h;
+            const bool okH = h.load(bookio::Source::from_memory(bigHtml, "big.html"));
+            need(okH, "HTML big fixture loads");
+            if (okH) {
+                const BookFormatInfo fi = h.format_info();
+                need(has_f(fi, bookfmt::kEncodingDetect), "HTML: kEncodingDetect");
+                need(has_f(fi, bookfmt::kTocHierarchy), "HTML: kTocHierarchy from h1/h2");
+                need(has_f(fi, bookfmt::kMetadata), "HTML: kMetadata with <title>");
+            }
+            HtmlBook hnt;
+            const std::string noTitleHtml = "<html><body><p>no title</p></body></html>";
+            const bool okH2 = hnt.load(bookio::Source::from_memory(noTitleHtml, "nt.html"));
+            need(okH2, "HTML no-title fixture loads");
+            if (okH2) need(!has_f(hnt.format_info(), bookfmt::kMetadata),
+                           "HTML without <title>: kMetadata absent");
+
+            const std::string md =
+                "# Top\n\n" + std::string(40000, 'b') + "\n\n## Sub\n\ntail\n";
+            MarkdownBook mb;
+            const bool okM = mb.load(bookio::Source::from_memory(md, "big.md"));
+            need(okM, "Markdown big fixture loads");
+            if (okM) {
+                const BookFormatInfo fi = mb.format_info();
+                need(has_f(fi, bookfmt::kEncodingDetect), "Markdown: kEncodingDetect");
+                need(has_f(fi, bookfmt::kTocHierarchy), "Markdown: kTocHierarchy");
+                need(has_f(fi, bookfmt::kGfm), "Markdown: kGfm");
+            }
+        }
+
+        // CBZ：ZIP 加密位检测
+        {
+            std::vector<simp110::ZipEntry> es;
+            es.push_back({"p1.png", {0x89,'P','N','G',0x0D,0x0A,0x1A,0x0A,'1'}, 0});
+            es.push_back({"p2.png", {0x89,'P','N','G',0x0D,0x0A,0x1A,0x0A,'2'}, 0x0001});
+            CBZBook cbz;
+            const bool okE = cbz.load(bookio::Source::from_memory(simp110::build_zip(es), "enc.cbz"));
+            need(okE, "CBZ encrypted-flag fixture loads");
+            if (!okE) std::cerr << "  CBZ err: " << cbz.get_error() << "\n";
+            if (okE) need(has_f(cbz.format_info(), bookfmt::kEncryption),
+                          "CBZ: encrypted entry flagged");
+            std::vector<simp110::ZipEntry> es2;
+            es2.push_back({"p1.png", {0x89,'P','N','G',0x0D,0x0A,0x1A,0x0A,'1'}, 0});
+            CBZBook cbz2;
+            const bool okC = cbz2.load(bookio::Source::from_memory(simp110::build_zip(es2), "plain.cbz"));
+            need(okC, "CBZ plain fixture loads");
+            if (!okC) std::cerr << "  CBZ plain err: " << cbz2.get_error() << "\n";
+            if (okC) need(!has_f(cbz2.format_info(), bookfmt::kEncryption),
+                          "CBZ plain: no kEncryption");
+        }
+
+        // format_info 缓存：60 次刷新只构造一次
+        {
+            struct CountingHtml : HtmlBook {
+                mutable int calls = 0;
+                BookFormatInfo format_info() const override {
+                    ++calls;
+                    return HtmlBook::format_info();
+                }
+            };
+            CountingHtml cb;
+            const bool ok = cb.load(bookio::Source::from_memory(
+                std::string("<html><body><p>x</p></body></html>"), "c.html"));
+            need(ok, "cache probe fixture loads");
+            if (ok) {
+                BookFormatInfoCache cache;
+                for (int i = 0; i < 60; ++i) (void)cache.get(cb);
+                need(cb.calls == 1, "format_info constructed once across 60 refreshes");
+                need(cache.get(cb).format_name == "HTML", "cache returns HTML info");
+            }
+        }
+
+        if (f110) {
+            std::cerr << "[FAIL] SIMP-110 data-layer checks: " << f110 << " failure(s)\n";
+            return 1;
+        }
+        std::cout << "[PASS] SIMP-110 data-layer checks (PDF/MOBI/EPUB/HTML/MD/CBZ/cache)\n";
     }
 
     if (!sr_test::cleanup_temp("formats_and_render", "test_formats_and_render")) {

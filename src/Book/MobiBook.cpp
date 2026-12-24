@@ -3064,6 +3064,7 @@ namespace mobi {
             ++m_cache_epoch;   // 丢弃无锚点版本，首次打开按注入表重建
         if (!toc.empty()) {
             m_ocf_package.toc = std::move(toc);
+            m_toc_from_indx = true;
             // B3：锚点片段最终化后统一归一化 spine/fragment。
             booktoc::resolve_targets(m_ocf_package.toc, m_ocf_package.spine);
         }
@@ -3113,19 +3114,30 @@ namespace mobi {
         // 能力判定全部取自已解析字段（m_* / m_ocf_package），不重开文件。
         info.features.push_back(bookfmt::kTextLayer);
         info.features.push_back(bookfmt::kReflow);
-        if (!m_ocf_package.meta.empty()) info.features.push_back(bookfmt::kMetadata);
-        if (!m_ocf_package.toc.empty()) {
+        // m_ocf_package.meta 恒被 setupOCFPackage 填满（title 还回退文件名/PalmDB 名），
+        // 不是「有元数据」的证据；以是否真解析到 EXTH 记录为准。
+        if (!m_exth_records.empty()) info.features.push_back(bookfmt::kMetadata);
+        // package.toc 在无 INDX 时是逐章兜底 "Chapter N"，不算真实大纲/层级。
+        if (m_toc_from_indx) {
             info.features.push_back(bookfmt::kOutline);
             bool deep = false;
             for (const auto& n : m_ocf_package.toc) if (n.order > 0) { deep = true; break; }
             if (deep) info.features.push_back(bookfmt::kTocHierarchy);
         }
-        if (m_has_mobi_header && m_exth_records.count(EXTH_COVER_OFFSET))
-            info.features.push_back(bookfmt::kCover);
-        // 加密权威标志是 PalmDOC encryption_type；MOBI 头 drm_offset/drm_count
-        // 无 DRM 时常为 0xFFFFFFFF 哨兵值，不可直接当布尔判断（避免误报）。
-        if (m_palm_doc_header.encryption_type != 0)
-            info.features.push_back(bookfmt::kEncryption);
+        {
+            bool has_cover = false;
+            auto covIt = m_exth_records.find(EXTH_COVER_OFFSET);
+            if (covIt != m_exth_records.end() && covIt->second.size() >= 4) {
+                const uint8_t* p = reinterpret_cast<const uint8_t*>(covIt->second.data());
+                const uint32_t cover_offset = (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) |
+                                              (uint32_t(p[2]) << 8) | uint32_t(p[3]);
+                auto hit = m_image_hrefs.find(cover_offset + 1);
+                has_cover = hit != m_image_hrefs.end() && !hit->second.empty();
+            }
+            if (has_cover) info.features.push_back(bookfmt::kCover);
+        }
+        // 加密态只可能是 encryption_type != 0，而 load 已在 parseRecord0 直接拒绝、
+        // is_loaded_ 不会置位；此处没有可达分支，因此不再上报 kEncryption。
         for (const auto& m : m_ocf_package.manifest) {
             if (((m.href).size() >= 4 && (m.href).compare((m.href).size() - 4, 4, ".css") == 0)) { info.features.push_back(bookfmt::kCss); break; }
         }
@@ -3236,15 +3248,17 @@ namespace mobi {
 
     // ==================== Book 接口 ====================
 
-    // F3 封面提取：EXTH 201 封面 recindex（1 基，相对 first_image_index）。
+    // F3 封面提取：EXTH 201 是封面图相对 first_image_index 的 0 基偏移，
+    // m_image_hrefs 的键是 1 基 recindex ⇒ 必须 +1（旧实现直接当 recindex，取错一张）。
     // 经 m_image_hrefs 映射取资源名——extractImages 会跳过字体/flow 等非图像记录，
     // m_res_records 下标与 recindex 存在间隙，不能直接 N-1 寻址。
     // 缺 EXTH 201 时兜底取首个图像资源（MOBI7 常见做法）。
     std::vector<uint8_t> MobiBook::get_cover() {
         std::lock_guard<std::recursive_mutex> lk(mtx_);
-        const uint32_t cover_rec = getExthRecordU32(EXTH_COVER_OFFSET);
-        if (cover_rec > 0) {
-            auto it = m_image_hrefs.find(cover_rec);
+        auto covIt = m_exth_records.find(EXTH_COVER_OFFSET);
+        if (covIt != m_exth_records.end() && covIt->second.size() >= 4) {
+            const uint32_t cover_offset = getExthRecordU32(EXTH_COVER_OFFSET);
+            auto it = m_image_hrefs.find(cover_offset + 1);
             if (it != m_image_hrefs.end() && it->second.compare(0, 6, "image_") == 0)
                 return get_binary("", it->second);
         }
@@ -3611,6 +3625,7 @@ namespace mobi {
         m_kf8_part_to_chapter.clear();
         m_kf8_parts_ready = false;
         m_indx_overflow = false;
+        m_toc_from_indx = false;
         m_kf8_part_cache.clear();
         m_image_names.clear();
         m_image_hrefs.clear();

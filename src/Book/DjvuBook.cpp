@@ -359,9 +359,12 @@ struct DjVuBook::Internal {
     mutable std::recursive_mutex mtx;
     // load() 成功置位；clear() 复位（未 load 实例 format_info 返回空）。
     bool loaded = false;
+    // 文档元数据块里确有非空字段（title 回退文件名不算元数据）。
+    bool has_metadata = false;
 
     void clear() {
         loaded = false;
+        has_metadata = false;
         book_path.clear();
         current_dir.clear();
         package = OCFPackage();
@@ -1116,6 +1119,9 @@ void DjVuBook::extract_metadata(const std::string& sexpr) {
     // 部分文件使用 dublin core 风格键名
     pick("dc:title", impl->title);
     pick("dc:creator", impl->author);
+    if (!impl->title.empty() || !impl->author.empty() || !impl->publisher.empty() ||
+        !impl->date.empty() || !impl->language.empty())
+        impl->has_metadata = true;
 }
 
 // ==================== 共享字典解析 ====================
@@ -2062,9 +2068,11 @@ BookFormatInfo DjVuBook::format_info() const {
         for (const auto& n : impl->package.toc) if (n.order > 0) { deep = true; break; }
         if (deep) info.features.push_back(bookfmt::kTocHierarchy);
     }
-    if (!impl->title.empty() || !impl->author.empty() || !impl->publisher.empty() ||
-        !impl->date.empty() || !impl->language.empty())
+    if (impl->has_metadata)
         info.features.push_back(bookfmt::kMetadata);
+    size_t rotated_pages = 0;
+    for (const auto& p : impl->pages)
+        if (p.orientation != 0) ++rotated_pages;
 
     info.raw_info["iff_version"] = impl->version;
     info.raw_info["page_count"] = std::to_string(impl->pages.size());
@@ -2075,6 +2083,9 @@ BookFormatInfo DjVuBook::format_info() const {
     info.raw_info["shared_components"] = std::to_string(impl->components.size());
     if (!impl->pages.empty())
         info.raw_info["first_page_info_version"] = std::to_string(impl->pages.front().version_byte);
+    // INFO flags 声明了页旋转的页数。渲染端未应用旋转（见 SIMP-110：该 API 无生产调用者，
+    // 接入需同时变换版面尺寸与 TXT zone 坐标，且无旋转夹具可验方向）；此处只暴露事实。
+    info.raw_info["rotated_pages"] = std::to_string(rotated_pages);
     return info;
 }
 
@@ -2162,12 +2173,6 @@ size_t DjVuBook::get_total_words() {
         impl->words_computed = true;
     }
     return impl->total_words;
-}
-
-int DjVuBook::page_rotation(int page_index) const {
-    if (!impl || page_index < 0 || page_index >= static_cast<int>(impl->pages.size()))
-        return 0;
-    return impl->pages[static_cast<size_t>(page_index)].orientation;
 }
 
 bool DjVuBook::has_outline() const {

@@ -50,7 +50,9 @@ target_link_libraries(test_html_panel PRIVATE core render platform)
 # 关于页模板为运行时资源（<exe>/ui/pages/*.html），测试同样按部署形态放置。
 add_custom_command(TARGET test_html_panel POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
-        ${CMAKE_CURRENT_SOURCE_DIR}/assets/ui $<TARGET_FILE_DIR:test_html_panel>/ui)
+        ${CMAKE_CURRENT_SOURCE_DIR}/assets/ui $<TARGET_FILE_DIR:test_html_panel>/ui
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        ${CMAKE_CURRENT_SOURCE_DIR}/assets/lang $<TARGET_FILE_DIR:test_html_panel>/lang)
 target_compile_features(test_html_panel PRIVATE cxx_std_17)
 add_test(NAME html_panel COMMAND test_html_panel)
 
