@@ -847,8 +847,11 @@ Box layout_seq(const std::vector<MNode>& ch, int fs) {
             cls[i] = MClass::Ord;
     }
     b.base = maxBase;
-    // 可伸展围栏（MathML 中 <mo> 括号/竖线默认 stretchy）：行内有高盒（分式、根号、
-    // 矩阵）时按内容高度放大字号，使其覆盖整行；stretchy="false" 保持原样。
+    // 可伸展围栏（MathML 缺省 stretchy=true）——SIMP-59 §7：
+    //   ① 内容墨迹高 ≤ 1.325em（DelimitedSubFormulaMinHeight）不伸；
+    //   ② 目标高 = 内容墨迹高 + 0.10em，封顶 3.0em；
+    //   ③ 目标高 > 1.5em 改画矢量围栏（笔画 = math_rule_px(fs)、横向宽锁 0.333em），
+    //      不再把字形等比放大成粗黑条（∫_0^1 f(x)dx 的括号曾到 2.5× 粗）。
     int rowH = 0;
     for (const auto& cb : boxes) rowH = std::max(rowH, (maxBase - cb.base) + cb.h);
     for (size_t k = 0; k < boxes.size(); ++k) {
@@ -857,38 +860,97 @@ Box layout_seq(const std::vector<MNode>& ch, int fs) {
         const std::string* st = find_attr(node, "stretchy");
         if (st && lower_tag(*st) == "false") continue;
         if (!is_stretch_delim_char(node.text)) continue;
-        int contentH = 0;
-        for (size_t j = 0; j < boxes.size(); ++j)
-            if (j != k) contentH = std::max(contentH, (maxBase - boxes[j].base) + boxes[j].h);
-        if (contentH <= fs * 3 / 2) continue;
+        // 其余盒的墨迹在行坐标（基线上为正）里的上下沿。
+        int contentTop = -1, contentBottom = 0;
+        bool haveInk = false;
+        int contentBoxH = 0;
+        for (size_t j = 0; j < boxes.size(); ++j) {
+            if (j == k) continue;
+            const int dy = maxBase - boxes[j].base;
+            contentBoxH = std::max(contentBoxH, dy + boxes[j].h);
+            const BoxInk bi = ink_of(boxes[j]);
+            if (!bi.known) continue;
+            const int t = dy + bi.t, bb = dy + bi.b;
+            if (!haveInk) { contentTop = t; contentBottom = bb; haveInk = true; }
+            else { contentTop = std::min(contentTop, t); contentBottom = std::max(contentBottom, bb); }
+        }
+        if (!haveInk) { contentTop = 0; contentBottom = contentBoxH; }
+        const int contentH = contentBottom - contentTop;
+        if (contentH <= static_cast<int>(std::lround(fs * 1.325))) continue;
+        const int target = std::min(static_cast<int>(std::lround(contentH + 0.10 * fs)),
+                                    static_cast<int>(std::lround(fs * 3.0)));
         Box d;
-        d.base = maxBase;
-        d.h = std::max(rowH, contentH);
+        d.base = maxBase - contentTop;
+        d.h = target;
         d.content = true;
-        // 竖线（|、‖）等比放大字形会变成粗黑条：直接画细线（与 TeX 大竖线一致）。
-        if (node.text == "|" || node.text == "\xE2\x80\x96") {
+        // 竖线（|、‖）：一直走矢量（细线）。
+        auto add_seg = [&](double x1, double y1, double x2, double y2, int thick) {
+            MathOp ln;
+            ln.kind = OpKind::HLine;
+            ln.x1 = static_cast<int>(std::lround(x1));
+            ln.y1 = static_cast<int>(std::lround(y1));
+            ln.x2 = static_cast<int>(std::lround(x2));
+            ln.y2 = static_cast<int>(std::lround(y2));
+            ln.thick = thick;
+            d.ops.push_back(std::move(ln));
+        };
+        if (node.text == "|" || node.text == "â") {
             const bool dbl = node.text.size() > 1;
             d.w = dbl ? 6 : 4;
-            auto add_bar = [&](int x) {
-                MathOp ln;
-                ln.kind = OpKind::HLine;
-                ln.x1 = x; ln.y1 = 0; ln.x2 = x; ln.y2 = d.h - 1;
-                ln.thick = math_rule_px(fs);
-                d.ops.push_back(std::move(ln));
-            };
-            add_bar(1);
-            if (dbl) add_bar(4);
+            const int th = math_rule_px(fs);
+            add_seg(1, 0, 1, target - 1, th);
+            if (dbl) add_seg(4, 0, 4, target - 1, th);
             boxes[k] = std::move(d);
             continue;
         }
-        const int S = std::max(fs, contentH);
-        // 伸展字形的宽度远小于等比字号（大括号在 TeX 中是窄长条）：0.2S+2 近似。
+        const std::string& chs = node.text;
+        const bool vec = chs == "(" || chs == ")" || chs == "[" || chs == "]" ||
+                         chs == "{" || chs == "}" ||
+                         chs == "â¨" || chs == "â©";   // ⟨ ⟩
+        if (vec && target > static_cast<int>(std::lround(fs * 1.5))) {
+            // 矢量围栏：横向宽 0.333em 锁死，笔画 = R(fs)。曲线用折线近似（32 段）。
+            const int W = std::max(5, static_cast<int>(std::lround(fs * 0.333)));
+            const int th = math_rule_px(fs);
+            d.w = W;
+            const double H = static_cast<double>(target);
+            if (chs == "[" || chs == "]") {
+                const double xa = (chs == "[") ? 1.0 : static_cast<double>(W - 1);
+                const double xb = (chs == "[") ? static_cast<double>(W - 1) : 1.0;
+                add_seg(xa, 1, xa, H - 1, th);
+                add_seg(xa, 1, xb, 1, th);
+                add_seg(xa, H - 1, xb, H - 1, th);
+            } else if (chs == "(" || chs == ")") {
+                const int N = 32;
+                double px = 0, py = 0;
+                for (int i = 0; i <= N; ++i) {
+                    const double t = static_cast<double>(i) / N;
+                    const double u = 2.0 * t - 1.0;
+                    double x = (W / 2.0) * (1.0 - u * u);
+                    if (chs == ")") x = W - x;
+                    const double y = t * (H - 1.0) + 0.5;
+                    if (i > 0) add_seg(px, py, x, y, th);
+                    px = x; py = y;
+                }
+            } else {   // { } 与 ⟨ ⟩：半波余弦近似（中点最外，上下端收回）
+                const int N = 32;
+                double px = 0, py = 0;
+                for (int i = 0; i <= N; ++i) {
+                    const double t = static_cast<double>(i) / N;
+                    double x = (W / 2.0) * (1.0 + std::cos(t * 3.14159265358979323846));
+                    if (chs == "}" || chs == "â©") x = W - x;
+                    const double y = t * (H - 1.0) + 0.5;
+                    if (i > 0) add_seg(px, py, x, y, th);
+                    px = x; py = y;
+                }
+            }
+            boxes[k] = std::move(d);
+            continue;
+        }
+        const int S = std::max(fs, target);
         d.w = std::max(5, S / 5 + 2);
         MathOp op;
         op.kind = OpKind::Text;
         op.x = 0;
-        // 字形墨迹约在 [0.03S, 1.03S]（ascent≈0.75S / descent≈0.25S），基线取 0.78S
-        // 使视觉上下居中于行内容。
         op.y = static_cast<int>(std::lround(static_cast<double>(S) * 0.78));
         op.size = S;
         op.text = node.text;
@@ -1236,6 +1298,41 @@ Box layout_over(const MNode& n, int fs) {
     Box b;
     Box op = n.ch.size() > 0 ? layout(n.ch[0], fs) : Box{};
     Box over = n.ch.size() > 1 ? layout(n.ch[1], fs) : Box{};
+    // 重音（accent）：按墨迹定位，不用盒边（SIMP-59 §9bis）。
+    // attach = max(基字墨迹顶, AccentBaseHeight 0.48em)；重音墨迹底 = attach + 间隙
+    // （普通重音 0.05em，横杠类 OverbarVerticalGap 0.175em）。旧实现按盒边裁 0.30em，
+    // 结果小写 x 上浮 ~7 px、大写 A 的 ¯ 压进字母 ~4 px。
+    {
+        const bool is_acc = accented_script(n, "accent");
+        if (is_acc && n.ch.size() > 1) {
+            const BoxInk bi = ink_of(op);
+            const BoxInk oi = ink_of(over);
+            if (bi.known && oi.known) {
+                bool overbar = false;
+                std::uint32_t cp = 0;
+                if (utf8_single_cp(n.ch[1].text, cp))
+                    overbar = (cp == 0x00AF || cp == 0x203E || cp == 0x02C9 || cp == 0x005F);
+                const int baseInkTop = op.base - bi.t;
+                const int attach = std::max(
+                    baseInkTop, static_cast<int>(std::lround(fs * 0.48)));
+                const int gapA = std::max(1, static_cast<int>(
+                    std::lround(fs * (overbar ? 0.175 : 0.05))));
+                const int baselineY = op.base;
+                const int overTop = baselineY - (attach + gapA) - oi.b;
+                const int topShift = std::min(0, overTop);
+                const int shift = -topShift;
+                b.w = std::max(op.w, over.w) + PAD;
+                b.h = std::max(baselineY, overTop + over.h) + shift;
+                b.base = baselineY + shift;
+                b.content = op.content || over.content;
+                translate(over, (b.w - over.w) / 2, overTop + shift);
+                translate(op, (b.w - op.w) / 2, shift);
+                for (auto& op2 : over.ops) b.ops.push_back(std::move(op2));
+                for (auto& op2 : op.ops) b.ops.push_back(std::move(op2));
+                return b;
+            }
+        }
+    }
     // 重音符贴得更近（Core §3.4.2 与 TeXbook 的 accent 间距），上下限保留原间隙。
     const bool is_accent = accented_script(n, "accent");
     const int gap = is_accent ? std::max(1, fs / 18) : std::max(1, fs / 9);
