@@ -37,6 +37,10 @@ std::wstring Format(const wchar_t* fmt, ...);
 std::string ToU8(const std::wstring& s);
 std::wstring Ellipsize(widgets::Canvas& cv, const std::wstring& s, int maxW);
 
+// 一次性离屏草稿画布（量文本 / 预先算布局用；1x1 表面，不落屏）。
+// 目录栏与标签条的预排版共用同一份，别再各建一个 static 表面。
+widgets::Canvas& ScratchCanvas();
+
 // 把控件所在顶层窗口的当前表面存成 PNG（取证钩子）。
 bool DumpWindowPng(widgets::Widget* w, const std::string& utf8_path);
 

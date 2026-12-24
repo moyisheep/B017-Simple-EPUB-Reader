@@ -20,7 +20,7 @@
 #endif
 
 namespace widgets {
-namespace {
+namespace text_detail {
 
 struct TypefaceKey {
     std::wstring face;
@@ -112,7 +112,9 @@ struct GlyphRef {
     const ftface::GlyphBitmapPtr* p = nullptr;
 };
 
-}  // namespace
+}  // namespace text_detail
+
+using namespace text_detail;   // 本 TU 内部实现细节（原先靠匿名 namespace 的隐式 using）
 
 // ---------------------------------------------------------------------------
 // 文本测量 / 绘制（与 SdlCompatDraw 的算法一致：逐码点走字形缓存，物理分辨率栅格化）

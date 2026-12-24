@@ -41,9 +41,7 @@ widgets::Point from_screen(const widgets::Widget* w, widgets::Point p)
 
 widgets::Canvas& scratch_canvas()
 {
-    static SDL_Surface* surf = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA32);
-    static widgets::Canvas c(surf, 1.0);
-    return c;
+    return draw::ScratchCanvas();   // 与标签条共用同一份离屏草稿画布
 }
 
 } // namespace

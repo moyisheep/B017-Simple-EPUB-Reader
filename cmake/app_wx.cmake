@@ -18,6 +18,9 @@ if(SIMPLEADER_BUILD_WX)
         src/Widgets/Loop.cpp
         src/Widgets/Text.cpp
         src/Widgets/Window.cpp
+        src/Widgets/WindowCapture.cpp
+        src/Widgets/WindowProbe.cpp
+        src/Widgets/UiScale.cpp
         src/Widgets/SoftCanvas.cpp
         src/Widgets/TextInput.cpp
         src/Widgets/Menu.cpp

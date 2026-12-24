@@ -1,4 +1,5 @@
 // Loop.cpp —— SDL3 原生 UI 层：应用主循环 / 事件 / 定时器 / 剪贴板。
+#include "Detail.h"
 #include "Widgets.h"
 
 #include <SDL3/SDL.h>
@@ -12,10 +13,6 @@
 #include <vector>
 
 namespace widgets {
-
-// 实现在 Window.cpp（同一命名空间 widgets，外部链接）。
-bool sdlui_dispatch_event(const SDL_Event& e);
-void sdlui_paint_toplevels();
 
 std::wstring to_wide(const char* s, size_t n)
 {
@@ -114,28 +111,52 @@ bool Event::right_down() const
 }
 
 // ---- App ----
-namespace {
+// 循环状态收在 loop_state() 一处（原来散成三个文件级全局量）。
+struct LoopState {
+    std::mutex post_mtx;
+    std::deque<std::function<void()>> post;
+    std::atomic<bool> quit{false};
+};
 
-std::mutex g_post_mtx;
-std::deque<std::function<void()>> g_post;
-std::atomic<bool> g_quit{false};
+static LoopState& loop_state()
+{
+    static LoopState s;
+    return s;
+}
 
-Uint32 g_wake_event = 0;
-Uint32 g_timer_event = 0;
+static void pump_event(const SDL_Event& e)
+{
+    if (e.type == SDL_EVENT_QUIT) { loop_state().quit.store(true); return; }
+    if (e.type == SDL_EVENT_USER && e.user.code == 0x5352) {
+        auto* t = static_cast<Timer*>(e.user.data1);
+        if (t) t->fire();
+        return;
+    }
+    detail::sdlui_dispatch_event(e);
+}
 
-void drain_post()
+static void drain_post()
 {
     std::deque<std::function<void()>> local;
     {
-        std::lock_guard<std::mutex> lk(g_post_mtx);
-        local.swap(g_post);
+        std::lock_guard<std::mutex> lk(loop_state().post_mtx);
+        local.swap(loop_state().post);
     }
     for (auto& fn : local) {
         if (fn) fn();
     }
 }
 
-}  // namespace
+// 一帧：泵事件 → 回投 posted → 画面脏的顶层窗口。wait_ms>0 时先阻塞等一条事件。
+static void pump_frame(int wait_ms)
+{
+    drain_post();
+    detail::sdlui_paint_toplevels();
+    if (wait_ms <= 0) return;
+    SDL_Event e;
+    if (!SDL_WaitEventTimeout(&e, wait_ms)) return;
+    pump_event(e);
+}
 
 App& App::instance()
 {
@@ -143,12 +164,12 @@ App& App::instance()
     return app;
 }
 
-void App::quit() { g_quit.store(true); }
+void App::quit() { loop_state().quit.store(true); }
 
 void App::post(std::function<void()> fn)
 {
-    std::lock_guard<std::mutex> lk(g_post_mtx);
-    g_post.push_back(std::move(fn));
+    std::lock_guard<std::mutex> lk(loop_state().post_mtx);
+    loop_state().post.push_back(std::move(fn));
 }
 
 bool App::clipboard_text(std::wstring& out)
@@ -165,55 +186,19 @@ bool App::set_clipboard_text(const std::wstring& text)
     return SDL_SetClipboardText(to_utf8(text).c_str());
 }
 
-void App::yield()
-{
-    SDL_Event e;
-    while (SDL_PollEvent(&e)) {
-        if (e.type == SDL_EVENT_QUIT) { g_quit.store(true); continue; }
-        if (e.type == SDL_EVENT_USER && e.user.code == 0x5352) {
-            auto* t = static_cast<Timer*>(e.user.data1);
-            if (t) t->fire();
-            continue;
-        }
-        sdlui_dispatch_event(e);
-    }
-    drain_post();
-    sdlui_paint_toplevels();
-}
+void App::yield() { pump_frame(0); }
 
-// 一帧：泵事件 → 回投 posted → 画面脏的顶层窗口。
-namespace {
-void pump_event(const SDL_Event& e)
-{
-    if (e.type == SDL_EVENT_QUIT) { g_quit.store(true); return; }
-    if (e.type == SDL_EVENT_USER && e.user.code == 0x5352) {
-        auto* t = static_cast<Timer*>(e.user.data1);
-        if (t) t->fire();
-        return;
-    }
-    sdlui_dispatch_event(e);
-}
 
-void pump_once(int wait_ms)
-{
-    SDL_Event e;
-    while (SDL_PollEvent(&e)) pump_event(e);
-    drain_post();
-    sdlui_paint_toplevels();
-    if (wait_ms > 0 && SDL_WaitEventTimeout(&e, wait_ms)) {
-        pump_event(e);
-        while (SDL_PollEvent(&e)) pump_event(e);
-        drain_post();
-        sdlui_paint_toplevels();
-    }
-}
-}  // namespace
 
 int App::run()
 {
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) return 1;
-    g_quit.store(false);
-    while (!g_quit.load()) pump_once(16);
+    loop_state().quit.store(false);
+    while (!loop_state().quit.load()) {
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) pump_event(e);
+        pump_frame(16);
+    }
     SDL_Quit();
     return 0;
 }

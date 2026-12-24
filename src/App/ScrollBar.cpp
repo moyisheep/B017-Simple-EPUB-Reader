@@ -11,10 +11,7 @@
 
 namespace {
 
-widgets::Color rgba(const ColorRGBA8& c)
-{
-    return widgets::rgb(c.r, c.g, c.b, c.a);
-}
+// 颜色换算统一走 draw::Col（原先每个文件各写一份 draw::Col()）。
 
 // 矩形打点用（探针一行里给 x,y,w,h，省得脚本再拼）。
 std::string rect_text(const scrollbar::Rect& r)
@@ -120,10 +117,10 @@ public:
     {
         const ColorRGBA8& bg = theme::current().window_bg;
         const ColorRGBA8& fg = theme::current().text_primary;
-        c.clear(rgba(theme::mix_rgb(bg, fg, 0.10f)));
+        c.clear(draw::Col(theme::mix_rgb(bg, fg, 0.10f)));
         const widgets::Size sz = client_size();
         c.set_font(hint_font());
-        c.set_text_color(rgba(fg));
+        c.set_text_color(draw::Col(fg));
         const int lineH = line_height(c);
         int y = 5;
         for (const std::wstring& l : m_lines) {
@@ -330,7 +327,7 @@ void ScrollBar::on_paint(widgets::Canvas& c)
 void ScrollBar::paint(widgets::Canvas& c)
 {
     const theme::ThemeTokens& tk = theme::current();
-    c.clear(rgba(tk.window_bg));
+    c.clear(draw::Col(tk.window_bg));
 
     const scrollbar::Geometry g = geometry();
     if (!g.visible) return;

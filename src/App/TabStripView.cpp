@@ -29,8 +29,7 @@ widgets::Font TabStripView::base_font() const
 
 widgets::Canvas& TabStripView::scratch_canvas() const
 {
-    static Scratch s;
-    return *s.canvas;
+    return draw::ScratchCanvas();   // 与目录栏共用同一份离屏草稿画布
 }
 
 void TabStripView::on_paint(widgets::Canvas& c)

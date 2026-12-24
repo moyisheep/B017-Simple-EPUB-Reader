@@ -17,10 +17,7 @@
 
 namespace {
 
-widgets::Color rgba(const ColorRGBA8& c)
-{
-    return widgets::rgb(c.r, c.g, c.b, c.a);
-}
+// 颜色换算统一走 draw::Col（原先每个文件各写一份 draw::Col()）。
 
 // 顶级标题 / 条目标签的助记符：单个 & 后字符为大写 ASCII 字母时返回之。
 wchar_t mnemonic_char(const std::wstring& raw)
@@ -448,10 +445,10 @@ private:
         const theme::ThemeTokens& tk = theme::current();
         const widgets::Size sz(m_clientW, m_clientH);
         const theme::SurfaceSpec spec = theme::surface_spec(tk, theme::Elevation::Overlay);
-        c.set_brush(rgba(tk.window_bg));
+        c.set_brush(draw::Col(tk.window_bg));
         c.fill_rect(widgets::Rect(0, 0, sz.x, sz.y));
-        c.set_pen(rgba(spec.border), 1);
-        c.set_brush(rgba(spec.fill));
+        c.set_pen(draw::Col(spec.border), 1);
+        c.set_brush(draw::Col(spec.fill));
         c.fill_round(widgets::Rect(0, 0, sz.x, sz.y), dip(kPopupCornerDip));
         c.stroke_round(widgets::Rect(0, 0, sz.x, sz.y), dip(kPopupCornerDip));
 
@@ -463,11 +460,11 @@ private:
         const int arrowW = dip(16);
         const int sepHalf = dip(chrome_metrics::popup_sep_pad_y_dip);
         const int sepInset = dip(chrome_metrics::popup_sep_pad_x_dip);
-        const widgets::Color cBg = rgba(spec.fill);
-        const widgets::Color cText = rgba(tk.text_primary);
-        const widgets::Color cDim = rgba(tk.text_muted);
-        const widgets::Color cHot = rgba(tk.hover_bg);
-        const widgets::Color cAccent = rgba(tk.accent);
+        const widgets::Color cBg = draw::Col(spec.fill);
+        const widgets::Color cText = draw::Col(tk.text_primary);
+        const widgets::Color cDim = draw::Col(tk.text_muted);
+        const widgets::Color cHot = draw::Col(tk.hover_bg);
+        const widgets::Color cAccent = draw::Col(tk.accent);
         widgets::Font shortFont = menu_text_font(chrome_metrics::popup_shortcut_text_dip);
         const int textX = padX + iconW + gap;
         const int shortcutRight = sz.x - padX;
@@ -482,7 +479,7 @@ private:
             if (top + r.rect.height < 0 || top > sz.y) continue;
             if (r.separator) {
                 const int y = top + sepHalf;
-                c.set_pen(rgba(tk.border), 1);
+                c.set_pen(draw::Col(tk.border), 1);
                 c.line(sepInset, y, sz.x - sepInset, y);
                 continue;
             }
@@ -532,7 +529,7 @@ private:
             c.line(1, 1, sz.x - 1, 1);
         }
         if (m_scroll < m_maxScroll) {
-            c.set_pen(rgba(tk.track_bg), 1);
+            c.set_pen(draw::Col(tk.track_bg), 1);
             c.line(1, sz.y - 2, sz.x - 1, sz.y - 2);
         }
     }
@@ -1001,14 +998,14 @@ void MenuBar::on_paint(widgets::Canvas& c)
 {
     const theme::ThemeTokens& tk = theme::current();
     const widgets::Size sz = client_size();
-    c.clear(rgba(tk.window_bg));
+    c.clear(draw::Col(tk.window_bg));
     c.set_font(menu_text_font(kMenuTextDip));
 
-    const widgets::Color cIdle = rgba(tk.text_secondary);
-    const widgets::Color cHotText = rgba(tk.text_primary);
-    const widgets::Color cHoverBg = rgba(tk.hover_bg);
-    const widgets::Color cOpenBg = rgba(tk.border);
-    const widgets::Color cFocus = rgba(tk.focus_ring);
+    const widgets::Color cIdle = draw::Col(tk.text_secondary);
+    const widgets::Color cHotText = draw::Col(tk.text_primary);
+    const widgets::Color cHoverBg = draw::Col(tk.hover_bg);
+    const widgets::Color cOpenBg = draw::Col(tk.border);
+    const widgets::Color cFocus = draw::Col(tk.focus_ring);
     const bool showMn = MnemonicVisible();
     const int midY = sz.y / 2;
     const int pillY = 2;
@@ -1036,7 +1033,7 @@ void MenuBar::on_paint(widgets::Canvas& c)
             c.line(x0, uy, std::max(x0 + 1, x1 - 1), uy);
         }
     }
-    c.set_pen(rgba(tk.border), 1);
+    c.set_pen(draw::Col(tk.border), 1);
     c.line(0, sz.y - 1, sz.x, sz.y - 1);
     if (has_focus() && m_hover >= 0 && m_hover < static_cast<int>(m_entries.size())) {
         const widgets::Rect& r = m_entries[static_cast<size_t>(m_hover)].rect;

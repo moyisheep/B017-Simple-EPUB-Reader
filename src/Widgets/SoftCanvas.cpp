@@ -5,7 +5,7 @@
 #include <cmath>
 #include <cstring>
 
-namespace {
+namespace soft_detail {
 inline int div255(int x) { return (x + 128 + ((x + 128) >> 8)) >> 8; }
 inline int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
@@ -40,7 +40,9 @@ inline double edgeCoverage(double insideDistance) {
     const double cov = 0.5 + insideDistance;
     return cov < 0.0 ? 0.0 : (cov > 1.0 ? 1.0 : cov);
 }
-} // namespace
+}  // namespace soft_detail
+
+using namespace soft_detail;   // 本 TU 内部实现细节（原先靠匿名 namespace 的隐式 using）
 
 SoftCanvas::SoftCanvas(int w, int h) { resize(w, h); }
 

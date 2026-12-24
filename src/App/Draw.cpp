@@ -1,5 +1,6 @@
 // Draw.cpp —— 见 UiKit.height。
 #include "Draw.h"
+#include <SDL3/SDL.h>
 #include "../Core/Theme.h"
 
 #include <algorithm>
@@ -8,6 +9,18 @@
 #include <cmath>
 
 namespace draw {
+
+widgets::Canvas& ScratchCanvas()
+{
+    struct Scratch {
+        SDL_Surface* surface = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA32);
+        widgets::Canvas* canvas = new widgets::Canvas(surface, 1.0);
+        ~Scratch() { delete canvas; if (surface) SDL_DestroySurface(surface); }
+    };
+    static Scratch s;
+    return *s.canvas;
+}
+
 
 widgets::Color Col(const ColorRGBA8& c)
 {
