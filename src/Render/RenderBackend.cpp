@@ -5,6 +5,7 @@
 #include "RenderInterfaces.h"
 #include "FontConfig.h"
 #include "SdlBackend.h"
+#include "../Core/TextUtil.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -17,18 +18,7 @@ namespace {
 
 std::string xml_escape(const std::string& s)
 {
-    std::string o;
-    o.reserve(s.size());
-    for (char c : s) {
-        switch (c) {
-        case '&': o += "&amp;"; break;
-        case '<': o += "&lt;"; break;
-        case '>': o += "&gt;"; break;
-        case '"': o += "&quot;"; break;
-        default: o += c;
-        }
-    }
-    return o;
+    return textutil::escape_html(s, textutil::HtmlEscape::Attribute);
 }
 
 } // namespace

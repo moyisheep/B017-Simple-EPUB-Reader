@@ -1448,7 +1448,7 @@ void on_paint_impl(wxPaintEvent&) {
                 int tx = 0, ty = 24;
                 int textW = 0, textH = 0;
                 if (showText) {
-                    dc.SetFont(uikit::Font(13.0));
+                    dc.SetFont(uikit::FontPx(17));
                     const wxSize ts = dc.GetTextExtent(line);
                     textW = ts.x;
                     textH = ts.y;
@@ -1507,7 +1507,7 @@ void on_paint_impl(wxPaintEvent&) {
             ? wxString::FromUTF8("正在打开…")
             : wxString::FromUTF8("正在打开《") + name + wxString::FromUTF8("》…");
         dc.SetTextForeground(uikit::Col(theme::current().text_secondary));
-        dc.SetFont(uikit::Font(13.0));
+        dc.SetFont(uikit::FontPx(17));
         dc.SetBackgroundMode(wxBRUSHSTYLE_TRANSPARENT);
         const wxSize ts = dc.GetTextExtent(line);
         dc.DrawText(line, std::max(0, (w - ts.x) / 2), 24);

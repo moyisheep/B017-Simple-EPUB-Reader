@@ -1,5 +1,6 @@
 // UiKit.cpp —— 见 UiKit.h。
 #include "UiKit.h"
+#include "../Core/Theme.h"
 
 #include <wx/graphics.h>
 #include <wx/dcclient.h>
@@ -27,6 +28,11 @@ wxColour Mix(const ColorRGBA8& a, const ColorRGBA8& b, int pctB)
                     mix(a.a, b.a));
 }
 
+
+wxColour OnAccent(const theme::ThemeTokens& t)
+{
+    return Col(t.window_bg);
+}
 
 wxFont FontPx(int px, bool bold)
 {
@@ -64,18 +70,28 @@ void ApplyAppIcon(wxTopLevelWindow* win)
     if (bundle.GetIconCount() > 0) win->SetIcons(bundle);
 }
 
-wxString Ellipsize(wxDC& dc, const wxString& s, int maxW)
+namespace {
+
+// 尾部省略的唯一实现（wxDC 直测 / Canvas 按字体测两条入口共用）。
+// 省略号用 U+2026 构造：本仓 wxT(x) 是 L##x（src/Platform/SdlCompat/wx/sr_base.h:30），
+// wxT("\xE2\x80\xA6") 会得到宽字符 U+00E2/U+0080/U+00A6（表头「PRINCIPLES Oâ」的成因）。
+template <typename Measure>
+wxString EllipsizeBy(const wxString& s, int maxW, Measure measure)
 {
     if (maxW <= 0) return wxEmptyString;
-    // 省略号必须是 U+2026 的 UTF-8 三字节（0xE2 0x80 0xA6）。本仓 wxT(x) 是 L##x
-    // （src/Platform/SdlCompat/wx/sr_base.h:30），若用 wxT 包住这三个字节常量，
-    // 会得到宽字符 U+00E2/U+0080/U+00A6，屏幕上就是「â」+ 控制符 —— 表头「PRINCIPLES Oâ」的成因。
-    if (dc.GetTextExtent(s).x <= maxW) return s;
+    if (measure(s).x <= maxW) return s;
     wxString out = s;
-    while (out.length() > 1 &&
-           dc.GetTextExtent(out + wxString::FromUTF8("\xE2\x80\xA6")).x > maxW)
+    const wxString ell(wxUniChar(0x2026));
+    while (out.length() > 1 && measure(out + ell).x > maxW)
         out.RemoveLast();
-    return out + wxString::FromUTF8("\xE2\x80\xA6");
+    return out + ell;
+}
+
+} // namespace
+
+wxString Ellipsize(wxDC& dc, const wxString& s, int maxW)
+{
+    return EllipsizeBy(s, maxW, [&dc](const wxString& t) { return dc.GetTextExtent(t); });
 }
 
 // ---------------------------------------------------------------------------
@@ -256,13 +272,7 @@ wxSize Canvas::Measure(const wxString& s, const wxFont& f)
 
 wxString Ellipsize(Canvas& cv, const wxString& s, const wxFont& f, int maxW)
 {
-    if (maxW <= 0) return wxEmptyString;
-    if (cv.Measure(s, f).x <= maxW) return s;
-    wxString out = s;
-    const wxString ell(wxUniChar(0x2026));
-    while (out.length() > 1 && cv.Measure(out + ell, f).x > maxW)
-        out.RemoveLast();
-    return out + ell;
+    return EllipsizeBy(s, maxW, [&cv, &f](const wxString& t) { return cv.Measure(t, f); });
 }
 
 int DrawPreedit(Canvas& cv, int x, int y, const wxString& preedit, const wxFont& f,

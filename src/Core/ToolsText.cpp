@@ -1,6 +1,7 @@
 // E2 拆分：可移植纯算法实现（docs/analysis/03 步骤 2 的 tools_text.cpp）。
 // 三平台可编译：仅标准库 + litehtml/gumbo/blake3；Win32 平台件见 tools_win.cpp。
 #include "Tools.h"
+#include "TextUtil.h"
 
 #include <algorithm>
 #include <chrono>
@@ -82,20 +83,10 @@ void LogPtrint(std::string txt)
     std::cout << txt;
 }
 
-// HTML 转义辅助函数
+// HTML 转义辅助函数：实现见 Core/TextUtil.h（全仓唯一；单引号统一 &#39;，
+// 旧版这里写 &apos; 与其余 9 处漂移，已在 SIMP-109 并回）。
 std::string _escape_html(const std::string& s) {
-    std::ostringstream oss;
-    for (char c : s) {
-        switch (c) {
-        case '&':  oss << "&amp;";  break;
-        case '<':  oss << "&lt;";   break;
-        case '>':  oss << "&gt;";   break;
-        case '"':  oss << "&quot;"; break;
-        case '\'': oss << "&apos;"; break;
-        default:   oss << c;       break;
-        }
-    }
-    return oss.str();
+    return textutil::escape_html(s);
 }
 
 // 转换为小写函数

@@ -381,7 +381,7 @@ void wxLogError(const wxString& fmt, const T& first, const Rest&... rest) {
 
 class wxControlBase {
 public:
-    static wxString Ellipsize(const wxString& label, const wxDC& dc, int mode, int maxWidth);
+
 };
 
 inline void wxYield() { if (wxTheApp) wxTheApp->Yield(); }

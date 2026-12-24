@@ -1185,29 +1185,6 @@ int wxSystemSettings::GetMetric(int index)
     return 0;
 }
 
-wxString wxControlBase::Ellipsize(const wxString& label, const wxDC& dc, int mode, int maxWidth)
-{
-    (void)mode;
-    if (maxWidth <= 0) return wxEmptyString;
-    if (dc.GetTextExtent(label).x <= maxWidth) return label;
-    const wxString ell(wxUniChar(0x2026));
-    const std::wstring& s = label.wstr();
-    size_t lo = 0, hi = s.size();
-    wxString best;
-    while (lo <= hi) {
-        const size_t mid = (lo + hi) / 2;
-        wxString cand(s.substr(0, mid) + ell.wstr());
-        if (dc.GetTextExtent(cand).x <= maxWidth) {
-            best = cand;
-            lo = mid + 1;
-        } else {
-            if (mid == 0) break;
-            hi = mid - 1;
-        }
-    }
-    return best;
-}
-
 // ---- plat 导出（测试用钩子）----
 
 long long plat::take_measure_cache_misses() { return g_measure_misses.exchange(0); }

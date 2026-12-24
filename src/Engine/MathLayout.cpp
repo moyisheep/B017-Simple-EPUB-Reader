@@ -1,5 +1,6 @@
 // MathLayout.cpp —— 见 MathLayout.h。零平台 / 零后端依赖。
 #include "MathLayout.h"
+#include "../Core/TextUtil.h"
 
 #include <algorithm>
 #include <cctype>
@@ -36,18 +37,7 @@ std::string b64_encode(const std::string& in) {
 }
 
 std::string xml_escape(const std::string& s) {
-    std::string o;
-    o.reserve(s.size());
-    for (char c : s) {
-        switch (c) {
-            case '&': o += "&amp;"; break;
-            case '<': o += "&lt;"; break;
-            case '>': o += "&gt;"; break;
-            case '"': o += "&quot;"; break;
-            default: o.push_back(c);
-        }
-    }
-    return o;
+    return textutil::escape_html(s, textutil::HtmlEscape::Attribute);
 }
 
 // 粗略字宽（px）：ASCII 字母数字偏窄，运算符中等，非 ASCII 宽字。

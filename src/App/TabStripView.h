@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "../Core/Theme.h"
+#include "UiKit.h"
 #include "WidgetState.h"
 
 class TabStripView : public wxPanel {
@@ -141,8 +142,8 @@ private:
             dc.SetFont(active ? bold : base);
             dc.SetTextForeground(col(active ? tk.text_primary : sty.text));
             int closeW = m_titles.size() > 1 ? CloseZoneW() : 0;
-            const wxString label = wxControlBase::Ellipsize(
-                m_titles[static_cast<size_t>(i)], dc, wxELLIPSIZE_END,
+            const wxString label = uikit::Ellipsize(
+                dc, m_titles[static_cast<size_t>(i)],
                 std::max(10, r.width - TabPadX() * 2 - closeW));
             dc.DrawText(label, r.x + TabPadX(), (r.height - textH) / 2);
 

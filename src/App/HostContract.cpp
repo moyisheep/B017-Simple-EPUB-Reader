@@ -2121,13 +2121,6 @@ private:
         Refresh(false);
     }
 
-    static wxColour OnAccent(const theme::ThemeTokens& t)
-    {
-        const double lum = (0.2126 * t.accent.r + 0.7152 * t.accent.g +
-                            0.0722 * t.accent.b) / 255.0;
-        return lum > 0.62 ? uikit::Col(t.text_primary) : wxColour(255, 255, 255);
-    }
-
     void OnMotion(wxMouseEvent& e)
     {
         Compute();

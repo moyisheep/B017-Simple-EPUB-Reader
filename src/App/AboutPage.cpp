@@ -5,6 +5,7 @@
 #include "AboutPage.h"
 
 #include "../Core/Lang.h"
+#include "../Core/TextUtil.h"
 #include "../Platform/Platform.h"
 #include "UiPages.h"
 
@@ -31,19 +32,7 @@ namespace {
 
 std::string escape_html(const std::string& s)
 {
-    std::string out;
-    out.reserve(s.size());
-    for (char c : s) {
-        switch (c) {
-            case '&':  out += "&amp;";  break;
-            case '<':  out += "&lt;";   break;
-            case '>':  out += "&gt;";   break;
-            case '"':  out += "&quot;"; break;
-            case '\'': out += "&#39;";  break;
-            default:   out += c;        break;
-        }
-    }
-    return out;
+    return textutil::escape_html(s);
 }
 
 std::string attribution_from_notice_text(const std::string& notice)

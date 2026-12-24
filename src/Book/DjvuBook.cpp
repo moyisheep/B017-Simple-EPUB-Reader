@@ -1,4 +1,5 @@
 #include "DjvuBook.h"
+#include "../Core/TextUtil.h"
 #include "../Core/OpenStages.h"   // 开书分段计时：解包段打点
 #include "../Platform/CachePolicy.h"
 #include "OnDemand.h"
@@ -1326,18 +1327,7 @@ void DjVuBook::build_package() {
 // ==================== 页面渲染 ====================
 
 std::string DjVuBook::escape_html(const std::string& in) {
-    std::string out;
-    out.reserve(in.size());
-    for (char c : in) {
-        switch (c) {
-        case '&': out += "&amp;"; break;
-        case '<': out += "&lt;"; break;
-        case '>': out += "&gt;"; break;
-        case '"': out += "&quot;"; break;
-        default: out += c;
-        }
-    }
-    return out;
+    return textutil::escape_html(in, textutil::HtmlEscape::Attribute);
 }
 
 std::string DjVuBook::render_page_html(size_t page_index) const {

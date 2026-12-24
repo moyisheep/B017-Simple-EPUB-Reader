@@ -32,7 +32,7 @@ double px(double design_px) { return design_px * 0.75; }   // 1 px = 0.75 pt @ 9
 
 wxFont weight_font(double design_px, int weight)
 {
-    wxFont f = uikit::Font(px(design_px));
+    wxFont f = uikit::FontPx(static_cast<int>(design_px + 0.5));
     f.SetWeight(weight);
     return f;
 }

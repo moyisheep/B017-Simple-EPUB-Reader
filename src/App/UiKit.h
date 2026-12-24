@@ -17,9 +17,15 @@
 
 #include "../Core/ColorTypes.h"
 
+namespace theme { struct ThemeTokens; }
+
 namespace uikit {
 
 wxColour Col(const ColorRGBA8& c);
+// accent 底上的文字色：design-spec §1「反色文字取 bg」＝窗口底色；与 HTML 侧
+// （.sr-btn-primary / hero-cta 用 color: var(--sr-bg)）同一口径，三套主题 + 高对比
+// 主题下对 accent 的对比度都 ≥ 4.8（旧亮度判据在 Ink 1.90 / Contrast 1.55 不达标）。
+wxColour OnAccent(const theme::ThemeTokens& t);
 // pctB: 0..100，b 的混合占比。
 wxColour Mix(const ColorRGBA8& a, const ColorRGBA8& b, int pctB);
 

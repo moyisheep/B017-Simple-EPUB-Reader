@@ -51,12 +51,6 @@ std::string Tr(const char* key, const char* fallback)
     return std::string(lang::tr_or(key, fallback));
 }
 
-wxColour OnAccent(const theme::ThemeTokens& t)
-{
-    const double lum = (0.2126 * t.accent.r + 0.7152 * t.accent.g + 0.0722 * t.accent.b) / 255.0;
-    return lum > 0.62 ? Col(t.text_primary) : wxColour(255, 255, 255);
-}
-
 // 行尾避头标点：中文句读/闭括号不单独落到下一行行首。
 bool IsClosingPunct(wxUniChar ch)
 {
@@ -1011,7 +1005,7 @@ private:
         const wxSize ext = cv.Measure(U8(Tr("dlg.prefs.close", "完成")), f);
         cv.Text(U8(Tr("dlg.prefs.close", "完成")),
                 doneRect_.x + (doneRect_.width - ext.x) / 2,
-                doneRect_.y + (doneRect_.height - ext.y) / 2, f, OnAccent(t));
+                doneRect_.y + (doneRect_.height - ext.y) / 2, f, uikit::OnAccent(t));
     }
 
     void DrawItem(uikit::Canvas& cv, int idx, const theme::ThemeTokens& t, const wxSize& sz)
