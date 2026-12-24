@@ -1361,9 +1361,9 @@ Data build_error_data(const notify::LoadFailureInfo& failure)
     Data d;
     d.kind = kPageError;
     d.eyebrow = std::string(lang::tr_or("msg.err_state_prefix", "错误")) + " · " +
-                std::string(lang::tr_or("msg.err_state_kind", copy.state));
-    d.title = std::string(lang::tr_or("msg.err_title", copy.title));
-    d.body = std::string(copy.desc);
+                std::string(lang::tr_or(copy.stateKey, copy.stateDef));
+    d.title = std::string(lang::tr_or(copy.titleKey, copy.titleDef));
+    d.body = std::string(lang::tr_or(copy.descKey, copy.descDef));
     d.cause = std::string(lang::tr_or("msg.err.cause_label", "可能原因")) + "：" +
               std::string(lang::tr_or(copy.causeKey, copy.causeDef));
     const std::string shown = errorreport::shorten_path(failure.file);
