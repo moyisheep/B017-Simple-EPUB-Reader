@@ -32,6 +32,7 @@ add_executable(test_html_panel
     src/App/AboutPage.cpp
     src/App/UiPages.cpp
     src/Core/Lang.cpp
+    src/Core/Theme.cpp          # UiCss 经 theme::mix_rgb 取派生色（同 test_ui_css）
 )
 target_include_directories(test_html_panel PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/App

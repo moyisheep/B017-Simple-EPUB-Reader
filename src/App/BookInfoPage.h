@@ -236,7 +236,7 @@ inline LabelSet labels(bool english)
 // 19 个 bookfmt::k* 能力键的双语文案（Book.h 实际定义 19 个；按 key 映射）。
 // use_lang=true 时优先取 lang 表的 bookfmt.<key>；缺键时回退内建双语表
 // （无头测试用 use_lang=false，不依赖运行目录下有没有 lang/ 文件）。
-inline const char* feature_label(const std::string& key, bool english, bool use_lang = true)
+inline const char* feature_label(const std::string& key, bool english = false, bool use_lang = true)
 {
     struct Entry { const char* key; const char* zh; const char* en; };
     static const Entry kTable[] = {
