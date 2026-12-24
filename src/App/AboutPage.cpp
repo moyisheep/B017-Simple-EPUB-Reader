@@ -7,7 +7,7 @@
 #include "../Core/Lang.h"
 #include "../Core/TextUtil.h"
 #include "../Platform/Platform.h"
-#include "UiPages.h"
+#include "PageTemplates.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -250,8 +250,8 @@ std::string about_page_html(const AboutVars& v)
 {
     // 模板唯一来源：<exe>/ui/pages/about.html（源码 assets/ui/pages/about.html）。
     // 所有动态字段统一转义——调用方即使传入 <script> 也不会注入 DOM。
-    const std::string tpl = ui_pages::load("about");
-    std::string out = ui_pages::render(tpl, "{{title}}", {
+    const std::string tpl = page_templates::load("about");
+    std::string out = page_templates::render(tpl, "{{title}}", {
         {"lang",              escape_html(v.lang)},
         {"title",             escape_html(v.title)},
         {"version_label",     escape_html(v.version_label)},
@@ -267,7 +267,7 @@ std::string about_page_html(const AboutVars& v)
         {"notice",            escape_html(v.notice)},
         {"copyright",         escape_html(v.copyright)},
     });
-    if (out.empty()) return ui_pages::missing_page("about");
+    if (out.empty()) return page_templates::missing_page("about");
     return out;
 }
 

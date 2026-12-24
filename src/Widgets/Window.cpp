@@ -343,16 +343,17 @@ void Widget::close()
 // ---------------------------------------------------------------------------
 // 绘制管线：每个顶层窗口一帧（脏才画）→ 转进 SDL 表面 → UpdateWindowSurfaceRects
 // ---------------------------------------------------------------------------
-static void paint_widget(Widget* w, Canvas& c, int ox, int oy)
+// 坐标系说明：SoftCanvas 的 translate 是「累加」的（tx_ += dx），所以每一层只平移
+// 自己相对父的位移；clip 必须在本层平移之前、以父坐标系给出（set_clip 会 save）。
+// 之前把「绝对坐标」当位移逐层 translate，实测下推了两级（目录栏内容整体低 56 px）。
+static void paint_widget(Widget* w, Canvas& c)
 {
     if (!w->visible()) return;
-    const int x = ox + w->rect().x;
-    const int y = oy + w->rect().y;
-    c.set_clip(Rect(x, y, w->rect().w, w->rect().h));
-    c.translate(x, y);
+    const Rect r = w->rect();
+    c.set_clip(r);
+    c.translate(r.x, r.y);
     w->on_paint(c);
-    for (Widget* ch : w->children())
-        paint_widget(ch, c, x, y);
+    for (Widget* ch : w->children()) paint_widget(ch, c);
     c.clear_clip();
 }
 
@@ -384,9 +385,10 @@ void paint_top(Widget* t)
     if (!im->canvas) im->canvas = std::make_unique<Canvas>(im->surface, im->scale);
     Canvas& c = *im->canvas;
     c.clear(SDL_Color{0, 0, 0, 255});
-    // 顶层控件的 rect 是「窗口在屏幕上的位置」，不能当画笔原点平移（否则整棵树被
-    // 窗口坐标再推一遍，实测 (256,28) 全窗错位）。
-    paint_widget(t, c, -t->rect().x, -t->rect().y);
+    // 顶层控件的 rect 是「窗口在屏幕上的位置」不是客户区几何：它自己按客户区原点画，
+    // 子窗再按各自 rect（相对父）逐层平移。
+    t->on_paint(c);
+    for (Widget* ch : t->children()) paint_widget(ch, c);
     // 画布（RGBA straight）→ SDL 表面
     c.present(im->surface);
     SDL_UpdateWindowSurface(im->window);

@@ -80,7 +80,7 @@ unsigned effect_of(StateField f)
     case StateField::Continuous:
         return kEffectRelayout | kEffectMeasure | kEffectView;
     // 界面缩放：1 CSS px 折多少设备像素 → 视口 DIP 变化 → 重排 + 视图重组。
-    case StateField::UiScale:
+    case StateField::WindowScale:
         return kEffectRelayout | kEffectView;
     case StateField::CssEnabled:
         return kEffectRelayout | kEffectMeasure;
@@ -109,7 +109,7 @@ const char* field_name(StateField f)
     case StateField::LayoutMode: return "layout_mode";
     case StateField::Vertical: return "vertical";
     case StateField::Continuous: return "continuous";
-    case StateField::UiScale: return "ui_scale";
+    case StateField::WindowScale: return "ui_scale";
     case StateField::CssEnabled: return "css_enabled";
     case StateField::Count: break;
     }
@@ -166,7 +166,7 @@ StateMask ReadingValues::diff(const ReadingValues& o) const
     if (layout_mode != o.layout_mode) m |= field_bit(StateField::LayoutMode);
     if (vertical != o.vertical) m |= field_bit(StateField::Vertical);
     if (continuous != o.continuous) m |= field_bit(StateField::Continuous);
-    if (ui_scale != o.ui_scale) m |= field_bit(StateField::UiScale);
+    if (ui_scale != o.ui_scale) m |= field_bit(StateField::WindowScale);
     if (css_enabled != o.css_enabled) m |= field_bit(StateField::CssEnabled);
     return m;
 }

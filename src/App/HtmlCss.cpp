@@ -1,4 +1,4 @@
-// UiCss.cpp —— 共享 UI 样式片段实现（见 UiCss.height）。
+// HtmlCss.cpp —— 共享 UI 样式片段实现（见 HtmlCss.height）。
 //
 // 设计口径（静墨 Quiet Ink）：
 //   · 层级靠字号/字重/留白/1px 细线，不靠色块；accent 只用于进度、选中、焦点。
@@ -7,7 +7,7 @@
 //
 // 样式外置（方案 1a）：运行时优先读 <exe>/ui/base.css 与 <exe>/ui/<page>.css，
 // 改风格只需替换部署目录下的 CSS；base.css 缺失时回退下方内置副本。
-#include "UiCss.h"
+#include "HtmlCss.h"
 #include "DesignMetrics.h"
 
 #include "../Core/Theme.h"
@@ -22,7 +22,7 @@
 #include <mutex>
 #include <string>
 
-namespace ui_css {
+namespace html_css {
 
 namespace {
 
@@ -218,4 +218,4 @@ std::string base()
     return kBuiltinBase;
 }
 
-} // namespace ui_css
+} // namespace html_css

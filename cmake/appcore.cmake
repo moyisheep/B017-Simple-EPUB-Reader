@@ -19,16 +19,16 @@ set(APPCORE_SOURCES
     src/App/HomepageTemplate.cpp
     src/App/HtmlPanel.cpp
     src/App/MathElement.cpp
-    src/App/UiCss.cpp
+    src/App/HtmlCss.cpp
     src/App/WidgetState.cpp
-    src/App/UiPages.cpp
+    src/App/PageTemplates.cpp
     src/App/ShortcutHelp.cpp
     src/App/Commands.cpp
     src/App/KeyMap.cpp
     src/App/PaletteCatalog.cpp
     src/App/HostImageUtil.cpp
     src/App/JobQueue.cpp
-    src/App/UiStateStore.cpp
+    src/App/StateStore.cpp
     src/App/MruStore.cpp
     src/App/Timer.cpp
     src/App/ChapterTextCache.cpp

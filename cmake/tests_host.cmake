@@ -14,7 +14,7 @@ add_test(NAME utf COMMAND test_utf)
 add_executable(test_settings_toml
     tests/unit/test_settings_toml.cpp
     src/App/AppSettings.cpp
-    src/App/UiStateStore.cpp
+    src/App/StateStore.cpp
     src/Book/StatsCsv.cpp
     src/Render/ReadingState.cpp   # AppSettings::reading_values() 依赖（纯标准库）
 )
@@ -257,7 +257,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(test_linux_book_smoke
         tests/unit/test_linux_book_smoke.cpp
         src/App/AppSettings.cpp
-        src/App/UiStateStore.cpp
+        src/App/StateStore.cpp
         src/Book/StatsCsv.cpp
         src/Render/ReadingState.cpp
     )
@@ -402,7 +402,7 @@ add_test(NAME recorder_corrupt COMMAND test_recorder_corrupt)
 add_executable(test_settings_recovery
     tests/unit/test_settings_recovery.cpp
     src/App/AppSettings.cpp
-    src/App/UiStateStore.cpp
+    src/App/StateStore.cpp
     src/Book/StatsCsv.cpp
 )
 target_include_directories(test_settings_recovery PRIVATE

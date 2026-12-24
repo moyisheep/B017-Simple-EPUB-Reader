@@ -4,7 +4,7 @@
 //   3) 极简口径：无渐变、无阴影。
 //   4) 幂等：两次调用结果一致。
 
-#include "../App/UiCss.h"
+#include "../App/HtmlCss.h"
 #include "../Core/Theme.h"
 
 #include <cstdio>
@@ -22,10 +22,10 @@ static bool contains(const std::string& s, const char* needle)
 
 int main()
 {
-    const std::string css = ui_css::base();
+    const std::string css = html_css::base();
 
     CHECK(!css.empty());
-    CHECK(css == ui_css::base());   // 幂等
+    CHECK(css == html_css::base());   // 幂等
 
     // 1) 类名齐全
     const char* const kClasses[] = {
@@ -95,12 +95,12 @@ int main()
         t.content_bg = Color4F{ 1.f, 1.f, 1.f, 1.f };
         t.bg_elevated = ColorRGBA8::rgb(250, 250, 250);
         t.focus_ring = ColorRGBA8::rgb(60, 60, 60);
-        const std::string vars = ui_css::theme_vars(t);
+        const std::string vars = html_css::theme_vars(t);
         CHECK(contains(vars, "--sr-card:#FAFAFA;"));
         CHECK(!contains(vars, "--sr-card:#FFFFFF;"));   // content_bg 不得再进 --sr-card
         CHECK(contains(vars, "--sr-ring:#3C3C3C;"));
     }
 
-    if (g_fail == 0) std::printf("test_ui_css: OK\n");
+    if (g_fail == 0) std::printf("test_html_css: OK\n");
     return g_fail == 0 ? 0 : 1;
 }

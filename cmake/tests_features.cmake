@@ -28,11 +28,11 @@ endif()
 add_executable(test_html_panel
     tests/unit/test_html_panel.cpp
     src/App/HtmlPanel.cpp
-    src/App/UiCss.cpp
+    src/App/HtmlCss.cpp
     src/App/AboutPage.cpp
-    src/App/UiPages.cpp
+    src/App/PageTemplates.cpp
     src/Core/Lang.cpp
-    src/Core/Theme.cpp          # UiCss 经 theme::mix_rgb 取派生色（同 test_ui_css）
+    src/Core/Theme.cpp          # HtmlCss 经 theme::mix_rgb 取派生色（同 test_html_css）
 )
 target_include_directories(test_html_panel PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/App
@@ -61,7 +61,7 @@ add_test(NAME html_panel COMMAND test_html_panel)
 add_executable(test_inner_scroll
     tests/unit/test_inner_scroll.cpp
     src/App/HtmlPanel.cpp
-    src/App/UiCss.cpp
+    src/App/HtmlCss.cpp
 )
 target_include_directories(test_inner_scroll PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/App
@@ -164,17 +164,17 @@ target_compile_features(test_image_scaler PRIVATE cxx_std_17)
 add_test(NAME image_scaler COMMAND test_image_scaler)
 
 # UI 重设计批 1：共享 UI CSS 片段守护（纯标准库，零 wx）。
-add_executable(test_ui_css
-    tests/unit/test_ui_css.cpp
-    src/App/UiCss.cpp
-    src/Core/Theme.cpp          # UiCss 经 theme::mix_rgb 取派生色
+add_executable(test_html_css
+    tests/unit/test_html_css.cpp
+    src/App/HtmlCss.cpp
+    src/Core/Theme.cpp          # HtmlCss 经 theme::mix_rgb 取派生色
 )
-target_include_directories(test_ui_css PRIVATE
+target_include_directories(test_html_css PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/App
 )
-target_link_libraries(test_ui_css PRIVATE platform)
-target_compile_features(test_ui_css PRIVATE cxx_std_17)
-add_test(NAME ui_css COMMAND test_ui_css)
+target_link_libraries(test_html_css PRIVATE platform)
+target_compile_features(test_html_css PRIVATE cxx_std_17)
+add_test(NAME html_css COMMAND test_html_css)
 
 # SIMP-18 S1：统计异步装载的代次作废（快速连开多本时只允许最后一次落地）。
 add_executable(test_stats_load_gate
@@ -206,16 +206,16 @@ target_compile_features(test_stat_number_format PRIVATE cxx_std_17)
 add_test(NAME stat_number_format COMMAND test_stat_number_format)
 
 # 方案 1b：页面模板渲染（{{var}} 单次替换、缺标记兜底、提示页）。
-add_executable(test_ui_pages
-    tests/unit/test_ui_pages.cpp
-    src/App/UiPages.cpp
+add_executable(test_page_templates
+    tests/unit/test_page_templates.cpp
+    src/App/PageTemplates.cpp
 )
-target_include_directories(test_ui_pages PRIVATE
+target_include_directories(test_page_templates PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/App
 )
-target_link_libraries(test_ui_pages PRIVATE platform)
-target_compile_features(test_ui_pages PRIVATE cxx_std_17)
-add_test(NAME ui_pages COMMAND test_ui_pages)
+target_link_libraries(test_page_templates PRIVATE platform)
+target_compile_features(test_page_templates PRIVATE cxx_std_17)
+add_test(NAME page_templates COMMAND test_page_templates)
 
 # E 轨道：错误报告格式化（错误码/阶段/文件/细节 → 文本与 HTML 片段，纯标准库）。
 add_executable(test_error_report

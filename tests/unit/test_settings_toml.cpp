@@ -819,7 +819,7 @@ void dump_child_log(const std::string& log)
 }  // namespace
 
 // 句柄时序（不是判据放宽）：AppSettings 内部的 UI 状态库是**进程级静态单例**
-// （`UiStateStore::get()` → State.db，WAL），其 SQLite 句柄活到进程退出。若在同一进程里
+// （`StateStore::get()` → State.db，WAL），其 SQLite 句柄活到进程退出。若在同一进程里
 // `remove_all`，会撞 `ERROR_SHARING_VIOLATION`（ec=32）——那是"句柄还没释放"，不是
 // "测试没清干净"，把它判红属假红（2026-12-21 S1 树上连跑两次稳定复现）。
 // 因此：用例本体放进子进程跑，父进程等它退出（OS 回收句柄）再删目录并断言 gone=1。

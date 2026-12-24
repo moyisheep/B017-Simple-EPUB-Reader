@@ -88,7 +88,7 @@ std::string render(const std::string& tpl, const Vars& v)
     replace_all(out, "{{empty_block}}", v.emptyBlock);
     replace_all(out, "{{recent_block}}", v.recentBlock);
     replace_all(out, "{{theme_vars}}", v.themeVars);
-    replace_all(out, "{{ui_css}}", v.uiCss);
+    replace_all(out, "{{html_css}}", v.uiCss);
     replace_all(out, "{{hint}}", v.hint);
     replace_all(out, "{{brand_mark}}", v.brandMark);
     return out;

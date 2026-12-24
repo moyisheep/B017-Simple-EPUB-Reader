@@ -53,7 +53,7 @@ enum class StateField : std::uint8_t {
     LayoutMode,         // 页布局四模式（单页/双页/书籍/漫画）
     Vertical,           // 竖排
     Continuous,         // 连续/分页
-    UiScale,            // 界面缩放（DIP 换算）
+    WindowScale,            // 界面缩放（DIP 换算）
     CssEnabled,         // 书内 CSS 总开关
     Count
 };

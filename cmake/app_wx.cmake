@@ -20,7 +20,7 @@ if(SIMPLEADER_BUILD_WX)
         src/Widgets/Window.cpp
         src/Widgets/WindowCapture.cpp
         src/Widgets/WindowProbe.cpp
-        src/Widgets/UiScale.cpp
+        src/Widgets/WindowScale.cpp
         src/Widgets/SoftCanvas.cpp
         src/Widgets/TextInput.cpp
         src/Widgets/Menu.cpp
@@ -140,7 +140,7 @@ if(SIMPLEADER_BUILD_WX)
             src/App/HostNav.cpp
             src/App/HostPaint.cpp
             src/App/JobQueue.cpp
-            src/App/UiStateStore.cpp
+            src/App/StateStore.cpp
             src/App/BookCache.cpp
         src/App/ChapterTextCache.cpp
             src/App/OpenController.cpp
@@ -153,7 +153,7 @@ if(SIMPLEADER_BUILD_WX)
             src/App/HostImageUtil.cpp
             src/App/HostInternal.h
             src/App/JobQueue.h
-            src/App/UiStateStore.h
+            src/App/StateStore.h
             src/App/BookCache.h
             src/App/HostImageUtil.h
             src/App/WxPortableHost.h)

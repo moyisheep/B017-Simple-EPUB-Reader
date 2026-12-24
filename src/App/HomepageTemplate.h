@@ -68,7 +68,7 @@ struct Vars {
     std::string actionsBlock;
     std::string emptyBlock;
     std::string recentBlock;
-    // 样式片段（UI 重设计批 2）：:root 变量块 + 共享 UI CSS（ui_css::base()）。
+    // 样式片段（UI 重设计批 2）：:root 变量块 + 共享 UI CSS（html_css::base()）。
     std::string themeVars;
     std::string uiCss;
     // 报头品牌标记 HTML 片段（纯 CSS 强调色书脊，无图片资源）

@@ -315,7 +315,7 @@ std::string fingerprint_for(const Wire& w, reading::StateField f)
         v.continuous = true;
         return std::to_string(w.key(base)) + " | " + std::to_string(w.key(v));
     }
-    case reading::StateField::UiScale: {
+    case reading::StateField::WindowScale: {
         v.ui_scale = 125;
         return std::to_string(w.key(base)) + " | " + std::to_string(w.key(v));
     }
@@ -443,7 +443,7 @@ int main(int argc, char** argv)
             case reading::StateField::LayoutMode: v.layout_mode += 1; break;
             case reading::StateField::Vertical: v.vertical = !v.vertical; break;
             case reading::StateField::Continuous: v.continuous = !v.continuous; break;
-            case reading::StateField::UiScale: v.ui_scale += 25; break;
+            case reading::StateField::WindowScale: v.ui_scale += 25; break;
             case reading::StateField::CssEnabled: v.css_enabled = !v.css_enabled; break;
             case reading::StateField::Count: break;
             }

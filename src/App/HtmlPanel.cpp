@@ -5,7 +5,7 @@
 // （HeadlessRenderer.cpp:20 HeadlessDocContainerT 的教训）。
 // ============================================================
 #include "HtmlPanel.h"
-#include "UiCss.h"
+#include "HtmlCss.h"
 #include "../Core/TextUtil.h"
 #include "../Render/LitehtmlClip.h"
 #include "../Render/LitehtmlContainerBase.h"
@@ -400,7 +400,7 @@ std::string theme_css(const ThemeVars& v)
     css += "}";
     // 共享 UI 样式片段（批 2）：所有 HtmlPanel 页面自动获得统一基础排版与
     // .sr-* 通用类，页面模板只需写结构，不必各自重复 CSS。
-    css += ui_css::base();
+    css += html_css::base();
     return css;
 }
 

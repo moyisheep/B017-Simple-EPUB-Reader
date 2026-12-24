@@ -1,4 +1,4 @@
-// UiCss.height —— 共享 UI 样式片段（HTML 页面层）。
+// HtmlCss.height —— 共享 UI 样式片段（HTML 页面层）。
 //
 // 设计口径（UI 重设计批 1）：
 //   · 三层背景：--sr-bg（窗口/面板）→ --sr-inset（分组/状态栏）→ --sr-card（正文/控件内）
@@ -16,7 +16,7 @@
 
 namespace theme { struct ThemeTokens; }
 
-namespace ui_css {
+namespace html_css {
 
 // 主题 CSS 变量的**唯一出口**（设计规范 docs/design/ui-style.md §4.3）。
 // 任何 HTML 页面都不得自造 --sr-* 值；新增变量只改这里。
@@ -37,4 +37,4 @@ std::string base();
 // 两色线性混合：k=0 取 a、k=1 取 b，超出 [0,1] 自动夹紧（控件状态派生色用，§12.1）。
 // 纯函数、无 I/O，便于单测；不从任何地方读主题，调用方显式传色。
 
-} // namespace ui_css
+} // namespace html_css

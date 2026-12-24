@@ -1,4 +1,4 @@
-#include "UiPages.h"
+#include "PageTemplates.h"
 #include "../Core/TextUtil.h"
 
 #include "../Platform/Platform.h"
@@ -10,7 +10,7 @@
 #include <map>
 #include <mutex>
 
-namespace ui_pages {
+namespace page_templates {
 
 namespace {
 
@@ -128,4 +128,4 @@ std::string missing_page(const std::string& name)
     return html;
 }
 
-} // namespace ui_pages
+} // namespace page_templates

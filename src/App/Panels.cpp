@@ -4,8 +4,8 @@
 #include "AboutPage.h"                // HtmlWindow 展示页：关于页 HTML 模板
 #include "BookInfoPage.h"             // HtmlWindow 展示页：书籍特性页 HTML 模板（header-only）
 #include "HtmlPanelWx.h"              // HtmlWindow 展示页：wxPanel 外壳
-#include "UiCss.h"                   // 共享 UI 样式片段（首页直接注入）
-#include "UiPages.h"                // 运行时页面模板（方案 1b）
+#include "HtmlCss.h"                   // 共享 UI 样式片段（首页直接注入）
+#include "PageTemplates.h"                // 运行时页面模板（方案 1b）
 #include "AccelDefs.h"               // 快捷键帮助：默认手势表
 #include "ShortcutHelp.h"            // 快捷键帮助：汇总行模型
 #include "../Book/ChapterStats.h"    // 统计页：当前书章节时长聚合
@@ -407,10 +407,10 @@ std::string compose_homepage_html()
     v.card   = hex4f(tok.content_bg);
     v.inset  = hex8(tok.status_bg);
     v.hover  = hex8(tok.hover_bg);
-    // 样式片段：唯一出口是 ui_css::theme_vars()（规范 §4.3）。
+    // 样式片段：唯一出口是 html_css::theme_vars()（规范 §4.3）。
     // 页面不再自造 --sr-* 组合，新增变量只改那一处。
-    v.themeVars = ui_css::theme_vars(tok);
-    v.uiCss = ui_css::base();
+    v.themeVars = html_css::theme_vars(tok);
+    v.uiCss = html_css::base();
     v.brandMark = app_brand_mark_html();
 
     const bool en = (g_cfg.ui_lang == 2);
@@ -663,9 +663,9 @@ std::string render_error_page(int errorKind, const std::string& bodyText,
             ? std::string()
             : "<span class=\"k\">" + escape_html(labelFile) + "：</span>" +
                   "<span class=\"v\">" + escape_html(shownPath) + "</span>";
-    std::string html = ui_pages::render(ui_pages::load("error"), "{{eyebrow}}", {
-        {"base_css", ui_css::base()},
-        {"theme_vars", ui_css::theme_vars(theme::current())},
+    std::string html = page_templates::render(page_templates::load("error"), "{{eyebrow}}", {
+        {"base_css", html_css::base()},
+        {"theme_vars", html_css::theme_vars(theme::current())},
         {"pad_top", std::to_string(pad_top)},
         {"eyebrow", escape_html(state)},
         {"title", escape_html(std::string(lang::tr_or(copy.titleKey, copy.titleDef)))},
@@ -685,7 +685,7 @@ std::string render_error_page(int errorKind, const std::string& bodyText,
         {"retry_class", shownPath.empty() ? std::string("sr-btn sr-btn-hidden")
                                           : std::string("sr-btn sr-btn-primary")},
     });
-    if (html.empty()) return ui_pages::missing_page("error");
+    if (html.empty()) return page_templates::missing_page("error");
     return html;
 }
 
@@ -709,8 +709,8 @@ std::string compose_error_html(const notify::LoadFailureInfo& failure)
 // 显示显式提示，不再回退主页伪装成「打开失败/无书」，避免加重空白困惑。
 std::string compose_empty_chapter_html()
 {
-    std::string html = ui_pages::render(ui_pages::load("empty-chapter"), "{{text}}", {
-        {"base_css", ui_css::base()},
+    std::string html = page_templates::render(page_templates::load("empty-chapter"), "{{text}}", {
+        {"base_css", html_css::base()},
         {"eyebrow", std::string(lang::tr_or("chapter.empty.eyebrow", "空章节"))},
         {"title", std::string(lang::tr_or("chapter.empty.title", "本章无内容"))},
         {"text", std::string(lang::tr_or("chapter.empty.text",
@@ -718,7 +718,7 @@ std::string compose_empty_chapter_html()
         {"prev", std::string(lang::tr_or("chapter.empty.prev", "上一章"))},
         {"next", std::string(lang::tr_or("chapter.empty.next", "下一章"))},
     });
-    if (html.empty()) return ui_pages::missing_page("empty-chapter");
+    if (html.empty()) return page_templates::missing_page("empty-chapter");
     return html;
 }
 
@@ -1049,13 +1049,13 @@ void show_about_detail(const std::string& which)
         const std::string notice_text = aboutpage::notice_text_from_file();
         if (!notice_text.empty()) body = notice_text;
     }
-    std::string html = ui_pages::render(ui_pages::load("about-detail"), "{{body}}", {
+    std::string html = page_templates::render(page_templates::load("about-detail"), "{{body}}", {
         {"lang", std::string(english ? lang::kEnUS : lang::kZhCN)},
         {"title", title},
         {"body", htmlpanel::escape_html(body)},
         {"back", esc("about.back")},
     });
-    if (html.empty()) html = ui_pages::missing_page("about-detail");
+    if (html.empty()) html = page_templates::missing_page("about-detail");
     g_displayPanel->set_html(html, kDisplayCss);
 }
 
@@ -1176,7 +1176,7 @@ std::string shortcut_help_html()
     }
 
     const std::string count_text = std::to_string(rows.size());
-    std::string html = ui_pages::render(ui_pages::load("shortcut-help"), "{{rows}}", {
+    std::string html = page_templates::render(page_templates::load("shortcut-help"), "{{rows}}", {
         {"lang", lang::current_code()},
         {"title", tr_or_esc("shortcut.help.title", "快捷键帮助")},
         {"count", htmlpanel::escape_html(count_text)},
@@ -1187,7 +1187,7 @@ std::string shortcut_help_html()
         {"col_source", tr_or_esc("shortcut.help.col.source", "来源")},
         {"rows", body},
     });
-    if (html.empty()) return ui_pages::missing_page("shortcut-help");
+    if (html.empty()) return page_templates::missing_page("shortcut-help");
     return html;
 }
 
@@ -1348,7 +1348,7 @@ std::string custom_theme_html()
     auto tr_or_esc = [](const char* key, const char* fallback) {
         return htmlpanel::escape_html(std::string(lang::tr_or(key, fallback)));
     };
-    std::string html = ui_pages::render(ui_pages::load("custom-theme"), "{{tc_preview}}", {
+    std::string html = page_templates::render(page_templates::load("custom-theme"), "{{tc_preview}}", {
         {"lang", lang::current_code()},
         {"title", tr_or_esc("theme.custom.title", "自定义主题")},
         {"hint", tr_or_esc("theme.custom.hint",
@@ -1366,7 +1366,7 @@ std::string custom_theme_html()
         {"apply", tr_or_esc("theme.custom.apply", "应用并保存")},
         {"cancel", tr_or_esc("dlg.cancel", "取消")},
     });
-    if (html.empty()) return ui_pages::missing_page("custom-theme");
+    if (html.empty()) return page_templates::missing_page("custom-theme");
     return html;
 }
 

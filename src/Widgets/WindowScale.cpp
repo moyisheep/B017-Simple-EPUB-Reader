@@ -1,4 +1,4 @@
-// UiScale.cpp —— plat::ui_scale 家族（界面缩放倍率）。
+// WindowScale.cpp —— plat::ui_scale 家族（界面缩放倍率）。
 //
 // 口径：显式倍率（设置页「界面缩放」）优先；否则取主窗当前用的倍率
 // （窗口表面像素 / 布局 DIP）；都没有窗口时退到主显示器 content scale。

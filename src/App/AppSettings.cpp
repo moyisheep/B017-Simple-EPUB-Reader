@@ -2,7 +2,7 @@
 #include <string>
 #include <iostream>
 #include <ctime>
-#include "UiStateStore.h"   // C3：tabs/toc_state 迁出 TOML，落 State.db + GC
+#include "StateStore.h"   // C3：tabs/toc_state 迁出 TOML，落 State.db + GC
 
 // 全局设置持久化：TOML（toml++ v3.4.0 单头，third_party/tomlpp/toml.hpp）。
 // 结构沿用原 INI 的 section/键名（view/comic/typography/window/theme/statusbar）。
@@ -820,7 +820,7 @@ void AppSettings::load_global()
     book_layer_active = false;
 
     // C3：State.db 为 tabs/toc_state 权威；TOML 旧键仅作一次性迁移源。
-    auto& store = ui_portable::UiStateStore::get();
+    auto& store = ui_portable::StateStore::get();
     std::string tabsText;
     if (store.get("tabs", tabsText)) {
         std::vector<TabSession> loaded;
@@ -865,7 +865,7 @@ void AppSettings::save_global(bool includeState)
 
     if (!includeState) return;
     // C3：状态写 State.db；toc_state 只保留最新 64 本（与宿主内存上限一致）。
-    auto& store = ui_portable::UiStateStore::get();
+    auto& store = ui_portable::StateStore::get();
     store.put("tabs", serialize_tabs(tabs));
     for (const auto& [k, ids] : toc_state)
         store.put("toc/" + k, serialize_ids(ids));

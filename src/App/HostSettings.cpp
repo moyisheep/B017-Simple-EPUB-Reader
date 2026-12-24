@@ -421,7 +421,7 @@ int settings_reading_avail_width()
 }
 
 // 界面缩放下拉的取值序列：0 = 跟随系统，其余为替换系统缩放的绝对倍率。
-static const int kUiScalePercent[6] = { 0, 100, 125, 150, 175, 200 };
+static const int kWindowScalePercent[6] = { 0, 100, 125, 150, 175, 200 };
 
 namespace {
 // 中文字族档位的字面名。雅黑是默认：宋体系在 16px/1.25 下笔画只有 1px 宽，
@@ -464,7 +464,7 @@ int cycle_current_index(const std::string& id)
     if (id == "bgMode") return std::clamp(g_cfg.bg_image_mode, 0, 2);
     if (id == "uiScale") {
         for (int i = 0; i < 6; ++i)
-            if (kUiScalePercent[i] == g_cfg.ui_scale) return i;
+            if (kWindowScalePercent[i] == g_cfg.ui_scale) return i;
         return 0;
     }
     if (id == "imageDim") return std::clamp(g_cfg.image_dim, 0, 2);
@@ -504,7 +504,7 @@ int apply_cycle_index(const std::string& id, int index)
     } else if (id == "uiScale") {
         // 界面缩放只改「1 CSS px 折多少设备像素」：立即生效（窗口物理像素不变，
         // DIP 视口按倍率变化 → 布局重算、像素缓存按 dsf 自然失效），不重启。
-        g_cfg.ui_scale = kUiScalePercent[std::clamp(index, 0, 5)];
+        g_cfg.ui_scale = kWindowScalePercent[std::clamp(index, 0, 5)];
         plat::apply_ui_scale(g_cfg.ui_scale >= 100 ? g_cfg.ui_scale / 100.0 : 0.0);
         eff |= kSetEffectRelayout;
     } else if (id == "imageDim") {

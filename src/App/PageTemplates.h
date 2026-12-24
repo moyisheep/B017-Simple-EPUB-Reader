@@ -1,4 +1,4 @@
-// UiPages.height —— 静态页面模板（方案 1b）。
+// PageTemplates.height —— 静态页面模板（方案 1b）。
 //
 // 页面字面量迁至 <exe>/ui/pages/<name>.html（源码 assets/ui/pages），运行时读取，
 // 改版式/文案无需重编译。动态内容（版本号、错误文案、快捷键表等）由调用方
@@ -9,7 +9,7 @@
 #include <utility>
 #include <vector>
 
-namespace ui_pages {
+namespace page_templates {
 
 // 读取 <exe>/ui/pages/<name>.html；缺失返回空串。name 仅允许 [a-z0-9_-]。
 std::string load(const std::string& name);
@@ -22,4 +22,4 @@ std::string render(const std::string& tpl, const char* required_marker,
 // 模板缺失提示页：显示页面名与期望路径，便于定位部署问题。
 std::string missing_page(const std::string& name);
 
-} // namespace ui_pages
+} // namespace page_templates

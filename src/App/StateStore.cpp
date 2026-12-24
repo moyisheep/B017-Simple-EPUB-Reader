@@ -1,5 +1,5 @@
 // C3：UI 状态库实现（State.db，WAL；与 setting.toml 同目录）。
-#include "UiStateStore.h"
+#include "StateStore.h"
 
 #include "../Platform/Platform.h"
 
@@ -21,17 +21,17 @@ int64_t now_us() {
 
 } // namespace
 
-UiStateStore& UiStateStore::get() {
-    static UiStateStore s;
+StateStore& StateStore::get() {
+    static StateStore s;
     return s;
 }
 
-void UiStateStore::close_locked() {
+void StateStore::close_locked() {
     db_.close();
     path_.clear();
 }
 
-void UiStateStore::ensure_open_locked() {
+void StateStore::ensure_open_locked() {
     const std::string want = plat::config_dir() + "State.db";
     if (db_ && path_ == want) return;
     close_locked();
@@ -51,7 +51,7 @@ void UiStateStore::ensure_open_locked() {
     path_ = want;
 }
 
-bool UiStateStore::put(const std::string& key, const std::string& value) {
+bool StateStore::put(const std::string& key, const std::string& value) {
     std::lock_guard<std::mutex> lk(mu_);
     ensure_open_locked();
     if (!db_) return false;
@@ -67,7 +67,7 @@ bool UiStateStore::put(const std::string& key, const std::string& value) {
     return st.step() == SQLITE_DONE;
 }
 
-bool UiStateStore::get(const std::string& key, std::string& out) {
+bool StateStore::get(const std::string& key, std::string& out) {
     std::lock_guard<std::mutex> lk(mu_);
     ensure_open_locked();
     if (!db_) return false;
@@ -80,7 +80,7 @@ bool UiStateStore::get(const std::string& key, std::string& out) {
     return true;
 }
 
-bool UiStateStore::erase(const std::string& key) {
+bool StateStore::erase(const std::string& key) {
     std::lock_guard<std::mutex> lk(mu_);
     ensure_open_locked();
     if (!db_) return false;
@@ -91,7 +91,7 @@ bool UiStateStore::erase(const std::string& key) {
     return st.step() == SQLITE_DONE;
 }
 
-void UiStateStore::for_each_prefix(
+void StateStore::for_each_prefix(
     const std::string& prefix,
     const std::function<void(const std::string&, const std::string&)>& fn) {
     std::vector<std::pair<std::string, std::string>> rows;
@@ -111,7 +111,7 @@ void UiStateStore::for_each_prefix(
     for (const auto& [k, v] : rows) fn(k, v);
 }
 
-int UiStateStore::prune_prefix(const std::string& prefix, int keep) {
+int StateStore::prune_prefix(const std::string& prefix, int keep) {
     if (keep <= 0) return 0;
     std::lock_guard<std::mutex> lk(mu_);
     ensure_open_locked();
