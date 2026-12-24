@@ -1105,15 +1105,59 @@ void show_about_page()
     g_displayDlg->Raise();
 }
 
+namespace {
+
+// 书语言（<html lang> / 元数据片段）：只读已解析的 OCF meta，不重开文件、不重解析。
+std::string active_book_language(Book* book)
+{
+    if (!book) return {};
+    const auto& meta = book->get_ocf_package().meta;
+    for (const char* key : { "dc:language", "language", "lang" }) {
+        const auto it = meta.find(key);
+        if (it != meta.end() && !it->second.empty()) return it->second;
+    }
+    return {};
+}
+
+// 「复制解析明细」的剪贴板文本：只拼装已在内存的 raw_info，不触发解析。
+std::string book_info_copy_text(const BookFormatInfo& info)
+{
+    std::string out;
+    if (!info.format_name.empty()) out += info.format_name;
+    if (!info.format_version.empty()) {
+        if (!out.empty()) out += ' ';
+        out += info.format_version;
+    }
+    if (!out.empty()) out += '\n';
+    for (const auto& kv : info.raw_info) out += kv.first + "\t" + kv.second + "\n";
+    return out;
+}
+
+} // namespace
+
 void show_book_info_page()
 {
     BookFormatInfo info;
-    if (g_host.active->book) info = g_host.active->book->format_info();  // 空态由模板安全渲染
+    std::string book_lang;
+    if (g_host.active->book) {
+        info = g_host.active->book->format_info();  // 空态由模板安全渲染
+        book_lang = active_book_language(g_host.active->book.get());
+    }
 
     HtmlPanel* panel = ensure_display_dialog(std::string(lang::tr("ui.bookinfo.title")));
     if (!panel) return;
-    panel->set_html(bookinfopage::book_info_page_html(info), kDisplayCss);
-    panel->on_link_click(nullptr);   // 本页无 sr:// 链接
+    panel->set_html(bookinfopage::book_info_page_html(info, book_lang, false), kDisplayCss);
+    panel->on_link_click([info, book_lang](const std::string& href) {
+        if (href != "sr://bookinfo/copy") return;
+        const std::string text = book_info_copy_text(info);
+        if (wxTheClipboard->Open()) {
+            wxTheClipboard->SetData(new wxTextDataObject(wxString::FromUTF8(text)));
+            wxTheClipboard->Close();
+        }
+        if (g_displayPanel)
+            g_displayPanel->set_html(
+                bookinfopage::book_info_page_html(info, book_lang, true), kDisplayCss);
+    });
     panel->refresh_theme();
     g_displayDlg->Show();
     g_displayDlg->Raise();
@@ -1348,6 +1392,17 @@ bool dump_settings_page_png(const std::string& path_utf8, int scroll_y, int page
 bool dump_about_page_png(const std::string& path_utf8, int w, int h)
 {
     if (!g_displayPanel) show_about_page();
+    if (!g_displayDlg || !g_displayPanel) return false;
+    if (w > 0 && h > 0) g_displayDlg->SetSize(w, h);
+    g_displayDlg->Layout();
+    g_displayPanel->refresh_theme();
+    g_displayDlg->Show();
+    return g_displayPanel->core().save_png(path_utf8);
+}
+
+bool dump_book_info_page_png(const std::string& path_utf8, int w, int h)
+{
+    show_book_info_page();
     if (!g_displayDlg || !g_displayPanel) return false;
     if (w > 0 && h > 0) g_displayDlg->SetSize(w, h);
     g_displayDlg->Layout();

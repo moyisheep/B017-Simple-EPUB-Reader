@@ -501,6 +501,25 @@ void poll_hooks_part4(const std::string& dir)
             std::filesystem::remove(dir + "sr_test_aboutpage.txt", hookEc);
             if (!out.empty()) dump_about_page_png(out, w, h);
         }
+        // 书籍特性页 PNG（SIMP-111）：与 aboutpage 同协议（路径 / 宽 / 高）。
+        // 输出同目录旁 sr_test_bookinfo_result.txt（ok/bytes，证明落盘的新文件）。
+        if (std::filesystem::exists(dir + "sr_test_bookinfo.txt")) {
+            std::string out;
+            int w = 0, h = 0;
+            { std::ifstream f(dir + "sr_test_bookinfo.txt");
+              std::getline(f, out); f >> w >> h; }
+            while (!out.empty() && (out.back() == '\r' || out.back() == '\n')) out.pop_back();
+            std::filesystem::remove(dir + "sr_test_bookinfo.txt", hookEc);
+            bool ok = false;
+            if (!out.empty()) ok = dump_book_info_page_png(out, w, h);
+            std::ofstream rd(dir + "sr_test_bookinfo_result.txt", std::ios::trunc);
+            if (rd) {
+                std::error_code ec;
+                const auto bytes = std::filesystem::exists(out, ec)
+                    ? std::filesystem::file_size(out, ec) : 0;
+                rd << "ok=" << (ok ? 1 : 0) << " bytes=" << bytes << " out=" << out << std::endl;
+            }
+        }
         // 合成结果取证：把顶层窗口表面（用户所见，含所有子窗底色）写成 PNG。
         // 首行 = 绝对输出路径。像素等价回归用：同一二进制跑 SR_PAINT_BGFILL=always / smart
         // 两个状态，逐字节比较必须相同。

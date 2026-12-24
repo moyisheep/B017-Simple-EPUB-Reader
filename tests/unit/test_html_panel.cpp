@@ -16,8 +16,10 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <string>
 #include "TempDir.h"
 
@@ -482,6 +484,178 @@ static void test_book_info_page()
     CHECK(contains(zh, "OPF version"));
     CHECK(contains(en, "spine"));
     CHECK(contains(en, "v3"));
+
+    // ---- SIMP-111 A 类：字号 ⊆ 8 档、圆角 ⊆ 6 档、间距在刻度上 ----
+    // 反臂：把 11px 改回来（或任何越档字号/圆角）此断言必红。
+    {
+        const std::set<int> kFontTiers = { 30, 26, 22, 20, 15, 13, 12, 10 };
+        const std::set<int> kRadii = { 0, 4, 6, 12, 999 };
+        const std::string t(tpl);
+        std::size_t p = 0;
+        int font_seen = 0, radius_seen = 0;
+        while ((p = t.find("font-size:", p)) != std::string::npos) {
+            p += 10;
+            const int px = std::atoi(t.c_str() + p);
+            CHECK(kFontTiers.count(px) == 1);
+            ++font_seen;
+        }
+        p = 0;
+        while ((p = t.find("border-radius:", p)) != std::string::npos) {
+            p += 14;
+            const int r = std::atoi(t.c_str() + p);
+            CHECK(kRadii.count(r) == 1);
+            ++radius_seen;
+        }
+        CHECK(font_seen >= 6);
+        CHECK(radius_seen >= 1);
+
+        CHECK(!contains(t, "font-size:11px"));
+        CHECK(!contains(t, "padding:6px"));
+        CHECK(!contains(t, "margin-left:6px"));
+        CHECK(!contains(t, "padding:3px 10px"));
+        CHECK(!contains(t, "word-break:break-all"));
+        CHECK(contains(t, "padding:8px 0"));
+        CHECK(contains(t, "padding:4px 12px"));
+        CHECK(contains(t, ".sr-section{font-size:15px;font-weight:600;"));
+        CHECK(contains(t, "overflow-wrap:anywhere"));
+        CHECK(contains(t, "ul.tags code{font-size:12px;color:var(--sr-text2);margin-left:8px;}"));
+    }
+
+    // ---- SIMP-111：19 颗胶囊按 ≤4 组、每组 ≤6 颗 ----
+    {
+        BookFormatInfo all;
+        all.format_name = "EPUB";
+        all.format_version = "v3";
+        for (const char* key : kKeys) all.features.push_back(key);
+        const std::string h = bookinfopage::book_info_page_html(all, true);
+        int groups = 0, total_items = 0;
+        std::size_t p = 0;
+        while ((p = h.find("<ul class=\"tags\">", p)) != std::string::npos) {
+            ++groups;
+            const std::size_t end = h.find("</ul>", p);
+            CHECK(end != std::string::npos);
+            int items = 0;
+            std::size_t q = p;
+            while (end != std::string::npos &&
+                   (q = h.find("<li>", q)) != std::string::npos && q < end) {
+                ++items;
+                q += 4;
+            }
+            CHECK(items > 0 && items <= 6);
+            total_items += items;
+            p = (end == std::string::npos) ? h.size() : end + 5;
+        }
+        CHECK(groups >= 1 && groups <= 4);
+        CHECK(total_items == static_cast<int>(sizeof(kKeys) / sizeof(kKeys[0])));
+        for (const char* g : { "Content &amp; parsing", "Reading layout",
+                               "Resources &amp; styling", "Text &amp; language" }) {
+            CHECK(contains(h, g));
+        }
+        // 已知特性胶囊只显示本地化标签（机器键不再与解析明细重复）。
+        CHECK(!contains(h, "<code>text_zones</code>"));
+        CHECK(contains(h, "<span>Text zones (selectable)</span>"));
+    }
+
+    // ---- SIMP-111 A8：未知机器键只在胶囊里出现一次（<code>），不重复标签 ----
+    {
+        BookFormatInfo u;
+        u.format_name = "EPUB";
+        u.features = { "weird<script>" };
+        const std::string h = bookinfopage::book_info_page_html(u, true);
+        CHECK(!contains(h, "<script>"));
+        CHECK(contains(h, "<li><code>weird&lt;script&gt;</code></li>"));
+    }
+
+    // ---- SIMP-111 A11：空值三态（无法读取 / 未提供 / 不适用）各有可见差异 ----
+    {
+        const std::string unreadable_zh = bookinfopage::book_info_page_html(BookFormatInfo{}, false);
+        BookFormatInfo epub_noversion;
+        epub_noversion.format_name = "EPUB";
+        const std::string missing_zh = bookinfopage::book_info_page_html(epub_noversion, false);
+        BookFormatInfo cbz;
+        cbz.format_name = "CBZ";
+        const std::string na_zh = bookinfopage::book_info_page_html(cbz, false);
+        CHECK(contains(unreadable_zh, "无法读取"));
+        CHECK(contains(missing_zh, "未提供"));
+        CHECK(contains(na_zh, "不适用"));
+        CHECK(unreadable_zh != missing_zh);
+        CHECK(missing_zh != na_zh);
+        CHECK(unreadable_zh != na_zh);
+        CHECK(!contains(na_zh, ">无<"));
+
+        const std::string unreadable_en = bookinfopage::book_info_page_html(BookFormatInfo{}, true);
+        CHECK(contains(unreadable_en, "Unreadable"));
+        const std::string missing_en = bookinfopage::book_info_page_html(epub_noversion, true);
+        CHECK(contains(missing_en, "Not provided"));
+        const std::string na_en = bookinfopage::book_info_page_html(cbz, true);
+        CHECK(contains(na_en, "Not applicable"));
+
+        // raw_info 的空值也显式写「未提供」，不渲染成空白单元格。
+        BookFormatInfo emptyraw;
+        emptyraw.format_name = "EPUB";
+        emptyraw.raw_info["publisher"] = "";
+        const std::string raw_zh = bookinfopage::book_info_page_html(emptyraw, false);
+        CHECK(contains(raw_zh, "<span class=\"state\">未提供</span>"));
+    }
+
+    // ---- SIMP-111 A10：长 raw 值截断到 120 码点并以 U+2026 收尾 ----
+    {
+        BookFormatInfo longinfo;
+        longinfo.format_name = "EPUB";
+        longinfo.raw_info["long_value"] = std::string(200, 'A');
+        const std::string h = bookinfopage::book_info_page_html(longinfo, true);
+        CHECK(contains(h, "\xE2\x80\xA6"));
+        CHECK(!contains(h, std::string(200, 'A')));
+        CHECK(contains(h, std::string(120, 'A') + "\xE2\x80\xA6"));
+    }
+
+    // ---- SIMP-111 A9：<html lang> 用书语言而非 UI 语言 ----
+    {
+        const std::string ja = bookinfopage::book_info_page_html(info, false, "ja");
+        CHECK(contains(ja, "<html lang=\"ja\">"));
+    }
+
+    // 取证：设了 SR_BOOKINFO_PNG_DIR 时把三态各渲染一张 PNG（仅本地取证用）。
+    {
+        const char* out_dir = std::getenv("SR_BOOKINFO_PNG_DIR");
+        if (out_dir && *out_dir) {
+            struct Shot { const char* name; const BookFormatInfo& info; };
+            BookFormatInfo unreadable;
+            BookFormatInfo missing;
+            missing.format_name = "EPUB";
+            missing.raw_info["publisher"] = "";
+            BookFormatInfo na;
+            na.format_name = "CBZ";
+            const Shot shots[] = {
+                { "state_unreadable.png", unreadable },
+                { "state_not_provided.png", missing },
+                { "state_not_applicable.png", na },
+            };
+            for (const auto& shot : shots) {
+                htmlpanel::HtmlDocumentView view(600, 420);
+                view.set_theme_variables(light_vars());
+                const std::string html =
+                    bookinfopage::book_info_page_html(shot.info, false, "zh-CN");
+                if (view.set_html(html)) {
+                    const std::string path = std::string(out_dir) + "/" + shot.name;
+                    CHECK(view.save_png(path));
+                }
+            }
+        }
+    }
+
+    // ---- SIMP-111：只读「复制解析明细」（纯文字、不执行解析）；词表禁用 ----
+    {
+        CHECK(contains(tpl, "sr://bookinfo/copy"));
+        CHECK(contains(zh, "复制解析明细"));
+        CHECK(contains(en, "Copy parser details"));
+        for (const std::string& out : { zh, en, std::string(tpl) }) {
+            CHECK(!contains(out, "重建"));
+            CHECK(!contains(out, "修复"));
+            CHECK(!contains(out, "重新"));
+            CHECK(!contains(out, "导出"));
+        }
+    }
 
     // 转义：用户数据（格式名 / raw_info 键值）不得原样落入 DOM。
     BookFormatInfo evil;

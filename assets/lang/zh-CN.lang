@@ -581,6 +581,15 @@ ui.bookinfo.no_features|当前解析器未报告已识别特性。
 ui.bookinfo.raw|解析详情
 ui.bookinfo.no_raw|无解析器原始数据。
 ui.bookinfo.footer|SimpleReader —— 本地阅读，自由阅读。
+ui.bookinfo.not_provided|未提供
+ui.bookinfo.not_applicable|不适用
+ui.bookinfo.unreadable|无法读取
+ui.bookinfo.copy|复制解析明细
+ui.bookinfo.copied|已复制
+ui.bookinfo.group_content|内容与解析
+ui.bookinfo.group_layout|阅读布局
+ui.bookinfo.group_resources|资源与样式
+ui.bookinfo.group_text|文本与语言
 menu.tools.bookinfo|书籍特性
 stats.tab.html|数据速览
 stats.html.no_books|暂无阅读数据。
