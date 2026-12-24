@@ -55,6 +55,10 @@ public:
     void draw_text(litehtml::uint_ptr hFont, const char* text,
                    const litehtml::web_color& color,
                    const litehtml::position& pos) override;
+    void draw_text_vertical(litehtml::uint_ptr hFont, std::uint32_t cp,
+                            std::uint32_t gid, int form,
+                            const litehtml::web_color& color,
+                            const litehtml::position& pos) override;
 
     void draw_image(const litehtml::background_layer& layer, const std::string& key,
                     const std::uint8_t* rgba, std::size_t stride,

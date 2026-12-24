@@ -883,6 +883,99 @@ float shape_width(FT_Face face, const char* text, std::size_t n, float px)
     return w;
 }
 
+namespace {
+int encode_utf8_cp(std::uint32_t cp, char* out)
+{
+    if (cp < 0x80) { out[0] = static_cast<char>(cp); return 1; }
+    if (cp < 0x800) {
+        out[0] = static_cast<char>(0xC0 | (cp >> 6));
+        out[1] = static_cast<char>(0x80 | (cp & 0x3F));
+        return 2;
+    }
+    if (cp < 0x10000) {
+        out[0] = static_cast<char>(0xE0 | (cp >> 12));
+        out[1] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out[2] = static_cast<char>(0x80 | (cp & 0x3F));
+        return 3;
+    }
+    out[0] = static_cast<char>(0xF0 | (cp >> 18));
+    out[1] = static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+    out[2] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+    out[3] = static_cast<char>(0x80 | (cp & 0x3F));
+    return 4;
+}
+} // namespace
+
+bool vertical_alternate_glyph(FT_Face face, std::uint32_t cp, float px, FT_UInt* out_glyph)
+{
+    if (!face || !out_glyph || cp == 0) return false;
+    const float size = px > 0.0f ? px : 16.0f;
+    FaceLease lease = lease_face(face);
+    if (!lease) return false;
+    if (!set_size(lease.face, size)) return false;
+    hb_font_t* hb_font = hb_font_for(lease.face, static_cast<int>(size * 64.0f + 0.5f));
+    if (!hb_font) return false;
+    hb_buffer_t* buf = tl_hb_buffer();
+    if (!buf) return false;
+    char utf8[8];
+    const int n = encode_utf8_cp(cp, utf8);
+    // 基准：默认特性（水平方向）下的字形
+    hb_buffer_clear_contents(buf);
+    hb_buffer_add_utf8(buf, utf8, n, 0, n);
+    hb_buffer_guess_segment_properties(buf);
+    hb_shape(hb_font, buf, nullptr, 0);
+    unsigned int len = 0;
+    hb_glyph_info_t* info = hb_buffer_get_glyph_infos(buf, &len);
+    const FT_UInt base = len > 0 ? info[0].codepoint : 0;
+    // 打开 vert / vrt2 特性再 shaping 一次，看字形是否被替换
+    hb_buffer_clear_contents(buf);
+    hb_buffer_add_utf8(buf, utf8, n, 0, n);
+    hb_buffer_guess_segment_properties(buf);
+    hb_feature_t feats[2] = {
+        {HB_TAG('v', 'e', 'r', 't'), 1, 0, HB_FEATURE_GLOBAL_END},
+        {HB_TAG('v', 'r', 't', '2'), 1, 0, HB_FEATURE_GLOBAL_END},
+    };
+    hb_shape(hb_font, buf, feats, 2);
+    info = hb_buffer_get_glyph_infos(buf, &len);
+    const FT_UInt alt = len > 0 ? info[0].codepoint : 0;
+    hb_buffer_clear_contents(buf);
+    if (alt != 0 && alt != base) {
+        *out_glyph = alt;
+        return true;
+    }
+    return false;
+}
+
+reading::VerticalFormResult resolve_vertical_glyph_form(const SdlFontRec& rec, std::uint32_t cp)
+{
+    reading::VerticalFormResult out;
+    if (!reading::is_cjk_punctuation(cp)) return out;
+    FT_Face face = font_library().covering_face(rec, cp);
+    if (!face) face = rec.base;
+    FT_UInt alt = 0;
+    if (face && vertical_alternate_glyph(face, cp, rec.size > 0.0f ? rec.size : 16.0f, &alt)) {
+        out.cp = cp;
+        out.glyph = alt;
+        out.form = 1;
+        return out;
+    }
+    const std::uint32_t form_cp = reading::vertical_punct_form(cp);
+    if (form_cp) {
+        FT_Face f2 = font_library().covering_face(rec, form_cp);
+        if (f2 && char_index(f2, form_cp) != 0) {
+            out.cp = form_cp;
+            out.form = 2;
+            return out;
+        }
+    }
+    if (reading::is_vertical_rotatable_punct(cp)) {
+        out.cp = cp;
+        out.form = 3;
+        return out;
+    }
+    return out;
+}
+
 // ---- 字形位图缓存 ----
 namespace {
 

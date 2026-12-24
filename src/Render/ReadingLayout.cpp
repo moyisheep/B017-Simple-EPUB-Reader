@@ -308,6 +308,87 @@ bool is_cjk_punctuation(uint32_t cp) {
     }
 }
 
+uint32_t vertical_punct_form(uint32_t cp) {
+    switch (cp) {
+        case 0xFF0C: return 0xFE10;  // ，
+        case 0x3001: return 0xFE11;  // 、
+        case 0x3002: return 0xFE12;  // 。
+        case 0xFF1A: return 0xFE13;  // ：
+        case 0xFF1B: return 0xFE14;  // ；
+        case 0xFF01: return 0xFE15;  // ！
+        case 0xFF1F: return 0xFE16;  // ？
+        case 0x2026: return 0xFE19;  // …
+        case 0x2014: case 0x2015: return 0xFE31;  // ——
+        case 0xFF08: return 0xFE35;  // （
+        case 0xFF09: return 0xFE36;  // ）
+        case 0xFF5B: return 0xFE37;  // ｛
+        case 0xFF5D: return 0xFE38;  // ｝
+        case 0x3014: return 0xFE39;  // 〔
+        case 0x3015: return 0xFE3A;  // 〕
+        case 0x3010: return 0xFE3B;  // 【
+        case 0x3011: return 0xFE3C;  // 】
+        case 0x300A: return 0xFE3D;  // 《
+        case 0x300B: return 0xFE3E;  // 》
+        case 0x3008: return 0xFE3F;  // 〈
+        case 0x3009: return 0xFE40;  // 〉
+        case 0x300C: return 0xFE41;  // 「
+        case 0x300D: return 0xFE42;  // 」
+        case 0x300E: return 0xFE43;  // 『
+        case 0x300F: return 0xFE44;  // 』
+        case 0xFF3B: return 0xFE47;  // ［
+        case 0xFF3D: return 0xFE48;  // ］
+        default: return 0;
+    }
+}
+
+bool is_vertical_rotatable_punct(uint32_t cp) {
+    switch (cp) {
+        case 0xFF08: case 0xFF09: case 0xFF5B: case 0xFF5D:
+        case 0x3014: case 0x3015: case 0x3010: case 0x3011:
+        case 0x300A: case 0x300B: case 0x3008: case 0x3009:
+        case 0x300C: case 0x300D: case 0x300E: case 0x300F:
+        case 0xFF3B: case 0xFF3D:
+        case 0x2018: case 0x2019: case 0x201C: case 0x201D:
+        case 0x2014: case 0x2015: case 0x2026:
+            return true;
+        default:
+            return false;
+    }
+}
+
+uint32_t vertical_form_base(uint32_t cp) {
+    switch (cp) {
+        case 0xFE10: return 0xFF0C;
+        case 0xFE11: return 0x3001;
+        case 0xFE12: return 0x3002;
+        case 0xFE13: return 0xFF1A;
+        case 0xFE14: return 0xFF1B;
+        case 0xFE15: return 0xFF01;
+        case 0xFE16: return 0xFF1F;
+        case 0xFE19: return 0x2026;
+        case 0xFE31: return 0x2014;
+        case 0xFE35: return 0xFF08;
+        case 0xFE36: return 0xFF09;
+        case 0xFE37: return 0xFF5B;
+        case 0xFE38: return 0xFF5D;
+        case 0xFE39: return 0x3014;
+        case 0xFE3A: return 0x3015;
+        case 0xFE3B: return 0x3010;
+        case 0xFE3C: return 0x3011;
+        case 0xFE3D: return 0x300A;
+        case 0xFE3E: return 0x300B;
+        case 0xFE3F: return 0x3008;
+        case 0xFE40: return 0x3009;
+        case 0xFE41: return 0x300C;
+        case 0xFE42: return 0x300D;
+        case 0xFE43: return 0x300E;
+        case 0xFE44: return 0x300F;
+        case 0xFE47: return 0xFF3B;
+        case 0xFE48: return 0xFF3D;
+        default: return 0;
+    }
+}
+
 bool is_kinsoku_no_start(uint32_t cp) {
     // 行首禁则（不得出现在一列的最顶部）：闭合标点 + 日文小假名 + 长音符号。
     switch (cp) {
@@ -475,8 +556,16 @@ VerticalLayout layout_vertical(const std::u32string& text,
         }
 
         // 度量解析：有回调走字体 metrics（G10①）；无回调走 Unicode 类别启发式。
+        // 三回退先解析字形形式：替换后的竖排字形（vert 字形 / FE 表现形 / 旋转）
+        // 本身已按竖排设计，不再套用句读的「墨迹靠右上」位移。
+        VerticalFormResult vf;
+        if (metrics && punct) vf = metrics->vertical_glyph_form(static_cast<uint32_t>(ch), font_size);
         VerticalPunctMetrics pm;
-        if (metrics) {
+        if (vf.form != 0) {
+            pm.advance_em = heuristic_advance_em(ch, prevPunct);
+            pm.center_y_em = 0.0f;
+            pm.side_em = 0.0f;
+        } else if (metrics) {
             pm = metrics->vertical_metrics(static_cast<uint32_t>(ch), font_size);
         } else {
             pm.advance_em = heuristic_advance_em(ch, prevPunct);
@@ -488,7 +577,9 @@ VerticalLayout layout_vertical(const std::u32string& text,
         const float adv = stepY * std::max(0.25f, pm.advance_em);
 
         VerticalGlyph g;
-        g.cp = static_cast<uint32_t>(ch);
+        g.cp = vf.form != 0 && vf.cp != 0 ? vf.cp : static_cast<uint32_t>(ch);
+        g.gid = vf.glyph;
+        g.form = vf.form;
         g.latin = !upright_latin && ch < 0x80;
         g.y = cur.y;
         g.dy = font_size * pm.center_y_em;          // G10① 列内居中（metrics 精调）
@@ -509,12 +600,12 @@ VerticalLayout layout_vertical(const std::u32string& text,
     for (auto& c : cols) {
         if (!c.glyphs.empty()) {
             auto& first = c.glyphs.front();
-            if (is_kinsoku_no_start(first.cp)) {
+            if (is_kinsoku_no_start(first.cp) || is_kinsoku_no_start(vertical_form_base(first.cp))) {
                 first.hang = 1;
                 first.dy -= hangPx;
             }
             auto& last = c.glyphs.back();
-            if (is_kinsoku_no_end(last.cp)) {
+            if (is_kinsoku_no_end(last.cp) || is_kinsoku_no_end(vertical_form_base(last.cp))) {
                 last.hang = 2;
                 last.dy += hangPx;
             }

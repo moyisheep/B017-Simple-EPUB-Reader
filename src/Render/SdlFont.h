@@ -20,6 +20,7 @@
 #include <hb-ft.h>
 
 #include "litehtml.h"
+#include "ReadingLayout.h"                  // VerticalFormResult（竖排标点三回退）
 #include "../Platform/MemoryBudget.h"   // mem::CacheSnapshot（字形缓存统计）
 #include "../Platform/FreeTypeFaceApi.h"   // D6：下层共用的字体原语接口
 
@@ -184,6 +185,12 @@ bool glyph_ink_box(FT_Face face, FT_UInt glyph, float px, float* left, float* to
 // HarfBuzz shaping：返回字形 advance 总宽（px）。faux_bold/italic 由调用方处理。
 // 仅作对照基准，不得用于布局决策（布局口径见 linear_advance_css）。
 float shape_width(FT_Face face, const char* text, std::size_t n, float px);
+
+// OpenType vert/vrt2 竖排替换字形探测：发生替换时返回 true 并写出替换后的字形 id。
+bool vertical_alternate_glyph(FT_Face face, std::uint32_t cp, float px, FT_UInt* out_glyph);
+// 竖排标点三回退解析（渲染层唯一实现，宿主 provider 与测试共用）：
+// vert/vrt2 → U+FE1x/FE3x 表现形 → 旋转 90° → 直立兜底。
+reading::VerticalFormResult resolve_vertical_glyph_form(const SdlFontRec& rec, std::uint32_t cp);
 
 // 单个字形的**步进**（CSS px）：基础 advance + 字距 + 可选的「字形对」间隙。
 // 这是全仓唯一一处把三类增量相加的地方 —— 测量（advance_css，pair_gap=0）与绘制

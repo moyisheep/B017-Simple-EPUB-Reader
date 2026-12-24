@@ -194,6 +194,34 @@ struct IRenderTarget
     virtual void draw_text(litehtml::uint_ptr hFont, const char* text,
                            const litehtml::web_color& color,
                            const litehtml::position& pos) = 0;
+    // 竖排单字形（三回退）：form=0 直立原字形 / 1 OpenType vert/vrt2 替换字形
+    // （gid 由布局期字体探测给出）/ 2 Unicode 竖排表现形 / 3 旋转 90°。
+    // 默认实现退回 draw_text（无头占位后端无视觉要求）。
+    virtual void draw_text_vertical(litehtml::uint_ptr hFont, std::uint32_t cp,
+                                    std::uint32_t gid, int form,
+                                    const litehtml::web_color& color,
+                                    const litehtml::position& pos) {
+        (void)gid;
+        (void)form;
+        char buf[8];
+        int n = 0;
+        if (cp < 0x80) { buf[n++] = static_cast<char>(cp); }
+        else if (cp < 0x800) {
+            buf[n++] = static_cast<char>(0xC0 | (cp >> 6));
+            buf[n++] = static_cast<char>(0x80 | (cp & 0x3F));
+        } else if (cp < 0x10000) {
+            buf[n++] = static_cast<char>(0xE0 | (cp >> 12));
+            buf[n++] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+            buf[n++] = static_cast<char>(0x80 | (cp & 0x3F));
+        } else {
+            buf[n++] = static_cast<char>(0xF0 | (cp >> 18));
+            buf[n++] = static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+            buf[n++] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+            buf[n++] = static_cast<char>(0x80 | (cp & 0x3F));
+        }
+        buf[n] = 0;
+        draw_text(hFont, buf, color, pos);
+    }
 
     // ---- 图片（容器负责解码/缓存（m_img_cache），把 RGBA 帧交给后端绘制）----
     // key：容器图片缓存键（URL）。D2D 实现据此缓存 GPU 位图；软件实现现状 no-op

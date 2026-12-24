@@ -147,15 +147,39 @@ struct VerticalPunctMetrics {
     float side_em = 0.0f;
 };
 
+// 竖排标点三回退（SIMP-10 §5）：vert/vrt2 → U+FE1x/FE3x 竖排表现形 → 旋转 90°。
+// form：0=原字形直立（最终兜底/非标点）1=OpenType vert/vrt2 替换字形
+//       2=Unicode 竖排表现形（cp 已是 U+FE1x/FE3x）3=旋转 90° 兜底
+struct VerticalFormResult {
+    uint32_t cp = 0;      // 0 = 未替换（沿用原码点）
+    uint32_t glyph = 0;   // form==1 时的替换字形 id
+    uint8_t form = 0;
+};
+
+// 码点 → Unicode 竖排表现形（U+FE1x/FE3x）；无对应返回 0。
+uint32_t vertical_punct_form(uint32_t cp);
+// 无竖排字形时应旋转 90° 的标点（括号/引号/破折号/省略号类）。
+// 句读（、。，：；！？）不旋转，走靠右上定位。
+bool is_vertical_rotatable_punct(uint32_t cp);
+
 class IVerticalMetrics {
 public:
     virtual ~IVerticalMetrics() = default;
     // 返回码点在指定字号下的竖排度量；font_size 为 DIP 字号。
     virtual VerticalPunctMetrics vertical_metrics(uint32_t cp, float font_size) const = 0;
+    // 竖排字形形式解析（三回退，字体相关）。默认不替换（直立原字形），
+    // 布局层因此不依赖渲染后端；宿主 provider 按真实字面回填。
+    virtual VerticalFormResult vertical_glyph_form(uint32_t cp, float font_size) const {
+        (void)cp;
+        (void)font_size;
+        return VerticalFormResult{};
+    }
 };
 
 struct VerticalGlyph {
     uint32_t cp = 0;
+    uint32_t gid = 0;    // form==1 时由字体探测得到的替换字形 id
+    uint8_t form = 0;    // VerticalFormResult::form
     float x = 0.0f;   // 字形左上角 x（DIP，draw_text 口径）
     float y = 0.0f;   // 字形顶部 y（DIP）
     bool latin = false;

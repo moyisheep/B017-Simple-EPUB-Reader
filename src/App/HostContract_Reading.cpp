@@ -1214,6 +1214,12 @@ struct VerticalSdlMetrics : public reading::IVerticalMetrics {
     litehtml::uint_ptr hf = 0;
     explicit VerticalSdlMetrics(litehtml::uint_ptr hFont) : hf(hFont) {}
 
+    reading::VerticalFormResult vertical_glyph_form(uint32_t cp, float font_size) const override {
+        const auto rec = render::sdl_detail::lookup_font(hf);
+        if (!rec || !rec->base) return reading::VerticalFormResult{};
+        return render::sdl_detail::resolve_vertical_glyph_form(*rec, cp);
+    }
+
     reading::VerticalPunctMetrics vertical_metrics(uint32_t cp, float font_size) const override {
         reading::VerticalPunctMetrics out;
         const auto rec = render::sdl_detail::lookup_font(hf);
@@ -1368,13 +1374,42 @@ bool paint_vertical_reading(int w, int h) {
     // 边界只会落在列间隙，跳过整列不丢字——其余列由滚动露出。
     const float view_left_doc = -effX;
     const float view_right_doc = pageW - effX;
+    int formVert = 0, formFe = 0, formRot = 0, formUpright = 0;
+    std::string uprightSamples;
     for (const auto& col : cached.columns) {
         // 字形盒 = [col.x, col.x + fs]（draw_text 的 pos.x 是左缘、宽度 = 字号）。
         if (col.x + fs <= view_left_doc || col.x >= view_right_doc) continue;
         for (const auto& g : col.glyphs) {
-            const std::string ch = e1_utf8_encode(g.cp);
             litehtml::position pos(g.x + g.dx, g.y + g.dy + margin, fs, fs);
-            g_host.active->target->draw_text(g_host.active->verticalFont, ch.c_str(), ink, pos);
+            if (g.form != 0) {
+                g_host.active->target->draw_text_vertical(g_host.active->verticalFont, g.cp,
+                                                          g.gid, g.form, ink, pos);
+            } else {
+                const std::string ch = e1_utf8_encode(g.cp);
+                g_host.active->target->draw_text(g_host.active->verticalFont, ch.c_str(), ink, pos);
+            }
+            if (g.form == 1) ++formVert;
+            else if (g.form == 2) ++formFe;
+            else if (g.form == 3) ++formRot;
+            else if (reading::is_cjk_punctuation(g.cp)) {
+                ++formUpright;
+                if (uprightSamples.size() < 40) {
+                    char hx[16];
+                    std::snprintf(hx, sizeof(hx), "U+%04X,", static_cast<unsigned>(g.cp));
+                    uprightSamples += hx;
+                }
+            }
+        }
+    }
+    // 三回退留痕：实际走了哪一档（upright=字体三档都缺、保留直立兜底的标点数）。
+    {
+        static thread_local int lastV = -1, lastF = -1, lastR = -1, lastU = -1;
+        if (formVert != lastV || formFe != lastF || formRot != lastR || formUpright != lastU) {
+            lastV = formVert; lastF = formFe; lastR = formRot; lastU = formUpright;
+            obs::crumb("vertpunct", "vert=" + std::to_string(formVert) + " fe=" +
+                       std::to_string(formFe) + " rot=" + std::to_string(formRot) +
+                       " upright=" + std::to_string(formUpright) + " fam=[" + vertFamily +
+                       "] cp=" + uprightSamples);
         }
     }
     g_host.active->target->pop_clip();

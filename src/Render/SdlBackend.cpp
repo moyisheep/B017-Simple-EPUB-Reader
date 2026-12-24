@@ -771,6 +771,108 @@ void SdlRenderTarget::draw_text(litehtml::uint_ptr hFont, const char* text,
     pixels_dirty_ = true;
 }
 
+// ---- 竖排单字形（三回退）：OpenType 竖排字形 / Unicode 竖排表现形 / 旋转 90° ----
+void SdlRenderTarget::draw_text_vertical(litehtml::uint_ptr hFont, std::uint32_t cp,
+                                         std::uint32_t gid, int form,
+                                         const litehtml::web_color& color,
+                                         const litehtml::position& pos)
+{
+    // 直立原字形与 FE 表现形走既有 draw_text 全链（裁剪/透明度/装饰一致）。
+    if (form == 0 || form == 2 || cp == 0) {
+        char buf[8];
+        int n = 0;
+        if (cp < 0x80) { buf[n++] = static_cast<char>(cp); }
+        else if (cp < 0x800) {
+            buf[n++] = static_cast<char>(0xC0 | (cp >> 6));
+            buf[n++] = static_cast<char>(0x80 | (cp & 0x3F));
+        } else if (cp < 0x10000) {
+            buf[n++] = static_cast<char>(0xE0 | (cp >> 12));
+            buf[n++] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+            buf[n++] = static_cast<char>(0x80 | (cp & 0x3F));
+        } else {
+            buf[n++] = static_cast<char>(0xF0 | (cp >> 18));
+            buf[n++] = static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+            buf[n++] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+            buf[n++] = static_cast<char>(0x80 | (cp & 0x3F));
+        }
+        buf[n] = 0;
+        draw_text(hFont, buf, color, pos);
+        return;
+    }
+    const auto profT0 = std::chrono::steady_clock::now();
+    const std::shared_ptr<const sdl_detail::SdlFontRec> rec = sdl_detail::lookup_font(hFont);
+    if (!rec || !rec->base) return;
+    sdl_detail::note_draw_text_call();
+    sdl_detail::TextDrawScope tprof_scope;
+    const float kx = sx_ * rsx_, ky = sy_ * rsy_;
+    const float px = rec->size * ky;
+    const RGBA c = to_rgba(color);
+    const float op = m_impl->opacity_stack.empty() ? 1.0f : m_impl->opacity_stack.back();
+    const bool opaque_pass = (op >= 0.999f);
+    const bool rounded = clips_have_radius(m_impl->clips);
+    ClipEntry clip = intersect_clip(m_impl->clips);
+    const float boxLeft = (static_cast<float>(pos.x) - ox_) * kx;
+    const float boxTop = (static_cast<float>(pos.y) - oy_) * ky;
+    layer_touch(static_cast<int>(std::floor(boxLeft)),
+                static_cast<int>(std::floor(boxTop)),
+                static_cast<int>(std::ceil(boxLeft + static_cast<float>(pos.width) * kx)),
+                static_cast<int>(std::ceil(boxTop + static_cast<float>(pos.height) * ky)));
+
+    FT_Face face = sdl_detail::font_library().covering_face(*rec, cp);
+    if (!face) face = rec->base;
+    sdl_detail::set_face_size(face, px);
+    FT_UInt glyph = gid;
+    if (form != 1 || glyph == 0) glyph = sdl_detail::char_index(face, cp);
+    const sdl_detail::CachedGlyphPtr cg = sdl_detail::get_glyph(face, glyph, px);
+    if (!cg || !cg->valid) return;
+
+    auto blend_px = [&](int dx, int dy, std::uint8_t src) {
+        if (dy < clip.y0 || dy >= clip.y1 || dy < 0 || dy >= height_) return;
+        if (dx < clip.x0 || dx >= clip.x1 || dx < 0 || dx >= width_) return;
+        if (rounded && !clip_pixel(m_impl->clips, dx, dy)) return;
+        const int a = c.a >= 255 ? (opaque_pass ? src : static_cast<int>(src * op))
+                                 : static_cast<int>(src * op * (c.a / 255.0f));
+        if (a <= 0) return;
+        std::uint8_t* p = m_impl->buf.data() + (static_cast<size_t>(dy) * width_ + dx) * 4;
+        if (a >= 255) { p[0] = c.r; p[1] = c.g; p[2] = c.b; p[3] = 255; return; }
+        const int inv = 255 - a;
+        p[0] = static_cast<std::uint8_t>(div255(c.r * a + p[0] * inv));
+        p[1] = static_cast<std::uint8_t>(div255(c.g * a + p[1] * inv));
+        p[2] = static_cast<std::uint8_t>(div255(c.b * a + p[2] * inv));
+        p[3] = static_cast<std::uint8_t>(div255(a * 255 + p[3] * inv));
+    };
+
+    const float baseline = boxTop + rec->ascent * ky;
+    const int gx = static_cast<int>(std::lround(boxLeft)) + cg->bitmap_left;
+    const int gy = static_cast<int>(std::lround(baseline)) - cg->bitmap_top;
+    if (form == 1) {
+        for (int r = 0; r < cg->rows; ++r) {
+            const std::uint8_t* src = cg->bitmap.data() + static_cast<size_t>(r) * cg->pitch;
+            for (int col = 0; col < cg->width; ++col)
+                if (src[col]) blend_px(gx + col, gy + r, src[col]);
+        }
+    } else {   // form == 3：绕字框中心顺时针旋转 90°（竖排括号/破折号兜底）
+        const int bw = std::max(1, static_cast<int>(std::lround(static_cast<float>(pos.width) * kx)));
+        const int bh = std::max(1, static_cast<int>(std::lround(static_cast<float>(pos.height) * ky)));
+        const int cx2 = 2 * static_cast<int>(std::lround(boxLeft)) + bw;
+        const int cy2 = 2 * static_cast<int>(std::lround(boxTop)) + bh;
+        for (int r = 0; r < cg->rows; ++r) {
+            const std::uint8_t* src = cg->bitmap.data() + static_cast<size_t>(r) * cg->pitch;
+            for (int col = 0; col < cg->width; ++col) {
+                const std::uint8_t a = src[col];
+                if (!a) continue;
+                const int sx = gx + col, sy = gy + r;
+                const int dx2 = cx2 - (2 * sy + 1 - cy2);
+                const int dy2 = cy2 + (2 * sx + 1 - cx2);
+                blend_px((dx2 - 1) / 2, (dy2 - 1) / 2, a);
+            }
+        }
+    }
+    g_sdl_prof.text_ms += prof_ms(profT0);
+    ++g_sdl_prof.text_calls;
+    pixels_dirty_ = true;
+}
+
 // ---- 图片 ----
 void SdlRenderTarget::draw_image_rgba(float x, float y, float w, float h,
                                       const std::uint8_t* rgba, std::size_t stride, int src_h,

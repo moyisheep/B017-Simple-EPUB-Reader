@@ -92,6 +92,13 @@ struct FreeTypeBoundsMetrics : public reading::IVerticalMetrics {
     litehtml::uint_ptr hf = 0;
     explicit FreeTypeBoundsMetrics(litehtml::uint_ptr hFont) : hf(hFont) {}
 
+    reading::VerticalFormResult vertical_glyph_form(uint32_t cp, float font_size) const override {
+        (void)font_size;
+        const auto rec = render::sdl_detail::lookup_font(hf);
+        if (!rec || !rec->base) return reading::VerticalFormResult{};
+        return render::sdl_detail::resolve_vertical_glyph_form(*rec, cp);
+    }
+
     reading::VerticalPunctMetrics vertical_metrics(uint32_t cp, float font_size) const override {
         reading::VerticalPunctMetrics out;
         const auto rec = render::sdl_detail::lookup_font(hf);
@@ -132,6 +139,29 @@ int main(int argc, char** argv) {
         argc > 1 ? fs::path(argv[1])
                  : (std::getenv("SR_TEST_OUT") ? fs::path(std::getenv("SR_TEST_OUT"))
                                                : plat::output_dir("vertical-punct"));
+
+    // ---------------- 竖排标点三回退（映射表 + 分类） ----------------
+    {
+        check(reading::vertical_punct_form(U'。') == 0xFE12, "punct form: 。 -> U+FE12");
+        check(reading::vertical_punct_form(U'、') == 0xFE11, "punct form: 、 -> U+FE11");
+        check(reading::vertical_punct_form(U'，') == 0xFE10, "punct form: ， -> U+FE10");
+        check(reading::vertical_punct_form(U'：') == 0xFE13, "punct form: ： -> U+FE13");
+        check(reading::vertical_punct_form(U'；') == 0xFE14, "punct form: ； -> U+FE14");
+        check(reading::vertical_punct_form(U'！') == 0xFE15, "punct form: ！ -> U+FE15");
+        check(reading::vertical_punct_form(U'？') == 0xFE16, "punct form: ？ -> U+FE16");
+        check(reading::vertical_punct_form(U'…') == 0xFE19, "punct form: … -> U+FE19");
+        check(reading::vertical_punct_form(U'—') == 0xFE31, "punct form: — -> U+FE31");
+        check(reading::vertical_punct_form(U'（') == 0xFE35, "punct form: （ -> U+FE35");
+        check(reading::vertical_punct_form(U'）') == 0xFE36, "punct form: ） -> U+FE36");
+        check(reading::vertical_punct_form(U'【') == 0xFE3B, "punct form: 【 -> U+FE3B");
+        check(reading::vertical_punct_form(U'《') == 0xFE3D, "punct form: 《 -> U+FE3D");
+        check(reading::vertical_punct_form(U'「') == 0xFE41, "punct form: 「 -> U+FE41");
+        check(reading::vertical_punct_form(U'」') == 0xFE42, "punct form: 」 -> U+FE42");
+        check(reading::vertical_punct_form(U'甲') == 0, "punct form: non-punctuation maps to 0");
+        check(reading::is_vertical_rotatable_punct(U'（'), "rotatable: （");
+        check(reading::is_vertical_rotatable_punct(U'…'), "rotatable: …");
+        check(!reading::is_vertical_rotatable_punct(U'。'), "non-rotatable: 。 (stays upright/dot)");
+    }
 
     // ---------------- G10② 小假名 / 拗音全量表覆盖 ----------------
     {
@@ -245,7 +275,7 @@ int main(int argc, char** argv) {
     {
         auto sm = render::create_sdl_metrics();
         litehtml::font_description fd;
-        fd.family = "sans-serif";
+        fd.family = "Microsoft YaHei";
         fd.size = 20.0f;
         fd.weight = 400;
         litehtml::font_metrics fm{};
@@ -260,13 +290,21 @@ int main(int argc, char** argv) {
             if (p) {
                 const reading::VerticalPunctMetrics pm =
                     prov.vertical_metrics(U'。', 20.0f);
+                const reading::VerticalFormResult vf = prov.vertical_glyph_form(U'。', 20.0f);
                 bool finite = std::isfinite(p->dy) && std::isfinite(pm.center_y_em);
                 check(finite, "G10① bounds centering offset is finite");
-                std::printf("[INFO] bounds center_y_em(。)=%.3f\n", pm.center_y_em);
+                std::printf("[INFO] bounds center_y_em(。)=%.3f form=%u\n", pm.center_y_em,
+                            static_cast<unsigned>(vf.form));
                 check(std::abs(pm.center_y_em) < 0.50f,
                       "G10① bounds centering stays within em box");
-                check(std::abs(p->dy - 20.0f * pm.center_y_em) < 1e-2f,
-                      "G10① glyph dy matches Skia bounds centering");
+                if (vf.form != 0) {
+                    // 三回退命中的竖排字形自带设计位置，不再叠加句读墨迹居中位移。
+                    check(std::abs(p->dy) < 1e-2f,
+                          "G10① substituted vertical glyph carries no ink-centering offset");
+                } else {
+                    check(std::abs(p->dy - 20.0f * pm.center_y_em) < 1e-2f,
+                          "G10① glyph dy matches Skia bounds centering");
+                }
             }
             sm->delete_font(hf);
         }
@@ -278,30 +316,58 @@ int main(int argc, char** argv) {
             "「天地玄黄，宇宙洪荒。」日月盈昃，辰宿列张……寒来暑往，秋收冬藏。";
         std::u32string text = reading::decode_utf8(utf8);
         const float W = 420.0f, H = 620.0f, fs = 24.0f;
-        auto layout = reading::layout_vertical_geometry(text, 300.0f, fs, 1.8f, 14.0f, W - 10.0f);
-        check(layout.columns.size() >= 2, "PNG sample flows into multiple columns");
 
         auto metrics = render::create_sdl_metrics();
         auto target = render::create_sdl_target(static_cast<int>(W), static_cast<int>(H));
         check(metrics && target, "PNG sample skia metrics/target created");
         if (metrics && target) {
             litehtml::font_description fd;
-            fd.family = "sans-serif";
+            fd.family = "Microsoft YaHei";
             fd.size = fs;
             fd.weight = 400;
             litehtml::font_metrics fm{};
             litehtml::uint_ptr hf = metrics->create_font(fd, &fm);
             check(hf != 0, "PNG sample font handle created");
+            FreeTypeBoundsMetrics prov(hf);
+            auto layout = reading::layout_vertical_geometry(text, 300.0f, fs, 1.8f, 14.0f,
+                                                            W - 10.0f, true, &prov);
+            check(layout.columns.size() >= 2, "PNG sample flows into multiple columns");
+
+            // 三回退：真实字体下句读/括号必须走非直立路径（vert 字形或 FE 表现形或旋转），
+            // 且 FE 路径的 cp 必须落在 U+FE1x/U+FE3x。测试字体若三档全缺则报 FAIL 而非跳过。
+            int resolved = 0, totalPunct = 0;
+            int formVert = 0, formFe = 0, formRot = 0;
+            bool feCpOk = true;
+            for (const auto& col : layout.columns) {
+                for (const auto& g : col.glyphs) {
+                    if (g.form == 0) continue;
+                    ++resolved;
+                    if (g.form == 1) ++formVert;
+                    else if (g.form == 2) ++formFe;
+                    else if (g.form == 3) ++formRot;
+                    if (g.form == 2 && (g.cp < 0xFE10 || g.cp > 0xFE4F)) feCpOk = false;
+                }
+            }
+            for (char32_t c : text)
+                if (reading::is_cjk_punctuation(static_cast<uint32_t>(c))) ++totalPunct;
+            check(resolved > 0, "three-tier fallback resolved at least one punctuation glyph");
+            check(feCpOk, "FE-path glyph cp falls in U+FE1x/U+FE3x");
+            std::printf("[INFO] vertical punct resolved=%d of %d (vert=%d fe=%d rot=%d)\n",
+                        resolved, totalPunct, formVert, formFe, formRot);
 
             target->begin(static_cast<int>(W), static_cast<int>(H));
             target->clear_background(litehtml::web_color(255, 255, 255, 255));
             const litehtml::web_color ink(0, 0, 0, 255);
             for (const auto& col : layout.columns) {
                 for (const auto& g : col.glyphs) {
-                    const std::string ch = utf8_of(g.cp);
                     // 应用 G8/G10 记录的附加偏移（dx/dy）。
                     litehtml::position pos(g.x + g.dx, g.y + g.dy, fs, fs);
-                    target->draw_text(hf, ch.c_str(), ink, pos);
+                    if (g.form != 0)
+                        target->draw_text_vertical(hf, g.cp, g.gid, g.form, ink, pos);
+                    else {
+                        const std::string ch = utf8_of(g.cp);
+                        target->draw_text(hf, ch.c_str(), ink, pos);
+                    }
                 }
             }
             target->end();
@@ -320,6 +386,25 @@ int main(int argc, char** argv) {
                 std::printf("[INFO] PNG evidence: %s\n", png.string().c_str());
             } else {
                 check(false, "PNG sample save_png failed");
+            }
+
+            // 旋转兜底（form=3）：全角左括号（竖长墨迹）顺时针 90° → 墨迹包围盒应变横宽。
+            target->begin(120, 120);
+            target->clear_background(litehtml::web_color(255, 255, 255, 255));
+            litehtml::position rpos(40.0f, 40.0f, fs, fs);
+            target->draw_text_vertical(hf, 0xFF08, 0, 3, ink, rpos);
+            target->end();
+            {
+                const auto& rpx = target->rgba();
+                int bx0 = 120, by0 = 120, bx1 = -1, by1 = -1;
+                for (int y = 0; y < 120; ++y)
+                    for (int x = 0; x < 120; ++x)
+                        if (rpx[(static_cast<size_t>(y) * 120 + x) * 4] < 140) {
+                            bx0 = std::min(bx0, x); bx1 = std::max(bx1, x);
+                            by0 = std::min(by0, y); by1 = std::max(by1, y);
+                        }
+                check(bx1 > bx0 && (bx1 - bx0) > (by1 - by0),
+                      "rotate fallback: bracket ink box is wider than tall after 90° rotation");
             }
             metrics->delete_font(hf);
         }
