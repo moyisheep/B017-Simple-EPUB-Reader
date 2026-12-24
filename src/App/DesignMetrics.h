@@ -35,34 +35,4 @@ inline constexpr int kRadius12 = 12;  // 卡片
 inline constexpr double kFocusRingWidth = 2.0;   // DIP，唯一线宽
 inline constexpr float kDisabledMix = 0.40f;     // mix(text_muted, window_bg, 0.40)
 
-// 阶段 1 过渡刻度：与逐字面量替换前的实际像素值逐位相等（pt×96/72 / 原半径），
-// 用于证明「常量集中本身不改变一个像素」；阶段 2 收敛后本节删除。
-namespace legacy {
-
-inline constexpr double kFont9_5  = 12.666666666666666;  // 9.5pt
-inline constexpr double kFont10   = 13.333333333333334;  // 10pt
-inline constexpr double kFont11   = 14.666666666666666;  // 11pt
-inline constexpr double kFont11_25 = 15.0;               // 11.25pt
-inline constexpr double kFont13   = 17.333333333333332;  // 13pt
-inline constexpr double kFont14_5 = 19.333333333333332;  // 14.5pt
-inline constexpr double kFont16   = 21.333333333333332;  // 16pt
-inline constexpr double kFont22   = 22.0;                // HomePanel 窄窗书名
-inline constexpr double kFont22pt = 29.333333333333332;  // 22pt
-
-// 原 S(1.5)/S(2.5)：S 的参数是 int，调用点早已被截成 1/2（零像素变化的前提）。
-inline constexpr int kRadius1 = 1;
-inline constexpr int kRadius1_5 = 1;
-inline constexpr int kRadius2 = 2;
-inline constexpr int kRadius2_5 = 2;
-// 原 HomePanel W(1.5)：W 收 double，未截断。
-inline constexpr double kRadius1_5d = 1.5;
-inline constexpr int kRadius5 = 5;
-inline constexpr int kRadius7 = 7;
-inline constexpr int kRadius9 = 9;
-inline constexpr int kRadius10 = 10;
-inline constexpr int kRadius15 = 15;
-inline constexpr int kRadius18 = 18;
-
-} // namespace legacy
-
 } // namespace design_metrics

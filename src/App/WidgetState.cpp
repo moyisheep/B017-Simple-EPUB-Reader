@@ -2,6 +2,7 @@
 #include "WidgetState.h"
 
 #include "../Core/Theme.h"   // theme::mix_rgb：派生色唯一来源
+#include "DesignMetrics.h"
 
 namespace ui_state {
 
@@ -22,7 +23,7 @@ WidgetStyle style_for(WidgetState state, WidgetRole role, const theme::ThemeToke
     s.draw_border = true;
 
     const ColorRGBA8 press = theme::mix_rgb(t.window_bg, t.text_primary, 0.06f);
-    const ColorRGBA8 disabled_text = theme::mix_rgb(t.text_muted, t.window_bg, 0.55f);
+    const ColorRGBA8 disabled_text = theme::mix_rgb(t.text_muted, t.window_bg, design_metrics::kDisabledMix);
 
     switch (role) {
     case WidgetRole::primary:
@@ -75,7 +76,7 @@ WidgetStyle style_for(WidgetState state, WidgetRole role, const theme::ThemeToke
         break;
     case WidgetState::focus:
         // 焦点只加环，不动其余颜色（换色不换几何，也不换观感层级）。
-        s.focus_ring = t.accent;
+        s.focus_ring = t.focus_ring;
         s.focus_ring.a = 255;
         break;
     case WidgetState::disabled:

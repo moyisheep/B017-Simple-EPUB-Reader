@@ -33,7 +33,7 @@ inline constexpr int popup_icon_gap_dip = 8;
 // 快捷键列固定宽 60、与名称最小间隔 24、字号 11（spec §9）。
 inline constexpr int popup_shortcut_dip = 60;
 inline constexpr int popup_shortcut_gap_dip = 24;
-inline constexpr int popup_shortcut_text_dip = 11;
+inline constexpr int popup_shortcut_text_dip = 12;
 // 分隔线：高 1、左右内缩 12、上下各 6。
 inline constexpr int popup_sep_pad_x_dip = 12;
 inline constexpr int popup_sep_pad_y_dip = 6;

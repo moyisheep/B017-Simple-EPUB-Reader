@@ -8,6 +8,7 @@
 // 样式外置（方案 1a）：运行时优先读 <exe>/ui/base.css 与 <exe>/ui/<page>.css，
 // 改风格只需替换部署目录下的 CSS；base.css 缺失时回退下方内置副本。
 #include "UiCss.h"
+#include "DesignMetrics.h"
 
 #include "../Core/Theme.h"
 #include "../Platform/Platform.h"
@@ -202,7 +203,7 @@ std::string theme_vars(const theme::ThemeTokens& t)
     // 追加在最后，既有变量与顺序一律不动。
     css += "--sr-st-hover:" + rgb_hex(t.hover_bg) + ";";
     css += "--sr-st-press:" + rgb_hex(theme::mix_rgb(t.window_bg, t.text_primary, 0.06f)) + ";";
-    css += "--sr-st-disabled:" + rgb_hex(theme::mix_rgb(t.text_muted, t.window_bg, 0.55f)) + ";";
+    css += "--sr-st-disabled:" + rgb_hex(theme::mix_rgb(t.text_muted, t.window_bg, design_metrics::kDisabledMix)) + ";";
     // 错误页图标环 = 焦点环 token（五套预设各自 CR ≥ 3.0；旧的
     // 「bg 与 ink 按 25% 混合」在五套主题上只有 1.57–2.03）。
     css += "--sr-ring:" + rgb_hex(t.focus_ring) + ";";

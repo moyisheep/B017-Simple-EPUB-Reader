@@ -41,7 +41,7 @@ constexpr int kCardPadTopWide = 44;
 constexpr int kCardPadTopNarrow = 24;
 constexpr int kCardPadBotWide = 60;
 constexpr int kCardPadBotNarrow = 52;
-constexpr int kCardRadius     = 12;
+constexpr int kCardRadius     = design_metrics::kRadius12;
 constexpr int kBtnHWide       = 40;
 constexpr int kBtnHNarrow     = 36;
 constexpr int kBtnPadXWide    = 24;
@@ -53,7 +53,7 @@ constexpr int kSpineHWide[3]   = { 132, 168, 146 };
 constexpr int kSpineHNarrow[3] = { 96, 120, 106 };
 constexpr int kSpinePadY      = 10;    // 书名上内边距 / 作者下内边距
 constexpr int kSpineTextGap   = 10;    // 书名与作者之间 ≥10
-constexpr int kSpineRadius    = 3;     // 顶圆角 3、底 0
+constexpr int kSpineRadius    = design_metrics::kRadius3;     // 顶圆角 3、底 0
 constexpr int kShelfSlack     = 12;    // 基线两端各出 12（基线宽 = 组 151 + 24 = 175）
 constexpr int kShelfBoxW      = 171;   // 旧口径（原型凑数），仅窄窗不再引用
 constexpr int kShelfHideW     = 360;   // <360 宽隐藏书脊
@@ -91,14 +91,14 @@ struct Fonts {
 Fonts make_fonts()
 {
     Fonts f;
-    f.brandWide    = weight_font(15, 600);   // h2 15/20
-    f.tagWide      = weight_font(11, 400);   // 11/16
+    f.brandWide    = weight_font(design_metrics::kFontSection, 600);   // h2 15/20
+    f.tagWide      = weight_font(design_metrics::kFontMeta, 400);   // 11/16
     f.brandNarrow  = weight_font(14, 600);
     f.tagNarrow    = weight_font(10, 400);   // 10/14
     f.nav          = weight_font(13, 400);   // 13/18
     f.navCta       = weight_font(13, 500);
-    f.titleWide    = weight_font(30, 700);   // display-wide 30/38
-    f.titleNarrow  = weight_font(22, 700);   // display-narrow 22/30
+    f.titleWide    = weight_font(design_metrics::kFontHero, 700);   // display-wide 30/38
+    f.titleNarrow  = weight_font(design_metrics::kFontDisplay, 700);   // display-narrow 22/30
     f.meta         = weight_font(12, 400);   // 12/16
     f.body         = weight_font(13, 400);   // 13/20
     f.stat         = weight_font(12, 400);
@@ -106,7 +106,7 @@ Fonts make_fonts()
     f.btnNarrow    = weight_font(13, 500);
     f.spineTitle   = weight_font(12, 500);   // 12/15
     f.spineAuthor  = weight_font(10, 400);   // 10/13
-    f.footWide     = weight_font(11, 400);   // 11/16
+    f.footWide     = weight_font(design_metrics::kFontMeta, 400);   // 11/16
     f.footNarrow   = weight_font(10, 400);   // 10/14
     return f;
 }
@@ -675,7 +675,7 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
     };
 
     // ---- 报头 ----
-    cv.Round(R(m_mark), W(design_metrics::legacy::kRadius1_5d), s.accent);
+    cv.Round(R(m_mark), R(m_mark).width / 2.0, s.accent);
     cv.Text(uikit::U8(d.title), X(m_wordmark.x), Y(m_wordmark.y), brandF, s.ink1);
     cv.Text(uikit::U8(d.subtitle), X(m_tagline.x), Y(m_tagline.y), tagF, s.ink3);
     {

@@ -27,16 +27,6 @@ wxColour Mix(const ColorRGBA8& a, const ColorRGBA8& b, int pctB)
                     mix(a.a, b.a));
 }
 
-wxFont Font(double pt, bool bold)
-{
-    // 以平台系统 UI 字体（Segoe UI / .AppleSystemUIFont / 桌面默认）为底，
-    // 只调整字号字重：不写死族名，各平台都拿到本机最合适的界面字形。
-    wxFont f = wxSystemSettings::GetFont(wxSYS_DEFAULT_GUI_FONT);
-    f.SetFractionalPointSize(pt);
-    if (bold) f.MakeBold();
-    else if (f.GetWeight() != wxFONTWEIGHT_NORMAL) f.SetWeight(wxFONTWEIGHT_NORMAL);
-    return f;
-}
 
 wxFont FontPx(int px, bool bold)
 {
@@ -47,15 +37,6 @@ wxFont FontPx(int px, bool bold)
     return f;
 }
 
-wxFont FontPxExact(double px, bool bold)
-{
-    wxFont f = wxSystemSettings::GetFont(wxSYS_DEFAULT_GUI_FONT);
-    // 96dpi 下 1px = 0.75pt；与 pt×96/72 互为逆运算，逐位还原旧字号。
-    f.SetFractionalPointSize(px * 72.0 / 96.0);
-    if (bold) f.MakeBold();
-    else if (f.GetWeight() != wxFONTWEIGHT_NORMAL) f.SetWeight(wxFONTWEIGHT_NORMAL);
-    return f;
-}
 
 wxString U8(const std::string& s)
 {
