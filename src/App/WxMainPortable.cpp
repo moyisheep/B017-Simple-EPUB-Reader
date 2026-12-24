@@ -45,6 +45,7 @@
 #endif
 
 #include <algorithm>
+#include <cstdlib>
 #include <clocale>
 #include <exception>
 #include <fstream>
@@ -726,16 +727,39 @@ public:
             RunPaletteEntry(*frame, e);
         });
 
+        // SIMP-72：启动即有目标（命令行书 / 恢复标签会话 / 续读最近一本）时不画首页
+        // 首帧：先置「打开中」骨架态，首帧画 window_bg + 一行正在打开。无目标仍走首页。
+        if (!m_bookArgs.empty()) {
+            ui_portable::startup_open_begin(ui_portable::fs_filename_u8(
+                std::string(m_bookArgs.front().utf8_str())));
+        } else if (g_cfg.enable_tabs && g_cfg.restore_last_tabs && !g_cfg.tabs.empty()) {
+            std::string firstPath;
+            for (const auto& ts : g_cfg.tabs)
+                if (!ts.book_path.empty()) { firstPath = ts.book_path; break; }
+            if (!firstPath.empty())
+                ui_portable::startup_open_begin(ui_portable::fs_filename_u8(firstPath));
+        } else if (g_cfg.remember_last_file) {
+            ui_portable::startup_open_begin(std::string());
+        }
+
         frame->Show(true);
         sync_wx_appearance();   // 顶层窗口已存在：补一次 DWM/标题栏深色
         // 若显示前因尺寸未定跳过首排，这里按真实画布尺寸补排（已排则命中排版缓存）。
         ui_portable::layout_host();
 
+        // SIMP-72 取证旋钮：SR_START_DELAY_MS 把开书定时器推迟（60–10000 ms，默认 60），
+        // 用于在「打开中」骨架驻留期间抓像素；生产不设即原值。
+        int startDelayMs = 60;
+        if (const char* d = std::getenv("SR_START_DELAY_MS")) {
+            const int v = std::atoi(d);
+            if (v >= 60 && v <= 10000) startDelayMs = v;
+        }
+
         // ---- 命令行带书启动（相对/绝对路径均可，交 BookFactory 处理）。
         //      单次 wxTimer 推迟到事件循环首帧绘制完成之后。----
         if (!m_bookArgs.empty()) {
             m_openTimer.SetOwner(this);
-            m_openTimer.StartOnce(60);
+            m_openTimer.StartOnce(startDelayMs);
             Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
                 for (const wxString& path : m_bookArgs) {
                     const std::string path8(path.utf8_str());
@@ -748,7 +772,7 @@ public:
             // B3：恢复上次退出时保留的标签会话（[session] restore_last_tabs + [tabs]）。
             // 仅重建标签并打开首本，其余标签按需切换；各书位置由 recorder 记录恢复。
             m_openTimer.SetOwner(this);
-            m_openTimer.StartOnce(60);
+            m_openTimer.StartOnce(startDelayMs);
             Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
                 std::vector<std::string> paths;
                 for (const auto& ts : g_cfg.tabs)
@@ -761,7 +785,7 @@ public:
             // 既有开书回放链路恢复；文件缺失/损坏时逐个尝试其后各本，全部失败
             // 静默停留首页（不弹错误框）。开关关闭时仅跳过自动续读，MRU 菜单保留。
             m_openTimer.SetOwner(this);
-            m_openTimer.StartOnce(60);
+            m_openTimer.StartOnce(startDelayMs);
             Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
                 ui_portable::StatsData sd;
                 ui_portable::stats_load(sd);
@@ -770,10 +794,13 @@ public:
                           [](const ui_portable::BookStat& a, const ui_portable::BookStat& b) {
                               return a.lastOpenUs > b.lastOpenUs;
                           });
+                bool opened = false;
                 for (const auto& b : books) {
                     if (b.path.empty()) continue;
-                    if (ui_portable::open_book(b.path)) return;
+                    if (ui_portable::open_book(b.path)) { opened = true; break; }
                 }
+                // SIMP-72：续读目标落空（统计库无书可开）⇒ 清骨架态回落正常首页。
+                if (!opened) ui_portable::startup_open_cancel();
             });
         }
 

@@ -105,6 +105,12 @@ struct HostState {
     // 在途开书请求的路径：关闭该标签时据此作废代际，否则回投会把已关闭的标签
     // 重新登记成"幽灵标签"。
     std::string openPendingPath;
+    // SIMP-72：启动即有目标（argv/拖放/恢复标签会话/续读最近一本）时的「打开中骨架」态。
+    // true 期间无 book 的 render_current_chapter 不进入 homeActive（因此不调
+    // home::load_data），doc_h=0；首帧由 on_paint 画 window_bg + 一行正在打开。
+    // 开书落地 / 失败 / 回主页 / 目标落空时清除。
+    bool startupOpening = false;
+    std::string startupOpeningTitle;   // 骨架行里的书名（空 = 未知目标，仅「正在打开…」）
     // B-P1-1：异步开书代际令牌。每次 open_book 递增；后台解析完成回投 UI 时，
     // 仅当代际仍匹配才应用结果（快速连续开书 last-wins、开书中关窗作废）。
     uigate::GenerationGate openGeneration;

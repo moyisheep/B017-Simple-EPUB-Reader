@@ -1391,8 +1391,15 @@ void on_paint_impl(wxPaintEvent&) {
         return;
     }
 
+    // SIMP-72：启动即有目标（argv/拖放/恢复会话）时定时器未触发前还没有 book，同样
+    // 属于「打开中」——走下面的骨架，不画首页面板（首页数据也还没读）。
+    const bool startupWait = g_host.startupOpening && !g_host.active->book &&
+                             g_host.active->lastError.empty();
+
     // 自绘主页：不走 Skia 目标缓冲（无 litehtml 文档），直接用画布 DC 绘制整页。
-    if (g_host.active->homeActive || openingWait) {
+    // SR_STARTUP_HOME_OLD=1（反臂）：等待期也仍画首页+一行（旧行为，用于证明判据能变红）。
+    const bool oldHomeArm = std::getenv("SR_STARTUP_HOME_OLD") != nullptr;
+    if (g_host.active->homeActive || (openingWait && oldHomeArm)) {
         const auto t_home0 = std::chrono::steady_clock::now();
         home::panel().Paint(dc, wxRect(0, 0, w, h), g_host.active->scroll_y,
                             static_cast<double>(dsf));
@@ -1482,6 +1489,38 @@ void on_paint_impl(wxPaintEvent&) {
         }
         g_paintHome.fetch_add(1, std::memory_order_relaxed);
         paint_stats_log(0.0, 0.0, 0.0, 0.0, 0.0, homeMs, 0.0, 3);
+        return;
+    }
+
+    // 打开中骨架（SIMP-72 启动直开 / 开书等待期）：window_bg 铺底 + 一行状态，
+    // 不调用 home::panel().Paint，不弹窗、不遮罩、不加框（ui-design-rules §1/§2）。
+    if (openingWait || startupWait) {
+        const auto t_skel0 = std::chrono::steady_clock::now();
+        dc.SetBackground(wxBrush(uikit::Col(theme::current().window_bg)));
+        dc.Clear();
+        const std::string& title = g_host.active->book ? g_host.active->title
+                                                       : g_host.startupOpeningTitle;
+        wxString name = wxString::FromUTF8(title.c_str());
+        const int dot = name.Find(wxT('.'), true);
+        if (dot > 0) name = name.Left(static_cast<std::size_t>(dot));
+        const wxString line = name.empty()
+            ? wxString::FromUTF8("正在打开…")
+            : wxString::FromUTF8("正在打开《") + name + wxString::FromUTF8("》…");
+        dc.SetTextForeground(uikit::Col(theme::current().text_secondary));
+        dc.SetFont(uikit::Font(13.0));
+        dc.SetBackgroundMode(wxBRUSHSTYLE_TRANSPARENT);
+        const wxSize ts = dc.GetTextExtent(line);
+        dc.DrawText(line, std::max(0, (w - ts.x) / 2), 24);
+        const double skelMs = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t_skel0).count();
+        if (std::getenv("SR_HOME_TRACE")) {
+            char buf[160];
+            std::snprintf(buf, sizeof(buf), "[open] skeleton=%.2fms scale=%.2f w=%d h=%d\n",
+                          skelMs, dsf, w, h);
+            plat::debug_log(buf);
+            std::fputs(buf, stderr);
+        }
+        paint_stats_log(0.0, 0.0, 0.0, 0.0, 0.0, skelMs, 0.0, 5);
         return;
     }
 
