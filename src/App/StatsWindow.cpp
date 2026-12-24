@@ -725,8 +725,8 @@ public:
             const int cursorReqRow = jumpReqRow_;
             const int cursorReqSpine = jumpReqSpine_;
             const int cursorCalls = jumpCalls_;
-            cursorChRow_ = -1;
-            focusIdx_ = 1 + frow;              // 焦点顺序：0=返回键，1+i=第 i 章
+            cursorChRow_ = frow;
+            focusIdx_ = 1;                     // 焦点顺序：0=返回键，1=章节列表站（行光标选行）
             jumpReqRow_ = -1; jumpReqSpine_ = -1; jumpCalls_ = 0;
             HandleKey(WXK_RETURN, false, false);
             const int focusReqRow = jumpReqRow_;
@@ -1214,22 +1214,24 @@ private:
     // 概览 / 节律页没有行级可点元素，只留导航站（原先按 PerBookRows() 给了 8 个死站）。
     int focus_count() const
     {
-        if (pageId_ == kChapters) return 1 + static_cast<int>(chapterOrder_.size());
+        // 章节页与书目页同口径：返回键 0 + 列表站 1（整表一个 Tab 站，行用 ↑↓ 选）；
+        // 逐章给站时 100 章要按 100 次 Tab 才出表。
+        if (pageId_ == kChapters) return 2;
         if (pageId_ == kBooks) return kNavCount + 2;   // 导航 + 表头站 + 列表站
         return kNavCount;
     }
 
     // 列表站 = 书目的最后一个焦点位，承载 ↑↓ / Home / End / PageUp / PageDown。
     bool ListStationFocused() const { return pageId_ == kBooks && focusIdx_ == kNavCount + 1; }
+    bool ChapterStationFocused() const { return pageId_ == kChapters && focusIdx_ == 1; }
 
     void ActivateFocus()
     {
         if (focusIdx_ < 0) return;
         if (pageId_ == kChapters) {
-            // 焦点顺序 = 返回键(0) + 章节行(1..n)。停在章节行上 Enter 与行光标 Enter 是同一个动作（跳章），
-            // 只有停在返回键上才回概览页——原先一律回概览，键盘根本到不了章。
-            if (focusIdx_ >= 1 && !stats_bug_old()) {
-                ActivateChapterRow(focusIdx_ - 1);
+            // 焦点顺序 = 返回键(0) + 列表站(1)。列表站上 Enter 跳行光标所在章（未选行时落第一行）。
+            if (focusIdx_ >= 1) {
+                if (!stats_bug_old()) ActivateChapterRow(cursorChRow_ >= 0 ? cursorChRow_ : 0);
                 return;
             }
             SetPage(kOverview);
@@ -2699,7 +2701,7 @@ private:
             if (i == hoverChRow_) {
                 cv.Round(wxRect(rowCx, rowTop + S(1), rowCw, rowH - S(3)), S(design_metrics::kRadius8), Col(t.hover_bg));
             }
-            if (focusIdx_ >= 1 && i == focusIdx_ - 1)
+            if (ChapterStationFocused() && i == cursorChRow_)
                 DrawRowFocusRing(cv, wxRect(rowCx, rowTop + S(1), rowCw, rowH - S(3)), S(8), t);
             const int cy = rowTop + rowH / 2;
             // 禁用态：记录里的章与当前书结构对不上时，标题降一档灰（点了不会跳，别装成可点）。
@@ -3090,6 +3092,15 @@ private:
     // Home / End：列表站上跳首末行（其它情形返回 false，保留原来的整页滚动语义）。
     bool MoveRowCursorEdge(bool last)
     {
+        if (ChapterStationFocused()) {
+            const int n = static_cast<int>(chapterOrder_.size());
+            if (n <= 0) return false;
+            cursorChRow_ = last ? n - 1 : 0;
+            EnsureRowVisible();
+            RecalcLayout();
+            Refresh(false);
+            return true;
+        }
         if (!ListStationFocused()) return false;
         const int n = static_cast<int>(order_.size());
         if (n <= 0) return false;
@@ -3103,6 +3114,17 @@ private:
     // PageUp / PageDown：列表站上按一屏行数移动行光标。
     bool MoveRowCursorPage(int delta)
     {
+        if (ChapterStationFocused()) {
+            const int n = static_cast<int>(chapterOrder_.size());
+            if (n <= 0) return false;
+            const int step = std::max(1, ViewH() / ChapterRowH());
+            const int from = cursorChRow_ < 0 ? 0 : cursorChRow_;
+            cursorChRow_ = std::clamp(from + delta * step, 0, n - 1);
+            EnsureRowVisible();
+            RecalcLayout();
+            Refresh(false);
+            return true;
+        }
         if (!ListStationFocused()) return false;
         const int n = static_cast<int>(order_.size());
         if (n <= 0) return false;
@@ -3319,16 +3341,9 @@ private:
             else focusIdx_ = (focusIdx_ + (back ? -1 : 1) + count) % count;
             if (ListStationFocused() && cursorBookRow_ < 0 && !order_.empty())
                 cursorBookRow_ = 0;
-            if (pageId_ == kChapters && focusIdx_ >= 1) {
-                // SIMP-97（WCAG 2.4.7）：Tab 到章节行时把它滚进视口。
-                const int row = focusIdx_ - 1;
-                const int rowH = ChapterRowH();
-                const int rowTopIn = S(4) + row * rowH;
-                if (rowTopIn < scroll_) scroll_ = std::max(0, rowTopIn - S(4));
-                else if (rowTopIn + rowH > scroll_ + ViewH())
-                    scroll_ = std::min(MaxScroll(), rowTopIn + rowH - ViewH() + S(4));
-                cursorChRow_ = row;
-            }
+            if (ChapterStationFocused() && cursorChRow_ < 0 && !chapterOrder_.empty())
+                cursorChRow_ = 0;   // 进列表站先落第一行（与书目页同一行为）
+            if (ChapterStationFocused()) EnsureRowVisible();
             RecalcLayout();
             Refresh(false);
             return true;
