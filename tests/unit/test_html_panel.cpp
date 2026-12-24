@@ -460,9 +460,11 @@ static void test_book_info_page()
         bookfmt::kCss, bookfmt::kFont, bookfmt::kImageOnly, bookfmt::kCompression,
         bookfmt::kEncodingDetect, bookfmt::kRtl, bookfmt::kGfm,
     };
+    // feature_label 的唯一文案源是 assets/lang 的 bookfmt.*（C26）。
+    lang::set_preferred("zh-CN");
+    lang::reload();
     for (const char* key : kKeys) {
-        CHECK(std::string(bookinfopage::feature_label(key, false)) != key);
-        CHECK(std::string(bookinfopage::feature_label(key, true)) != key);
+        CHECK(std::string(bookinfopage::feature_label(key)) != key);
     }
 
     BookFormatInfo info;
@@ -472,7 +474,11 @@ static void test_book_info_page()
     info.raw_info["OPF version"] = "3.0";
     info.raw_info["spine"] = "12";
     const std::string zh = bookinfopage::book_info_page_html(info, false);
+    lang::set_preferred("en-US");
+    lang::reload();
     const std::string en = bookinfopage::book_info_page_html(info, true);
+    lang::set_preferred("zh-CN");
+    lang::reload();
     CHECK(!contains(zh, "{{"));
     CHECK(!contains(en, "{{"));
     CHECK(contains(zh, "内容加密 / DRM"));
@@ -495,6 +501,15 @@ static void test_book_info_page()
     CHECK(contains(out, "&quot;"));
     CHECK(contains(out, "&#39;"));
     CHECK(bookinfopage::escape_html("a'b") == "a&#39;b");
+
+    // 单遍模板替换：书内容里的 {{footer}} 必须保留字面，不能被后续占位替换展开。
+    {
+        bookinfopage::BookInfoVars v = bookinfopage::vars_from(BookFormatInfo{}, true, false);
+        v.title = "A{{footer}}B";
+        v.footer = "FOOT-OK";
+        const std::string out2 = bookinfopage::book_info_page_html(v);
+        CHECK(contains(out2, "A{{footer}}B"));
+    }
     std::printf("[BOOK_INFO_PAGE] %s (keys=%zu)\n",
                 g_fail == fail_before ? "OK" : "FAIL", sizeof(kKeys) / sizeof(kKeys[0]));
 }

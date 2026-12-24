@@ -160,6 +160,8 @@ struct TabState {
     // 必须声明在所有文档成员之前，保证它比这些文档后销毁。
     std::shared_ptr<PortableContainer> contDocContainer;
     std::shared_ptr<Book> book;
+    // 状态栏刷新路径的 format_info 缓存（见 Book.h BookFormatInfoCache）。
+    BookFormatInfoCache formatInfoCache;
     litehtml::document::ptr doc;
 
     // 章节文档/排版缓存身份键

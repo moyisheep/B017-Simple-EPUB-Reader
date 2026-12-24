@@ -516,9 +516,20 @@ BookFormatInfo EPUBBook::format_info() const
         for (const auto& n : m_ocf_pkg.toc) if (n.order > 0) { deep = true; break; }
         if (deep) info.features.push_back(bookfmt::kTocHierarchy);
     }
-    if (!m_ocf_pkg.meta.empty()) info.features.push_back(bookfmt::kMetadata);
-    if (m_ocf_pkg.meta.count("cover")) info.features.push_back(bookfmt::kCover);
-    if (!m_encrypted.empty()) info.features.push_back(bookfmt::kEncryption);
+    {
+        // meta 表会把空 <dc:title/> 也插进来，必须看「是否有非空值」才算真有元数据。
+        bool has_meta = false;
+        for (const auto& kv : m_ocf_pkg.meta)
+            if (!kv.second.empty()) { has_meta = true; break; }
+        if (has_meta) info.features.push_back(bookfmt::kMetadata);
+    }
+    bool has_cover = false;
+    {
+        auto cov = m_ocf_pkg.meta.find("cover");
+        has_cover = cov != m_ocf_pkg.meta.end() && !cov->second.empty();
+    }
+    // 只有正文级加密（非字体混淆）才算 DRM；m_encrypted 还包含 IDPF/Adobe 混淆字体。
+    if (m_content_encrypted) info.features.push_back(bookfmt::kEncryption);
     bool has_js = false, has_css = false, has_font = false, cover_prop = false;
     for (const auto& m : m_ocf_pkg.manifest) {
         if (((m.href).size() >= 3 && (m.href).compare((m.href).size() - 3, 3, ".js") == 0)) has_js = true;
@@ -530,7 +541,7 @@ BookFormatInfo EPUBBook::format_info() const
     if (has_js) info.features.push_back(bookfmt::kScript);
     if (has_css) info.features.push_back(bookfmt::kCss);
     if (has_font) info.features.push_back(bookfmt::kFont);
-    if (cover_prop) info.features.push_back(bookfmt::kCover);
+    if (has_cover || cover_prop) info.features.push_back(bookfmt::kCover);
     info.raw_info["opf_version"] = m_ocf_pkg.version;
     info.raw_info["spine_count"] = std::to_string(m_ocf_pkg.spine.size());
     if (m_escaped_refs > 0)

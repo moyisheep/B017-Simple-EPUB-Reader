@@ -622,6 +622,8 @@ namespace mobi {
         // 局部偏移，注入隐藏锚点（chapter → (local offset, filepos) 升序）。
         std::map<int, std::vector<std::pair<uint64_t, uint32_t>>> m_toc_inject_kf8pos;
         bool m_is_kf8 = false;                               // 纯 KF8（azw3）文件
+        // INDX/NCX 真实目录已解析（否则 package.toc 是逐章兜底 "Chapter N"，不算大纲能力）
+        bool m_toc_from_indx = false;
 
         // HUFF/CDIC 压缩表
         struct HuffCdic {

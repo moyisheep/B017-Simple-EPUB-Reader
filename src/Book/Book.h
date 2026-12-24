@@ -348,3 +348,19 @@ protected:
 private:
     bookfail::LoadFailure m_failure;   // 仅当最近一次 load() 返回 false 时有意义
 };
+
+// 高频只读路径（状态栏逐帧刷新）的 format_info 缓存：按 Book 实例指针失效，
+// 同一本书只调用一次 Book::format_info()。Book 在 load() 完成后只读、换书换实例，
+// 因此不需要额外的代次字段。
+struct BookFormatInfoCache {
+    const Book* book = nullptr;
+    BookFormatInfo info;
+
+    const BookFormatInfo& get(const Book& b) {
+        if (book != &b) {
+            info = b.format_info();
+            book = &b;
+        }
+        return info;
+    }
+};

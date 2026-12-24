@@ -970,8 +970,7 @@ bool status_page_span(int& first, int& last, int& total) {
 
 // 状态栏文本编码：优先解析器上报的 raw_info（TXT: encoding；MOBI: encoding），
 // EPUB/HTML/Markdown 内部统一 UTF-8；无编码概念（图像/PDF/DjVu）返回空串。
-std::string status_text_encoding(Book& book) {
-    const BookFormatInfo fi = book.format_info();
+std::string status_text_encoding(const BookFormatInfo& fi) {
     std::string enc;
     const auto it = fi.raw_info.find("encoding");
     if (it != fi.raw_info.end()) enc = it->second;
@@ -3901,7 +3900,7 @@ void update_status_context()
         //（docs/format-toc-fix 与 BookFormatInfo 交付）；kStatusKeys 的 format 键
         // 此前从未渲染，属遗漏接线。
         if (g_cfg.status_item_visible("format") && g_host.active->book) {
-            const BookFormatInfo fi = g_host.active->book->format_info();
+            const BookFormatInfo& fi = g_host.active->formatInfoCache.get(*g_host.active->book);
             std::string flabel = fi.format_name;
             if (!fi.format_version.empty()) flabel += " " + fi.format_version;
             if (!flabel.empty()) {
@@ -3911,7 +3910,8 @@ void update_status_context()
         }
         // 文本编码（TXT/MOBI 上报；EPUB/HTML/MD 固定 UTF-8；图像类无此概念则隐藏）。
         if (g_cfg.status_item_visible("encoding") && g_host.active->book) {
-            const std::string enc = status_text_encoding(*g_host.active->book);
+            const std::string enc = status_text_encoding(
+                g_host.active->formatInfoCache.get(*g_host.active->book));
             if (!enc.empty()) {
                 segs.push_back({"encoding", (wxString::FromUTF8(std::string(lang::tr("status.encoding")).c_str()) +
                     wxString::FromUTF8(enc)).utf8_string()});

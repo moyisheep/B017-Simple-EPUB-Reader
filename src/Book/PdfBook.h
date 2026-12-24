@@ -48,6 +48,8 @@ public:
     // ---- PDFBook 扩展接口（Book 基类无对应方法） ----
     int get_page_count() const;                          // 页数
     std::string get_page_text(int page_1based);          // 页文本（UTF-8，1 基页号）
+    std::string get_plain_text(int spine) override;      // SIMP-110：全文搜索统一文本通道
+    bool supports_text_search() const override;          // 实际有文本层才可搜
     bool get_page_bgra(int page_1based, int* width, int* height,
                        std::vector<uint8_t>& out_bgra);  // BGRA 位图（诊断/上层自绘）
 
