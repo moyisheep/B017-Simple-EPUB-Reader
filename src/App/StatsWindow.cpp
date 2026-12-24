@@ -1977,8 +1977,15 @@ private:
     void DrawRowFocusRing(uikit::Canvas& cv, const wxRect& rr, int radius,
                           const theme::ThemeTokens& t) const
     {
-        cv.RoundStroke(wxRect(rr.x - S(1), rr.y - S(1), rr.width + S(2), rr.height + S(1)),
-                       radius + S(1), Col(t.focus_ring), 2.0);
+        uikit::FocusRing ring;
+        ring.color = Col(t.focus_ring);
+        ring.width = 2.0;
+        ring.insetLeft = ring.insetTop = S(1);
+        // 宽度原来写的是 S(2)（与 2*S(1) 在 125%/150% 缩放下差 1 px），右扩量补齐差值。
+        ring.insetRight = S(2) - S(1);
+        ring.insetBottom = 0;
+        ring.radius = radius + S(1);
+        uikit::DrawFocusRing(cv, rr, ring);
     }
 
     void DrawBar(uikit::Canvas& cv, int cx, int baseline, int bw, int h, const wxColour& fill)

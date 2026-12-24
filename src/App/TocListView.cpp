@@ -1809,9 +1809,13 @@ void TocListView::OnPaint(wxPaintEvent&)
         // 焦点环（决策表：2 DIP 厚 + 外扩 1 DIP，面积 912/896 px² 达 SC 2.4.13；
         // 0 ms 硬切，环先画字后画——T3 行净空只有 0.25 DIP，反序会在字顶粘灰边）。
         if (r.node == m_sel && HasFocus()) {
-            dc.SetBrush(*wxTRANSPARENT_BRUSH);
-            dc.SetPen(wxPen(col(tk.focus_ring), std::max(1, static_cast<int>(std::lround(2 * DpiS())))));
-            dc.DrawRoundedRectangle(bx - 1, y - 1, bw + 2, rowH + 1, brad + 1);
+            uikit::FocusRing ring;
+            ring.color = col(tk.focus_ring);
+            ring.width = std::max(1, static_cast<int>(std::lround(2 * DpiS())));
+            ring.insetLeft = ring.insetTop = ring.insetRight = 1;
+            ring.insetBottom = 0;
+            ring.radius = brad + 1;
+            uikit::DrawFocusRing(dc, wxRect(bx, y, bw, rowH), ring);
         }
 
         // 结构发丝线（决策表 `toc_hairline`）：只出现在**跨组回退**处，1 整像素矩形

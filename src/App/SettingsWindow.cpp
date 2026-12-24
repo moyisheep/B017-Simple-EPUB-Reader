@@ -1207,25 +1207,32 @@ private:
     void DrawFocusRing(uikit::Canvas& cv, const Item& it, const wxRect& r,
                        const theme::ThemeTokens& t)
     {
-        const wxColour c = Col(t.accent);
+        // C26：环色统一 focus_ring（Captain 裁决），形状差异走参数。
+        auto ring_for = [&](int insetX, int insetY, int radius) {
+            uikit::FocusRing ring;
+            ring.color = Col(t.focus_ring);
+            ring.width = 1.6;
+            ring.insetLeft = ring.insetRight = -insetX;
+            ring.insetTop = ring.insetBottom = -insetY;
+            ring.radius = radius;
+            return ring;
+        };
         switch (it.kind) {
-        case Item::Kind::Check: {
-            wxRect fr = r; fr.Deflate(S(6), S(4));
-            cv.RoundStroke(fr, S(8), c, 1.6);
+        case Item::Kind::Check:
+            uikit::DrawFocusRing(cv, r, ring_for(S(6), S(4), S(8)));
             break;
-        }
         case Item::Kind::Field:
         case Item::Kind::Cycle: {
-            wxRect ctrl = it.ctrl; ctrl.y -= scroll_; ctrl.Deflate(S(2), S(2));
-            cv.RoundStroke(ctrl, S(10), c, 1.6);
+            wxRect ctrl = it.ctrl; ctrl.y -= scroll_;
+            uikit::DrawFocusRing(cv, ctrl, ring_for(S(2), S(2), S(10)));
             break;
         }
         case Item::Kind::Radio: {
             if (it.optRects.empty()) break;
             const int k = std::clamp(it.selected, 0, static_cast<int>(it.optRects.size()) - 1);
             wxRect o = it.optRects[static_cast<std::size_t>(k)];
-            o.y -= scroll_; o.Deflate(S(4), S(2));
-            cv.RoundStroke(o, S(6), c, 1.6);
+            o.y -= scroll_;
+            uikit::DrawFocusRing(cv, o, ring_for(S(4), S(2), S(6)));
             break;
         }
         case Item::Kind::Kv:
@@ -1233,8 +1240,8 @@ private:
             if (it.actRects.empty()) break;
             const int k = std::clamp(focusAct_, 0, static_cast<int>(it.actRects.size()) - 1);
             wxRect a = it.actRects[static_cast<std::size_t>(k)];
-            a.y -= scroll_; a.Deflate(S(1), S(1));
-            cv.RoundStroke(a, S(7), c, 1.6);
+            a.y -= scroll_;
+            uikit::DrawFocusRing(cv, a, ring_for(S(1), S(1), S(7)));
             break;
         }
         default:
