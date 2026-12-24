@@ -739,9 +739,42 @@ static UnitRasterState* unit_raster_get(litehtml::document* d, int spine, float 
 
 // 落屏位图缓存：复用同一 wxBitmap（DIB 后端，MSW 下由 wxImage 构造）并直接写像素，
 // 避免每帧 wxBitmap(wxImage) 重新分配/转换整帧（实测 2.5–5ms/帧，120fps 预算下过大）。
-static void present_display_frame(wxDC& dc, TabState* a, const wxImage* srcFrame = nullptr) {
-    const wxImage& frameRef = srcFrame ? *srcFrame : a->displayFrame;
-    if (!a || !frameRef.Ok() || !frameRef.GetData()) return;
+// 「用户所见最后一帧」的唯一维护点：displayFrame 的懒镜像只在这里补齐/维护，
+// 调用方不再各自 sync_display_frame() 或各自判 displayMirrorStale。
+//   srcFrame == nullptr  → 落 displayFrame（先补齐懒镜像，保证不是陈旧/空白帧）
+//   srcFrame != nullptr  → 落外部帧（基帧）；无高亮时把镜像标为待同步
+//   withOverlays == true → 有选区/命中时先把源帧拷进 displayFrame 并叠高亮再落屏
+static void present_display_frame(wxDC& dc, TabState* a, const wxImage* srcFrame = nullptr,
+                                  bool withOverlays = false, float overlayDsf = 1.0f) {
+    if (!a) return;
+    const wxImage* frame = srcFrame;
+    if (withOverlays && srcFrame) {
+        const bool hasSel = selection_fast_path_ok() &&
+            (text_selection_active() || (a->selection.valid && !a->selection.empty()));
+        const bool hasHit = find_hit_highlight_active();
+        if (hasSel || hasHit) {
+            const int sw = srcFrame->GetWidth(), sh = srcFrame->GetHeight();
+            if (!a->displayFrame.Ok() || a->displayFrame.GetWidth() != sw ||
+                a->displayFrame.GetHeight() != sh)
+                a->displayFrame.Create(sw, sh);
+            if (unsigned char* df = a->displayFrame.GetData())
+                std::memcpy(df, srcFrame->GetData(), static_cast<std::size_t>(sw) * sh * 3);
+            // 顺序：命中在下（浅）、选区在上（深），两者可同时存在。
+            if (hasHit) blend_find_hit_highlight(a->displayFrame, overlayDsf);
+            if (hasSel) blend_selection_highlight(a->displayFrame, overlayDsf);
+            a->displayMirrorStale = false;
+            frame = &a->displayFrame;
+        } else {
+            a->displayMirrorStale = true;
+        }
+    } else if (!frame) {
+        sync_display_frame(a);
+        frame = &a->displayFrame;
+    } else {
+        a->displayMirrorStale = true;
+    }
+    if (!frame || !frame->Ok() || !frame->GetData()) return;
+    const wxImage& frameRef = *frame;
     struct Cache {
         wxBitmap bmp;
         int w = 0, h = 0;
@@ -894,27 +927,8 @@ bool unit_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, floa
 
     SegScope segTail(g_segCopy);
     stamp_base_frame_meta(a, w_phys, h_phys, w, h, scale);
-    // 无选区时基帧即落屏内容，displayFrame 走懒镜像（省一次整帧 memcpy）。
-    const bool hasSel = selection_fast_path_ok() && (text_selection_active() ||
-        (a->selection.valid && !a->selection.empty()));
-    // v7：搜索命中高亮走同一条混合通道（只换颜色/区间），因此它也需要这份镜像帧。
-    const bool hasHit = find_hit_highlight_active();
     ++a->displayFrameSeq;
-    if (hasSel || hasHit) {
-        if (!a->displayFrame.Ok() || a->displayFrame.GetWidth() != w_phys ||
-            a->displayFrame.GetHeight() != h_phys)
-            a->displayFrame.Create(w_phys, h_phys);
-        if (unsigned char* df = a->displayFrame.GetData()) {
-            std::memcpy(df, bf, rowBytes * static_cast<std::size_t>(h_phys));
-            if (hasSel) blend_selection_highlight(a->displayFrame, dsf);
-            if (hasHit) blend_find_hit_highlight(a->displayFrame, dsf);
-        }
-        a->displayMirrorStale = false;
-        present_display_frame(dc, a);
-    } else {
-        a->displayMirrorStale = true;
-        present_display_frame(dc, a, &a->baseFrame);
-    }
+    present_display_frame(dc, a, &a->baseFrame, true, dsf);
     return true;
 }
 
@@ -954,26 +968,8 @@ static bool band_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phy
     std::memcpy(bf, src, bytes);
     // 基帧元数据与常规路径同口径：拖拽快速路径 / 高亮混合依赖这些字段。
     stamp_base_frame_meta(a, w_phys, h_phys, w, h, scale);
-    // 无选区时只落基帧，displayFrame 懒镜像（省每帧一次整帧拷贝）。
-    const bool hasSel = selection_fast_path_ok() && (text_selection_active() ||
-        (a->selection.valid && !a->selection.empty()));
-    const bool hasHit = find_hit_highlight_active();   // v7：命中高亮同一通道
     ++a->displayFrameSeq;
-    if (hasSel || hasHit) {
-        if (!a->displayFrame.Ok() || a->displayFrame.GetWidth() != w_phys ||
-            a->displayFrame.GetHeight() != h_phys)
-            a->displayFrame.Create(w_phys, h_phys);
-        if (unsigned char* df = a->displayFrame.GetData()) {
-            std::memcpy(df, bf, bytes);
-            if (hasSel) blend_selection_highlight(a->displayFrame, dsf);
-            if (hasHit) blend_find_hit_highlight(a->displayFrame, dsf);
-        }
-        a->displayMirrorStale = false;
-        present_display_frame(dc, a);
-    } else {
-        a->displayMirrorStale = true;
-        present_display_frame(dc, a, &a->baseFrame);
-    }
+    present_display_frame(dc, a, &a->baseFrame, true, dsf);
     return true;
 }
 
@@ -1108,14 +1104,8 @@ static bool stream_strip_try_present(wxDC& dc, int w, int h, int w_phys, int h_p
         std::memory_order_relaxed);
     g_segStrip.n.fetch_add(1, std::memory_order_relaxed);
 
-    // 落屏统一走工作帧：displayFrame 始终等于用户所见最后一帧（截图/取证依赖），
-    // 有选区时再叠加高亮。
-    if (!a->displayFrame.Ok() || a->displayFrame.GetWidth() != w_phys ||
-        a->displayFrame.GetHeight() != h_phys)
-        a->displayFrame.Create(w_phys, h_phys);
-    const bool hasSel = selection_fast_path_ok() &&
-        (text_selection_active() || (a->selection.valid && !a->selection.empty()));
-    a->displayMirrorStale = true;   // 懒镜像：需要时 sync_display_frame() 再拷
+    // 落屏统一走 present_display_frame：有选区/命中时由它补齐镜像并叠高亮，
+    // 否则直接落基帧并把 displayFrame 标为待同步。
     ++a->displayFrameSeq;
     // 像素所有者只有一个：基帧。窗口表面不再单独平移——表面是跨帧常驻的，
     // 「表面平移 + 基帧平移」两条副本一旦任意一帧不同步（快滚时 scroll 前进
@@ -1123,17 +1113,7 @@ static bool stream_strip_try_present(wxDC& dc, int w, int h, int w_phys, int h_p
     // 留在表面上并被下一帧继续平移，表现为同一段文字叠好几层（鬼影）。
     // 代价是每帧一次整帧交掉落屏（走 direct_present_rgb 快速通道），
     // 比表面平移多约 1–2ms，但换来「结构上不可能有鬼影」。
-    const bool hasHit = find_hit_highlight_active();   // v7：命中高亮同一通道
-    if (hasSel || hasHit) {
-        // 有选区/命中时需要高亮叠加后的帧：先补镜像，再叠加高亮后按常规落屏。
-        // 顺序：命中在下（浅）、选区在上（深），两者可同时存在。
-        sync_display_frame(a);
-        if (hasHit) blend_find_hit_highlight(a->displayFrame, dsf);
-        if (hasSel) blend_selection_highlight(a->displayFrame, dsf);
-        present_display_frame(dc, a);
-    } else {
-        present_display_frame(dc, a, &a->baseFrame);
-    }
+    present_display_frame(dc, a, &a->baseFrame, true, dsf);
     const auto tEnd = std::chrono::steady_clock::now();
     auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
     // 行栅格取证（SR_ROWGRID_DBG=1，只读）：记「真实 model 位置（分数）」与「本帧实际
@@ -1451,6 +1431,8 @@ void on_paint_impl(wxPaintEvent&) {
                 // 这一帧把 displayFrame 整幅填满 ⇒ 下一次选区变化可以走 band 增量。
                 g_host.active->selBandArmable = true;
             }
+            // 拖拽快路径自己填好 displayFrame（含高亮）→ 镜像已是最新。
+            g_host.active->displayMirrorStale = false;
             if (find_hit_highlight_active())      // v7：拖拽帧上也保留命中高亮
                 blend_find_hit_highlight(g_host.active->displayFrame, dsf);
             const wxRect bandRect(scope.x0, scope.y0, scope.x1 - scope.x0,
@@ -1511,10 +1493,11 @@ void on_paint_impl(wxPaintEvent&) {
     // 停下后 scroll_anim_stop(true) 里补一次 Refresh 做完整重画（那时已不在滚动窗口内）。
     // SR_NO_LOOKAHEAD=1 关掉这条（反证用：关掉后 band=0 与峰值帧应当重新出现）。
     static const bool noRepeat = std::getenv("SR_NO_LOOKAHEAD") != nullptr;
-    if (!noRepeat && g_host.smoothScroll.active && g_host.active->displayFrame.Ok() &&
-        g_host.active->displayFrame.GetWidth() == w_phys &&
-        g_host.active->displayFrame.GetHeight() == h_phys) {
+    if (!noRepeat && g_host.smoothScroll.active && g_host.active->baseFrameValid &&
+        g_host.active->baseFrameThemeKey == content_theme_key()) {
         const auto t_rep = std::chrono::steady_clock::now();
+        // displayFrame 可能只是懒镜像未同步（或首次创建时的白缓冲）；由出口按尺寸
+        // 创建/补齐再落屏（present_display_frame → sync_display_frame）。
         present_display_frame(dc, g_host.active);
         auto bms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
         g_paintRepeat.fetch_add(1, std::memory_order_relaxed);
@@ -1581,30 +1564,13 @@ void on_paint_impl(wxPaintEvent&) {
     }
     const auto presT2 = std::chrono::steady_clock::now();
 
-    // 落屏：无选区时直接把干净基帧交掉落屏（displayFrame 保持懒镜像，需截图时由
-    // sync_display_frame 补齐）；有选区才在 displayFrame 上叠高亮（与拖拽帧同像素口径）。
-    const bool hasSel = selection_fast_path_ok() && (text_selection_active() ||
-        (g_host.active->selection.valid && !g_host.active->selection.empty()));
+    // 落屏：干净基帧直交 present_display_frame；有选区/命中由它拷贝镜像并叠高亮。
     const wxImage& clean = g_host.active->baseFrameValid ? g_host.active->baseFrame
                                                         : g_host.paintImage;
-    const bool hasHit = find_hit_highlight_active();   // v7：命中高亮同一通道
+    const bool hasSel = selection_fast_path_ok() && (text_selection_active() ||
+        (g_host.active->selection.valid && !g_host.active->selection.empty()));
     ++g_host.active->displayFrameSeq;
-    if (hasSel || hasHit) {
-        if (!g_host.active->displayFrame.Ok() ||
-            g_host.active->displayFrame.GetWidth() != w_phys ||
-            g_host.active->displayFrame.GetHeight() != h_phys)
-            g_host.active->displayFrame.Create(w_phys, h_phys);
-        if (unsigned char* dst = g_host.active->displayFrame.GetData()) {
-            std::memcpy(dst, clean.GetData(), static_cast<std::size_t>(w_phys) * h_phys * 3);
-            if (hasHit) blend_find_hit_highlight(g_host.active->displayFrame, dsf);
-            if (hasSel) blend_selection_highlight(g_host.active->displayFrame, dsf);
-        }
-        g_host.active->displayMirrorStale = false;
-        present_display_frame(dc, g_host.active);
-    } else {
-        g_host.active->displayMirrorStale = true;
-        present_display_frame(dc, g_host.active, &clean);
-    }
+    present_display_frame(dc, g_host.active, &clean, true, dsf);
     {
         const auto t_end = std::chrono::steady_clock::now();
         auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
