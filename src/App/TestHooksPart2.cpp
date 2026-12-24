@@ -36,13 +36,13 @@ void poll_hooks_part2(const std::string& dir)
                     } else if (c == "enter") {
                         goto_submit();
                         // 远跳是异步的：等 worker 回投/采纳，否则断言读到的还是旧 spine。
-                        for (int i = 0; i < 500 && pl_jump_pending() && wxTheApp; ++i) {
-                            wxTheApp->Yield(true);
+                        for (int i = 0; i < 500 && pl_jump_pending(); ++i) {
+                            widgets::App::instance().yield();
                             std::this_thread::sleep_for(std::chrono::milliseconds(10));
                         }
-                        for (int i = 0; i < 500 && (pl_jump_pending() || pl_jump_attempts() > 0) && wxTheApp; ++i) {
+                        for (int i = 0; i < 500 && (pl_jump_pending() || pl_jump_attempts() > 0); ++i) {
                             const int before = pl_jump_attempts();
-                            wxTheApp->Yield(true);
+                            widgets::App::instance().yield();
                             std::this_thread::sleep_for(std::chrono::milliseconds(10));
                             if (pl_jump_attempts() == before && !pl_jump_pending()) break;
                         }
@@ -54,13 +54,10 @@ void poll_hooks_part2(const std::string& dir)
                         // 只读状态，不改变任何东西
                     } else if (c == "key:next" || c == "key:prev") {
                         // 「焦点能出」：发一次**真键盘事件**给画布，走 app 自己的翻页 handler。
-                        wxKeyEvent ev(wxEVT_KEY_DOWN,
-                                      c == "key:next" ? WXK_PAGEDOWN : WXK_PAGEUP);
-                        if (g_host.canvas) {
-                            ev.SetEventObject(g_host.canvas);
-                            g_host.canvas->ProcessEvent(ev);
-                        }
-                        if (wxTheApp) wxTheApp->Yield(true);
+                        if (g_host.canvas)
+                            testhooks::send_key(g_host.canvas,
+                                                c == "key:next" ? SDLK_PAGEDOWN : SDLK_PAGEUP, 0);
+                        widgets::App::instance().yield();
                     } else if (c.rfind("text:", 0) == 0) {
                         goto_set_text(c.substr(5));
                     } else {
@@ -89,14 +86,14 @@ void poll_hooks_part2(const std::string& dir)
             if (percent) jump_to_ratio(val / 100.0);
             else jump_to_global(val);
             // 异步远跳：让 worker 回投/采纳在钩子内完成，便于无头断言（最多 ~5s）。
-            for (int i = 0; i < 500 && pl_jump_pending() && wxTheApp; ++i) {
-                wxTheApp->Yield(true);
+            for (int i = 0; i < 500 && pl_jump_pending(); ++i) {
+                widgets::App::instance().yield();
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
             // 比例校正可能在采纳回调内继续排队下一跳：等到稳定或尝试耗尽。
-            for (int i = 0; i < 500 && (pl_jump_pending() || pl_jump_attempts() > 0) && wxTheApp; ++i) {
+            for (int i = 0; i < 500 && (pl_jump_pending() || pl_jump_attempts() > 0); ++i) {
                 const int before = pl_jump_attempts();
-                wxTheApp->Yield(true);
+                widgets::App::instance().yield();
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 if (pl_jump_attempts() == before && !pl_jump_pending()) break;
             }
@@ -299,13 +296,10 @@ void poll_hooks_part2(const std::string& dir)
                     const sel::ViewMapping vm = current_view_mapping();
                     const sel::Point cp = sel::doc_to_client(pos.x + pos.width / 2,
                                                              pos.y + pos.height / 2, vm);
-                    const wxPoint at(static_cast<int>(cp.x), static_cast<int>(cp.y));
-                    wxMouseEvent mv(wxEVT_MOTION); mv.SetPosition(at);
-                    g_host.canvas->GetEventHandler()->ProcessEvent(mv);
-                    wxMouseEvent down(wxEVT_LEFT_DOWN); down.SetPosition(at);
-                    g_host.canvas->GetEventHandler()->ProcessEvent(down);
-                    wxMouseEvent up(wxEVT_LEFT_UP); up.SetPosition(at);
-                    g_host.canvas->GetEventHandler()->ProcessEvent(up);
+                    const widgets::Point at(static_cast<int>(cp.x), static_cast<int>(cp.y));
+                    testhooks::send_mouse(g_host.canvas, SDL_EVENT_MOUSE_MOTION, at.x, at.y);
+                    testhooks::send_mouse(g_host.canvas, SDL_EVENT_MOUSE_BUTTON_DOWN, at.x, at.y);
+                    testhooks::send_mouse(g_host.canvas, SDL_EVENT_MOUSE_BUTTON_UP, at.x, at.y);
                     std::ofstream rf(dir + "sr_test_clicklink_done.txt", std::ios::trunc);
                     if (rf) rf << "href=" << (hit->get_attr("href") ? hit->get_attr("href") : "")
                                << "\n";
@@ -330,27 +324,18 @@ void poll_hooks_part2(const std::string& dir)
             }
             std::filesystem::remove(dir + "sr_test_selhold.txt", hookEc);
             if (g_host.canvas) {
-                auto* h = g_host.canvas->GetEventHandler();
                 const float scroll0 = g_host.active->scroll_y;
                 const unsigned long long ticks0 = g_host.active->selScrollTicks;
-                wxMouseEvent down(wxEVT_LEFT_DOWN);
-                down.SetPosition(wxPoint(static_cast<int>(x1), static_cast<int>(y1)));
-                down.m_leftDown = true;
-                h->ProcessEvent(down);
-                wxMouseEvent mv(wxEVT_MOTION);
-                mv.SetPosition(wxPoint(static_cast<int>(x2), static_cast<int>(y2)));
-                mv.m_leftDown = true;
-                h->ProcessEvent(mv);
+                testhooks::send_mouse(g_host.canvas, SDL_EVENT_MOUSE_BUTTON_DOWN, static_cast<int>(x1), static_cast<int>(y1), true);
+                testhooks::send_mouse(g_host.canvas, SDL_EVENT_MOUSE_MOTION, static_cast<int>(x2), static_cast<int>(y2), true);
                 const std::size_t selAfterMove = g_host.active->textSel.end;
                 const int holdSteps = std::max(1, holdMs / 20);
                 for (int i = 0; i < holdSteps; ++i) {
-                    wxTheApp->Yield(true);
-                    wxMilliSleep(20);
+                    widgets::App::instance().yield();
+                    SDL_Delay(20);
                 }
                 const std::size_t selAfterHold = g_host.active->textSel.end;
-                wxMouseEvent up(wxEVT_LEFT_UP);
-                up.SetPosition(wxPoint(static_cast<int>(x2), static_cast<int>(y2)));
-                h->ProcessEvent(up);
+                testhooks::send_mouse(g_host.canvas, SDL_EVENT_MOUSE_BUTTON_UP, static_cast<int>(x2), static_cast<int>(y2));
                 std::ofstream rf(dir + "sr_test_selhold_dump.txt", std::ios::trunc);
                 if (rf)
                     rf << "scroll0=" << scroll0 << " scroll1=" << g_host.active->scroll_y
@@ -394,52 +379,35 @@ void poll_hooks_part2(const std::string& dir)
             if (g_host.canvas) {
                 // 1) 整场景帧
                 invalidate_base_frame();
-                g_host.canvas->Refresh(false);
-                wxTheApp->Yield(true);
-                g_host.canvas->Update();
-                wxTheApp->Yield(true);
+                g_host.canvas->invalidate();
+                widgets::App::instance().yield();
+                widgets::App::instance().yield();
                 // 2) 用真实鼠标事件驱动一次拖动 —— 走生产路径（selection_set_from_points +
                 //    refresh_selection_region 写 band 范围），不在钩子里复刻生产逻辑。
                 {
-                    auto* h = g_host.canvas->GetEventHandler();
-                    wxMouseEvent down(wxEVT_LEFT_DOWN);
-                    down.SetPosition(wxPoint(static_cast<int>(x1), static_cast<int>(y1)));
-                    down.m_leftDown = true;
-                    h->ProcessEvent(down);
-                    wxMouseEvent mv(wxEVT_MOTION);
-                    mv.SetPosition(wxPoint(static_cast<int>(x2), static_cast<int>(y2)));
-                    mv.m_leftDown = true;
-                    h->ProcessEvent(mv);
+                    testhooks::send_mouse(g_host.canvas, SDL_EVENT_MOUSE_BUTTON_DOWN, static_cast<int>(x1), static_cast<int>(y1), true);
+                    testhooks::send_mouse(g_host.canvas, SDL_EVENT_MOUSE_MOTION, static_cast<int>(x2), static_cast<int>(y2), true);
                 }
-                g_host.canvas->Refresh(false);
-                wxTheApp->Yield(true);
-                g_host.canvas->Update();
-                wxTheApp->Yield(true);
+                g_host.canvas->invalidate();
+                widgets::App::instance().yield();
+                widgets::App::instance().yield();
                 const SelPaintScope scope = g_host.active->selPaintScope;
                 const float scrollAtBand = g_host.active->scroll_y;
                 const bool armableAtBand = g_host.active->selBandArmable;
-                if (dirReady && g_host.active->displayFrame.Ok())
-                    bandOk = g_host.active->displayFrame.SaveFile(
-                        wxString::FromUTF8((shotDir + name + "_band.png").c_str()),
-                        wxBITMAP_TYPE_PNG);
+                if (dirReady && g_host.active->displayFrame.ok())
+                    bandOk = g_host.active->displayFrame.save_png(shotDir + name + "_band.png");
                 // 3) 同状态整帧重绘
                 g_host.active->selPaintScope = SelPaintScope{};
-                g_host.canvas->Refresh(false);
-                wxTheApp->Yield(true);
-                g_host.canvas->Update();
-                wxTheApp->Yield(true);
+                g_host.canvas->invalidate();
+                widgets::App::instance().yield();
+                widgets::App::instance().yield();
                 const float scrollAtFull = g_host.active->scroll_y;
-                if (dirReady && g_host.active->displayFrame.Ok())
-                    fullOk = g_host.active->displayFrame.SaveFile(
-                        wxString::FromUTF8((shotDir + name + "_full.png").c_str()),
-                        wxBITMAP_TYPE_PNG);
+                if (dirReady && g_host.active->displayFrame.ok())
+                    fullOk = g_host.active->displayFrame.save_png(shotDir + name + "_full.png");
                 {
-                    auto* h = g_host.canvas->GetEventHandler();
-                    wxMouseEvent up(wxEVT_LEFT_UP);
-                    up.SetPosition(wxPoint(static_cast<int>(x2), static_cast<int>(y2)));
-                    h->ProcessEvent(up);
+                    testhooks::send_mouse(g_host.canvas, SDL_EVENT_MOUSE_BUTTON_UP, static_cast<int>(x2), static_cast<int>(y2));
                 }
-                const wxSize cs = g_host.canvas->GetClientSize();
+                const widgets::Size cs = g_host.canvas->client_size();
                 const double dsf = static_cast<double>(plat::ui_scale_factor());
                 std::ofstream rf(dir + "sr_test_selband_dump.txt", std::ios::trunc);
                 if (rf)
@@ -447,7 +415,7 @@ void poll_hooks_part2(const std::string& dir)
                        << " band_frames=" << (g_host.active->selBandFrames - band0)
                        << " full_frames=" << (g_host.active->selFullFrames - full0)
                        << " band_px=" << ((scope.x1 - scope.x0) * (scope.y1 - scope.y0))
-                       << " canvas_px=" << (cs.GetWidth() * cs.GetHeight())
+                       << " canvas_px=" << (cs.width * cs.height)
                        << " scope_band=" << (scope.band ? 1 : 0)
                        << " scope_dirty=" << (scope.sceneDirty ? 1 : 0)
                        << " band_rect=" << scope.x0 << "," << scope.y0 << ","
@@ -487,9 +455,7 @@ void poll_hooks_part2(const std::string& dir)
                 litehtml::document::ptr doc = g_host.active->doc;
                 doc->allow_selection(mode == "on");
                 const auto to_doc = [](float cx, float cy) {
-                    wxMouseEvent ev(wxEVT_MOTION);
-                    ev.SetPosition(wxPoint(static_cast<int>(cx), static_cast<int>(cy)));
-                    return doc_point_from_client(ev);
+                    return doc_point_at_client(cx, cy);
                 };
                 const sel::Point p1 = to_doc(x1, y1);
                 const sel::Point p2 = to_doc(x2, y2);
@@ -542,18 +508,17 @@ void poll_hooks_part2(const std::string& dir)
             g_host.active->selection.end();
             selection_set_from_points(a.x, a.y, b.x, b.y);
             const auto t0 = std::chrono::steady_clock::now();
-            if (g_host.canvas) g_host.canvas->Refresh(false);
+            if (g_host.canvas) g_host.canvas->invalidate();
             if (repaint && g_host.canvas) {
-                g_host.canvas->Update();
-                wxTheApp->Yield(true);
+                widgets::App::instance().yield();
             }
             const double repaintMs = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - t0).count();
             const std::string selText = extract_selection_text();
             const std::vector<sel::Rect> rects = selection_hit_rects();
             double area = 0.0;
-            for (const sel::Rect& r : rects) area += static_cast<double>(r.w) * r.h;
-            const wxSize cs = g_host.canvas ? g_host.canvas->GetClientSize() : wxSize(1, 1);
+            for (const sel::Rect& r : rects) area += static_cast<double>(r.width) * r.height;
+            const widgets::Size cs = g_host.canvas ? g_host.canvas->client_size() : widgets::Size(1, 1);
             std::ofstream rf(dir + "sr_test_select_dump.txt", std::ios::trunc);
             if (rf) {
                 rf << "begin=" << g_host.active->textSel.begin
@@ -561,7 +526,7 @@ void poll_hooks_part2(const std::string& dir)
                    << " valid=" << (g_host.active->textSel.valid ? 1 : 0)
                    << " rects=" << rects.size() << " repaint=" << repaint
                    << " repaint_ms=" << repaintMs
-                   << " client=" << cs.GetWidth() << "x" << cs.GetHeight()
+                   << " client=" << cs.width << "x" << cs.height
                    << " sel_area_dip2=" << area
                    << " textlen=" << selText.size() << std::endl;
                 rf << "text=[" << selText << "]" << std::endl;
@@ -615,15 +580,15 @@ void poll_hooks_part2(const std::string& dir)
             std::ofstream rf(dir + "sr_test_resize_done.txt", std::ios::trunc);
             // \u8d70\u5230\u9876\u5c42\uff1a\u753b\u5e03\u7684\u76f4\u63a5\u7236\u7a97\u53e3\u4e0d\u662f frame\uff0c\u53ea\u8c03\u5b83\u4f1a\u8ba9\u72b6\u6001\u680f\u4ecd\u505c\u5728\u539f\u5bbd
             // \uff082026-12-22 \u5b9e\u6d4b\uff1a\u8bf7 1600 \u65f6 canvas=1584x900 \u4f46\u72b6\u6001\u680f sz_x \u4ecd\u4e3a 1024\uff09\u3002
-            wxWindow* top = g_host.canvas ? g_host.canvas : nullptr;
-            while (top && top->GetParent()) top = top->GetParent();
+            widgets::Widget* top = g_host.canvas ? g_host.canvas : nullptr;
+            while (top && top->parent()) top = top->parent();
             if (top && w > 200 && h > 200) {
-                top->SetClientSize(w, h);
-                if (wxTheApp) wxTheApp->Yield(true);
+                top->set_size(w, h);
+                widgets::App::instance().yield();
             }
-            const wxSize cs = g_host.canvas ? g_host.canvas->GetClientSize() : wxSize(0, 0);
+            const widgets::Size cs = g_host.canvas ? g_host.canvas->client_size() : widgets::Size(0, 0);
             if (rf) rf << "ok=" << ((top && w > 200) ? 1 : 0) << " req=" << w << "x" << h
-                       << " canvas=" << cs.GetWidth() << "x" << cs.GetHeight() << "\n";
+                       << " canvas=" << cs.width << "x" << cs.height << "\n";
         }
     }
         // 再喂回**真实命中入口** vertical_hit_client，断言「第 i 列的点必须命中第 i 列」。
@@ -676,7 +641,7 @@ void poll_hooks_part2(const std::string& dir)
                 // 两边都出自同一份 ViewMapping，绘制若与映射错开它看不出来（2026-12-21 实测：
                 // 全 858 列 bad=0 的同时，整页被右移 offset_x_doc，本章开头 3 列画在窗口外）。
                 // 所以再断言一条**跨来源**不变量：第一页该可见的列必须真的落在画布矩形内。
-                const int canvasW = g_host.canvas ? g_host.canvas->GetClientSize().GetWidth() : 0;
+                const int canvasW = g_host.canvas ? g_host.canvas->client_size().x : 0;
                 const float pitch = layout.columns.size() >= 2
                     ? layout.columns[0].x - layout.columns[1].x : layout.column_width;
                 const float pageW = vertical_page_width();
@@ -765,15 +730,9 @@ void poll_hooks_part2(const std::string& dir)
             { std::ifstream f(dir + "sr_test_click.txt"); if (f) f >> x >> y; }
             std::filesystem::remove(dir + "sr_test_click.txt", hookEc);
             if (g_host.canvas) {
-                auto* h = g_host.canvas->GetEventHandler();
-                const wxPoint at(static_cast<int>(x), static_cast<int>(y));
-                wxMouseEvent down(wxEVT_LEFT_DOWN);
-                down.SetPosition(at);
-                down.m_leftDown = true;
-                h->ProcessEvent(down);
-                wxMouseEvent up(wxEVT_LEFT_UP);
-                up.SetPosition(at);
-                h->ProcessEvent(up);
+                const widgets::Point at(static_cast<int>(x), static_cast<int>(y));
+                testhooks::send_mouse(g_host.canvas, SDL_EVENT_MOUSE_BUTTON_DOWN, at.x, at.y, true);
+                testhooks::send_mouse(g_host.canvas, SDL_EVENT_MOUSE_BUTTON_UP, at.x, at.y);
             }
         }
     }
@@ -799,27 +758,17 @@ void poll_hooks_part2(const std::string& dir)
                            std::chrono::steady_clock::now() - t0).count();
             };
             if (g_host.canvas && steps > 0) {
-                auto* h = g_host.canvas->GetEventHandler();
-                wxMouseEvent down(wxEVT_LEFT_DOWN);
-                down.SetPosition(wxPoint(static_cast<int>(x1), static_cast<int>(y1)));
-                down.m_leftDown = true;
-                h->ProcessEvent(down);
-                if (paintYield) wxTheApp->Yield(true);
+                testhooks::send_mouse(g_host.canvas, SDL_EVENT_MOUSE_BUTTON_DOWN, static_cast<int>(x1), static_cast<int>(y1), true);
+                if (paintYield) widgets::App::instance().yield();
                 for (int i = 1; i <= steps; ++i) {
                     const auto t0 = std::chrono::steady_clock::now();
                     const float t = static_cast<float>(i) / static_cast<float>(steps);
-                    wxMouseEvent mv(wxEVT_MOTION);
-                    mv.SetPosition(wxPoint(static_cast<int>(x1 + (x2 - x1) * t),
-                                           static_cast<int>(y1 + (y2 - y1) * t)));
-                    mv.m_leftDown = true;
-                    h->ProcessEvent(mv);
-                    if (paintYield) wxTheApp->Yield(true);
+                    testhooks::send_mouse(g_host.canvas, SDL_EVENT_MOUSE_MOTION, static_cast<int>(x1 + (x2 - x1) * t), static_cast<int>(y1 + (y2 - y1) * t), true);
+                    if (paintYield) widgets::App::instance().yield();
                     stepMs.push_back(ms_since(t0));
                 }
-                wxMouseEvent up(wxEVT_LEFT_UP);
-                up.SetPosition(wxPoint(static_cast<int>(x2), static_cast<int>(y2)));
-                h->ProcessEvent(up);
-                if (paintYield) wxTheApp->Yield(true);
+                testhooks::send_mouse(g_host.canvas, SDL_EVENT_MOUSE_BUTTON_UP, static_cast<int>(x2), static_cast<int>(y2));
+                if (paintYield) widgets::App::instance().yield();
             }
             std::ofstream rf(dir + "sr_test_drag_dump.txt", std::ios::trunc);
             if (rf) {
@@ -867,7 +816,7 @@ void poll_platform_sel_probes(const std::string& dir)
         }
         std::filesystem::remove(dir + "sr_test_pdrag.txt", hookEc);
         if (g_host.canvas) plat::probe_drag_at(g_host.canvas, x1, y1, x2, y2, steps);
-        if (wxTheApp) wxTheApp->Yield(true);
+        widgets::App::instance().yield();
         sel_state_dump(dir + "sr_test_pdrag_dump.txt", "pdrag");
     }
     if (std::filesystem::exists(dir + "sr_test_pdclick.txt")) {
@@ -878,7 +827,7 @@ void poll_platform_sel_probes(const std::string& dir)
         }
         std::filesystem::remove(dir + "sr_test_pdclick.txt", hookEc);
         if (g_host.canvas) plat::probe_dclick_at(g_host.canvas, x, y);
-        if (wxTheApp) wxTheApp->Yield(true);
+        widgets::App::instance().yield();
         sel_state_dump(dir + "sr_test_pdclick_dump.txt", "pdclick");
     }
 }

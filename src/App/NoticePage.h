@@ -1,4 +1,4 @@
-// NoticePage.h —— 错误页 / 空章页自绘面板（零 HTML/零 litehtml）。
+// NoticePage.height —— 错误页 / 空章页自绘面板（零 HTML/零 litehtml）。
 //
 // 数值唯一来源：docs/design-spec-v1.md §8 / §21 与 ui-consistency-plan：
 //   错误圆环 40（描边 1.5）、标题 20 SemiBold、正文 13/20、文件 12/18、
@@ -7,12 +7,12 @@
 // 两句色：页面底 content_bg；ink1/2/3 取 text_primary / text_secondary / text_muted。
 #pragma once
 
-#include <wx/wx.h>
+#include "../Widgets/Widgets.h"
 
 #include <string>
 #include <vector>
 
-#include "UiKit.h"
+#include "Draw.h"
 #include "NotifyPayload.h"
 
 namespace notice {
@@ -49,7 +49,7 @@ public:
     // 量版式并返回内容总高（设计 DIP）；尺寸/缩放不变时复用上次结果。
     int Measure(int width, int height, double scale);
     // area 口径与 HomePanel::Paint 一致：窗口 DC 是设计 DIP、离屏物理位图按 scale 折算。
-    void Paint(wxDC& dc, const wxRect& area, float scroll, double scale);
+    void Paint(widgets::Canvas& c, const widgets::Rect& area, float scroll, double scale);
     int ContentHeight() const { return m_contentH; }
 
     // 命中/焦点返回 actions 下标；-1 = 无。
@@ -61,14 +61,14 @@ public:
     int StepFocus(int step);
 
     // 版式盒（设计 DIP，未含滚动）——取证钩子直接读。
-    const wxRect& geom_ring() const { return m_ring; }
-    const wxRect& geom_title() const { return m_title; }
-    const wxRect& geom_body() const { return m_body; }
-    const wxRect& geom_cause() const { return m_cause; }
-    const wxRect& geom_path() const { return m_path; }
-    wxRect geom_action(int i) const {
+    const widgets::Rect& geom_ring() const { return m_ring; }
+    const widgets::Rect& geom_title() const { return m_title; }
+    const widgets::Rect& geom_body() const { return m_body; }
+    const widgets::Rect& geom_cause() const { return m_cause; }
+    const widgets::Rect& geom_path() const { return m_path; }
+    widgets::Rect geom_action(int i) const {
         return (i >= 0 && i < static_cast<int>(m_actions.size())) ? m_actions[static_cast<size_t>(i)]
-                                                                  : wxRect();
+                                                                  : widgets::Rect();
     }
     int action_count() const { return static_cast<int>(m_data.actions.size()); }
     int col_width() const { return m_colW; }
@@ -79,9 +79,9 @@ public:
     int button_design_h() const { return 36; }
 
 private:
-    void Layout(uikit::Canvas& cv, int width, int height, double draw_scale,
+    void Layout(draw::Canvas& cv, int width, int height, double draw_scale,
                 double metrics_scale);
-    void Draw(uikit::Canvas& cv, int dx, int dy) const;
+    void Draw(draw::Canvas& cv, int dx, int dy) const;
 
     Data m_data;
     bool m_built = false;
@@ -101,14 +101,14 @@ private:
     std::vector<std::string> m_causeWrapped;
     std::vector<std::string> m_pathWrapped;
 
-    wxRect m_ring;
-    wxRect m_eyebrow;
-    wxRect m_title;
-    wxRect m_body;
-    wxRect m_cause;
-    wxRect m_path;
-    std::vector<wxRect> m_actions;
-    wxRect m_hint;
+    widgets::Rect m_ring;
+    widgets::Rect m_eyebrow;
+    widgets::Rect m_title;
+    widgets::Rect m_body;
+    widgets::Rect m_cause;
+    widgets::Rect m_path;
+    std::vector<widgets::Rect> m_actions;
+    widgets::Rect m_hint;
 };
 
 Panel& panel();

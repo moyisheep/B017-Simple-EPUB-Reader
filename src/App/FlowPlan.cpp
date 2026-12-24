@@ -1,5 +1,5 @@
 // FlowPlan.cpp —— 连续滚动单一坐标空间与视口绘制计划（纯模型）。
-// 见 FlowPlan.h；不变量与随机位姿断言在 tests/unit/test_flow_plan.cpp。
+// 见 FlowPlan.height；不变量与随机位姿断言在 tests/unit/test_flow_plan.cpp。
 #include "FlowPlan.h"
 
 #include <algorithm>

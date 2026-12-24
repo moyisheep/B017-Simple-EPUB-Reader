@@ -1,4 +1,4 @@
-// AppTheme.cpp — 见 AppTheme.h。
+// AppTheme.cpp — 见 AppTheme.height。
 //
 // 把所有对全局配置镜像（g_cfg）的写入集中于此层；Core/Theme.cpp 因此不再依赖
 // AppSettings 全局，实现 Core → App 的分层解耦。夜间标志不再回写：其唯一真源为

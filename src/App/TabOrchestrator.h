@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// TabOrchestrator.h —— 标签编排纯状态机（std-only 中性模块，双平台同源）。
+// TabOrchestrator.height —— 标签编排纯状态机（std-only 中性模块，双平台同源）。
 //
 // A-2：把 TabsController / OpenController 中散落的标签决策收敛为纯函数：
 //   View（TabState 的只读快照）+ 事件 → 意图（Plan）。

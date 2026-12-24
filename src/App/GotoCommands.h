@@ -1,4 +1,4 @@
-// GotoCommands.h —— Ctrl+G 快速跳转（章号 / 页码 / 百分比）的外壳接线。
+// GotoCommands.height —— Ctrl+G 快速跳转（章号 / 页码 / 百分比）的外壳接线。
 //
 // 解析在 goto_jump::（纯模型，可无头测试）；这里只做三件事：
 //   1. 把输入解析结果摊成候选行交给 GotoBar；
@@ -16,7 +16,7 @@ bool goto_is_open();
 bool goto_input_focused();   // 键盘焦点真的在输入框上（「焦点能进能出」的断言源）
 
 // 测试钩子用：跳转条窗口本身（离屏采帧取证）。
-wxWindow* goto_window();
+widgets::Widget* goto_window();
 
 // 测试钩子用：等价于用户键入 / 回车 / 上下键（走同一条刷新与导航路径）。
 void goto_set_text(const std::string& utf8);

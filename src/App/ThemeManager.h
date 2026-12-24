@@ -1,4 +1,4 @@
-// ThemeManager.h — 主题变更通知中心（观察者注册表）。
+// ThemeManager.height — 主题变更通知中心（观察者注册表）。
 //
 // 阶段 D：把“主题切换后需要换肤/重绘的对象”从 apply_theme_and_relayout 内的硬编码
 // 清单，抽象为可订阅的观察者。新增面板只需 subscribe 一个换肤回调，无需修改刷新

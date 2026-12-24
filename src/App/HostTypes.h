@@ -1,5 +1,5 @@
 #pragma once
-// Split from HostInternal.h — ChapterTextIndex, ContStreamDoc, UnitRasterState, TabState.
+// Split from HostInternal.height — ChapterTextIndex, ContStreamDoc, UnitRasterState, TabState.
 // Value types shared across host modules.
 
 #include <cstdint>
@@ -8,8 +8,7 @@
 #include <string>
 #include <vector>
 
-#include <wx/image.h>
-#include <wx/gdicmn.h>
+#include "../Widgets/Widgets.h"
 #include <litehtml/document.h>
 #include <litehtml/render_item.h>
 #include <litehtml/el_text.h>
@@ -108,8 +107,8 @@ constexpr int kStreamWindowRadius = 8;
 // 单元文档不可变 → 按 (doc, spine, 书, 几何, 主题) 烘一次即可跨晋升复用；
 // 呈现只做整数行拷贝，避免每帧重绘整页大图（实测 image_ms ≈ 70ms/帧）。
 struct UnitRasterState {
-    wxImage image;              // RGB24：w_phys × rows
-    int w = 0;
+    widgets::Image image;              // RGB24：w_phys × rows
+    union { int w = 0; int width; };
     int rows = 0;
     const void* doc = nullptr;
     const void* book = nullptr;
@@ -160,7 +159,7 @@ struct TabState {
     // 必须声明在所有文档成员之前，保证它比这些文档后销毁。
     std::shared_ptr<PortableContainer> contDocContainer;
     std::shared_ptr<Book> book;
-    // 状态栏刷新路径的 format_info 缓存（见 Book.h BookFormatInfoCache）。
+    // 状态栏刷新路径的 format_info 缓存（见 Book.height BookFormatInfoCache）。
     BookFormatInfoCache formatInfoCache;
     litehtml::document::ptr doc;
 
@@ -265,11 +264,11 @@ struct TabState {
     ChapterTextIndex textIndex;
 
     // 拖动选区基帧缓存
-    wxImage  baseFrame;
+    widgets::Image  baseFrame;
     int      baseFrameW = 0;
     int      baseFrameH = 0;
     bool     baseFrameValid = false;
-    wxImage  displayFrame;
+    widgets::Image  displayFrame;
     // displayFrame 每次被改写递增；落屏位图缓存据此判断是否需要重转。
     std::uint64_t displayFrameSeq = 0;
     // 条带滚动帧不再每帧把基帧整幅拷进 displayFrame（3.4MB/帧）；此时置位，
@@ -290,7 +289,7 @@ struct TabState {
     // 连续流基帧「可视单元 + 就绪态」签名：邻章回投改变可视内容时条带复用必须失效。
     uint64_t baseFrameFlowKey = 0;
     float    stripShiftCarry = 0.0f;
-    wxRect   lastSelRefreshRect;
+    widgets::Rect   lastSelRefreshRect;
     SelPaintScope selPaintScope;   // 本帧选区增量重绘范围（refresh_selection_region 写）
     // 取证计数（P1 判据：band 帧占比 / 是否真的走了增量路径）。
     unsigned long long selBandFrames = 0;
@@ -356,7 +355,7 @@ struct TabState {
 
     // 状态位
     bool homeActive = false;
-    // 自绘提示页整页模式（0 无 / 1 错误页 / 2 空章页，见 NoticePage.h）：与 homeActive 同级，
+    // 自绘提示页整页模式（0 无 / 1 错误页 / 2 空章页，见 NoticePage.height）：与 homeActive 同级，
     // 不建 litehtml 文档；noticeSpine 记该空章页对应的 spine（换章即退出提示页）。
     int noticePage = 0;
     int noticeSpine = -1;

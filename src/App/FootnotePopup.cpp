@@ -1,4 +1,4 @@
-// FootnotePopup.cpp — 见 FootnotePopup.h。
+// FootnotePopup.cpp — 见 FootnotePopup.height。
 #include "FootnotePopup.h"
 
 #include "ChromeMetrics.h"
@@ -7,13 +7,7 @@
 #include "../Core/Theme.h"
 #include "../Platform/DebugLog.h"
 
-#include <wx/app.h>
-#include <wx/display.h>
-#include <wx/eventfilter.h>
-#include <wx/utils.h>
-#include <wx/popupwin.h>
-#include <wx/sizer.h>
-#include <wx/window.h>
+#include "../Widgets/Widgets.h"
 
 #include <algorithm>
 #include <string>
@@ -27,28 +21,14 @@ class NotePopup;
 
 NotePopup* g_popup = nullptr;
 
-class NotePopup final : public wxPopupTransientWindow, public wxEventFilter {
+class NotePopup final : public widgets::Widget {
 public:
-    NotePopup(wxWindow* parent, const std::string& html, int width,
-              std::function<void()> jump_on)
-        : wxPopupTransientWindow(parent, wxBORDER_NONE), jump_on_(std::move(jump_on)) {
-        // 与菜单/目录悬停同一套弹层外观：6 DIP 圆角 + 1 px border 色边框。
-        // 面板缩进 1 px，让弹层自己的 1 px 圆角边框露得出来（面板铺满会把边框整条盖掉）。
-        SetCornerRadiusDip(chrome_metrics::popup_corner_dip);
-        SetBackgroundStyle(wxBG_STYLE_PAINT);
-        Bind(wxEVT_PAINT, [this](wxPaintEvent&) {
-            // 同菜单弹层：用 wxPaintDC 直画，auto-buffered 会不透明直拷、把四角涂死。
-            wxPaintDC dc(this);
-            const theme::ThemeTokens& tk = theme::current();
-            const wxSize sz = GetClientSize();
-            dc.SetPen(wxPen(wxColour(tk.border.r, tk.border.g, tk.border.b), 1));
-            dc.SetBrush(wxBrush(wxColour(tk.window_bg.r, tk.window_bg.g, tk.window_bg.b)));
-            dc.DrawRoundedRectangle(0, 0, sz.x, sz.y, FromDIP(chrome_metrics::popup_corner_dip));
-        });
-        panel_ = new HtmlPanel(this, wxID_ANY, wxPoint(0, 0), wxSize(width, 200));
-        auto* sizer = new wxBoxSizer(wxVERTICAL);
-        sizer->Add(panel_, 1, wxEXPAND | wxALL, 1);
-        SetSizer(sizer);
+    NotePopup(const std::string& html, int width, std::function<void()> jump_on)
+        : widgets::Widget(nullptr, widgets::Rect(0, 0, width, 200),
+                          widgets::kBorderNone | widgets::kPopup | widgets::kTopLevel)
+        , jump_on_(std::move(jump_on))
+    {
+        panel_ = new HtmlPanel(this, widgets::Rect(1, 1, width - 2, 198));
         panel_->set_theme_variables(theme_vars_from_current());
         panel_->set_text_selectable(true);
         panel_->on_link_click([this](const std::string& href) {
@@ -58,57 +38,62 @@ public:
         panel_->set_html(html);
         // 按内容高度收敛窗口（上限 420，超出由面板内部滚动）。
         const int height = std::clamp(static_cast<int>(panel_->core().content_height()) + 2, 60, 420);
-        SetSize(wxSize(width, height));
-        panel_->SetSize(wxSize(width, height));
-        panel_->core().set_viewport(width, height);
-        Layout();
-        Bind(wxEVT_CHAR_HOOK, [this](wxKeyEvent& ev) {
-            if (ev.GetKeyCode() == WXK_ESCAPE) { Dismiss(); return; }
-            ev.Skip();
-        });
-        Bind(wxEVT_DESTROY, [this](wxWindowDestroyEvent& ev) {
-            if (g_popup == this) g_popup = nullptr;
-            ev.Skip();
-        });
+        set_size(width, height);
+        panel_->set_rect(widgets::Rect(1, 1, width - 2, height - 2));
+        panel_->core().set_viewport(width - 2, height - 2);
     }
 
-    ~NotePopup() override { wxEvtHandler::RemoveFilter(this); }
-
-    void Popup(wxWindow* focus) override {
-        prev_focus_ = wxWindow::FindFocus();
-        wxPopupTransientWindow::Popup(focus);
-        wxEvtHandler::AddFilter(this);
-        // 键盘（Esc/拖选/Ctrl+C）需要焦点在本浮层；关闭时再交还原处。
-        if (panel_) panel_->SetFocus();
+    void Popup(widgets::Widget* focus)
+    {
+        prev_focus_ = focus ? focus : widgets::Widget::focus_widget();
+        show(true);
+        if (panel_) panel_->set_focus();
     }
 
-    void Dismiss() override {
+    void Dismiss()
+    {
         if (dismissed_) return;
         dismissed_ = true;
-        wxEvtHandler::RemoveFilter(this);
-        wxPopupTransientWindow::Dismiss();
-        wxWindow* back = prev_focus_;
+        show(false);
+        widgets::Widget* back = prev_focus_;
         prev_focus_ = nullptr;
-        if (back && back != panel_ && wxWindow::FindFocus() == panel_) back->SetFocus();
+        if (back && back != panel_ && widgets::Widget::focus_widget() == panel_) back->set_focus();
         if (jump_ && jump_on_) {
             auto cb = jump_on_;
             jump_on_ = nullptr;
             // 链接点击回调跑在 litehtml on_mouse 调用栈里，跳转会同步重建文档；
             // 延后到事件循环，确保回到 litehtml 前旧文档还活着。
-            if (wxTheApp) wxTheApp->CallAfter([cb] { cb(); });
+            widgets::App::instance().post([cb] { cb(); });
         }
     }
 
-    // 点浮层外部关闭（SDLK 兼容层的 wxPopupTransientWindow 不会自动消失，
-    // 这里按原生弹层语义补上：外部点击只负责关闭，不再作用于正文）。
-    int FilterEvent(wxEvent& ev) override {
-        if (ev.m_type != wxEVT_LEFT_DOWN && ev.m_type != wxEVT_RIGHT_DOWN)
-            return Event_Skip;
-        if (!panel_ || !panel_->IsShown()) return Event_Skip;
-        const wxPoint mouse = wxGetMousePosition();
-        if (panel_->GetScreenRect().Contains(mouse)) return Event_Skip;
-        Dismiss();
-        return Event_Processed;
+    void on_paint(widgets::Canvas& c) override
+    {
+        const theme::ThemeTokens& tk = theme::current();
+        const widgets::Size sz = client_size();
+        c.set_pen(widgets::rgb(tk.border.r, tk.border.g, tk.border.b), 1);
+        c.set_brush(widgets::rgb(tk.window_bg.r, tk.window_bg.g, tk.window_bg.b));
+        c.fill_round(widgets::Rect(0, 0, sz.x, sz.y), chrome_metrics::popup_corner_dip);
+        c.stroke_round(widgets::Rect(0, 0, sz.x, sz.y), chrome_metrics::popup_corner_dip);
+    }
+
+    bool on_event(const SDL_Event& e) override
+    {
+        if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) {
+            Dismiss();
+            return true;
+        }
+        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+            // 点浮层外部关闭（弹层不自动消失，这里按原生弹层语义补上）。
+            const int mx = static_cast<int>(e.button.x) + rect().x;
+            const int my = static_cast<int>(e.button.y) + rect().y;
+            if (mx < rect().x || my < rect().y || mx >= rect().x + rect().width ||
+                my >= rect().y + rect().height) {
+                Dismiss();
+                return true;
+            }
+        }
+        return false;
     }
 
     HtmlPanel* panel() const { return panel_; }
@@ -116,7 +101,7 @@ public:
 private:
     HtmlPanel*             panel_ = nullptr;
     std::function<void()>  jump_on_;
-    wxWindow*              prev_focus_ = nullptr;
+    widgets::Widget*       prev_focus_ = nullptr;
     bool                   jump_ = false;
     bool                   dismissed_ = false;
 };
@@ -173,11 +158,8 @@ namespace footnoteui {
 bool show(const std::string& note_html_utf8, int screen_x, int screen_y,
           std::function<void()> jump_on, void* parent_host) {
     close();
-    // SDL 兼容层的 wxApp 从未登记顶层窗口（SetTopWindow 无人调用），
-    // GetTopWindow() 恒为空；优先用调用方给的宿主窗口，其次退回焦点窗口。
-    wxWindow* parent = static_cast<wxWindow*>(parent_host);
-    if (!parent && wxTheApp) parent = wxTheApp->GetTopWindow();
-    if (!parent) parent = wxWindow::FindFocus();
+    widgets::Widget* parent = static_cast<widgets::Widget*>(parent_host);
+    if (!parent) parent = widgets::Widget::focus_widget();
     if (!parent || note_html_utf8.empty()) return false;
 
     const std::string wrapper = build_document(note_html_utf8, static_cast<bool>(jump_on));
@@ -185,23 +167,22 @@ bool show(const std::string& note_html_utf8, int screen_x, int screen_y,
     int width = 440;
     int px = screen_x + 12;
     int py = screen_y + 16;
-    const int displayIdx = wxDisplay::GetFromPoint(wxPoint(screen_x, screen_y));
-    if (displayIdx != wxNOT_FOUND) {
-        const wxRect work = wxDisplay(displayIdx).GetClientArea();
-        width = std::clamp(width, 240, std::max(240, work.width - 40));
-    }
+    SDL_Rect work{0, 0, 1280, 800};
+    const SDL_Point pt{screen_x, screen_y};
+    const SDL_DisplayID disp = SDL_GetDisplayForPoint(&pt);
+    const bool have_work = disp != 0 && SDL_GetDisplayUsableBounds(disp, &work);
+    if (have_work) width = std::clamp(width, 240, std::max(240, work.w - 40));
 
-    auto* popup = new NotePopup(parent, wrapper, width, std::move(jump_on));
-    const wxSize size = popup->GetSize();
-    if (displayIdx != wxNOT_FOUND) {
-        const wxRect work = wxDisplay(displayIdx).GetClientArea();
-        px = std::clamp(px, work.x + 4, work.x + work.width - size.x - 4);
-        py = std::clamp(py, work.y + 4, work.y + work.height - size.y - 4);
+    auto* popup = new NotePopup(wrapper, width, std::move(jump_on));
+    const widgets::Size size = popup->client_size();
+    if (have_work) {
+        px = std::clamp(px, work.x + 4, work.x + work.w - size.x - 4);
+        py = std::clamp(py, work.y + 4, work.y + work.h - size.y - 4);
     }
-    popup->SetPosition(wxPoint(px, py));
+    popup->set_position(px, py);
     g_popup = popup;
     plat::debug_log("[footnote] popup shown " + std::to_string(note_html_utf8.size()) + " bytes");
-    popup->Popup(nullptr);
+    popup->Popup(parent);
     return true;
 }
 
@@ -246,23 +227,23 @@ bool popup_drag_select(int x1, int y1, int x2, int y2, std::string& out) {
     if (!core.selection_begin(x1, y1)) return false;
     if (!core.selection_extend(x2, y2)) return false;
     core.selection_text(out);
-    g_popup->panel()->Refresh(false);
+    g_popup->panel()->invalidate();
     return !out.empty();
 }
 
 bool popup_metrics(int& width, int& height, int& screen_x, int& screen_y) {
     if (!g_popup || !g_popup->panel()) return false;
-    const wxSize size = g_popup->panel()->GetSize();
-    const wxPoint pos = g_popup->panel()->GetScreenPosition();
+    const widgets::Size size = g_popup->panel()->client_size();
+    const widgets::Rect r = g_popup->rect();
     width = size.x;
     height = size.y;
-    screen_x = pos.x;
-    screen_y = pos.y;
+    screen_x = r.x;
+    screen_y = r.y;
     return width > 0 && height > 0;
 }
 
 bool popup_has_focus() {
-    return g_popup && g_popup->panel() && wxWindow::FindFocus() == g_popup->panel();
+    return g_popup && g_popup->panel() && widgets::Widget::focus_widget() == g_popup->panel();
 }
 
 bool popup_jump() {

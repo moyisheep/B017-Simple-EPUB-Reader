@@ -5,12 +5,14 @@
 // 表头点击排序；点击书目下钻到该书目的章节时长页。
 #include "StatsWindow.h"
 
+#include <cwctype>
+
 #include "HostInternal.h"
 #include "RepaintThrottle.h"    // 悬停重绘合并（<=1 次 / 16 ms）
 #include "ScrollBarPaint.h"     // spec §16：与阅读视图共用的滚动条几何/绘制/命中
 #include "StatsLoadGate.h"
 #include "StatNumberFormat.h"   // 数字四段排版（§7.2）
-#include "UiKit.h"
+#include "Draw.h"
 #include "ThemeManager.h"
 #include "WxPortableHost.h"
 #include "../Book/ChapterStats.h"
@@ -18,13 +20,6 @@
 #include "../Core/Theme.h"
 #include "../Platform/Platform.h"   // plat::ui_scale_factor：离屏导出按设备像素分配位图
 
-#include <wx/utils.h>
-#include <wx/app.h>
-#include <wx/frame.h>
-#include <wx/sizer.h>
-#include <wx/dcmemory.h>
-#include <wx/dcbuffer.h>
-#include <wx/image.h>
 
 #include <algorithm>
 #include <array>
@@ -47,8 +42,8 @@ namespace stats_win {
 
 namespace {
 
-using uikit::U8;
-using uikit::Col;
+using draw::U8;
+using draw::Col;
 
 // 版式：恢复原来的四页导航（概览 / 书目 / 章节 / 阅读节律）。范围切换（近 7 天 /
 // 近 30 天 / 全部）不再占左栏主导航，改为标题行右侧一行小控件（见 DrawHeader）。
@@ -101,20 +96,20 @@ bool stats_bug_old()
 
 // 图表灰阶：非交互图形只用「背景 ↔ 正文色」的灰阶混合表达量级（越满越深），
 // 不带色相。强调色留给可点元素与当前选中态——否则读者分不清「什么能点」。
-wxColour ChartInk(const theme::ThemeTokens& t, double strength)
+widgets::Color ChartInk(const theme::ThemeTokens& t, double strength)
 {
     const int pct = std::clamp(static_cast<int>(std::lround(strength * 100.0)), 18, 100);
-    return uikit::Mix(t.window_bg, t.text_primary, pct);
+    return draw::Mix(t.window_bg, t.text_primary, pct);
 }
 
 // 图表 4 档灰阶（design-spec §6）：把「背景 ↔ 正文色」按固定比例混合成四档，
 // 不再按量级连续取值。四档比例取规范 Paper 四色相对 bg / ink 的墨量
 // （13% / 32% / 48% / 63%）——三套主题共用同一组比例，Paper 复现规范值，
 // Sepia / Ink 自动同调，不新增按控件命名的 token。
-wxColour ChartStep(const theme::ThemeTokens& t, int step)
+widgets::Color ChartStep(const theme::ThemeTokens& t, int step)
 {
     static const int kPct[4] = { 13, 32, 48, 63 };
-    return uikit::Mix(t.window_bg, t.text_primary, kPct[std::clamp(step, 0, 3)]);
+    return draw::Mix(t.window_bg, t.text_primary, kPct[std::clamp(step, 0, 3)]);
 }
 
 // 数值 → 4 档下标（0 最浅）。0 值单独走 track_bg，不进这四档。
@@ -128,10 +123,19 @@ int ChartStepOf(int64_t v, int64_t max)
     return 3;
 }
 
+// 忽略大小写的宽串比较（原 wxString::CmpNoCase）。
+int cmp_no_case(const std::wstring& a, const std::wstring& b)
+{
+    std::wstring la = a, lb = b;
+    for (auto& ch : la) ch = static_cast<wchar_t>(std::towlower(ch));
+    for (auto& ch : lb) ch = static_cast<wchar_t>(std::towlower(ch));
+    return la < lb ? -1 : (la > lb ? 1 : 0);
+}
+
 struct ColGeom {
     bool shown = false;
     int x = 0;
-    int w = 0;
+    union { int w = 0; int width; };
 };
 
 struct BookCols {
@@ -145,26 +149,57 @@ struct ChCols {
     ColGeom c[4];   // 0=title 1=dur 2=pct 3=frag
 };
 
-class StatsPanel : public wxPanel {
+class StatsPanel : public widgets::Widget {
 public:
-    StatsPanel(wxWindow* parent, int page)
-        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxWANTS_CHARS), pageId_(NormalizePage(page))
+    StatsPanel(widgets::Widget* parent, int page)
+        : widgets::Widget(parent, widgets::Rect(0, 0, 10, 10),
+                          widgets::kBorderNone | widgets::kWantChars)
+        , pageId_(NormalizePage(page))
     {
-        SetBackgroundStyle(wxBG_STYLE_PAINT);
-        Bind(wxEVT_PAINT, &StatsPanel::OnPaint, this);
-        Bind(wxEVT_SIZE, &StatsPanel::OnSize, this);
-        Bind(wxEVT_MOTION, &StatsPanel::OnMotion, this);
-        Bind(wxEVT_LEAVE_WINDOW, &StatsPanel::OnLeave, this);
-        Bind(wxEVT_LEFT_DOWN, &StatsPanel::OnLeftDown, this);
-        Bind(wxEVT_LEFT_UP, &StatsPanel::OnLeftUp, this);
-        Bind(wxEVT_MOUSEWHEEL, &StatsPanel::OnWheel, this);
-        Bind(wxEVT_KEY_DOWN, &StatsPanel::OnKey, this);
-        Bind(wxEVT_MOUSE_CAPTURE_LOST, &StatsPanel::OnCaptureLost, this);
-        repaintTimer_ = new wxTimer(this);
-        Bind(wxEVT_TIMER, &StatsPanel::OnRepaintTimer, this);
-        Bind(wxEVT_ERASE_BACKGROUND, [](wxEraseEvent&) {});
+        repaintTimer_ = new widgets::Timer(this, 0);
+        repaintTimer_->on_tick = [this](int) { OnRepaintTimer(); };
         days_ = days_for_range(range_);
         ReloadData();
+    }
+
+    void on_paint(widgets::Canvas& dc) override { RenderTo(dc); }
+
+    bool on_event(const SDL_Event& e) override
+    {
+        switch (e.type) {
+        case SDL_EVENT_WINDOW_RESIZED:
+            OnSize();
+            return false;
+        case SDL_EVENT_MOUSE_MOTION:
+            OnMotion(widgets::Point(static_cast<int>(e.motion.x) - rect().x,
+                                    static_cast<int>(e.motion.y) - rect().y));
+            return false;
+        case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+            OnLeave();
+            return false;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            if (e.button.button == SDL_BUTTON_LEFT) {
+                OnLeftDown(widgets::Point(static_cast<int>(e.button.x) - rect().x,
+                                          static_cast<int>(e.button.y) - rect().y));
+                return true;
+            }
+            return false;
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            if (e.button.button == SDL_BUTTON_LEFT) {
+                OnLeftUp(widgets::Point(static_cast<int>(e.button.x) - rect().x,
+                                        static_cast<int>(e.button.y) - rect().y));
+                return true;
+            }
+            return false;
+        case SDL_EVENT_MOUSE_WHEEL:
+            OnWheel(e.wheel.y);
+            return true;
+        case SDL_EVENT_KEY_DOWN:
+            OnKey(e);
+            return true;
+        default:
+            return false;
+        }
     }
 
     static int NormalizePage(int p) { return std::clamp(p, 0, 3); }
@@ -173,7 +208,7 @@ public:
     {
         alive_->store(false);
         if (repaintTimer_) {
-            repaintTimer_->Stop();
+            repaintTimer_->stop();
             delete repaintTimer_;
             repaintTimer_ = nullptr;
         }
@@ -199,7 +234,7 @@ public:
         auto token = std::make_shared<std::atomic<bool>>(false);
         cancel_ = token;
         loading_ = true;
-        Refresh(false);
+        invalidate();
         auto alive = alive_;
         const int days = days_;
         std::thread([this, gen, alive, days, token]() {
@@ -207,8 +242,8 @@ public:
             stats_page::build(ui_portable::stats_data_dir(), days, token.get(), fresh,
                                stats_page::load_book_words);
             if (fresh.cancelled) return;   // 已被新代次取代：丢弃，不回报
-            if (!alive->load() || !wxTheApp) return;
-            wxTheApp->CallAfter([this, gen, alive, loaded = std::move(fresh)]() mutable {
+            if (!alive->load()) return;
+            widgets::App::instance().post([this, gen, alive, loaded = std::move(fresh)]() mutable {
                 if (!alive->load() || !loadGate_.accept(gen)) return;
                 ApplyLoaded(std::move(loaded));
             });
@@ -244,7 +279,7 @@ public:
         }
         if (pageId_ == kChapters) EnsureSelectedBook();
         RecalcLayout();
-        Refresh(false);
+        invalidate();
     }
 
     // 范围切换（右上角芯片）：页面不动、只换数据窗口。
@@ -255,7 +290,7 @@ public:
         if (range == range_) return;
         range_ = range;
         const int nextDays = days_for_range(range_);
-        if (nextDays == days_) { Refresh(false); return; }
+        if (nextDays == days_) { invalidate(); return; }
         days_ = nextDays;
         // 章节列表是按范围聚合出来的，换范围必须重取（不能留着旧范围的章时长）。
         loadedPath_.clear();
@@ -371,10 +406,10 @@ public:
         RecalcLayout();
         RestorePageView(pageId_);
         RecalcLayout();   // 恢复的 scroll 按新页的 contentH_ 夹一次
-        Refresh(false);
+        invalidate();
     }
 
-    void ReloadTheme() { Refresh(false); }
+    void ReloadTheme() { invalidate(); }
 
     void SetSortForTest(int col, bool desc)
     {
@@ -403,7 +438,7 @@ public:
         auto pump = [](int ms) {
             const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
             do {
-                wxYield();   // 让 CallAfter 回投与定时器真的跑起来
+                widgets::App::instance().yield();   // 让 CallAfter 回投与定时器真的跑起来
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             } while (std::chrono::steady_clock::now() < until);
         };
@@ -430,13 +465,30 @@ public:
     // 钩子自测：焦点环（Tab 序列 + Enter 激活）与 hover 命中（日历格 / 时段柱）。
     // 先真画一遍拿到命中区，再驱动与真实事件同一份逻辑（HandleKey / UpdateHover）。
     // 钩子自测：本批五处缺陷的判据。每个数字都能失败（旧行为见报告的反臂）。
+    // 离屏渲染一帧到 RGB24 缓冲（自测读像素用）。
+    std::vector<unsigned char> dump_rgb(int scroll_y, int w = 1000, int h = 740)
+    {
+        std::vector<unsigned char> out(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 3, 0);
+        SDL_Surface* surf = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGBA32);
+        if (!surf) return out;
+        widgets::Canvas mc(surf, 1.0);
+        RenderForDump(mc, scroll_y);
+        mc.present(surf);
+        SDL_ConvertPixels(w, h, surf->format, surf->pixels, surf->pitch,
+                          SDL_PIXELFORMAT_RGB24, out.data(), w * 3);
+        SDL_DestroySurface(surf);
+        return out;
+    }
+
     std::string RunBugTest()
     {
         std::string log;
         auto render = [&](int scroll_y) {
-            wxBitmap bmp(1000, 740, 24);
-            wxMemoryDC mdc(bmp);
-            RenderForDump(mdc, scroll_y);
+            SDL_Surface* surf = SDL_CreateSurface(1000, 740, SDL_PIXELFORMAT_RGBA32);
+            if (!surf) return;
+            widgets::Canvas mc(surf, 1.0);
+            RenderForDump(mc, scroll_y);
+            SDL_DestroySurface(surf);
         };
 
         // ---- 缺陷 1：命中表按帧重建（120 帧后必须仍等于可见行数）----
@@ -451,15 +503,15 @@ public:
                " bookrows_size=" + std::to_string(bookRows_.size()) +
                " bookrows_expected=" + std::to_string(visibleRows) + " ";
         // 滚动后命中的必须是「这一帧画在指针下的那一行」：短窗口下书目页才滚得动。
-        SetSize(wxSize(1000, 560));
+        set_size(1000, 560);
         render(0);
         const int maxScroll = MaxScroll();
         render(BookRowH() * 2);
-        const wxPoint rowPt(ContentX() + S(8), BookRowTop(0) + BookRowH() / 2);
+        const widgets::Point rowPt(ContentX() + S(8), BookRowTop(0) + BookRowH() / 2);
         const int hitRow = RowAt(rowPt);
         log += "bookrows_maxscroll=" + std::to_string(maxScroll) +
                " rowhit=" + std::to_string(hitRow) + " rowhit_expected=0 ";
-        SetSize(wxSize(1000, 740));
+        set_size(1000, 740);
 
         // ---- 缺陷 6：438 本也滚得到底（虚拟化 + 滚动条）----
         render(0);
@@ -470,7 +522,7 @@ public:
         render(ms6);
         const int lastDrawn =
             bookRows_.empty() ? -1
-                              : RowAt(wxPoint(ContentX() + S(8),
+                              : RowAt(widgets::Point(ContentX() + S(8),
                                               bookRows_.back().y + BookRowH() / 2));
         log += "books_last_row=" + std::to_string(lastDrawn) +
                " books_last_expected=" + std::to_string(total6 - 1) +
@@ -478,7 +530,7 @@ public:
         render(0);
 
         // ---- 行高定值：BookRowH == 36 && TableHeaderH == 36；800 窗一屏行数 ----
-        SetSize(wxSize(1280, 800));
+        set_size(1280, 800);
         SetPage(kBooks);
         render(0);
         int fullRows = 0, anyRows = 0;
@@ -492,7 +544,7 @@ public:
                " tableheaderh=" + std::to_string(TableHeaderH()) +
                " rows_full_1280x800=" + std::to_string(fullRows) +
                " rows_any_1280x800=" + std::to_string(anyRows) + " ";
-        SetSize(wxSize(1000, 740));
+        set_size(1000, 740);
 
         // ---- D7：书目第 30 行下钻 → Esc 回来处页，页/滚动/选中/排序都不许丢 ----
         if (static_cast<int>(order_.size()) > 30) {
@@ -512,7 +564,7 @@ public:
             const int meta30 = RowMetaIndex(30);
             if (meta30 >= 0) SelectBook(meta30, true);   // 下钻到章节页
             const int pageAfterDrill = pageId_;
-            HandleKey(WXK_ESCAPE, false, false);         // Esc 回来处
+            HandleKey(SDLK_ESCAPE, false, false);         // Esc 回来处
             const int pageAfterEsc = pageId_;
             const int scrollAfterEsc = scroll_;
             const std::string keyAfterEsc = BookKeyAtRow(cursorBookRow_);
@@ -529,7 +581,7 @@ public:
             const int metaO = RowMetaIndex(0);
             if (metaO >= 0) SelectBook(metaO, true);
             const int drillFromOverview = pageId_;
-            HandleKey(WXK_ESCAPE, false, false);
+            HandleKey(SDLK_ESCAPE, false, false);
             log += "d7_overview_drill=" + std::to_string(drillFromOverview) +
                    " d7_overview_esc=" + std::to_string(pageId_) + " ";
             SetPage(kBooks);
@@ -541,22 +593,22 @@ public:
         render(0);
         const int bookFocusCount = focus_count();
         focusIdx_ = kNavCount - 1;                 // 停在最后一个导航站
-        HandleKey(WXK_TAB, false, false);          // → 表头站
+        HandleKey(SDLK_TAB, false, false);          // → 表头站
         const int tabHeader = focusIdx_;
-        HandleKey(WXK_TAB, false, false);          // → 列表站
+        HandleKey(SDLK_TAB, false, false);          // → 列表站
         const int tabList = focusIdx_;
         const int cursorOnTab = cursorBookRow_;
         std::string downSeq;
         for (int k = 0; k < 3; ++k) {
-            HandleKey(WXK_DOWN, false, false);
+            HandleKey(SDLK_DOWN, false, false);
             if (!downSeq.empty()) downSeq += ",";
             downSeq += std::to_string(cursorBookRow_);
         }
-        HandleKey(WXK_END, false, false);
+        HandleKey(SDLK_END, false, false);
         const int cursorEnd = cursorBookRow_;
-        HandleKey(WXK_HOME, false, false);
+        HandleKey(SDLK_HOME, false, false);
         const int cursorHome = cursorBookRow_;
-        HandleKey(WXK_PAGEDOWN, false, false);
+        HandleKey(SDLK_PAGEDOWN, false, false);
         const int cursorPage = cursorBookRow_;
         log += "bookfocus_count=" + std::to_string(bookFocusCount) +
                " tab_header=" + std::to_string(tabHeader) +
@@ -570,28 +622,23 @@ public:
         // ---- 缺陷 11：行焦点环的像素证据（环色 = focus_ring token；厚度与外扩按像素量）----
         struct RingStat { int px; int thick; int top_dy; };
         auto ring_measure = [&](int focus, bool chapters) -> RingStat {
-            wxBitmap bmp(1000, 740, 24);
-            {
-                wxMemoryDC mdc(bmp);
-                focusIdx_ = focus;
-                RenderForDump(mdc, 0);
-            }
-            wxImage img = bmp.ConvertToImage();
+            focusIdx_ = focus;
+            const std::vector<unsigned char> px = dump_rgb(0);
             const int rowH = chapters ? ChapterRowH() : BookRowH();
             const int rowTop = chapters ? ContentTop() + S(4) : BookRowTop(0);
             const int rx0 = std::max(0, ContentX() - S(3));
             const int rx1 = std::min(1000, ContentX() + ContentW() + S(3));
             const int ry0 = std::max(0, rowTop - S(3));
             const int ry1 = std::min(740, rowTop + rowH + S(3));
-            const wxColour ring = Col(theme::current().focus_ring);
-            const unsigned char* pix = img.GetData();   // 兼容层 wxImage：RGB 三字节平铺
-            const int iw = img.GetWidth();
+            const widgets::Color ring = Col(theme::current().focus_ring);
+            const unsigned char* pix = px.data();   // RGB 三字节平铺
+            const int iw = 1000;
             auto isRing = [&](int x, int y) {
                 if (!pix) return false;
                 const unsigned char* q = pix + (static_cast<std::size_t>(y) * iw + x) * 3;
-                return std::abs(static_cast<int>(q[0]) - ring.Red()) <= 8 &&
-                       std::abs(static_cast<int>(q[1]) - ring.Green()) <= 8 &&
-                       std::abs(static_cast<int>(q[2]) - ring.Blue()) <= 8;
+                return std::abs(static_cast<int>(q[0]) - ring.r) <= 8 &&
+                       std::abs(static_cast<int>(q[1]) - ring.g) <= 8 &&
+                       std::abs(static_cast<int>(q[2]) - ring.b) <= 8;
             };
             RingStat st{0, 0, 999};
             const int xc = ContentX() + ContentW() / 2;
@@ -630,11 +677,7 @@ public:
                " book_ring_top_dy=" + std::to_string(bookRingOn.top_dy) + " ";
 
         // ---- 缺陷 8：柱顶数值的抽稀计划（与绘制同一变量，窄窗不得整排消失）----
-        {
-            wxBitmap bmp(1000, 740, 24);
-            wxMemoryDC mdc(bmp);
-            RenderForDump(mdc, 0);   // 概览页：把 hourBars_ 与柱宽算出来
-        }
+        (void)dump_rgb(0);   // 概览页：把 hourBars_ 与柱宽算出来
         const int hourW = ContentW();
         const int bw8 = std::max(S(4), (hourW - 23 * S(4)) / 24);
         const int pitch8 = bw8 + S(4);
@@ -651,10 +694,8 @@ public:
             if (minUs < 0 || b.us < minUs) minUs = b.us;
             if (b.us > maxUs) maxUs = b.us;
         }
-        wxMouseEvent dev(wxEVT_LEFT_UP);
-        dev.SetPosition(wxPoint(bookHdrRects_[2].x + S(2), bookHdrRects_[2].y + S(2)));
-        OnLeftUp(dev);
-        render(0);
+        OnLeftUp(widgets::Point(bookHdrRects_[2].x + S(2), bookHdrRects_[2].y + S(2)));
+                render(0);
         const std::string firstB = BookKeyAtRow(0);
         const int bi0 = order_.empty() ? -1 : order_[0];
         const int64_t firstUs = bi0 >= 0 ? stats_.perBook.books[static_cast<std::size_t>(bi0)].us : -1;
@@ -673,9 +714,7 @@ public:
             cursorBookRow_ = std::min<int>(3, static_cast<int>(order_.size()) - 1);
             const std::string cursorKeyBefore = BookKeyAtRow(cursorBookRow_);
             const std::string selBefore = selectedPath_;
-            dev.SetPosition(wxPoint(bookHdrRects_[2].x + S(2), bookHdrRects_[2].y + S(2)));
-            OnLeftUp(dev);
-            render(0);
+                        render(0);
             const std::string cursorKeyAfter = BookKeyAtRow(cursorBookRow_);
             log += "sort_cursor_row=" + std::to_string(cursorBookRow_) +
                    " sort_cursor_same=" + std::to_string(cursorKeyBefore == cursorKeyAfter ? 1 : 0) +
@@ -700,10 +739,8 @@ public:
             render(target * ChapterRowH());
             const int anchorRow = ChapterFirstVisibleRow();
             const int anchorSpine = ChapterSpineAtRow(anchorRow);
-            wxMouseEvent cev(wxEVT_LEFT_UP);
-            cev.SetPosition(wxPoint(chCols_.c[1].x + S(10), HeaderH() + TableHeaderH() / 2));
-            OnLeftUp(cev);
-            render(scroll_);
+            OnLeftUp(widgets::Point(chCols_.c[1].x + S(10), HeaderH() + TableHeaderH() / 2));
+                        render(scroll_);
             int newRow = -1;
             for (int i = 0; i < chRows; ++i) {
                 if (ChapterSpineAtRow(i) == anchorSpine) { newRow = i; break; }
@@ -721,14 +758,14 @@ public:
             const int frow = std::min(target, chRows - 1);
             cursorChRow_ = frow;
             jumpReqRow_ = -1; jumpReqSpine_ = -1; jumpCalls_ = 0;
-            HandleKey(WXK_RETURN, false, false);
+            HandleKey(SDLK_RETURN, false, false);
             const int cursorReqRow = jumpReqRow_;
             const int cursorReqSpine = jumpReqSpine_;
             const int cursorCalls = jumpCalls_;
             cursorChRow_ = frow;
             focusIdx_ = 1;                     // 焦点顺序：0=返回键，1=章节列表站（行光标选行）
             jumpReqRow_ = -1; jumpReqSpine_ = -1; jumpCalls_ = 0;
-            HandleKey(WXK_RETURN, false, false);
+            HandleKey(SDLK_RETURN, false, false);
             const int focusReqRow = jumpReqRow_;
             const int focusReqSpine = jumpReqSpine_;
             const int focusCalls = jumpCalls_;
@@ -739,14 +776,14 @@ public:
             auto pump = [](int ms) {
                 const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
                 do {
-                    wxYield();
+                    widgets::App::instance().yield();
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 } while (std::chrono::steady_clock::now() < until);
             };
             int spineBefore9 = -1;
             if (ui_portable::g_host.active) spineBefore9 = ui_portable::g_host.active->cur_spine;
             const int probeRow9 = std::min(11, chRows - 1);
-            const wxPoint cp9(ContentX() + S(60),
+            const widgets::Point cp9(ContentX() + S(60),
                               ContentTop() + S(4) + probeRow9 * ChapterRowH() + ChapterRowH() / 2);
             const int hitRow9 = RowAt(cp9);
             const int dataSpine9 = ChapterSpineAtRow(hitRow9);
@@ -755,10 +792,8 @@ public:
             jumpFail_ = 0;
             const int hitEnabled9 = ChapterLocatable(hitRow9) ? 1 : 0;
             {
-                wxMouseEvent cev9(wxEVT_LEFT_UP);
-                cev9.SetPosition(cp9);
-                OnLeftUp(cev9);
-            }
+                OnLeftUp(cp9);
+                            }
             const int reqRow9 = jumpReqRow_;
             const int reqSpine9 = jumpReqSpine_;
             const int calls9 = jumpCalls_;
@@ -772,10 +807,8 @@ public:
             const int hitRow9b = RowAt(cp9);
             jumpReqRow_ = -1; jumpReqSpine_ = -1; jumpCalls_ = 0;
             {
-                wxMouseEvent cev9b(wxEVT_LEFT_UP);
-                cev9b.SetPosition(cp9);
-                OnLeftUp(cev9b);
-            }
+                OnLeftUp(cp9);
+                            }
             const int reqSpine9b = jumpReqSpine_;
             pump(600);
             int spineAfter9b = -1;
@@ -803,15 +836,13 @@ public:
                     }
                 }
                 if (lowRow9 >= 0 && lowRow9 * ChapterRowH() < ViewH() - S(8)) {
-                    const wxPoint lp(ContentX() + S(60),
+                    const widgets::Point lp(ContentX() + S(60),
                                      ContentTop() + S(4) + lowRow9 * ChapterRowH() +
                                          ChapterRowH() / 2);
                     jumpOk_ = 0;
                     jumpFail_ = 0;
-                    wxMouseEvent lev(wxEVT_LEFT_UP);
-                    lev.SetPosition(lp);
-                    OnLeftUp(lev);
-                    lowOk9 = jumpOk_;
+                    OnLeftUp(lp);
+                                        lowOk9 = jumpOk_;
                     lowFail9 = jumpFail_;
                     pump(600);
                     if (ui_portable::g_host.active) lowAfter9 = ui_portable::g_host.active->cur_spine;
@@ -854,39 +885,35 @@ public:
 
     std::string RunInputTest()
     {
-        wxBitmap bmp(1000, 740, 24);
-        {
-            wxMemoryDC mdc(bmp);
-            RenderForDump(mdc, 0);
-        }
+        (void)dump_rgb(0);
         std::string log;
         log += "focus_count=" + std::to_string(focus_count()) + " ";
 
         std::string order;
         for (int i = 0; i < std::min(focus_count() + 1, 8); ++i) {
-            HandleKey(WXK_TAB, false, false);
+            HandleKey(SDLK_TAB, false, false);
             if (!order.empty()) order += ">";
             order += std::to_string(focusIdx_);
         }
         log += "tab_order=" + order + " ";
-        HandleKey(WXK_TAB, true, false);   // Shift-Tab 反向
+        HandleKey(SDLK_TAB, true, false);   // Shift-Tab 反向
         log += "shift_tab=" + std::to_string(focusIdx_) + " ";
 
         focusIdx_ = 1;                     // 停到「近 30 天」再 Enter
-        HandleKey(WXK_RETURN, false, false);
+        HandleKey(SDLK_RETURN, false, false);
         log += "enter_page=" + std::to_string(pageId_) + " days=" + std::to_string(days_) + " ";
 
         // hover：把指针放到第一个日历格 / 第一根有时长的柱子上，回读命中文案
         if (!calCells_.empty()) {
-            const wxRect& c = calCells_.front();
-            UpdateHover(wxPoint(c.x + 2, c.y + 2));
+            const widgets::Rect& c = calCells_.front();
+            UpdateHover(widgets::Point(c.x + 2, c.y + 2));
             log += "cal_hover=" + std::to_string(hoverCal_) + " hint=" + calHint_ + " ";
         } else {
             log += "cal_hover=none ";
         }
         if (!hourBars_.empty()) {
-            const wxRect& hb = hourBars_.back();
-            UpdateHover(wxPoint(hb.x + 2, hb.y + hb.height - S(6)));
+            const widgets::Rect& hb = hourBars_.back();
+            UpdateHover(widgets::Point(hb.x + 2, hb.y + hb.height - S(6)));
             log += "hour_hover=" + std::to_string(hoverHour_) + " ";
         } else {
             log += "hour_hover=none ";
@@ -897,16 +924,13 @@ public:
             const int meta0 = RowMetaIndex(0);
             if (meta0 >= 0) SelectBook(meta0, true);
         }
-        {
-            wxBitmap b2(1000, 740, 24);
-            { wxMemoryDC mdc(b2); RenderForDump(mdc, 0); }
-        }
+        (void)dump_rgb(0);
         log += "ch_rows=" + std::to_string(chapterOrder_.size()) + " ";
         if (!chapterOrder_.empty()) {
             std::string seq;
             int visible = 0;
             for (int k = 0; k < 10; ++k) {
-                HandleKey(WXK_DOWN, false, false);
+                HandleKey(SDLK_DOWN, false, false);
                 const bool inView = RowVisible(cursorChRow_);
                 if (inView) ++visible;
                 if (!seq.empty()) seq += ",";
@@ -924,10 +948,8 @@ public:
                 if (i == 0 || chapters_[i].us < minUs) minUs = chapters_[i].us;
             }
             auto clickDurHeader = [&]() {
-                wxMouseEvent ev(wxEVT_LEFT_UP);
-                ev.SetPosition(wxPoint(chCols_.c[1].x + S(10), HeaderH() + TableHeaderH() / 2));
-                OnLeftUp(ev);
-            };
+                OnLeftUp(widgets::Point(chCols_.c[1].x + S(10), HeaderH() + TableHeaderH() / 2));
+                            };
             if (chSortCol_ != 1 || !chSortDesc_) clickDurHeader();
             const int64_t descFirst = firstDur();
             const bool descSorted = chSortDesc_;
@@ -961,11 +983,9 @@ public:
                 chapters_[static_cast<std::size_t>(chapterOrder_[static_cast<std::size_t>(rowIdx)])].spineId;
             {
                 const int rowH = ChapterRowH();
-                wxMouseEvent ev(wxEVT_LEFT_UP);
-                ev.SetPosition(wxPoint(ContentX() + S(60),
+                OnLeftUp(widgets::Point(ContentX() + S(60),
                                        ContentTop() + S(4) + rowIdx * rowH + rowH / 2));
-                OnLeftUp(ev);
-            }
+                            }
             int spineAfter = -1;
             float scrollAfter = -1.0f;
             if (ui_portable::g_host.active) {
@@ -981,15 +1001,13 @@ public:
 
         // 范围芯片：命中区 + 换档（芯片一度只画不响应，判据要落在「点得到 + 真换档」）。
         {
-            const wxRect r7 = rangeRects_[0];
-            const wxPoint p7(r7.x + r7.width / 2, r7.y + r7.height / 2);
+            const widgets::Rect r7 = rangeRects_[0];
+            const widgets::Point p7(r7.x + r7.width / 2, r7.y + r7.height / 2);
             log += "range_hit=" + std::to_string(ButtonAt(p7)) + " ";
             const int before = days_;
             // 真事件派发（不是直接调 SetRange）：走的就该是鼠标抬起那条路。
-            wxMouseEvent up(wxEVT_LEFT_UP);
-            up.SetPosition(p7);
-            OnLeftUp(up);
-            log += "range_days_before=" + std::to_string(before) +
+            OnLeftUp(p7);
+                        log += "range_days_before=" + std::to_string(before) +
                    " range_days_after=" + std::to_string(days_) +
                    " range_sel=" + std::to_string(range_) + " ";
         }
@@ -1001,18 +1019,17 @@ public:
     {
         if (rows <= 0) rows = 20;
         SetPage(kBooks);
-        const wxSize sz(1000, 740);
-        wxBitmap bmp(sz.x, sz.y, 24);
-        { wxMemoryDC mdc(bmp); RenderForDump(mdc, 0); }
+        const widgets::Size sz(1000, 740);
+        (void)dump_rgb(0);
         hoverRow_ = -1;
         repaintRequests_ = 0;
         const int count = std::min<int>(rows, static_cast<int>(bookRows_.size()));
         int changes = 0;
         const auto began = std::chrono::steady_clock::now();
         for (int i = 0; i < count; ++i) {
-            const wxRect& r = bookRows_[static_cast<std::size_t>(i)];
+            const widgets::Rect& r = bookRows_[static_cast<std::size_t>(i)];
             const int before = hoverRow_;
-            UpdateHover(wxPoint(r.x + S(4), r.y + S(4)));
+            UpdateHover(widgets::Point(r.x + S(4), r.y + S(4)));
             if (hoverRow_ != before) ++changes;
         }
         const int64_t elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1030,15 +1047,14 @@ public:
     {
         if (frames <= 0) frames = 1;
         SetPage(kBooks);
-        const wxSize sz(1000, 740);
-        wxBitmap bmp(sz.x, sz.y, 24);
+        const widgets::Size sz(1000, 740);
+        widgets::Bitmap bmp(sz.x, sz.y);
         const std::size_t rowsBefore = bookRows_.size();
         int perFrame = 0;
         titleLookups_ = 0;
         titleMetaComparisons_ = 0;
         for (int i = 0; i < frames; ++i) {
-            wxMemoryDC mdc(bmp);
-            RenderForDump(mdc, 0);
+            (void)dump_rgb(0);
             if (i == 0)
                 perFrame = static_cast<int>(bookRows_.size() - rowsBefore);
         }
@@ -1051,7 +1067,7 @@ public:
         return buf;
     }
 
-    bool RenderForDump(wxDC& dc, int scroll_y)
+    bool RenderForDump(widgets::Canvas& dc, int scroll_y)
     {
         dumpMode_ = true;
         hoverNav_ = hoverBtn_ = hoverSortCol_ = hoverRow_ = hoverChRow_ = -1;
@@ -1063,17 +1079,16 @@ public:
         return true;
     }
 
-    void RenderTo(wxDC& dc)
+    void RenderTo(widgets::Canvas& dc)
     {
-        const wxSize sz = GetClientSize();
+        const widgets::Size sz = client_size();
         const theme::ThemeTokens& t = theme::current();
-        uikit::Canvas cv(dc);
+        draw::Canvas cv(dc);
 
-        dc.SetBackground(wxBrush(Col(t.window_bg)));
-        dc.Clear();
+        dc.clear(Col(t.window_bg));
 
         // 空态按钮的命中区每帧重算：这一帧不是空态，就不能留上一帧的按钮可点。
-        btnEmpty_ = wxRect();
+        btnEmpty_ = widgets::Rect();
         emptyAct_ = EmptyNone;
 
         if (!Narrow()) DrawSidebar(cv, sz, t);
@@ -1084,13 +1099,13 @@ public:
         const int top = ContentTop();
         // 裁剪区到页脚上沿为止：否则滚动内容会画到页脚细线与那行 11/16 ink3 上（实测 480
         // 宽时「读速」卡压住「记录只在本机」）。页脚自己画在裁剪区之外。
-        dc.SetClippingRegion(0, top, sz.x,
-                             std::max(0, sz.y - FooterH() - S(16) - top));
+        dc.set_clip(widgets::Rect(0, top, sz.x,
+                                  std::max(0, sz.y - FooterH() - S(16) - top)));
         if (loading_) {
             const std::string msg = days_ == 0 ? Tr("stats.loading.all", "正在统计全部记录")
                                                : Tr("stats.loading", "正在统计…");
-            const wxFont lf = uikit::FontPx(design_metrics::kFontBody);
-            const wxSize lm = cv.Measure(U8(msg), lf);
+            const widgets::Font lf = draw::FontPx(design_metrics::kFontBody);
+            const widgets::Size lm = cv.Measure(U8(msg), lf);
             cv.Text(U8(msg), ContentX() + (ContentW() - lm.x) / 2,
                     ContentTop() + ViewH() / 2 - lm.y / 2, lf, Col(t.text_secondary));
         } else switch (pageId_) {
@@ -1100,7 +1115,7 @@ public:
         case kRhythm: DrawRhythmPage(cv, t); break;
         default: break;
         }
-        dc.DestroyClippingRegion();
+        dc.clear_clip();
 
         DrawScrollbar(cv, t);
         DrawFooter(cv, sz, t);
@@ -1110,11 +1125,11 @@ private:
     // ---------------- 几何 ----------------
     int S(int v) const
     {
-        return static_cast<int>(v * (GetDPI().y > 0 ? GetDPI().y / 96.0 : 1.0) + 0.5);
+        return static_cast<int>(v * plat::ui_scale_factor() + 0.5);
     }
     // 窄窗（<680，design-spec §10「并排改堆叠」）：左栏导航换成顶栏下方一行横排页签，
     // 导出按钮属「次级 chrome」先收（§10 第 2 条），内容边距降到 20。
-    bool Narrow() const { return GetClientSize().x < S(680); }
+    bool Narrow() const { return client_size().x < S(680); }
     int SidebarW() const { return Narrow() ? 0 : S(198); }
     int HeaderH() const { return S(60); }          // design-spec §3：顶栏高 60
     int NavStripH() const { return Narrow() ? S(48) : 0; }
@@ -1139,8 +1154,8 @@ private:
     int ContentX() const { return Narrow() ? S(20) : SidebarW() + S(34); }
     int ContentW() const
     {
-        return Narrow() ? std::max(S(240), GetClientSize().x - 2 * S(20))
-                        : std::max(S(240), GetClientSize().x - ContentX() - S(28));
+        return Narrow() ? std::max(S(240), client_size().x - 2 * S(20))
+                        : std::max(S(240), client_size().x - ContentX() - S(28));
     }
     int ContentTop() const
     {
@@ -1150,7 +1165,7 @@ private:
     int FooterH() const { return S(1) + S(14) + S(16); }
     int ViewH() const
     {
-        return std::max(1, GetClientSize().y - ContentTop() - FooterH() - S(16));
+        return std::max(1, client_size().y - ContentTop() - FooterH() - S(16));
     }
     int MaxScroll() const { return std::max(0, contentH_ - ViewH()); }
 
@@ -1170,12 +1185,12 @@ private:
             const int w = ContentW();
             const int tw = w / kNavCount;
             for (int i = 0; i < kNavCount; ++i) {
-                navRects_[i] = wxRect(x + i * tw, HeaderH() + S(8), tw, S(32));
+                navRects_[i] = widgets::Rect(x + i * tw, HeaderH() + S(8), tw, S(32));
             }
         } else {
             int navTop = HeaderH() + S(28);
             for (int i = 0; i < kNavCount; ++i) {
-                navRects_[i] = wxRect(S(14), navTop + i * S(42), SidebarW() - S(28), S(38));
+                navRects_[i] = widgets::Rect(S(14), navTop + i * S(42), SidebarW() - S(28), S(38));
             }
         }
         // 空库没有可滚内容：判据是「空库帧里滚动条区与底色逐像素相同」。
@@ -1295,8 +1310,8 @@ private:
             int c = 0;
             switch (sortCol_) {
             case ColTitle:
-                c = wxString::FromUTF8(BookTitle(a.book_key))
-                        .CmpNoCase(wxString::FromUTF8(BookTitle(b.book_key)));
+                c = cmp_no_case(widgets::to_wide(BookTitle(a.book_key)),
+                                widgets::to_wide(BookTitle(b.book_key)));
                 break;
             case ColPct:
             case ColDur:   c = cmpInt64(a.us, b.us); break;
@@ -1341,8 +1356,8 @@ private:
         std::thread([this, path, dir, gen, alive]() {
             std::vector<chapter_stats::ChapterDuration> list =
                 chapter_stats::load_for_book(dir, path);
-            if (!alive->load() || !wxTheApp) return;
-            wxTheApp->CallAfter([this, path, gen, alive, list = std::move(list)]() mutable {
+            if (!alive->load()) return;
+            widgets::App::instance().post([this, path, gen, alive, list = std::move(list)]() mutable {
                 if (!alive->load() || !chapterGate_.accept(gen)) return;
                 loadedPath_ = path;
                 loadedChapterEpoch_ = chapter_stats::book_epoch(
@@ -1352,7 +1367,7 @@ private:
                 for (const auto& ch : chapters_) chaptersTotalSec_ += ch.sec;
                 BuildChapterOrder();
                 RecalcLayout();
-                Refresh(false);
+                invalidate();
             });
         }).detach();
     }
@@ -1376,7 +1391,7 @@ private:
             int c = 0;
             switch (chSortCol_) {
             case 0:
-                c = wxString::FromUTF8(ChapterTitle(a)).CmpNoCase(wxString::FromUTF8(ChapterTitle(b)));
+                c = cmp_no_case(widgets::to_wide(ChapterTitle(a)), widgets::to_wide(ChapterTitle(b)));
                 break;
             case 3:
                 c = (a.fragments > b.fragments) - (a.fragments < b.fragments);
@@ -1449,7 +1464,7 @@ private:
         chSortDesc_ = true;
         LoadChapters();
         if (switchPage) SetPage(kChapters);
-        else { scroll_ = 0; RecalcLayout(); Refresh(false); }
+        else { scroll_ = 0; RecalcLayout(); invalidate(); }
     }
 
     void SortBooksBy(int col)
@@ -1482,7 +1497,7 @@ private:
             }
         }
         hoverRow_ = -1;
-        Refresh(false);
+        invalidate();
     }
 
     void SortChaptersBy(int col)
@@ -1507,7 +1522,7 @@ private:
             }
         }
         hoverChRow_ = -1;
-        Refresh(false);
+        invalidate();
     }
 
     void ScrollTo(int v)
@@ -1517,7 +1532,7 @@ private:
         scroll_ = v;
         hoverRow_ = -1;
         hoverChRow_ = -1;
-        Refresh(false);
+        invalidate();
     }
 
     // ---------------- 列布局 ----------------
@@ -1541,7 +1556,7 @@ private:
             if (!show[i]) continue;
             bc.c[i].shown = true;
             bc.c[i].x = cx;
-            bc.c[i].w = widths[i];
+            bc.c[i].width = widths[i];
             cx += widths[i];
         }
         bc.rankX = x + S(6);
@@ -1571,27 +1586,27 @@ private:
             if (!show[i]) continue;
             cc.c[i].shown = true;
             cc.c[i].x = cx;
-            cc.c[i].w = widths[i];
+            cc.c[i].width = widths[i];
             cx += widths[i];
         }
-        cc.c[0].w = std::max(S(72), (x + W - fixed) - x - (fixed > 0 ? S(8) : 0));
+        cc.c[0].width = std::max(S(72), (x + W - fixed) - x - (fixed > 0 ? S(8) : 0));
         return cc;
     }
 
     // ---------------- 绘制辅助 ----------------
-    int TextTop(uikit::Canvas& cv, int cy, const wxFont& f)
+    int TextTop(draw::Canvas& cv, int cy, const widgets::Font& f)
     {
-        return cy - cv.Measure(wxT("Ag"), f).y / 2;
+        return cy - cv.Measure(L"Ag", f).y / 2;
     }
 
-    void DrawRight(uikit::Canvas& cv, const wxString& s, int right, int cy,
-                   const wxFont& f, const wxColour& c)
+    void DrawRight(draw::Canvas& cv, const std::wstring& s, int right, int cy,
+                   const widgets::Font& f, const widgets::Color& c)
     {
         const int w = cv.Measure(s, f).x;
         cv.Text(s, right - w, TextTop(cv, cy, f), f, c);
     }
 
-    void DrawSortCaret(uikit::Canvas& cv, int cx, int cy, bool desc, const wxColour& c)
+    void DrawSortCaret(draw::Canvas& cv, int cx, int cy, bool desc, const widgets::Color& c)
     {
         const int w = S(4), h = S(3);
         if (desc) {
@@ -1603,14 +1618,14 @@ private:
         }
     }
 
-    void DrawLeftArrow(uikit::Canvas& cv, int x, int cy, const wxColour& c)
+    void DrawLeftArrow(draw::Canvas& cv, int x, int cy, const widgets::Color& c)
     {
         const int w = S(5), h = S(4);
         cv.Line(x + w, cy - h, x, cy, c, 1.5);
         cv.Line(x, cy, x + w, cy + h, c, 1.5);
     }
 
-    void DrawCard(uikit::Canvas& cv, const wxRect& r, const theme::ThemeTokens& t)
+    void DrawCard(draw::Canvas& cv, const widgets::Rect& r, const theme::ThemeTokens& t)
     {
         cv.Round(r, S(design_metrics::kRadius12), Col(t.status_bg));        // 卡片圆角 12（design-spec §3）
         cv.RoundStroke(r, S(design_metrics::kRadius12), Col(t.border), 1.0);
@@ -1618,53 +1633,53 @@ private:
 
     // hint = 区块口径（9.5pt、第三级灰、与标题同基线、不新增行）。
     // 统计页每个图都有一句「这个数是怎么来的」，否则读者只能猜。
-    void DrawSectionTitle(uikit::Canvas& cv, int x, int y, const std::string& label,
+    void DrawSectionTitle(draw::Canvas& cv, int x, int y, const std::string& label,
                           const theme::ThemeTokens& t, const std::string& hint = {})
     {
         // 区块标题 = h2 15/20 SemiBold，口径小字 = 11/16 ink3（design-spec §2）。
         // 去掉旧版标题前的圆点：它只是装饰，不承担分组（分组靠上面 24 的块距）。
-        const wxFont lf = uikit::FontPx(design_metrics::kFontSection, true);
+        const widgets::Font lf = draw::FontPx(design_metrics::kFontSection, true);
         cv.Text(U8(label), x, y + S(2), lf, Col(t.text_primary));
         if (hint.empty()) return;
         const int hx = x + cv.Measure(U8(label), lf).x + S(12);
         const int avail = (x + ContentW()) - hx;
         if (avail <= S(48)) return;   // 放不下就整句不画，不画半句
-        const wxFont hf = uikit::FontPx(design_metrics::kFontMeta);
-        cv.Text(uikit::Ellipsize(cv, U8(hint), hf, avail), hx, y + S(6), hf,
+        const widgets::Font hf = draw::FontPx(design_metrics::kFontMeta);
+        cv.Text(draw::Ellipsize(cv, U8(hint), hf, avail), hx, y + S(6), hf,
                 Col(t.text_muted));
     }
 
     // 空态：一句说明 + 一个主操作（ui-design-rules §5）。
     // 骨架与记录态同卡同高，不出现「只剩标题的空块」。按钮命中区记在 btnEmpty_。
-    void DrawEmptyBlock(uikit::Canvas& cv, const theme::ThemeTokens& t,
+    void DrawEmptyBlock(draw::Canvas& cv, const theme::ThemeTokens& t,
                         const std::string& title, const std::string& hint,
                         const std::string& action, int actId)
     {
         // 骨架与记录态一致：同一张满宽卡、同一高度（HeroH），只把内容换成说明 + 主操作。
         const int w = ContentW();
         const int h = HeroH();
-        const wxRect card(ContentX(), HeaderH() + NavStripH() + S(8) - scroll_, w, h);
+        const widgets::Rect card(ContentX(), HeaderH() + NavStripH() + S(8) - scroll_, w, h);
         DrawCard(cv, card, t);
-        const wxFont tf = uikit::FontPx(design_metrics::kFontSection, true);
-        const wxFont hf = uikit::FontPx(design_metrics::kFontMeta);
-        cv.Text(uikit::Ellipsize(cv, U8(title), tf, w - S(48)), card.x + S(24), card.y + S(32),
+        const widgets::Font tf = draw::FontPx(design_metrics::kFontSection, true);
+        const widgets::Font hf = draw::FontPx(design_metrics::kFontMeta);
+        cv.Text(draw::Ellipsize(cv, U8(title), tf, w - S(48)), card.x + S(24), card.y + S(32),
                 tf, Col(t.text_primary));
-        cv.Text(uikit::Ellipsize(cv, U8(hint), hf, w - S(48)), card.x + S(24), card.y + S(60),
+        cv.Text(draw::Ellipsize(cv, U8(hint), hf, w - S(48)), card.x + S(24), card.y + S(60),
                 hf, Col(t.text_secondary));
         if (action.empty()) {
-            btnEmpty_ = wxRect();
+            btnEmpty_ = widgets::Rect();
             emptyAct_ = EmptyNone;
             return;
         }
         // 主按钮：高 36、水平内边距 20、圆角 18（design-spec §3；与错误页主按钮同尺寸）。
-        const wxFont bf = uikit::FontPx(design_metrics::kFontBody, true);
-        const wxString lab = U8(action);
+        const widgets::Font bf = draw::FontPx(design_metrics::kFontBody, true);
+        const std::wstring lab = U8(action);
         const int lw = cv.Measure(lab, bf).x;
         const int bw = std::max(S(96), lw + S(40));
-        const wxRect btn(card.x + S(24), card.y + h - S(60), bw, S(36));
+        const widgets::Rect btn(card.x + S(24), card.y + h - S(60), bw, S(36));
         cv.Round(btn, btn.height / 2.0, Col(t.accent));
         cv.Text(lab, btn.x + (bw - lw) / 2, btn.y + (S(36) - cv.Measure(lab, bf).y) / 2, bf,
-                uikit::OnAccent(t));
+                draw::OnAccent(t));
         btnEmpty_ = btn;
         emptyAct_ = actId;
     }
@@ -1695,7 +1710,7 @@ private:
         return s;
     }
 
-    void DrawRangeEmpty(uikit::Canvas& cv, const theme::ThemeTokens& t)
+    void DrawRangeEmpty(draw::Canvas& cv, const theme::ThemeTokens& t)
     {
         const EmptySpec s = RangeEmptySpec();
         DrawEmptyBlock(cv, t, s.title, s.hint, s.action, s.act);
@@ -1712,32 +1727,32 @@ private:
     }
 
     // ---------------- 顶栏 / 侧栏 ----------------
-    void DrawSidebar(uikit::Canvas& cv, const wxSize& sz, const theme::ThemeTokens& t)
+    void DrawSidebar(draw::Canvas& cv, const widgets::Size& sz, const theme::ThemeTokens& t)
     {
         const int w = SidebarW();
-        cv.Rect(wxRect(0, 0, w, sz.y), Col(t.window_bg));
+        cv.Rect(widgets::Rect(0, 0, w, sz.y), Col(t.window_bg));
         cv.Line(w - 1, 0, w - 1, sz.y, Col(t.border), 1.0);
 
         // 字标：accent 竖条 + 文字（不使用应用图标，图标只出现在标题栏）。
         // 60 高的顶栏里放下来：字标 15/20 SemiBold（h2），副题 11/16 ink3。
-        cv.Round(wxRect(S(22), S(20), S(3), S(20)), S(3) / 2.0, Col(t.accent));
-        cv.Text(wxT("SimpleReader"), S(34), S(8), uikit::FontPx(design_metrics::kFontSection, true), Col(t.text_primary));
-        cv.Text(U8(Tr("stats.title", "阅读统计")), S(34), S(30), uikit::FontPx(design_metrics::kFontMeta),
+        cv.Round(widgets::Rect(S(22), S(20), S(3), S(20)), S(3) / 2.0, Col(t.accent));
+        cv.Text(L"SimpleReader", S(34), S(8), draw::FontPx(design_metrics::kFontSection, true), Col(t.text_primary));
+        cv.Text(U8(Tr("stats.title", "阅读统计")), S(34), S(30), draw::FontPx(design_metrics::kFontMeta),
                 Col(t.text_muted));
 
         for (int i = 0; i < kNavCount; ++i) {
-            const wxRect& r = navRects_[i];
+            const widgets::Rect& r = navRects_[i];
             const bool sel = pageId_ == kNavOrder[i];
             const bool hot = (i == hoverNav_) && !sel;
             if (sel) {
                 cv.Round(r, S(design_metrics::kRadius8), Col(t.hover_bg));
-                cv.Round(wxRect(r.x + S(3), r.y + S(9), S(2), r.height - S(18)), S(2) / 2.0, Col(t.accent));
+                cv.Round(widgets::Rect(r.x + S(3), r.y + S(9), S(2), r.height - S(18)), S(2) / 2.0, Col(t.accent));
             } else if (hot) {
                 cv.Round(r, S(design_metrics::kRadius8), Col(t.hover_bg));
             }
             if (focusIdx_ == i) cv.RoundStroke(r, S(design_metrics::kRadius8), Col(t.focus_ring), design_metrics::kFocusRingWidth);
-            const wxFont f = uikit::FontPx(design_metrics::kFontBody);
-            const wxSize m = cv.Measure(U8(Tr(kNavKeys[i], kNavDefs[i])), f);
+            const widgets::Font f = draw::FontPx(design_metrics::kFontBody);
+            const widgets::Size m = cv.Measure(U8(Tr(kNavKeys[i], kNavDefs[i])), f);
             cv.Text(U8(Tr(kNavKeys[i], kNavDefs[i])), r.x + S(16), r.y + (r.height - m.y) / 2, f,
                     Col(sel ? t.text_primary : t.text_secondary));
         }
@@ -1745,22 +1760,22 @@ private:
 
     // 窄窗横排页签（左栏收起后的同一组导航）：当前项用 2 DIP 底条标记，
     // 与目录的「当前项竖条」同一个词表（2 宽 accent），只是方向跟着布局转。
-    void DrawNavStrip(uikit::Canvas& cv, const wxSize& sz, const theme::ThemeTokens& t)
+    void DrawNavStrip(draw::Canvas& cv, const widgets::Size& sz, const theme::ThemeTokens& t)
     {
-        cv.Rect(wxRect(0, HeaderH(), sz.x, NavStripH()), Col(t.window_bg));
-        const wxFont f = uikit::FontPx(design_metrics::kFontBody);
+        cv.Rect(widgets::Rect(0, HeaderH(), sz.x, NavStripH()), Col(t.window_bg));
+        const widgets::Font f = draw::FontPx(design_metrics::kFontBody);
         for (int i = 0; i < kNavCount; ++i) {
-            const wxRect& r = navRects_[i];
+            const widgets::Rect& r = navRects_[i];
             const bool sel = pageId_ == kNavOrder[i];
             const bool hot = (i == hoverNav_) && !sel;
             if (hot) cv.Round(r, S(design_metrics::kRadius6), Col(t.hover_bg));
             if (focusIdx_ == i) cv.RoundStroke(r, S(design_metrics::kRadius6), Col(t.focus_ring), design_metrics::kFocusRingWidth);
-            const wxString lab = U8(Tr(kNavKeys[i], kNavDefs[i]));
-            const wxSize m = cv.Measure(lab, f);
+            const std::wstring lab = U8(Tr(kNavKeys[i], kNavDefs[i]));
+            const widgets::Size m = cv.Measure(lab, f);
             cv.Text(lab, r.x + (r.width - m.x) / 2, r.y + (r.height - m.y) / 2, f,
                     Col(sel ? t.text_primary : t.text_secondary));
             if (sel) {
-                cv.Round(wxRect(r.x + (r.width - S(16)) / 2, r.y + r.height - S(2), S(16), S(2)), S(2) / 2.0, Col(t.accent));
+                cv.Round(widgets::Rect(r.x + (r.width - S(16)) / 2, r.y + r.height - S(2), S(16), S(2)), S(2) / 2.0, Col(t.accent));
             }
         }
         cv.Line(0, HeaderH() + NavStripH() - 1, sz.x, HeaderH() + NavStripH() - 1, Col(t.border),
@@ -1768,25 +1783,25 @@ private:
     }
 
     // 页脚：1 DIP hairline + 14 上距，一行 11/16 ink3。四屏（统计 / 关于 / 错误）同一口径。
-    void DrawFooter(uikit::Canvas& cv, const wxSize& sz, const theme::ThemeTokens& t)
+    void DrawFooter(draw::Canvas& cv, const widgets::Size& sz, const theme::ThemeTokens& t)
     {
         const int lineY = sz.y - FooterH();
         const int x = ContentX();
         const int w = ContentW();
         cv.Line(x, lineY, x + w, lineY, Col(t.border), 1.0);
-        const wxFont f = uikit::FontPx(design_metrics::kFontMeta);
+        const widgets::Font f = draw::FontPx(design_metrics::kFontMeta);
         const int ty = lineY + S(14);
-        const wxString left = U8(RangeLabel());
+        const std::wstring left = U8(RangeLabel());
         cv.Text(left, x, ty, f, Col(t.text_muted));
-        const wxString right = U8(Tr("stats.footer.local", "记录只在本机"));
+        const std::wstring right = U8(Tr("stats.footer.local", "记录只在本机"));
         const int rw = cv.Measure(right, f).x;
         if (x + w - rw > x + cv.Measure(left, f).x + S(24))
             cv.Text(right, x + w - rw, ty, f, Col(t.text_muted));
     }
 
-    void DrawHeader(uikit::Canvas& cv, wxDC& dc, const wxSize& sz, const theme::ThemeTokens& t)
+    void DrawHeader(draw::Canvas& cv, widgets::Canvas& dc, const widgets::Size& sz, const theme::ThemeTokens& t)
     {
-        const wxFont bf = uikit::FontPx(design_metrics::kFontMeta);
+        const widgets::Font bf = draw::FontPx(design_metrics::kFontMeta);
         const int bh = S(30), by = (HeaderH() - S(30)) / 2;
         int right = sz.x - (Narrow() ? S(20) : S(24));
 
@@ -1794,13 +1809,13 @@ private:
         {
             static const char* const rk[3] = { "stats.range.week", "stats.range.month", "stats.range.all" };
             static const char* const rd[3] = { "近 7 天", "近 30 天", "全部" };
-            const wxFont rf = uikit::FontPx(design_metrics::kFontMeta);
+            const widgets::Font rf = draw::FontPx(design_metrics::kFontMeta);
             int rx = sz.x - (Narrow() ? S(20) : S(24));
             for (int k = 2; k >= 0; --k) {
-                const wxString lab = U8(Tr(rk[k], rd[k]));
+                const std::wstring lab = U8(Tr(rk[k], rd[k]));
                 const int wch = std::max(S(48), cv.Measure(lab, rf).x + S(20));
                 rx -= wch;
-                rangeRects_[k] = wxRect(rx, by, wch, S(30));
+                rangeRects_[k] = widgets::Rect(rx, by, wch, S(30));
                 const bool on = range_ == k;
                 if (on) cv.Round(rangeRects_[k], S(design_metrics::kRadius6), Col(t.hover_bg));
                 cv.Text(lab, rangeRects_[k].x + (wch - cv.Measure(lab, rf).x) / 2,
@@ -1811,33 +1826,33 @@ private:
             right = rx;   // 导出按钮从芯片左侧往左排
         }
 
-        const wxString mdLabel = U8(Tr("stats.export.md", "导出 Markdown"));
-        const wxString csvLabel = U8(Tr("stats.export.csv", "导出 CSV"));
-        const wxString backLabel = U8(Tr("stats.nav.books", "书目"));
+        const std::wstring mdLabel = U8(Tr("stats.export.md", "导出 Markdown"));
+        const std::wstring csvLabel = U8(Tr("stats.export.csv", "导出 CSV"));
+        const std::wstring backLabel = U8(Tr("stats.nav.books", "书目"));
 
         // 窄窗先收次级 chrome（design-spec §10 第 2 条）：导出按钮整组不画、命中区清空。
         if (Narrow()) {
-            btnMd_ = wxRect();
-            btnCsv_ = wxRect();
+            btnMd_ = widgets::Rect();
+            btnCsv_ = widgets::Rect();
             right = sz.x - S(20);
         } else {
-            btnMd_ = wxRect(right - std::max(S(64), cv.Measure(mdLabel, bf).x + S(24)), by,
+            btnMd_ = widgets::Rect(right - std::max(S(64), cv.Measure(mdLabel, bf).x + S(24)), by,
                             std::max(S(64), cv.Measure(mdLabel, bf).x + S(24)), bh);
             right = btnMd_.x - S(8);
-            btnCsv_ = wxRect(right - std::max(S(62), cv.Measure(csvLabel, bf).x + S(24)), by,
+            btnCsv_ = widgets::Rect(right - std::max(S(62), cv.Measure(csvLabel, bf).x + S(24)), by,
                              std::max(S(62), cv.Measure(csvLabel, bf).x + S(24)), bh);
             right = btnCsv_.x - S(8);
         }
         if (pageId_ == kChapters) {
             const int bw = cv.Measure(backLabel, bf).x + S(40);
-            btnBack_ = wxRect(right - bw, by, bw, bh);
+            btnBack_ = widgets::Rect(right - bw, by, bw, bh);
             right = btnBack_.x - S(8);
         } else {
-            btnBack_ = wxRect();
+            btnBack_ = widgets::Rect();
         }
 
-        wxString title;
-        wxString sub;
+        std::wstring title;
+        std::wstring sub;
         if (pageId_ == kChapters && selectedBook_ >= 0 &&
             selectedBook_ < static_cast<int>(stats_.meta.books.size())) {
             const stats_model::BookStat& b = stats_.meta.books[static_cast<std::size_t>(selectedBook_)];
@@ -1882,33 +1897,33 @@ private:
             }
         }
 
-        const int btnLeft = btnBack_.IsEmpty() ? (btnCsv_.IsEmpty() ? right : btnCsv_.x) : btnBack_.x;
+        const int btnLeft = btnBack_.empty() ? (btnCsv_.empty() ? right : btnCsv_.x) : btnBack_.x;
         const int maxW = std::max(S(80), btnLeft - S(16) - ContentX());
-        const wxFont tf = uikit::FontPx(design_metrics::kFontTitle, true);    // h1 20/28
-        const wxFont sf = uikit::FontPx(design_metrics::kFontMeta);        // 口径说明 11/16 ink3
+        const widgets::Font tf = draw::FontPx(design_metrics::kFontTitle, true);    // h1 20/28
+        const widgets::Font sf = draw::FontPx(design_metrics::kFontMeta);        // 口径说明 11/16 ink3
         // 面包屑「书目 › 书名」：前缀与「‹书目」按钮是同一个落点（D7 的第二个入口）。
-        crumbRect_ = wxRect();
+        crumbRect_ = widgets::Rect();
         int titleX = ContentX();
         int crumbW = 0;
         if (pageId_ == kChapters && selectedBook_ >= 0) {
-            const wxString crumb = U8(Tr("stats.nav.books", "书目")) + U8(" \u203A ");
+            const std::wstring crumb = U8(Tr("stats.nav.books", "书目")) + U8(" \u203A ");
             crumbW = cv.Measure(crumb, tf).x;
             cv.Text(crumb, ContentX(), S(8), tf, Col(t.accent));
-            crumbRect_ = wxRect(ContentX(), 0, crumbW, HeaderH());
+            crumbRect_ = widgets::Rect(ContentX(), 0, crumbW, HeaderH());
             titleX = ContentX() + crumbW;
         }
-        cv.Text(uikit::Ellipsize(cv, title, tf, std::max(S(60), maxW - crumbW)), titleX, S(8), tf,
+        cv.Text(draw::Ellipsize(cv, title, tf, std::max(S(60), maxW - crumbW)), titleX, S(8), tf,
                 Col(t.text_primary));
-        cv.Text(uikit::Ellipsize(cv, sub, sf, maxW), ContentX(), S(36), sf, Col(t.text_muted));
+        cv.Text(draw::Ellipsize(cv, sub, sf, maxW), ContentX(), S(36), sf, Col(t.text_muted));
         cv.Line(SidebarW(), HeaderH() - 1, sz.x, HeaderH() - 1, Col(t.border), 1.0);
 
-        auto drawBtn = [&](const wxRect& r, int id, const wxString& label, bool arrow) {
-            if (r.IsEmpty()) return;
+        auto drawBtn = [&](const widgets::Rect& r, int id, const std::wstring& label, bool arrow) {
+            if (r.empty()) return;
             const bool hot = hoverBtn_ == id;
             cv.Round(r, r.height / 2.0, Col(hot ? t.hover_bg : t.window_bg));
             cv.RoundStroke(r, r.height / 2.0, Col(hot ? t.rule_strong : t.border), 1.0);
             const int cy = r.y + r.height / 2;
-            const wxColour fg = Col(hot ? t.text_primary : t.text_secondary);
+            const widgets::Color fg = Col(hot ? t.text_primary : t.text_secondary);
             int tx = r.x + S(12);
             if (arrow) {
                 DrawLeftArrow(cv, r.x + S(13), cy, fg);
@@ -1921,24 +1936,24 @@ private:
         drawBtn(btnMd_, BtnMd, mdLabel, false);
     }
 
-    void DrawTableHeader(uikit::Canvas& cv, const wxSize& sz, const theme::ThemeTokens& t)
+    void DrawTableHeader(draw::Canvas& cv, const widgets::Size& sz, const theme::ThemeTokens& t)
     {
         const int y = HeaderH();
         const int h = TableHeaderH();
-        cv.Rect(wxRect(SidebarW(), y, sz.x - SidebarW(), h), Col(t.window_bg));
+        cv.Rect(widgets::Rect(SidebarW(), y, sz.x - SidebarW(), h), Col(t.window_bg));
         cv.Line(ContentX(), y + h - 1, ContentX() + ContentW(), y + h - 1, Col(t.border), 1.0);
 
-        const wxFont hf = uikit::FontPx(design_metrics::kFontMeta, false);
+        const widgets::Font hf = draw::FontPx(design_metrics::kFontMeta, false);
         const int cy = y + h / 2;
 
         if (pageId_ == kChapters) {
             chCols_ = ComputeChCols();
             const ChCols& cc = chCols_;
-            auto cell = [&](const wxString& label, int x, int w, int colId, bool rightAlign) {
+            auto cell = [&](const std::wstring& label, int x, int w, int colId, bool rightAlign) {
                 const bool active = chSortCol_ == colId;
                 const bool hot = hoverSortCol_ == colId;
-                const wxFont f = uikit::FontPx(design_metrics::kFontMeta, active);
-                const wxColour c = Col(active ? t.text_primary : (hot ? t.accent : t.text_secondary));
+                const widgets::Font f = draw::FontPx(design_metrics::kFontMeta, active);
+                const widgets::Color c = Col(active ? t.text_primary : (hot ? t.accent : t.text_secondary));
                 const int tw = cv.Measure(label, f).x;
                 const int ty = TextTop(cv, cy, f);
                 if (rightAlign) {
@@ -1952,20 +1967,20 @@ private:
                 }
             };
             cell(U8(Tr("stats.chapter.col.title", "章节")), cc.c[0].x, 0, 0, false);
-            if (cc.c[1].shown) cell(U8(Tr("stats.chapter.col.dur", "阅读时长")), cc.c[1].x, cc.c[1].w, 1, true);
+            if (cc.c[1].shown) cell(U8(Tr("stats.chapter.col.dur", "阅读时长")), cc.c[1].x, cc.c[1].width, 1, true);
             if (cc.c[2].shown)
-                cell(U8(Tr("stats.chapter.col.pct", "占全书")), cc.c[2].x, cc.c[2].w, 2, true);
-            if (cc.c[3].shown) cell(U8(Tr("stats.chapter.col.frag", "会话段数")), cc.c[3].x, cc.c[3].w, 3, true);
+                cell(U8(Tr("stats.chapter.col.pct", "占全书")), cc.c[2].x, cc.c[2].width, 2, true);
+            if (cc.c[3].shown) cell(U8(Tr("stats.chapter.col.frag", "会话段数")), cc.c[3].x, cc.c[3].width, 3, true);
         }
     }
 
     // ---------------- 概览 ----------------
     // 行焦点环：与目录同一套几何（2 DIP 厚 + 外扩 1 DIP、focus_ring token、0 ms 硬切、
     // 环先画字后画）。书目行与章节行共用这一份，不写第二份。
-    void DrawRowFocusRing(uikit::Canvas& cv, const wxRect& rr, int radius,
+    void DrawRowFocusRing(draw::Canvas& cv, const widgets::Rect& rr, int radius,
                           const theme::ThemeTokens& t) const
     {
-        uikit::FocusRing ring;
+        draw::FocusRing ring;
         ring.color = Col(t.focus_ring);
         ring.width = 2.0;
         ring.insetLeft = ring.insetTop = S(1);
@@ -1973,14 +1988,14 @@ private:
         ring.insetRight = S(2) - S(1);
         ring.insetBottom = 0;
         ring.radius = radius + S(1);
-        uikit::DrawFocusRing(cv, rr, ring);
+        draw::DrawFocusRing(cv.canvas(), rr, ring);
     }
 
-    void DrawBar(uikit::Canvas& cv, int cx, int baseline, int bw, int h, const wxColour& fill)
+    void DrawBar(draw::Canvas& cv, int cx, int baseline, int bw, int h, const widgets::Color& fill)
     {
         if (h <= 0) return;
         const double rad = std::min<double>(S(3), std::max(0.0, h / 2.0));
-        cv.Round(wxRect(cx - bw / 2, baseline - h, bw, h), rad, fill);
+        cv.Round(widgets::Rect(cx - bw / 2, baseline - h, bw, h), rad, fill);
     }
 
     // ---------------- 书目 ----------------
@@ -2143,28 +2158,28 @@ private:
     }
 
     // 数字一律走等宽字面：整数右对齐、小数点固定在同一竖线、单位小一号弱色。
-    wxFont MonoFont(double px, bool bold) const
+    widgets::Font MonoFont(double px, bool bold) const
     {
-        wxFont f = uikit::FontPx(px, bold);
-        f.SetFaceName(wxT("Consolas"));   // 本机必有；无则退回默认字面（仍比两端对齐准）
+        widgets::Font f = draw::FontPx(px, bold);
+        f.face = L"Consolas";   // 本机必有；无则退回默认字面（仍比两端对齐准）
         return f;
     }
 
     // xPoint = 小数点所在的竖线；整数向左展开、小数向右展开、单位跟在小数之后。
-    void DrawNumber(uikit::Canvas& cv, const statnum::Parts& p, int xPoint, int yTop,
-                    const wxFont& f, const wxFont& uf, const wxColour& main,
-                    const wxColour& weak)
+    void DrawNumber(draw::Canvas& cv, const statnum::Parts& p, int xPoint, int yTop,
+                    const widgets::Font& f, const widgets::Font& uf, const widgets::Color& main,
+                    const widgets::Color& weak)
     {
         if (!p.has_value) {
-            const wxString dash = U8("\u2014");
+            const std::wstring dash = U8("\u2014");
             cv.Text(dash, xPoint - cv.Measure(dash, f).x, yTop, f, weak);
             return;
         }
-        const wxString ip = U8(p.integer);
+        const std::wstring ip = U8(p.integer);
         cv.Text(ip, xPoint - cv.Measure(ip, f).x, yTop, f, main);
         int x = xPoint;
         if (!p.fraction.empty()) {
-            const wxString fr = U8("." + p.fraction);
+            const std::wstring fr = U8("." + p.fraction);
             cv.Text(fr, x, yTop, f, main);
             x += cv.Measure(fr, f).x;
         }
@@ -2174,39 +2189,39 @@ private:
     }
 
     // 一列数字的整数宽度（像素）：同一列的整数都右对齐到这条线，小数点自然共线。
-    int IntFieldPx(uikit::Canvas& cv, const std::vector<statnum::Parts>& column,
-                   const wxFont& f) const
+    int IntFieldPx(draw::Canvas& cv, const std::vector<statnum::Parts>& column,
+                   const widgets::Font& f) const
     {
-        return statnum::integer_field_width(column) * cv.Measure(wxT("0"), f).x;
+        return statnum::integer_field_width(column) * cv.Measure(L"0", f).x;
     }
 
     // KPI 卡（design-spec §6）：宽窗 3 等分、padding 20/24、标签 11/16 ink3 + 数值 24/32；
     // 窄窗竖排单列、卡片高 64、内边距 16、标签与数值同行（左标签 / 右数值）。
     // 「值大标小」：标签永远比数值更小更淡。
-    void DrawKpiCard(uikit::Canvas& cv, const wxRect& r, const std::string& label,
+    void DrawKpiCard(draw::Canvas& cv, const widgets::Rect& r, const std::string& label,
                      const statnum::Parts& value, int intFieldPx, const theme::ThemeTokens& t,
                      bool narrow)
     {
         DrawCard(cv, r, t);
-        const wxFont lf = uikit::FontPx(design_metrics::kFontMeta);          // 11/16
+        const widgets::Font lf = draw::FontPx(design_metrics::kFontMeta);          // 11/16
         if (narrow) {
-            const wxFont vf = MonoFont(design_metrics::kFontTitle, true);     // 20/28
-            const wxSize lm = cv.Measure(U8(label), lf);
+            const widgets::Font vf = MonoFont(design_metrics::kFontTitle, true);     // 20/28
+            const widgets::Size lm = cv.Measure(U8(label), lf);
             cv.Text(U8(label), r.x + S(16), r.y + (r.height - lm.y) / 2, lf, Col(t.text_muted));
             // 右对齐：单位宽 + 整数域宽从右边倒推小数点竖线。
             const int unitW = value.unit.empty() ? 0 : cv.Measure(U8(" " + value.unit), MonoFont(design_metrics::kFontControl, false)).x + S(3);
             const int xPoint = r.x + r.width - S(16) - unitW - intFieldPx;
-            DrawNumber(cv, value, xPoint, r.y + (r.height - cv.Measure(wxT("0"), vf).y) / 2,
+            DrawNumber(cv, value, xPoint, r.y + (r.height - cv.Measure(L"0", vf).y) / 2,
                        vf, MonoFont(design_metrics::kFontControl, false), Col(t.text_primary), Col(t.text_muted));
             return;
         }
         cv.Text(U8(label), r.x + S(24), r.y + S(20), lf, Col(t.text_muted));
-        const wxFont vf = MonoFont(design_metrics::kFontDisplay, true);         // 24/32
+        const widgets::Font vf = MonoFont(design_metrics::kFontDisplay, true);         // 24/32
         DrawNumber(cv, value, r.x + S(24) + intFieldPx, r.y + S(44), vf, MonoFont(design_metrics::kFontControl, false),
                    Col(t.text_primary), Col(t.text_secondary));
     }
 
-    void DrawOverview(uikit::Canvas& cv, const theme::ThemeTokens& t)
+    void DrawOverview(draw::Canvas& cv, const theme::ThemeTokens& t)
     {
         bookRows_.clear();
         const int x = ContentX();
@@ -2221,7 +2236,7 @@ private:
 
         // 0) S1：坏库归档说明常驻一行（本次启动真的发生过才显示）。
         if (stats_.dbRecovered) {
-            const wxFont nf = uikit::FontPx(design_metrics::kFontMeta);
+            const widgets::Font nf = draw::FontPx(design_metrics::kFontMeta);
             // 键与「显示与否」都由数据层给（stats_page::db_recovery_hint_key），
             // UI 不再各写一遍；键为空串表示这一行不该画。
             const std::string hintKey = stats_page::db_recovery_hint_key(stats_.dbRecoveryMode);
@@ -2237,25 +2252,25 @@ private:
                 const std::size_t pos = line.find("%s");
                 if (pos != std::string::npos) line.replace(pos, 2, stats_.dbArchiveName);
             }
-            const wxRect box(x, y, w, S(30));
+            const widgets::Rect box(x, y, w, S(30));
             cv.Round(box, S(design_metrics::kRadius8), Col(t.hover_bg));
-            cv.Text(uikit::Ellipsize(cv, U8(line), nf, w - S(24)), x + S(12), y + S(8), nf,
+            cv.Text(draw::Ellipsize(cv, U8(line), nf, w - S(24)), x + S(12), y + S(8), nf,
                     Col(t.text_secondary));
             y += S(30) + S(12);
         }
 
         // 1) 主卡：总时长 + 右侧 2x2（今日 / 近 7 天 / 近 30 天 / 日均）。
-        const wxRect hero(x, y, w, HeroH());
+        const widgets::Rect hero(x, y, w, HeroH());
         DrawCard(cv, hero, t);
-        cv.Round(wxRect(hero.x, hero.y + S(14), S(3), hero.height - S(28)), S(3) / 2.0, ChartInk(t, 0.45));
+        cv.Round(widgets::Rect(hero.x, hero.y + S(14), S(3), hero.height - S(28)), S(3) / 2.0, ChartInk(t, 0.45));
 
         const int leftX = hero.x + S(24);
         const int leftW = std::max(S(140), static_cast<int>(w * 0.44) - S(28));
         cv.Text(U8(Tr("stats.overview.total", "总阅读时长")), leftX, hero.y + S(20),
-                uikit::FontPx(design_metrics::kFontMeta), Col(t.text_muted));
+                draw::FontPx(design_metrics::kFontMeta), Col(t.text_muted));
         const statnum::Parts totalPart = statnum::format_duration_kpi(sm.total_us);
         // 主数值是本屏唯一锚点：display-wide 30（design-spec §2），其余一律比它小。
-        const wxFont bigF = MonoFont(design_metrics::kFontHero, true);
+        const widgets::Font bigF = MonoFont(design_metrics::kFontHero, true);
         DrawNumber(cv, totalPart, leftX + IntFieldPx(cv, { totalPart }, bigF), hero.y + S(40),
                    bigF, MonoFont(design_metrics::kFontBody, false), Col(t.text_primary), Col(t.text_secondary));
         const std::string heroSub =
@@ -2263,8 +2278,8 @@ private:
             Tr("stats.summary.streak_unit", " 天") + " · " +
             Tr("stats.overview.active", "活跃") + " " + std::to_string(sm.active_days) +
             Tr("stats.day_unit", " 天") + " · " + RangeLabel();
-        cv.Text(uikit::Ellipsize(cv, U8(heroSub), uikit::FontPx(design_metrics::kFontMeta), leftW), leftX,
-                hero.y + S(92), uikit::FontPx(design_metrics::kFontMeta), Col(t.text_muted));
+        cv.Text(draw::Ellipsize(cv, U8(heroSub), draw::FontPx(design_metrics::kFontMeta), leftW), leftX,
+                hero.y + S(92), draw::FontPx(design_metrics::kFontMeta), Col(t.text_muted));
 
         // 作用域对照：本书（当前打开的那本，范围内累计）与今日（全部书目）。
         // 两个数口径不同，标签必须写出来；没有打开书时「本书」整段不画——
@@ -2285,8 +2300,8 @@ private:
                 ui_portable::stats_fmt_short(static_cast<double>(sm.today_us) / 1000000.0);
             if (!scope.empty()) scope += Tr("stats.scope.sep", " · ");
             scope += today;
-            cv.Text(uikit::Ellipsize(cv, U8(scope), uikit::FontPx(design_metrics::kFontMeta), leftW), leftX,
-                    hero.y + S(116), uikit::FontPx(design_metrics::kFontMeta), Col(t.text_muted));
+            cv.Text(draw::Ellipsize(cv, U8(scope), draw::FontPx(design_metrics::kFontMeta), leftW), leftX,
+                    hero.y + S(116), draw::FontPx(design_metrics::kFontMeta), Col(t.text_muted));
         }
 
         const int panelX = hero.x + static_cast<int>(w * 0.50);
@@ -2303,7 +2318,7 @@ private:
                 sm.day_avg_us.is_known() ? statnum::format_duration_kpi(sm.day_avg_us.value)
                                          : statnum::missing(),
             };
-            const wxFont cellF = MonoFont(design_metrics::kFontSection, true);
+            const widgets::Font cellF = MonoFont(design_metrics::kFontSection, true);
             // 两列各自求整数宽度：同列的今日/近 30 天小数点才能对上。
             const std::vector<statnum::Parts> col0{ vals[0], vals[2] };
             const std::vector<statnum::Parts> col1{ vals[1], vals[3] };
@@ -2316,7 +2331,7 @@ private:
             for (int i = 0; i < 4; ++i) {
                 const int cx = panelX + (i % 2) * cellW;
                 const int cy = hero.y + (i / 2) * (hero.height / 2);
-                cv.Text(U8(Tr(labKeys[i], labDefs[i])), cx + S(8), cy + S(16), uikit::FontPx(design_metrics::kFontMeta),
+                cv.Text(U8(Tr(labKeys[i], labDefs[i])), cx + S(8), cy + S(16), draw::FontPx(design_metrics::kFontMeta),
                         Col(t.text_muted));
                 DrawNumber(cv, vals[i], cx + S(8) + cellField[i % 2], cy + S(34), cellF,
                            MonoFont(design_metrics::kFontMeta, false), Col(t.text_primary), Col(t.text_secondary));
@@ -2363,7 +2378,7 @@ private:
         std::vector<statnum::Parts> kpiCols[3];
         for (int i = 0; i < 8; ++i) kpiCols[i % kpiColsN].push_back(kpiVals[i]);
         int kpiField[3] = { 0, 0, 0 };
-        const wxFont kpiVf = MonoFont(kpiNarrow ? design_metrics::kFontTitle : design_metrics::kFontDisplay, true);
+        const widgets::Font kpiVf = MonoFont(kpiNarrow ? design_metrics::kFontTitle : design_metrics::kFontDisplay, true);
         for (int c = 0; c < kpiColsN; ++c) kpiField[c] = IntFieldPx(cv, kpiCols[c], kpiVf);
         const char* kpiKeys[8] = {
             "stats.kpi.active_days", "stats.kpi.longest_session", "stats.kpi.avg_session",
@@ -2372,15 +2387,15 @@ private:
         const char* kpiDefs[8] = { "活跃天数", "最长单次", "平均单次", "中位单次",
                                    "会话数", "最佳单日", "累计书目", "读速" };
         for (int i = 0; i < 8; ++i) {
-            const wxRect r(x + (i % kpiColsN) * (kw + gap), y + (i / kpiColsN) * (kh + gap), kw, kh);
+            const widgets::Rect r(x + (i % kpiColsN) * (kw + gap), y + (i / kpiColsN) * (kh + gap), kw, kh);
             if (!kpiNotes[i].empty()) {
                 // 样本不足：整卡换成一句「样本不足」，与有值卡同骨架同高（不留空数字位）。
                 DrawCard(cv, r, t);
-                const wxFont nf = MonoFont(design_metrics::kFontControl, false);
+                const widgets::Font nf = MonoFont(design_metrics::kFontControl, false);
                 cv.Text(U8(Tr(kpiKeys[i], kpiDefs[i])),
                         r.x + (kpiNarrow ? S(16) : S(24)),
-                        r.y + (kpiNarrow ? S(16) : S(20)), uikit::FontPx(design_metrics::kFontMeta), Col(t.text_muted));
-                cv.Text(uikit::Ellipsize(cv, U8(kpiNotes[i]), nf, r.width - S(32)),
+                        r.y + (kpiNarrow ? S(16) : S(20)), draw::FontPx(design_metrics::kFontMeta), Col(t.text_muted));
+                cv.Text(draw::Ellipsize(cv, U8(kpiNotes[i]), nf, r.width - S(32)),
                         r.x + (kpiNarrow ? S(16) : S(24)),
                         r.y + (kpiNarrow ? S(36) : S(44)), nf, Col(t.text_secondary));
                 continue;
@@ -2400,7 +2415,7 @@ private:
                 ? calHint_.empty() ? std::string() : calHint_
                 : std::string();
             if (!hovered.empty()) {
-                DrawRight(cv, U8(hovered), x + w, y + S(14), uikit::FontPx(design_metrics::kFontMeta),
+                DrawRight(cv, U8(hovered), x + w, y + S(14), draw::FontPx(design_metrics::kFontMeta),
                           Col(t.text_primary));
             }
         }
@@ -2410,10 +2425,10 @@ private:
             const int gapCell = S(3);
             const int64_t maxUs = std::max<int64_t>(1, stats_.heat.max_us);
             const auto& days = stats_.heat.days;
-            const wxFont wf = uikit::FontPx(design_metrics::kFontMeta);
+            const widgets::Font wf = draw::FontPx(design_metrics::kFontMeta);
             const char* const names[7] = { "一", "二", "三", "四", "五", "六", "日" };
             for (int i = 0; i < 7; ++i) {
-                const wxString label = U8(names[i]);
+                const std::wstring label = U8(names[i]);
                 const int lw = cv.Measure(label, wf).x;
                 cv.Text(label, x + i * (cell + gapCell) + (cell - lw) / 2, y + S(2), wf,
                         Col(t.text_secondary));
@@ -2431,9 +2446,9 @@ private:
                 const int col = slot % 7;
                 const int row = slot / 7;
                 if (row >= rows) break;
-                const wxRect cr(x + col * (cell + gapCell), top + row * (cell + gapCell), cell,
+                const widgets::Rect cr(x + col * (cell + gapCell), top + row * (cell + gapCell), cell,
                                 cell);
-                wxColour fill = Col(t.track_bg);
+                widgets::Color fill = Col(t.track_bg);
                 const int step = ChartStepOf(days[static_cast<std::size_t>(i)].us, maxUs);
                 if (step >= 0) fill = ChartStep(t, step);
                 cv.Round(cr, S(design_metrics::kRadius3), fill);
@@ -2461,29 +2476,29 @@ private:
                 std::snprintf(hb, sizeof(hb), "%02d:00 \u2014 %s", hoverHour_,
                               ui_portable::stats_fmt_duration(
                                   stats_.hours.us[std::clamp(hoverHour_, 0, 23)] / 1000000).c_str());
-                DrawRight(cv, U8(hb), x + w, y - SecTitleH() + S(14), uikit::FontPx(design_metrics::kFontMeta),
+                DrawRight(cv, U8(hb), x + w, y - SecTitleH() + S(14), draw::FontPx(design_metrics::kFontMeta),
                           Col(t.text_primary));
             }
-            const wxFont lf = uikit::FontPx(design_metrics::kFontMeta);   // 柱顶标 11 号
+            const widgets::Font lf = draw::FontPx(design_metrics::kFontMeta);   // 柱顶标 11 号
             // 柱顶数值按柱距抽稀（stride = ceil(标签宽 / 柱距)）：窄窗永不整排消失，
             // 相邻标签中心距 ≥ 标签宽 ⇒ 互不相交。
             const int barPitch = bw + S(4);
-            const int labelW = cv.Measure(wxT("00"), lf).x + S(6);
+            const int labelW = cv.Measure(L"00", lf).x + S(6);
             const int labelStride =
                 std::max(1, (labelW + barPitch - 1) / std::max(1, barPitch));
             for (int i = 0; i < 24; ++i) {
                 const int bh = static_cast<int>(stats_.hours.us[i] * h / maxUs);
                 const int bx = x + i * (bw + S(4));
                 const int step = ChartStepOf(stats_.hours.us[i], maxUs);
-                const wxRect bar(bx, y + h - std::max(S(2), bh), bw, std::max(S(2), bh));
+                const widgets::Rect bar(bx, y + h - std::max(S(2), bh), bw, std::max(S(2), bh));
                 cv.Round(bar, S(design_metrics::kRadius3), step >= 0 ? ChartStep(t, step) : Col(t.track_bg));
                 // 柱顶圆角 3、柱底贴基线保持方角：底部 3 px 补一刀方角。
                 if (bar.height > S(3))
-                    cv.Rect(wxRect(bar.x, bar.y + bar.height - S(3), bar.width, S(3)),
+                    cv.Rect(widgets::Rect(bar.x, bar.y + bar.height - S(3), bar.width, S(3)),
                             step >= 0 ? ChartStep(t, step) : Col(t.track_bg));
                 if (step >= 0 &&
                     (stats_bug_old() ? bw >= S(28) : (i % labelStride) == 0)) {
-                    const wxString lab = U8(std::to_string(
+                    const std::wstring lab = U8(std::to_string(
                         static_cast<int>((stats_.hours.us[i] + 30000000) / 60000000)));
                     const int lw = cv.Measure(lab, lf).x;
                     cv.Text(lab, bx + (bw - lw) / 2, bar.y - S(16), lf, Col(t.text_muted));
@@ -2491,14 +2506,14 @@ private:
                 if (i % 6 == 0) {
                     cv.Text(U8(std::to_string(i)), bx, y + h + S(4), lf, Col(t.text_muted));
                 }
-                hourBars_.push_back(wxRect(bx, y, bw + S(4), h + S(20)));
+                hourBars_.push_back(widgets::Rect(bx, y, bw + S(4), h + S(20)));
             }
         }
         y += S(132) + S(24);
     }
 
     // 书目页：单册时长（占比 = 占总时长）+ 完成情况。沿用旧版的卡片与行高节奏。
-    void DrawBooksPage(uikit::Canvas& cv, const theme::ThemeTokens& t)
+    void DrawBooksPage(draw::Canvas& cv, const theme::ThemeTokens& t)
     {
         // 命中表按帧重建：不 clear 会跨帧累积（每帧 +8 个矩形 ⇒ 内存单调涨，且命中停在旧滚动位）。
         if (!stats_bug_old()) bookRows_.clear();
@@ -2516,8 +2531,8 @@ private:
         {
             // 列名与下面各行的数值右边界对齐：两个数不再是无标签的裸数字。
             // 同时是可点的排序入口（与章节页表头同一套：点一次降序、再点升序）。
-            const wxFont hf = uikit::FontPx(design_metrics::kFontMeta);
-            auto hdr = [&](const wxString& label, int anchorX, bool leftAlign, int slot, int col) {
+            const widgets::Font hf = draw::FontPx(design_metrics::kFontMeta);
+            auto hdr = [&](const std::wstring& label, int anchorX, bool leftAlign, int slot, int col) {
                 const bool active = sortCol_ == col;
                 const int tw = cv.Measure(label, hf).x;
                 const int tx = leftAlign ? anchorX : anchorX - tw;
@@ -2527,7 +2542,7 @@ private:
                     DrawSortCaret(cv, leftAlign ? tx + tw + S(10) : anchorX + S(10),
                                   y + S(13), sortDesc_, Col(t.text_primary));
                 // 表头与行同高（36）：命中区覆盖整条表头带。
-                bookHdrRects_[slot] = wxRect(tx - S(6), y - BookRowPad(), tw + S(12),
+                bookHdrRects_[slot] = widgets::Rect(tx - S(6), y - BookRowPad(), tw + S(12),
                                              TableHeaderH());
             };
             hdr(U8(Tr("stats.book.col.title", "书名")), x + S(2), true, 0, ColTitle);
@@ -2544,8 +2559,8 @@ private:
             const auto& books = stats_.perBook.books;
             const int64_t total = std::max<int64_t>(1, stats_.perBook.total_us);
             const int rows = static_cast<int>(order_.size());
-            const wxFont tf = uikit::FontPx(design_metrics::kFontBody);
-            const wxFont vf = MonoFont(design_metrics::kFontBody, true);
+            const widgets::Font tf = draw::FontPx(design_metrics::kFontBody);
+            const widgets::Font vf = MonoFont(design_metrics::kFontBody, true);
             std::vector<statnum::Parts> pctCol, durCol;
             pctCol.reserve(static_cast<std::size_t>(rows));
             durCol.reserve(static_cast<std::size_t>(rows));
@@ -2561,9 +2576,9 @@ private:
             const int firstRow = BookFirstVisibleRow();
             const int lastRow = BookLastVisibleRow();
             for (int i = firstRow; i <= lastRow && i < rows; ++i) {
-                const wxRect rr(x, BookRowTop(i), w, BookRowH());
+                const widgets::Rect rr(x, BookRowTop(i), w, BookRowH());
                 // 只记与本视口相交的行：命中表大小恒等于「这一帧看得见的行数」。
-                if (rr.GetBottom() > ContentTop() && rr.GetTop() < ContentTop() + ViewH())
+                if ((rr.y + rr.height) > ContentTop() && rr.y < ContentTop() + ViewH())
                     bookRows_.push_back(rr);
                 if (i == cursorBookRow_) cv.Round(rr, S(design_metrics::kRadius6), Col(t.selection_bg));
                 if (i == hoverRow_) cv.Round(rr, S(design_metrics::kRadius6), Col(t.hover_bg));
@@ -2571,7 +2586,7 @@ private:
                     DrawRowFocusRing(cv, rr, S(6), t);
                 const auto& b = books[static_cast<std::size_t>(
                     stats_bug_old() ? i : order_[static_cast<std::size_t>(i)])];
-                cv.Text(uikit::Ellipsize(cv, U8(BookTitle(b.book_key)), tf, w - S(200)),
+                cv.Text(draw::Ellipsize(cv, U8(BookTitle(b.book_key)), tf, w - S(200)),
                         rr.x + S(2), rr.y + BookRowPad(), tf, Col(t.text_primary));
                 DrawNumber(cv, pctCol[static_cast<std::size_t>(i)], rr.x + w - S(150),
                            rr.y + BookRowPad(), vf, MonoFont(design_metrics::kFontMeta, false), Col(t.text_secondary),
@@ -2582,7 +2597,7 @@ private:
                            Col(t.text_secondary));
                 (void)durField;
                 const int barW = std::max(S(2), static_cast<int>((w - S(200)) * b.us / total));
-                cv.Round(wxRect(rr.x + S(2), rr.y + BookRowH() - S(9), barW, S(3)), S(3) / 2.0, ChartInk(t, 0.55));
+                cv.Round(widgets::Rect(rr.x + S(2), rr.y + BookRowH() - S(9), barW, S(3)), S(3) / 2.0, ChartInk(t, 0.55));
             }
         }
         y += BooksH() + S(24);
@@ -2603,9 +2618,9 @@ private:
                                     "stats.completion.abandoned", "stats.completion.unknown" };
             const char* defs[4] = { "读完", "在读", "弃读", "未知" };
             const int sum = std::max(1, counts[0] + counts[1] + counts[2] + counts[3]);
-            const wxFont cf = MonoFont(design_metrics::kFontTitle, true);
+            const widgets::Font cf = MonoFont(design_metrics::kFontTitle, true);
             for (int i = 0; i < 4; ++i) {
-                const wxRect r(x + (i % compCols) * (cw + gap2),
+                const widgets::Rect r(x + (i % compCols) * (cw + gap2),
                                y + (i / compCols) * (S(92) + gap2), cw, S(92));
                 statnum::Parts cp;
                 cp.has_value = true;
@@ -2615,17 +2630,17 @@ private:
                             IntFieldPx(cv, { cp }, cf), t, false);
                 // 卡内进度条与卡的文字同一条左内边距（24），不再比文字更靠左。
                 const int barW = cw - S(48);
-                cv.Round(wxRect(r.x + S(24), r.y + S(70), barW, S(3)), S(3) / 2.0, Col(t.track_bg));
+                cv.Round(widgets::Rect(r.x + S(24), r.y + S(70), barW, S(3)), S(3) / 2.0, Col(t.track_bg));
                 const int fillW = std::max(S(0), barW * counts[i] / sum);
                 if (fillW > 0) {
-                    cv.Round(wxRect(r.x + S(24), r.y + S(70), fillW, S(3)), S(3) / 2.0, ChartStep(t, 2));
+                    cv.Round(widgets::Rect(r.x + S(24), r.y + S(70), fillW, S(3)), S(3) / 2.0, ChartStep(t, 2));
                 }
             }
         }
     }
 
     // 阅读节律页：时长趋势（页族书另给页数，文字书只给时长，不造假）。
-    void DrawRhythmPage(uikit::Canvas& cv, const theme::ThemeTokens& t)
+    void DrawRhythmPage(draw::Canvas& cv, const theme::ThemeTokens& t)
     {
         int x = ContentX();
         int w = ContentW();
@@ -2655,17 +2670,17 @@ private:
                 const int64_t us = buckets[static_cast<std::size_t>(first + i)].us;
                 const int bh = static_cast<int>(us * h / maxUs);
                 const int bx = x + i * (bw + S(3));
-                const wxColour tcol =
+                const widgets::Color tcol =
                     us > 0 ? ChartInk(t, 0.35 + 0.5 * static_cast<double>(us) /
                                              static_cast<double>(std::max<int64_t>(1, maxUs)))
                            : Col(t.track_bg);
-                cv.Round(wxRect(bx, y + h - bh, bw, std::max(S(2), bh)), S(design_metrics::kRadius3), tcol);
+                cv.Round(widgets::Rect(bx, y + h - bh, bw, std::max(S(2), bh)), S(design_metrics::kRadius3), tcol);
             }
         }
         y += S(132) + S(24);
     }
 
-    void DrawChapters(uikit::Canvas& cv, const wxSize& sz, const theme::ThemeTokens& t)
+    void DrawChapters(draw::Canvas& cv, const widgets::Size& sz, const theme::ThemeTokens& t)
     {
         if (selectedBook_ < 0 || selectedBook_ >= static_cast<int>(stats_.meta.books.size())) {
             DrawEmptyBlock(cv, t, Tr("stats.chapters.empty_title", "还没有选书"),
@@ -2679,14 +2694,14 @@ private:
                            Tr("stats.empty.goto_books", "去书目"), EmptyGoBooks);
             return;
         }
-        if (chCols_.c[0].w <= 0) chCols_ = ComputeChCols();
+        if (chCols_.c[0].width <= 0) chCols_ = ComputeChCols();
         const ChCols& cc = chCols_;
         const int rowH = ChapterRowH();
         const int top = ContentTop();
         const int first = std::max(0, (scroll_ - S(4)) / rowH);
         const int last = std::min(static_cast<int>(chapterOrder_.size()) - 1, (scroll_ + ViewH()) / rowH + 1);
-        const wxFont titleF = uikit::FontPx(design_metrics::kFontControl);
-        const wxFont numF = uikit::FontPx(design_metrics::kFontBody);
+        const widgets::Font titleF = draw::FontPx(design_metrics::kFontControl);
+        const widgets::Font numF = draw::FontPx(design_metrics::kFontBody);
 
         for (int i = first; i <= last; ++i) {
             const int rowTop = top + S(4) + i * rowH - scroll_;
@@ -2697,16 +2712,16 @@ private:
             const int rowCx = ContentX();
             const int rowCw = ContentW();
             if (i == cursorChRow_)
-                cv.Round(wxRect(rowCx, rowTop + S(1), rowCw, rowH - S(3)), S(design_metrics::kRadius8), Col(t.selection_bg));
+                cv.Round(widgets::Rect(rowCx, rowTop + S(1), rowCw, rowH - S(3)), S(design_metrics::kRadius8), Col(t.selection_bg));
             if (i == hoverChRow_) {
-                cv.Round(wxRect(rowCx, rowTop + S(1), rowCw, rowH - S(3)), S(design_metrics::kRadius8), Col(t.hover_bg));
+                cv.Round(widgets::Rect(rowCx, rowTop + S(1), rowCw, rowH - S(3)), S(design_metrics::kRadius8), Col(t.hover_bg));
             }
             if (ChapterStationFocused() && i == cursorChRow_)
-                DrawRowFocusRing(cv, wxRect(rowCx, rowTop + S(1), rowCw, rowH - S(3)), S(8), t);
+                DrawRowFocusRing(cv, widgets::Rect(rowCx, rowTop + S(1), rowCw, rowH - S(3)), S(8), t);
             const int cy = rowTop + rowH / 2;
             // 禁用态：记录里的章与当前书结构对不上时，标题降一档灰（点了不会跳，别装成可点）。
             const bool locatable = ChapterLocatable(i);
-            cv.Text(uikit::Ellipsize(cv, U8(ChapterTitle(ch)), titleF, cc.c[0].w), cc.c[0].x,
+            cv.Text(draw::Ellipsize(cv, U8(ChapterTitle(ch)), titleF, cc.c[0].width), cc.c[0].x,
                     TextTop(cv, cy, titleF), titleF,
                     Col(locatable ? t.text_primary : t.text_muted));
             // 占比 = 占本书（本范围内各章之和）。原先按「最长章」为分母，同一个
@@ -2714,16 +2729,16 @@ private:
             const int pct = chaptersTotalSec_ > 0
                 ? static_cast<int>(ch.sec * 100 / chaptersTotalSec_ + 0.5) : 0;
             if (cc.c[1].shown) {
-                DrawRight(cv, U8(ui_portable::stats_fmt_duration(ch.sec)), cc.c[1].x + cc.c[1].w - S(4),
+                DrawRight(cv, U8(ui_portable::stats_fmt_duration(ch.sec)), cc.c[1].x + cc.c[1].width - S(4),
                           cy, numF, Col(t.text_primary));
             }
             if (cc.c[2].shown) {
-                DrawRight(cv, wxString::Format(wxT("%d%%"), pct), cc.c[2].x + cc.c[2].w - S(4),
+                DrawRight(cv, draw::Format(L"%d%%", pct), cc.c[2].x + cc.c[2].width - S(4),
                           cy, numF, Col(t.text_secondary));
             }
             if (cc.c[3].shown) {
-                DrawRight(cv, wxString::Format(wxT("%lld"), static_cast<long long>(ch.fragments)),
-                          cc.c[3].x + cc.c[3].w - S(4), cy, numF, Col(t.text_secondary));
+                DrawRight(cv, draw::Format(L"%lld", static_cast<long long>(ch.fragments)),
+                          cc.c[3].x + cc.c[3].width - S(4), cy, numF, Col(t.text_secondary));
             }
             cv.Line(rowCx, rowBottom - 1, rowCx + rowCw, rowBottom - 1, Col(t.border), 1.0);
         }
@@ -2738,7 +2753,7 @@ private:
     bool ScrollbarVisible() const { return MaxScroll() > 0; }
     scrollbar::Rect ScrollArea() const
     {
-        const wxSize sz = GetClientSize();
+        const widgets::Size sz = client_size();
         return scrollbar::Rect{0, ContentTop(), sz.x, std::max(0, sz.y - ContentTop())};
     }
     // 净空 = 轨道左缘 → 正文列右缘。轨道位置按**未降级**档先算一次再定档，避免自引。
@@ -2760,12 +2775,12 @@ private:
     }
     // 命中热区（与阅读视图同一函数）：左扩 min(8, 净空−2)、右吃满 rightInset，
     // 与正文墨迹相交面积恒为 0。
-    bool InScrollZone(const wxPoint& p) const
+    bool InScrollZone(const widgets::Point& p) const
     {
         return scrollbar::hit_test(ScrollGeom(), ScrollArea(), ScrollMetrics(),
                                    ContentX() + ContentW(), p.x, p.y);
     }
-    void DrawScrollbar(uikit::Canvas& cv, const theme::ThemeTokens& t)
+    void DrawScrollbar(draw::Canvas& cv, const theme::ThemeTokens& t)
     {
         const scrollbar::Geometry g = ScrollGeom();
         if (!g.visible) return;
@@ -2774,46 +2789,46 @@ private:
     }
 
     // ---------------- 命中检测 ----------------
-    int ButtonAt(const wxPoint& p) const
+    int ButtonAt(const widgets::Point& p) const
     {
         for (int k = 0; k < 3; ++k)
-            if (rangeRects_[k].Contains(p)) return BtnRange7 + k;
-        if (!btnEmpty_.IsEmpty() && btnEmpty_.Contains(p)) return BtnEmpty;
+            if (rangeRects_[k].contains(p)) return BtnRange7 + k;
+        if (!btnEmpty_.empty() && btnEmpty_.contains(p)) return BtnEmpty;
         // 面包屑前缀与「‹书目」按钮同一条动作：可点区域也算 BtnBack（悬停手型一致）。
-        if (!crumbRect_.IsEmpty() && crumbRect_.Contains(p)) return BtnBack;
-        if (btnBack_.Contains(p)) return BtnBack;
-        if (btnCsv_.Contains(p)) return BtnCsv;
-        if (btnMd_.Contains(p)) return BtnMd;
+        if (!crumbRect_.empty() && crumbRect_.contains(p)) return BtnBack;
+        if (btnBack_.contains(p)) return BtnBack;
+        if (btnCsv_.contains(p)) return BtnCsv;
+        if (btnMd_.contains(p)) return BtnMd;
         return BtnNone;
     }
 
-    int NavAt(const wxPoint& p) const
+    int NavAt(const widgets::Point& p) const
     {
         for (int i = 0; i < kNavCount; ++i)
-            if (navRects_[i].Contains(p)) return i;
+            if (navRects_[i].contains(p)) return i;
         return -1;
     }
 
-    int SortColAt(const wxPoint& p) const
+    int SortColAt(const widgets::Point& p) const
     {
         if (pageId_ == kBooks) {
             for (int i = 0; i < 3; ++i)
-                if (bookHdrRects_[i].Contains(p)) return bookSortCols_[i];
+                if (bookHdrRects_[i].contains(p)) return bookSortCols_[i];
             return -1;
         }
         if (p.y < HeaderH() || p.y >= ContentTop()) return -1;
         if (pageId_ == kChapters) {
             const ChCols& cc = chCols_;
-            if (p.x >= cc.c[0].x && p.x < cc.c[0].x + cc.c[0].w) return 0;
+            if (p.x >= cc.c[0].x && p.x < cc.c[0].x + cc.c[0].width) return 0;
             for (int i = 1; i <= 3; ++i)
-                if (cc.c[i].shown && p.x >= cc.c[i].x && p.x < cc.c[i].x + cc.c[i].w) return i;
+                if (cc.c[i].shown && p.x >= cc.c[i].x && p.x < cc.c[i].x + cc.c[i].width) return i;
         }
         return -1;
     }
 
-    int RowAt(const wxPoint& p) const
+    int RowAt(const widgets::Point& p) const
     {
-        if (p.y < ContentTop() || p.y >= GetClientSize().y) return -1;
+        if (p.y < ContentTop() || p.y >= client_size().y) return -1;
         if (p.x < ContentX() || p.x >= ContentX() + ContentW()) return -1;
         if (pageId_ == kChapters) {
             const int idx = (p.y - ContentTop() + scroll_ - S(4)) / ChapterRowH();
@@ -2828,23 +2843,23 @@ private:
         } else {
             // 概览页：单册行是下钻入口（点击行 → 该书章节时长）。
             for (std::size_t i = 0; i < bookRows_.size(); ++i)
-                if (bookRows_[i].Contains(p)) return static_cast<int>(i);
+                if (bookRows_[i].contains(p)) return static_cast<int>(i);
         }
         return -1;
     }
 
     // 日历格子 / 时段柱：返回命中下标，-1 = 未命中。
-    int CalAt(const wxPoint& p) const
+    int CalAt(const widgets::Point& p) const
     {
         for (std::size_t i = 0; i < calCells_.size(); ++i)
-            if (calCells_[i].Contains(p)) return static_cast<int>(i);
+            if (calCells_[i].contains(p)) return static_cast<int>(i);
         return -1;
     }
 
-    int HourAt(const wxPoint& p) const
+    int HourAt(const widgets::Point& p) const
     {
         for (std::size_t i = 0; i < hourBars_.size(); ++i)
-            if (hourBars_[i].Contains(p)) return static_cast<int>(i);
+            if (hourBars_[i].contains(p)) return static_cast<int>(i);
         return -1;
     }
 
@@ -2852,12 +2867,12 @@ private:
     {
         if (hand_ == on) return;
         hand_ = on;
-        static wxCursor arrow(wxCURSOR_ARROW);
-        static wxCursor hand(wxCURSOR_HAND);
-        SetCursor(on ? hand : arrow);
+        static SDL_Cursor* arrow = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_DEFAULT);
+        static SDL_Cursor* hand = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_POINTER);
+        SDL_SetCursor(on ? hand : arrow);
     }
 
-    void UpdateHover(const wxPoint& p)
+    void UpdateHover(const widgets::Point& p)
     {
         int nav = -1, btn = BtnNone, sortCol = -1, row = -1, chRow = -1;
         bool sb = false;
@@ -2913,19 +2928,19 @@ private:
     {
         if (repaintThrottle_.request(NowMs())) {
             ++repaintRequests_;   // 只读插桩：真正放行的重绘请求数
-            Refresh(false);
-        } else if (repaintTimer_ && !repaintTimer_->IsRunning()) {
-            repaintTimer_->StartOnce(ui_portable::RepaintThrottle::kMinIntervalMs);
+            invalidate();
+        } else if (repaintTimer_ && !repaintTimer_->running()) {
+            repaintTimer_->start(ui_portable::RepaintThrottle::kMinIntervalMs, true);
         }
     }
 
-    void OnRepaintTimer(wxTimerEvent&)
+    void OnRepaintTimer()
     {
         if (repaintThrottle_.due(NowMs())) {
             ++repaintRequests_;
-            Refresh(false);
+            invalidate();
         } else if (repaintTimer_) {
-            repaintTimer_->StartOnce(ui_portable::RepaintThrottle::kMinIntervalMs);
+            repaintTimer_->start(ui_portable::RepaintThrottle::kMinIntervalMs, true);
         }
     }
 
@@ -2936,26 +2951,18 @@ private:
     }
 
     // ---------------- 事件 ----------------
-    void OnPaint(wxPaintEvent&)
-    {
-        wxAutoBufferedPaintDC dc(this);
-        RenderTo(dc);
-    }
-
-    void OnSize(wxSizeEvent& e)
+    void OnSize()
     {
         hoverNav_ = hoverBtn_ = hoverSortCol_ = hoverRow_ = hoverChRow_ = -1;
         hoverScrollbar_ = false;
         RecalcLayout();
         // 先重算新尺寸下的上限再夹取，否则 resize 会把阅读统计滚回顶部。
         scroll_ = std::clamp(scroll_, 0, MaxScroll());
-        Refresh(false);
-        e.Skip();
+        invalidate();
     }
 
-    void OnMotion(wxMouseEvent& e)
+    void OnMotion(const widgets::Point& p)
     {
-        const wxPoint p = e.GetPosition();
         if (dragThumb_) {
             // 与阅读视图同一条换算（抓取偏移 → 轨道内位置 → 滚动量）。
             const int ns = scrollbar::pos_from_y(ScrollGeom(), ScrollRange(), p.y, dragGrabDy_);
@@ -2963,14 +2970,14 @@ private:
                 scroll_ = std::clamp(ns, 0, MaxScroll());
                 hoverRow_ = -1;
                 hoverChRow_ = -1;
-                Refresh(false);
+                invalidate();
             }
             return;
         }
         UpdateHover(p);
     }
 
-    void OnLeave(wxMouseEvent&)
+    void OnLeave()
     {
         if (!dragThumb_ && (hoverNav_ >= 0 || hoverBtn_ != BtnNone || hoverSortCol_ >= 0 ||
                             hoverRow_ >= 0 || hoverChRow_ >= 0 || hoverScrollbar_ ||
@@ -2979,47 +2986,44 @@ private:
             hoverCal_ = hoverHour_ = -1;
             hoverScrollbar_ = false;
             SetHand(false);
-            Refresh(false);
+            invalidate();
         }
     }
 
-    void OnLeftDown(wxMouseEvent& e)
+    void OnLeftDown(const widgets::Point& p)
     {
-        SetFocus();
-        const wxPoint p = e.GetPosition();
+        set_focus();
         if (ScrollbarVisible() && InScrollZone(p)) {
             const scrollbar::Geometry g = ScrollGeom();
             if (!g.thumb.contains(p.x, p.y)) {
-                const int travel = std::max(0, g.track.h - g.thumb.h);
+                const int travel = std::max(0, g.track.height - g.thumb.height);
                 if (travel > 0) {
-                    const int ty = std::clamp(p.y - g.thumb.h / 2, g.track.y, g.track.y + travel);
+                    const int ty = std::clamp(p.y - g.thumb.height / 2, g.track.y, g.track.y + travel);
                     const int ns = static_cast<int>(std::lround(
                         static_cast<double>(ty - g.track.y) / travel * MaxScroll()));
                     scroll_ = std::clamp(ns, 0, MaxScroll());
-                    Refresh(false);
+                    invalidate();
                 }
             }
             dragThumb_ = true;
             dragGrabDy_ = p.y - ScrollGeom().thumb.y;
-            if (!HasCapture()) CaptureMouse();
-            Refresh(false);
+            if (widgets::Widget::capture_widget() != this) capture_mouse();
+            invalidate();
             return;
         }
-        e.Skip();
     }
 
     void EndDrag()
     {
         if (!dragThumb_) return;
         dragThumb_ = false;
-        if (HasCapture()) ReleaseMouse();
-        Refresh(false);
+        if (widgets::Widget::capture_widget() == this) release_mouse();
+        invalidate();
     }
 
-    void OnLeftUp(wxMouseEvent& e)
+    void OnLeftUp(const widgets::Point& p)
     {
         if (dragThumb_) { EndDrag(); return; }
-        const wxPoint p = e.GetPosition();
         const int btn = ButtonAt(p);
         if (btn >= BtnRange7 && btn <= BtnRangeAll) { SetRange(btn - BtnRange7); return; }
         if (btn == BtnEmpty) { ActivateEmptyAction(); return; }
@@ -3036,8 +3040,8 @@ private:
                 stats_page::build(ui_portable::stats_data_dir(), days, nullptr, fresh,
                                stats_page::load_book_words);
                 stats_csv::Report rep = ui_portable::build_csv_report(fresh);
-                if (!alive->load() || !wxTheApp) return;
-                wxTheApp->CallAfter([csv, rep = std::move(rep), path8]() mutable {
+                if (!alive->load()) return;
+                widgets::App::instance().post([csv, rep = std::move(rep), path8]() mutable {
                     ui_portable::export_write_report(csv, rep, path8);
                 });
             }).detach();
@@ -3064,7 +3068,6 @@ private:
                 if (meta >= 0) SelectBook(meta, true);
             }
         }
-        e.Skip();
     }
 
     // ↑/↓ 的行光标：只在书目/章节两张表上接管，其他页面保持原来的滚动语义。
@@ -3085,7 +3088,7 @@ private:
         }
         EnsureRowVisible();
         RecalcLayout();
-        Refresh(false);
+        invalidate();
         return true;
     }
 
@@ -3098,7 +3101,7 @@ private:
             cursorChRow_ = last ? n - 1 : 0;
             EnsureRowVisible();
             RecalcLayout();
-            Refresh(false);
+            invalidate();
             return true;
         }
         if (!ListStationFocused()) return false;
@@ -3107,7 +3110,7 @@ private:
         cursorBookRow_ = last ? n - 1 : 0;
         EnsureRowVisible();
         RecalcLayout();
-        Refresh(false);
+        invalidate();
         return true;
     }
 
@@ -3122,7 +3125,7 @@ private:
             cursorChRow_ = std::clamp(from + delta * step, 0, n - 1);
             EnsureRowVisible();
             RecalcLayout();
-            Refresh(false);
+            invalidate();
             return true;
         }
         if (!ListStationFocused()) return false;
@@ -3133,7 +3136,7 @@ private:
         cursorBookRow_ = std::clamp(from + delta * step, 0, n - 1);
         EnsureRowVisible();
         RecalcLayout();
-        Refresh(false);
+        invalidate();
         return true;
     }
 
@@ -3196,7 +3199,7 @@ private:
             ui_portable::status_text(
                 Tr("stats.chapters.unlocatable", "该书记录的章节与当前结构不一致，无法定位"));
             RecalcLayout();
-            Refresh(false);
+            invalidate();
             return;
         }
         JumpToChapter(row);
@@ -3224,15 +3227,14 @@ private:
             jumpFail_ += 1;
             ui_portable::status_text(
                 Tr("stats.chapters.unlocatable", "该书记录的章节与当前结构不一致，无法定位"));
-            Refresh(false);
+            invalidate();
             return;
         }
         ui_portable::nav_go_anchor(ch.spineId, 0.0);
         jumpOk_ += 1;
         ui_portable::status_text(Tr("stats.chapters.jumped", "已跳到该章"));
         if (!testNoClose_) {
-            if (wxTopLevelWindow* tlw = wxDynamicCast(wxGetTopLevelParent(this), wxTopLevelWindow))
-                tlw->Close();
+            if (widgets::Widget* tl = top_level()) tl->close();
         }
     }
 
@@ -3241,8 +3243,7 @@ private:
     {
         switch (emptyAct_) {
         case EmptyOpenFile:
-            if (wxTopLevelWindow* tlw = wxDynamicCast(wxGetTopLevelParent(this), wxTopLevelWindow))
-                tlw->Close();
+            if (widgets::Widget* tl = top_level()) tl->close();
             ui_portable::open_file_dialog();
             return;
         case EmptyAllRange: SetRange(kRangeAll); return;
@@ -3251,22 +3252,20 @@ private:
         }
     }
 
-    void OnWheel(wxMouseEvent& e)
+    void OnWheel(float dy)
     {
         if (!ScrollbarVisible()) return;
-        const int delta = e.GetWheelDelta() != 0 ? e.GetWheelDelta() : 120;
-        const int rot = e.GetWheelRotation();
-        int dy = -static_cast<int>(std::lround(static_cast<double>(rot) / delta * S(72)));
-        if (dy == 0 && rot != 0) dy = rot > 0 ? -S(24) : S(24);
-        ScrollTo(scroll_ + dy);
-        const wxPoint pt = ScreenToClient(wxGetMousePosition());
+        int d = static_cast<int>(std::lround(static_cast<double>(dy) / 120.0 * S(72)));
+        if (d == 0 && dy != 0.0f) d = dy > 0.0f ? S(24) : -S(24);
+        ScrollTo(scroll_ + d);
+        const widgets::Point pt(0, 0);
         UpdateHover(pt);
     }
 
-    void OnCaptureLost(wxMouseCaptureLostEvent&)
+    void OnCaptureLost()
     {
         dragThumb_ = false;
-        Refresh(false);
+        invalidate();
     }
 
     // 键处理的可测内核：自测与真实事件走同一份逻辑（事件壳只做转发）。
@@ -3274,39 +3273,39 @@ private:
     {
         (void)ctrl;
         switch (code) {
-        case WXK_ESCAPE:
+        case SDLK_ESCAPE:
             if (dragThumb_) { EndDrag(); return true; }
             if (pageId_ == kChapters) { GoBackToSource(); return true; }
-            if (wxTopLevelWindow* tlw = wxDynamicCast(wxGetTopLevelParent(this), wxTopLevelWindow)) tlw->Close();
+            if (widgets::Widget* tl = top_level()) tl->close();
             return true;
-        case WXK_BACK:
+        case SDLK_BACKSPACE:
             if (pageId_ == kChapters) { GoBackToSource(); return true; }
             break;
-        case WXK_PAGEUP:
+        case SDLK_PAGEUP:
             if (MoveRowCursorPage(-1)) return true;
             ScrollTo(scroll_ - std::max(S(40), ViewH() - S(48)));
             return true;
-        case WXK_PAGEDOWN:
+        case SDLK_PAGEDOWN:
             if (MoveRowCursorPage(1)) return true;
             ScrollTo(scroll_ + std::max(S(40), ViewH() - S(48)));
             return true;
-        case WXK_HOME:
+        case SDLK_HOME:
             if (MoveRowCursorEdge(false)) return true;
             ScrollTo(0);
             return true;
-        case WXK_END:
+        case SDLK_END:
             if (MoveRowCursorEdge(true)) return true;
             ScrollTo(MaxScroll());
             return true;
-        case WXK_UP:
+        case SDLK_UP:
             if (MoveRowCursor(-1)) return true;
             ScrollTo(scroll_ - S(48));
             return true;
-        case WXK_DOWN:
+        case SDLK_DOWN:
             if (MoveRowCursor(1)) return true;
             ScrollTo(scroll_ + S(48));
             return true;
-        case WXK_RETURN:
+        case SDLK_RETURN:
             // 行光标优先：焦点环是 Tab 导航，行光标是「表内选择」，两者入口不同。
             if (pageId_ == kChapters && cursorChRow_ >= 0) { ActivateChapterRow(cursorChRow_); return true; }
             if (pageId_ == kBooks && cursorBookRow_ >= 0) {
@@ -3332,7 +3331,7 @@ private:
                 return true;
             }
             break;
-        case WXK_TAB: {
+        case SDLK_TAB: {
             // 焦点顺序沿视觉顺序走；Shift-Tab 反向。焦点在单册行时按 Enter 下钻。
             const int count = focus_count();
             if (count <= 0) return false;
@@ -3345,7 +3344,7 @@ private:
                 cursorChRow_ = 0;   // 进列表站先落第一行（与书目页同一行为）
             if (ChapterStationFocused()) EnsureRowVisible();
             RecalcLayout();
-            Refresh(false);
+            invalidate();
             return true;
         }
         default: break;
@@ -3353,10 +3352,10 @@ private:
         return false;
     }
 
-    void OnKey(wxKeyEvent& e)
+    void OnKey(const SDL_Event& e)
     {
-        if (HandleKey(e.GetKeyCode(), e.ShiftDown(), e.ControlDown())) return;
-        e.Skip();
+        if (e.type != SDL_EVENT_KEY_DOWN) return;
+        HandleKey(e.key.key, (e.key.mod & SDL_KMOD_SHIFT) != 0, (e.key.mod & SDL_KMOD_CTRL) != 0);
     }
 
 private:
@@ -3364,10 +3363,10 @@ private:
     int days_ = 7;
     std::shared_ptr<std::atomic<bool>> cancel_;
     std::vector<int> order_;
-    std::vector<wxRect> bookRows_;   // 概览页单册行的命中区（下钻用）
-    std::vector<wxRect> calCells_;   // 日历格子命中区
+    std::vector<widgets::Rect> bookRows_;   // 概览页单册行的命中区（下钻用）
+    std::vector<widgets::Rect> calCells_;   // 日历格子命中区
     std::vector<readstats::DayBucket> calDays_;
-    std::vector<wxRect> hourBars_;   // 时段柱命中区
+    std::vector<widgets::Rect> hourBars_;   // 时段柱命中区
     std::string calHint_;            // 日历 hover 的精确值文案
     std::vector<chapter_stats::ChapterDuration> chapters_;
     std::vector<int> chapterOrder_;
@@ -3385,7 +3384,7 @@ private:
     int chSortCol_ = 1;
     bool chSortDesc_ = true;
     int range_ = kRange30;      // 当前范围（标题行右侧芯片）
-    wxRect btnEmpty_;           // 空态主操作命中区（draw 时重算）
+    widgets::Rect btnEmpty_;           // 空态主操作命中区（draw 时重算）
     int emptyAct_ = EmptyNone;  // 当前空态按钮的去向
     std::string testBookPath_;  // 出图钩子注入的「当前打开的书」
     bool testNoClose_ = false;  // 自测里跳转后不关窗（否则 this 会在测试中途被销毁）
@@ -3396,22 +3395,22 @@ private:
     int jumpCalls_ = 0;
     int jumpOk_ = 0;            // 自测只读：真的跳到（nav_go_anchor 交付）的次数
     int jumpFail_ = 0;          // 自测只读：因记录与当前结构不一致被拒的次数
-    wxRect bookHdrRects_[3];    // 书目页表头命中区（书名/占比/时长）
+    widgets::Rect bookHdrRects_[3];    // 书目页表头命中区（书名/占比/时长）
     static constexpr int bookSortCols_[3] = { ColTitle, ColPct, ColDur };
-    wxRect rangeRects_[3];      // 范围芯片命中区
+    widgets::Rect rangeRects_[3];      // 范围芯片命中区
     int selectedBook_ = -1;
     int prevPage_ = kOverview;      // D7：来处页（返回时回去的那一页）
     PageView views_[4];             // D7：每页视图快照（滚动 / 排序 / 选中键）
-    wxRect crumbRect_;              // 面包屑「书目 ›」的命中区
+    widgets::Rect crumbRect_;              // 面包屑「书目 ›」的命中区
 
     int contentH_ = 0;
     int scroll_ = 0;
     bool dumpMode_ = false;
 
-    wxRect navRects_[kNavCount];
-    wxRect btnBack_;
-    wxRect btnCsv_;
-    wxRect btnMd_;
+    widgets::Rect navRects_[kNavCount];
+    widgets::Rect btnBack_;
+    widgets::Rect btnCsv_;
+    widgets::Rect btnMd_;
     BookCols bookCols_;
     ChCols chCols_;
 
@@ -3435,7 +3434,7 @@ private:
     mutable int64_t repaintRequests_ = 0;
 
     ui_portable::RepaintThrottle repaintThrottle_;
-    wxTimer* repaintTimer_ = nullptr;
+    widgets::Timer* repaintTimer_ = nullptr;
 
     // 异步装载（SIMP-18 S1）：alive_ 供工作线程判断面板是否还在。
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
@@ -3445,7 +3444,7 @@ private:
     LoadGate chapterGate_;   // 章节列表装载
 };
 
-wxFrame* g_win = nullptr;
+widgets::Widget* g_win = nullptr;
 StatsPanel* g_panel = nullptr;
 int g_theme_sub = 0;
 
@@ -3458,10 +3457,10 @@ void do_close()
 {
     if (!g_win) return;
     unsubscribe_theme();
-    wxFrame* w = g_win;
+    widgets::Widget* w = g_win;
     g_win = nullptr;
     g_panel = nullptr;
-    w->Destroy();
+    delete w;
 }
 
 } // namespace
@@ -3474,41 +3473,29 @@ void open(int page)
             g_panel->ReloadData();
             g_panel->SetPage(page);
         }
-        g_win->Raise();
-        g_win->Show();
-        if (g_panel) g_panel->SetFocus();
+        g_win->invalidate();
+        g_win->show(true);
+        if (g_panel) g_panel->set_focus();
         return;
     }
 
-    wxWindow* parent = wxTheApp ? wxTheApp->GetTopWindow() : nullptr;
     const std::string title = Tr("stats.title", "阅读统计");
-    g_win = new wxFrame(parent, wxID_ANY, U8(title), wxDefaultPosition,
-                        wxDefaultSize, wxDEFAULT_FRAME_STYLE);
-    uikit::ApplyAppIcon(g_win);
-    g_win->SetSize(g_win->FromDIP(wxSize(1000, 740)));
-    g_win->SetMinSize(g_win->FromDIP(wxSize(760, 560)));
+    g_win = new widgets::Widget(nullptr, widgets::Rect(0, 0, 1000, 740),
+                                widgets::kTopLevel | widgets::kBorderNone);
+    g_win->set_title(title);
+    draw::ApplyAppIcon(g_win);
+    SDL_Rect bounds{};
+    const SDL_DisplayID disp = SDL_GetPrimaryDisplay();
+    if (disp != 0 && SDL_GetDisplayUsableBounds(disp, &bounds))
+        g_win->set_position(bounds.x + (bounds.w - 1000) / 2, bounds.y + (bounds.h - 740) / 2);
     g_panel = new StatsPanel(g_win, page);
-    auto* sizer = new wxBoxSizer(wxVERTICAL);
-    sizer->Add(g_panel, 1, wxEXPAND);
-    g_win->SetSizer(sizer);
-    g_win->Layout();
+    g_panel->set_rect(widgets::Rect(0, 0, 1000, 740));
 
     g_theme_sub = theme_mgr::subscribe([] {
         if (g_panel) g_panel->ReloadTheme();
     });
-    g_win->Bind(wxEVT_CLOSE_WINDOW, [](wxCloseEvent& e) {
-        unsubscribe_theme();
-        g_panel = nullptr;
-        g_win = nullptr;
-        e.Skip();
-    });
-    g_win->Bind(wxEVT_ACTIVATE, [](wxActivateEvent& e) {
-        if (e.GetActive() && g_panel) g_panel->ReloadData();
-        e.Skip();
-    });
-    g_win->Centre();
-    g_win->Show();
-    g_panel->SetFocus();
+    g_win->show(true);
+    g_panel->set_focus();
 }
 
 void close() { do_close(); }
@@ -3518,11 +3505,11 @@ bool is_open() { return g_win != nullptr; }
 // 钩子自测入口：焦点环与 hover 命中（无鼠标注入时用同一份逻辑驱动）。
 std::string input_selftest()
 {
-    wxFrame frame(nullptr, wxID_ANY, wxT("stats-input-selftest"), wxDefaultPosition,
-                  wxSize(1000, 740));
-    frame.Hide();
+    widgets::Widget frame(nullptr, widgets::Rect(0, 0, 1000, 740),
+                          widgets::kTopLevel | widgets::kBorderNone);
+    frame.show(false);
     StatsPanel panel(&frame, 0);
-    panel.SetSize(wxSize(1000, 740));
+    panel.set_rect(widgets::Rect(0, 0, 1000, 740));
     panel.EnableSyncLoad();
     return panel.RunInputTest();
 }
@@ -3530,20 +3517,21 @@ std::string input_selftest()
 // 钩子自测入口：同一实例里快速切范围，返回「最终档位 / 显示值 / 该档应有值」。
 std::string switch_selftest(const std::vector<int>& pages, int settle_ms)
 {
-    wxFrame frame(nullptr, wxID_ANY, wxT("stats-selftest"), wxDefaultPosition, wxSize(1000, 740));
-    frame.Hide();
+    widgets::Widget frame(nullptr, widgets::Rect(0, 0, 1000, 740),
+                          widgets::kTopLevel | widgets::kBorderNone);
+    frame.show(false);
     StatsPanel panel(&frame, 0);
-    panel.SetSize(wxSize(1000, 740));
+    panel.set_rect(widgets::Rect(0, 0, 1000, 740));
     return panel.RunSwitchTest(pages, settle_ms);
 }
 
 std::string bug_selftest()
 {
-    wxFrame frame(nullptr, wxID_ANY, wxT("stats-bug-selftest"), wxDefaultPosition,
-                  wxSize(1000, 740));
-    frame.Hide();
+    widgets::Widget frame(nullptr, widgets::Rect(0, 0, 1000, 740),
+                          widgets::kTopLevel | widgets::kBorderNone);
+    frame.show(false);
     StatsPanel panel(&frame, 1);
-    panel.SetSize(wxSize(1000, 740));
+    panel.set_rect(widgets::Rect(0, 0, 1000, 740));
     panel.EnableSyncLoad();
     return panel.RunBugTest();
 }
@@ -3553,12 +3541,13 @@ bool render_page_png(const std::string& path_utf8, int scroll_y, int page,
                      const std::string& current_book, int win_w, int win_h, int cursor_row)
 {
     // 窗口尺寸由调用方给（交付图是 1280x800）；缺省沿用旧口径 1000x740。
-    const wxSize sz(win_w > 0 ? win_w : 1000, win_h > 0 ? win_h : 740);
-    wxFrame frame(nullptr, wxID_ANY, wxT("dump"), wxDefaultPosition, sz);
-    frame.Hide();
+    const widgets::Size sz(win_w > 0 ? win_w : 1000, win_h > 0 ? win_h : 740);
+    widgets::Widget frame(nullptr, widgets::Rect(0, 0, sz.x, sz.y),
+                          widgets::kTopLevel | widgets::kBorderNone);
+    frame.show(false);
     StatsPanel panel(&frame, page);
     panel.EnableSyncLoad();
-    panel.SetSize(sz);
+    panel.set_rect(widgets::Rect(0, 0, sz.x, sz.y));
     if (!current_book.empty()) panel.SetCurrentBookForTest(current_book);
     if (sort_col >= 0) panel.SetSortForTest(sort_col, sort_desc != 0);
     if (book_index >= 0) panel.OpenBookForTest(book_index);
@@ -3568,24 +3557,31 @@ bool render_page_png(const std::string& path_utf8, int scroll_y, int page,
     // 位图按设备像素分配 + DC 同倍率绘制（同 SettingsWindow::render_page_png 的口径）。
     // 24 位：GDI 文本绘制不写 alpha，32 位位图存 PNG 后文字会被透明通道吞掉。
     const double scale = plat::ui_scale_factor();
-    wxBitmap bmp(static_cast<int>(std::ceil(sz.x * scale)),
-                 static_cast<int>(std::ceil(sz.y * scale)), 24);
+    const int pw = static_cast<int>(std::ceil(sz.x * scale));
+    const int ph = static_cast<int>(std::ceil(sz.y * scale));
+    SDL_Surface* surf = SDL_CreateSurface(pw, ph, SDL_PIXELFORMAT_RGBA32);
+    if (!surf) return false;
     {
-        wxMemoryDC mdc(bmp);
-        mdc.SetContentScale(scale);
-        panel.RenderForDump(mdc, scroll_y);
+        widgets::Canvas mc(surf, scale);
+        panel.RenderForDump(mc, scroll_y);
+        mc.present(surf);
     }
-    wxImage img = bmp.ConvertToImage();
-    return img.IsOk() && img.SaveFile(U8(path_utf8), wxBITMAP_TYPE_PNG);
+    widgets::Image img(pw, ph);
+    bool ok = img.ok() && SDL_ConvertPixels(pw, ph, surf->format, surf->pixels, surf->pitch,
+                                            SDL_PIXELFORMAT_RGB24, img.data(), pw * 3);
+    SDL_DestroySurface(surf);
+    if (ok) ok = img.save_png(path_utf8);
+    return ok;
 }
 
 // SIMP-79：书名回填插桩入口（frames 帧书目页渲染，回读比较次数）。
 std::string title_map_selftest(int frames)
 {
-    wxFrame frame(nullptr, wxID_ANY, wxT("stats-title"), wxDefaultPosition, wxSize(1000, 740));
-    frame.Hide();
+    widgets::Widget frame(nullptr, widgets::Rect(0, 0, 1000, 740),
+                          widgets::kTopLevel | widgets::kBorderNone);
+    frame.show(false);
     StatsPanel panel(&frame, 1);
-    panel.SetSize(wxSize(1000, 740));
+    panel.set_rect(widgets::Rect(0, 0, 1000, 740));
     panel.EnableSyncLoad();
     return panel.RunTitleMapTest(frames);
 }
@@ -3627,10 +3623,11 @@ std::string export_build_selftest(int books)
 // SIMP-79：悬停重绘合并入口（横扫 rows 行，回读重绘请求数）。
 std::string hover_sweep_selftest(int rows)
 {
-    wxFrame frame(nullptr, wxID_ANY, wxT("stats-hover"), wxDefaultPosition, wxSize(1000, 740));
-    frame.Hide();
+    widgets::Widget frame(nullptr, widgets::Rect(0, 0, 1000, 740),
+                          widgets::kTopLevel | widgets::kBorderNone);
+    frame.show(false);
     StatsPanel panel(&frame, 1);
-    panel.SetSize(wxSize(1000, 740));
+    panel.set_size(1000, 740);
     panel.EnableSyncLoad();
     return panel.RunHoverSweepTest(rows);
 }

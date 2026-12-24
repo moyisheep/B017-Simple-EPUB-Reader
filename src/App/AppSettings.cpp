@@ -177,7 +177,7 @@ namespace {
         return ok;
     }
 
-    // [statusbar] 键集：与 Constants.h kStatusItems 的 ini_key 一致（ASCII）
+    // [statusbar] 键集：与 Constants.height kStatusItems 的 ini_key 一致（ASCII）
     // open_time = 开书四段耗时（解包/解析/排版/首帧）。C18（2026-12-23）起测量常开，
     // 只在本次开书真的闭合后才有值；没开过书时该段不渲染。
     // SIMP-75 删掉四个死键（Captain 裁决 3）：info / current / font_name / hover_text ——
@@ -997,7 +997,7 @@ std::size_t AppSettings::prune_book_overrides(const std::function<bool(const std
     return removed;
 }
 
-// ---- P5.2：统一数据根（单点解析；优先级与消费方见 AppSettings.h 声明处） ----
+// ---- P5.2：统一数据根（单点解析；优先级与消费方见 AppSettings.height 声明处） ----
 std::string effective_data_dir(const AppSettings& s, bool* fellBack)
 {
     if (fellBack) *fellBack = false;

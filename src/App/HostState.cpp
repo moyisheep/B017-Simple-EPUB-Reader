@@ -19,7 +19,7 @@
 namespace ui_portable {
 
 // 全局宿主状态单例（原 wx_portable_host.cpp 匿名命名空间内的 g_host；拆分后外置为
-// 跨模块共享定义，extern 声明见 host_internal.h）。
+// 跨模块共享定义，extern 声明见 host_internal.height）。
 HostState g_host;
 
 // 方案 A：per-tab 阅读状态兼容层——active 兜底指向 defaultTab。
@@ -45,7 +45,7 @@ std::string css_escape(const std::string& s)
 }
 
 // ---- moved from wx_portable_host.cpp line 132 ----
-wxString tr_label(const char* key)
+std::wstring tr_label(const char* key)
 {
     std::string s = lang::tr(key);
     const auto t = s.find('\t');
@@ -57,13 +57,13 @@ wxString tr_label(const char* key)
         const auto dot = s.find_last_of('.');
         if (dot != std::string::npos && dot + 1 < s.size()) s = s.substr(dot + 1);
     }
-    return wxString::FromUTF8(s.c_str());
+    return widgets::to_wide(s.c_str());
 }
 
 // ---- moved from wx_portable_host.cpp line 571 ----
-wxColor rgba8(const ColorRGBA8& c)
+widgets::Color rgba8(const ColorRGBA8& c)
 {
-    return wxColor(c.r, c.g, c.b);
+    return widgets::rgb(c.r, c.g, c.b);
 }
 
 // ---- moved from wx_portable_host.cpp line 576 ----
@@ -157,10 +157,10 @@ std::string url_decode(const std::string& s)
 }
 
 // ---- moved from wx_portable_host.cpp line 771 ----
-wxColor blend_rgba(const ColorRGBA8& a, const ColorRGBA8& b, int pct)
+widgets::Color blend_rgba(const ColorRGBA8& a, const ColorRGBA8& b, int pct)
 {
     const double t = std::clamp(pct, 0, 100) / 100.0;
-    return wxColor(
+    return widgets::rgb(
         static_cast<int>(a.r + (b.r - a.r) * t + 0.5),
         static_cast<int>(a.g + (b.g - a.g) * t + 0.5),
         static_cast<int>(a.b + (b.b - a.b) * t + 0.5));
@@ -241,7 +241,7 @@ void show_toast(const std::string& utf8, bool error)
     g_toastText = utf8;
     g_toastError = error;
     g_toastUntilMs = now + (error ? kToastErrorMs : kToastMs);
-    if (g_host.canvas) g_host.canvas->Refresh(false);
+    if (g_host.canvas) g_host.canvas->invalidate();
 }
 
 int toast_remaining_ms()
@@ -262,7 +262,7 @@ void toast_dismiss()
     g_toastText.clear();
     g_toastUntilMs = 0;
     g_toastError = false;
-    if (g_host.canvas) g_host.canvas->Refresh(false);
+    if (g_host.canvas) g_host.canvas->invalidate();
 }
 
 void toast_tick()
@@ -438,8 +438,10 @@ void snapshot_save_active()
 bool foreground_active()
 {
     if (!g_host.appActive) return false;
-    if (wxFrame* f = parent_frame()) {
-        if (f->IsIconized()) return false;
+    if (widgets::Widget* f = parent_frame()) {
+        if (SDL_Window* w = f->sdl_window()) {
+            if ((SDL_GetWindowFlags(w) & SDL_WINDOW_MINIMIZED) != 0) return false;
+        }
     }
     return true;
 }
@@ -452,7 +454,7 @@ ReadingAnchor capture_reading_anchor()
 {
     ReadingAnchor anchor;
     if (!g_host.active) return anchor;
-    const int vh = std::max(1, g_host.canvas ? g_host.canvas->GetClientSize().GetHeight() : 1);
+    const int vh = std::max(1, g_host.canvas ? g_host.canvas->client_size().y : 1);
     const float avail = std::max(0.0f, g_host.active->doc_h - static_cast<float>(vh));
     float ratio = avail > 1.0f ? g_host.active->scroll_y / avail : 0.0f;
     anchor.ratio = std::clamp(ratio, 0.0f, 1.0f);
@@ -556,7 +558,7 @@ void record_flush_now()
     {
         // vh/avail 一起打：恢复端的零级像素路径靠 offset/ratio 反推 savedAvail，
         // 两次会话 vh 差一点就会让 |savedAvail-avail|>2 而被拒，改走比例路径产生漂移。
-        const int vh = std::max(1, g_host.canvas ? g_host.canvas->GetClientSize().GetHeight() : 1);
+        const int vh = std::max(1, g_host.canvas ? g_host.canvas->client_size().y : 1);
         const float avail = std::max(0.0f, g_host.active->doc_h - static_cast<float>(vh));
         char buf[256] = {0};
         std::snprintf(buf, sizeof(buf),
@@ -582,7 +584,7 @@ void apply_pending_anchor()
     // 栈本身（depth/spine）却是对的。标记改为"有真排版才消费"。
     if (!g_host.active->doc || g_host.active->doc_h <= 1.0f) return;
     g_host.active->pendingAnchor = false;
-    const int vh = std::max(1, g_host.canvas ? g_host.canvas->GetClientSize().GetHeight() : 1);
+    const int vh = std::max(1, g_host.canvas ? g_host.canvas->client_size().y : 1);
     const float avail = std::max(0.0f, g_host.active->doc_h - static_cast<float>(vh));
     if (avail <= 1.0f) {          // 章高不足一屏：没有可滚的余量，落章首
         g_host.active->scroll_y = 0.0f;
@@ -622,7 +624,7 @@ void apply_pending_anchor()
     g_host.active->scroll_y = ratio * avail;
 }
 
-// run_timer_guarded 是函数模板，定义已移入 host_internal.h（跨 TU 实例化要求）。
+// run_timer_guarded 是函数模板，定义已移入 host_internal.height（跨 TU 实例化要求）。
 
 // ---- moved from wx_portable_host.cpp line 2415 ----
 void on_record_tick()

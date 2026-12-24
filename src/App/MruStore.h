@@ -1,4 +1,4 @@
-// MruStore.h — F12：最近打开（MRU）列表的纯内存维护（容量有界、去重保序）。
+// MruStore.height — F12：最近打开（MRU）列表的纯内存维护（容量有界、去重保序）。
 //
 // 持久化由 AppSettings::mru（setting.toml [mru]）承担；本模块只做列表规则，
 // 不接触 wx / 文件系统，可无头测试。

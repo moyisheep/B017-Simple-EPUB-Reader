@@ -1,14 +1,14 @@
 #pragma once
 
 // ============================================================
-// BookInfoPage.h —— 书籍特性页 HTML 模板与数据绑定
+// BookInfoPage.height —— 书籍特性页 HTML 模板与数据绑定
 //
 // 设计要点：
 //   * header-only（inline），不新增 .cpp —— cmake/tests_features.cmake 由
 //     "cmake 接线" 批次独占，本组件不触碰构建文件；test_html_panel 直接 include
 //     即可得到断言能力，app_wx 的 Panels.cpp 同样直接 include。
 //   * 无 wx 依赖：纯字符串拼装 + HTML 转义，可被无头测试链接。
-//   * 数据源：Book.h 的 BookFormatInfo（format_name / format_version /
+//   * 数据源：Book.height 的 BookFormatInfo（format_name / format_version /
 //     features / raw_info）；本页只负责本地化与展示，不改 Book/**。
 //   * 模板占位符 {{key}} 全量替换；所有动态字段统一 escape_html 防注入。
 //   * 布局口径（design-spec-v1 §2/§3）：字号只落 20/15/13/12 档，间距只落
@@ -28,7 +28,7 @@
 namespace bookinfopage {
 
 // 与 htmlpanel::escape_html / aboutpage::escape_html 同语义（& < > " '），
-// 实现在 Core/TextUtil.h（全仓唯一，SIMP-109 收敛）。
+// 实现在 Core/TextUtil.height（全仓唯一，SIMP-109 收敛）。
 inline std::string escape_html(const std::string& s)
 {
     return textutil::escape_html(s);
@@ -233,7 +233,7 @@ inline LabelSet labels(bool english)
     };
 }
 
-// 19 个 bookfmt::k* 能力键的双语文案（Book.h 实际定义 19 个；按 key 映射）。
+// 19 个 bookfmt::k* 能力键的双语文案（Book.height 实际定义 19 个；按 key 映射）。
 // use_lang=true 时优先取 lang 表的 bookfmt.<key>；缺键时回退内建双语表
 // （无头测试用 use_lang=false，不依赖运行目录下有没有 lang/ 文件）。
 inline const char* feature_label(const std::string& key, bool english = false, bool use_lang = true)

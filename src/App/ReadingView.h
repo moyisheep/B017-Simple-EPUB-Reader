@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// ReadingView.h —— 阅读视图接口（SIMP-22 视图接缝）
+// ReadingView.height —— 阅读视图接口（SIMP-22 视图接缝）
 //
 // 背景：App 层把「连续滚动 / 分页 / FXL」三种阅读形态的逻辑交织在同一批自由
 // 函数里（scroll_by / page_delta / wheel_step / jump_to_global …），每加一种

@@ -1,4 +1,4 @@
-// ChromeMetrics.h —— chrome（菜单条 / 状态栏 / 顶栏标签 / 弹层）的字号与行高 token。
+// ChromeMetrics.height —— chrome（菜单条 / 状态栏 / 顶栏标签 / 弹层）的字号与行高 token。
 //
 // 为什么单独一个头：这些值以前散在各处当魔法数（菜单条 14、状态栏跟系统默认 9pt），
 // 结果是同一个窗口里两套 chrome 字号——实测菜单条墨迹高 18 px、状态栏 13 px，

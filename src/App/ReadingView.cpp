@@ -164,7 +164,7 @@ public:
         if (reading_vertical_active()) { vertical_page_turn(delta); return; }
         // F6 流式双栏：一次翻一个栏高（右栏接续下一纵切片）。
         if (reading_flow_spread_active()) {
-            const int fh = std::max(1, g_host.canvas->GetClientSize().GetHeight());
+            const int fh = std::max(1, g_host.canvas->client_size().y);
             scroll_by(delta * std::max(100, fh - 20));
             return;
         }

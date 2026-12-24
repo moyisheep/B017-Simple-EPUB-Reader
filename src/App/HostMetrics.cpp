@@ -137,7 +137,7 @@ static bool book_metrics_rebuild_table() {
         // 绝不写 1 px：1 px/单元会让 40 px 的滚动精确前进 40 页（D5）。
         // 跨页行高按视口 DIP 计（行几何不做 zoom 变换），兜底取画布高。
         const float canvasH = g_host.canvas
-            ? static_cast<float>(g_host.canvas->GetClientSize().y) : 0.0f;
+            ? static_cast<float>(g_host.canvas->client_size().y) : 0.0f;
         float seed = spread ? canvasH
                             : (g_host.active->doc_h > 0.0f ? g_host.active->doc_h
                                                            : viewport_h_doc());
@@ -188,7 +188,7 @@ void ensure_book_metrics() {
                          : static_cast<int>(g_host.active->book->get_spine().size());
     // 跨页行高取决于视口宽（槽宽适配），故键用画布宽而非版心宽。
     const int layoutW = spread
-        ? (g_host.canvas ? g_host.canvas->GetClientSize().x : 0)
+        ? (g_host.canvas ? g_host.canvas->client_size().x : 0)
         : (g_host.active->container ? g_host.active->container->layout_width() : 0);
     const bool sameBook = g_host.active->bookMetricsBook == g_host.active->book.get();
     const bool charsMismatch = !spread &&
@@ -217,7 +217,7 @@ void ensure_book_metrics() {
     // 40 页」（D5）。已实测行不受影响。
     if (n > 0 && resolve_scroll_mode() != ScrollMode::ChapterStream) {
         const float canvasH = g_host.canvas
-            ? static_cast<float>(g_host.canvas->GetClientSize().y) : 0.0f;
+            ? static_cast<float>(g_host.canvas->client_size().y) : 0.0f;
         const double saneUnit = std::max(64.0, static_cast<double>(canvasH) * 0.25);
         if (canvasH > 0.0f &&
             g_host.active->bookMetrics.total() < static_cast<double>(n) * saneUnit) {

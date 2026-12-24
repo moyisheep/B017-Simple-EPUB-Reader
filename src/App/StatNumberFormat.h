@@ -1,4 +1,4 @@
-// StatNumberFormat.h — 统计页数字排版（SIMP-18 S6，按 docs/design/ui-style.md §7.2）。
+// StatNumberFormat.height — 统计页数字排版（SIMP-18 S6，按 docs/design/ui-style.md §7.2）。
 //
 // 纯函数：把「值」拆成绘图需要的四段——整数 / 小数 / 单位 / 是否有值。
 // 为什么拆段而不是给一个字符串：设计要求「整数右对齐、小数点固定 0.55em、

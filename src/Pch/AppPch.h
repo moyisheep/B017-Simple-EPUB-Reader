@@ -6,38 +6,11 @@
 // 一次预编译。App 层聚合头 HostInternal.h **进**此文件（见下方注释里的实测理由）。
 #pragma once
 
-// wxWidgets 兼容层（src/Platform/SdlCompat/wx，SDL3 实现）
-#include <wx/wxprec.h>
-#include <wx/app.h>
-#include <wx/frame.h>
-#include <wx/panel.h>
-#include <wx/sizer.h>
-#include <wx/image.h>
-#include <wx/bitmap.h>
-#include <wx/dcclient.h>
-#include <wx/dcmemory.h>
-#include <wx/dcbuffer.h>
-#include <wx/dcscreen.h>
-#include <wx/filedlg.h>
-#include <wx/dirdlg.h>
-#include <wx/font.h>
-#include <wx/menu.h>
-#include <wx/timer.h>
-#include <wx/utils.h>
-#include <wx/display.h>
-#include <wx/settings.h>
-#include <wx/stdpaths.h>
-#include <wx/textctrl.h>
-#include <wx/simplebook.h>
-#include <wx/scrolbar.h>
-#include <wx/filename.h>
-#include <wx/clipbrd.h>
-#include <wx/dataobj.h>
-#include <wx/dnd.h>
-#include <wx/event.h>
-#include <wx/window.h>
-#include <wx/dialog.h>
-#include <wx/popupwin.h>
+// SDL3 原生控件层（src/Widgets）+ 自绘套件（Draw）。
+#include "../Widgets/Widgets.h"
+#include "../Widgets/Menu.h"
+#include "../Widgets/TextInput.h"
+#include "Draw.h"
 
 // 标准库
 #include <algorithm>

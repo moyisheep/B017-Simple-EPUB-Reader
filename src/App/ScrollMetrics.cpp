@@ -1,6 +1,6 @@
 // ============================================================================
 // ScrollMetrics.cpp —— 连续滚动章节高度索引实现（std-only，零 wx / litehtml）。
-// 见 ScrollMetrics.h 与 docs/continuous-scroll-plan-c-2026-12-03.md §2/§4/§5/§7。
+// 见 ScrollMetrics.height 与 docs/continuous-scroll-plan-c-2026-12-03.md §2/§4/§5/§7。
 // ============================================================================
 #include "ScrollMetrics.h"
 

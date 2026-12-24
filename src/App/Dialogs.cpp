@@ -2,7 +2,7 @@
 #include "HostInternal.h"
 
 #include "HostImageUtil.h"
-#include "UiKit.h"                 // 统一应用图标
+#include "Draw.h"                 // 统一应用图标
 #include "../Book/StatsMarkdown.h"
 #include "../Core/DurationFormat.h"   // C26：时长格式化唯一实现   // F13：统计 Markdown 导出
 #include "AppTheme.h"              // 阶段B：主题应用（Core token + 配置镜像回写）
@@ -16,17 +16,7 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
-#include <wx/app.h>        // F12：wxTheApp / CallAfter
-#include <wx/checklst.h>   // F12：wxCheckListBox
-#include <wx/filepicker.h>// F12：wxDirPickerCtrl/wxFilePickerCtrl
-#include <wx/gauge.h>      // F12/F14：wxGauge 进度条
-#include <wx/listctrl.h>   // F14/F15：wxListCtrl
-#include <wx/scrolwin.h>   // D：wxScrolled<wxPanel> 页签滚动
-#include <wx/simplebook.h> // 静墨：左侧导航内容页（无原生页签）
-#include <wx/timer.h>      // F12：扫描脉冲定时器
-#include <wx/file.h>       // F12：保存脚本文件
-#include <wx/stdpaths.h>   // F12：默认 SimpleReader.exe 路径
-#include <wx/utils.h>      // P5.2：wxLaunchDefaultBrowser（打开数据目录）
+#include "../Widgets/Widgets.h"
 
 namespace ui_portable {
 
@@ -43,7 +33,8 @@ void open_advanced_settings()
     const std::string path = settings_file_path();
     std::error_code ec;
     if (!std::filesystem::exists(plat::fs_path_from_utf8(path), ec)) g_cfg.save_global();
-    if (!wxLaunchDefaultApplication(wxString::FromUTF8(path.c_str()))) {
+    const std::string url = std::string("file:///") + path;
+    if (!SDL_OpenURL(url.c_str())) {
         set_status_text(std::string(lang::tr_or(
             "dlg.prefs.advanced_fail", "无法用系统默认编辑器打开 setting.toml")));
     }
@@ -212,11 +203,61 @@ bool export_pick_path(bool csv, std::string& path8)
         ? std::string(lang::tr("stats.export.csv.filter"))
         : std::string(lang::tr_or("stats.export.md.filter",
                                   "Markdown 文件 (*.md)|*.md|所有文件 (*.*)|*.*"));
-    wxFileDialog dlg(parent_frame(), wxString::FromUTF8(title.c_str()),
-        wxEmptyString, wxString::FromUTF8(name), wxString::FromUTF8(filter.c_str()),
-        wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
-    if (dlg.ShowModal() != wxID_OK) return false;
-    path8 = std::string(dlg.GetPath().utf8_str());
+    // SDL3 原生保存对话框：过滤器串形如 "显示名|*.ext|显示名2|*.*"，拆成 SDL_DialogFileFilter 数组。
+    std::vector<std::string> parts;
+    {
+        std::size_t pos = 0;
+        while (pos <= filter.size()) {
+            const std::size_t bar = filter.find('|', pos);
+            if (bar == std::string::npos) { parts.push_back(filter.substr(pos)); break; }
+            parts.push_back(filter.substr(pos, bar - pos));
+            pos = bar + 1;
+        }
+    }
+    std::vector<std::string> names, patterns;
+    for (std::size_t i = 0; i + 1 < parts.size(); i += 2) {
+        names.push_back(parts[i]);
+        patterns.push_back(parts[i + 1]);
+    }
+    std::vector<SDL_DialogFileFilter> filters(names.size());
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        filters[i].name = names[i].c_str();
+        filters[i].pattern = patterns[i].c_str();
+    }
+
+    struct PickSync {
+        SDL_Mutex* mutex = nullptr;
+        SDL_Condition* cond = nullptr;
+        std::string path;
+        bool done = false;
+    } pick;
+    pick.mutex = SDL_CreateMutex();
+    pick.cond = SDL_CreateCondition();
+    if (!pick.mutex || !pick.cond) {
+        if (pick.mutex) SDL_DestroyMutex(pick.mutex);
+        if (pick.cond) SDL_DestroyCondition(pick.cond);
+        return false;
+    }
+    void (SDLCALL *cb)(void*, const char* const*, int) = [](void* userdata, const char* const* filelist, int) {
+        auto* d = static_cast<PickSync*>(userdata);
+        SDL_LockMutex(d->mutex);
+        if (filelist && filelist[0]) d->path = filelist[0];
+        d->done = true;
+        SDL_SignalCondition(d->cond);
+        SDL_UnlockMutex(d->mutex);
+    };
+    SDL_Window* win = nullptr;
+    if (auto* f = parent_frame()) win = f->sdl_window();
+    SDL_ShowSaveFileDialog(cb, &pick, win,
+                           filters.empty() ? nullptr : filters.data(),
+                           static_cast<int>(filters.size()), nullptr);
+    SDL_LockMutex(pick.mutex);
+    while (!pick.done) SDL_WaitCondition(pick.cond, pick.mutex);
+    SDL_UnlockMutex(pick.mutex);
+    SDL_DestroyMutex(pick.mutex);
+    SDL_DestroyCondition(pick.cond);
+    if (pick.path.empty()) return false;
+    path8 = pick.path;
     return true;
 }
 

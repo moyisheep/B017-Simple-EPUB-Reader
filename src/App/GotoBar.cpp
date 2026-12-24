@@ -1,4 +1,4 @@
-// GotoBar.cpp —— Ctrl+G 快速跳转条（自绘行 + 1px 原生编辑框承接输入）。
+// GotoBar.cpp —— Ctrl+G 快速跳转条（自绘行 + SDL3 文本输入承接）。
 #include "GotoBar.h"
 
 #include "../Core/Lang.h"
@@ -9,40 +9,43 @@
 
 namespace {
 
-wxColour theme_colour(const ColorRGBA8& c) { return wxColour(c.r, c.g, c.b); }
+widgets::Color theme_colour(const ColorRGBA8& c) { return widgets::rgb(c.r, c.g, c.b, c.a); }
 
 } // namespace
 
-GotoBar::GotoBar(wxWindow* parent)
-    : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE | wxWANTS_CHARS)
+GotoBar::GotoBar(widgets::Widget* parent)
+    : widgets::Widget(parent, widgets::Rect(0, 0, 0, 0), widgets::kWantChars | widgets::kBorderNone)
     , m_caretBlink([this] {
-        if (IsShown()) Refresh(false);
+        if (visible()) invalidate();
     })
 {
-    SetBackgroundStyle(wxBG_STYLE_PAINT);
     m_sink.Bind(this);
     m_sink.on_change = [this] {
         m_caret = static_cast<int>(m_sink.InsertionPoint());
         if (OnChange) OnChange();
         m_caretBlink.Kick();
-        Refresh(false);
+        invalidate();
     };
-    m_sink.on_key = [this](wxKeyEvent& e) {
-        switch (e.GetKeyCode()) {
-        case WXK_ESCAPE:
+    m_sink.on_key = [this](const SDL_Event& e) {
+        if (e.type != SDL_EVENT_KEY_DOWN) {
+            m_caretBlink.Kick();
+            return false;
+        }
+        switch (e.key.key) {
+        case SDLK_ESCAPE:
             if (OnCancel) OnCancel();
             return true;
-        case WXK_RETURN:
-        case WXK_NUMPAD_ENTER:
+        case SDLK_RETURN:
+        case SDLK_KP_ENTER:
             if (OnSubmit) OnSubmit();
             return true;
-        case WXK_UP:
+        case SDLK_UP:
             MoveSelection(-1);
             return true;
-        case WXK_DOWN:
+        case SDLK_DOWN:
             MoveSelection(+1);
             return true;
-        case WXK_TAB:
+        case SDLK_TAB:
             return true;   // 不把焦点交给别处：Esc 才关
         default:
             break;
@@ -50,43 +53,50 @@ GotoBar::GotoBar(wxWindow* parent)
         m_caretBlink.Kick();
         return false;
     };
-    Bind(wxEVT_PAINT, &GotoBar::OnPaint, this);
-    Bind(wxEVT_LEFT_DOWN, [this](wxMouseEvent& e) {
-        const int row = HitRow(e.GetPosition());
+}
+
+bool GotoBar::on_event(const SDL_Event& e)
+{
+    switch (e.type) {
+    case SDL_EVENT_MOUSE_BUTTON_DOWN: {
+        if (e.button.button != SDL_BUTTON_LEFT) return false;
+        const widgets::Point p(static_cast<int>(e.button.x) - rect().x,
+                               static_cast<int>(e.button.y) - rect().y);
+        const int row = HitRow(p);
         if (row >= 0) {
             SelectRow(row);
             if (OnActivate) OnActivate(row);
         } else {
             FocusInput();
         }
-    });
-    Bind(wxEVT_MOTION, [this](wxMouseEvent& e) {
-        const int row = HitRow(e.GetPosition());
+        return true;
+    }
+    case SDL_EVENT_MOUSE_MOTION: {
+        const widgets::Point p(static_cast<int>(e.motion.x) - rect().x,
+                               static_cast<int>(e.motion.y) - rect().y);
+        const int row = HitRow(p);
         if (row != m_hover) {
             m_hover = row;
-            Refresh(false);
+            invalidate();
         }
-        e.Skip();
-    });
-    Bind(wxEVT_LEAVE_WINDOW, [this](wxMouseEvent&) {
+        return false;
+    }
+    case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
         if (m_hover != -1) {
             m_hover = -1;
-            Refresh(false);
+            invalidate();
         }
-    });
-    Bind(wxEVT_SIZE, [this](wxSizeEvent& e) {
+        return false;
+    case SDL_EVENT_WINDOW_RESIZED:
         Relayout();
-        e.Skip();
-    });
+        return false;
+    default:
+        return false;
+    }
 }
 
-int GotoBar::Em() const
-{
-    const wxFont f = GetFont();
-    const int px = f.GetPixelSize().y;
-    const int em = px > 0 ? px : static_cast<int>(f.GetFractionalPointSize() * 96.0 / 72.0 + 0.5);
-    return std::max(12, em);   // v8：正文 15px 档
-}
+int GotoBar::Em() const { return 15; }   // v8：正文 15px 档
 
 int GotoBar::PadX() const { return std::max(10, static_cast<int>(Em() * 0.8 + 0.5)); }
 
@@ -101,53 +111,54 @@ void GotoBar::SetRows(std::vector<Row> rows, const std::string& emptyHint)
     m_sel = m_rows.empty() ? -1 : 0;
     m_hover = -1;
     Relayout();
-    Refresh(false);
+    invalidate();
 }
 
 void GotoBar::Relayout()
 {
     const int hintRows = m_rows.empty() ? (m_emptyHint.empty() ? 0 : 1) : static_cast<int>(m_rows.size());
     const int h = InputH() + 1 + hintRows * RowH() + (hintRows > 0 ? static_cast<int>(Em() * 0.5) : 0);
-    const wxSize parent = GetParent() ? GetParent()->GetClientSize() : GetClientSize();
-    const int w = std::min(std::max(320, static_cast<int>(Em() * 26)), std::max(240, parent.x - 24));
-    SetSize(static_cast<int>((parent.x - w) / 2), std::max(8, static_cast<int>(Em() * 0.8)), w, h);
-    m_sink.ShowAt(wxRect(2, 2, 1, 1));
+    const widgets::Size par = parent() ? parent()->client_size() : client_size();
+    const int w = std::min(std::max(320, static_cast<int>(Em() * 26)), std::max(240, par.x - 24));
+    set_rect(widgets::Rect(static_cast<int>((par.x - w) / 2),
+                           std::max(8, static_cast<int>(Em() * 0.8)), w, h));
+    m_sink.ShowAt(widgets::Rect(2, 2, 1, 1));
 }
 
 void GotoBar::SelectRow(int row)
 {
     if (row < 0 || row >= static_cast<int>(m_rows.size())) return;
     m_sel = row;
-    Refresh(false);
+    invalidate();
 }
 
 void GotoBar::MoveSelection(int delta)
 {
     if (m_rows.empty()) return;
     m_sel = std::clamp(m_sel + delta, 0, static_cast<int>(m_rows.size()) - 1);
-    Refresh(false);
+    invalidate();
 }
 
-std::string GotoBar::Input() const { return std::string(m_sink.Value().utf8_str()); }
+std::string GotoBar::Input() const { return widgets::to_utf8(m_sink.Value()); }
 
 void GotoBar::SetInput(const std::string& utf8)
 {
-    m_sink.SetValue(wxString::FromUTF8(utf8.c_str()));
+    m_sink.SetValue(widgets::to_wide(utf8));
     m_caret = static_cast<int>(m_sink.InsertionPoint());
     m_caretBlink.Kick();
-    Refresh(false);
+    invalidate();
 }
 
 void GotoBar::FocusInput()
 {
     m_sink.Focus();
     m_caretBlink.SetActive(true);
-    Refresh(false);
+    invalidate();
 }
 
 bool GotoBar::InputFocused() const { return m_sink.IsFocused(); }
 
-int GotoBar::HitRow(const wxPoint& p) const
+int GotoBar::HitRow(const widgets::Point& p) const
 {
     const int top = InputH() + 1;
     if (p.y < top || m_rows.empty()) return -1;
@@ -155,52 +166,54 @@ int GotoBar::HitRow(const wxPoint& p) const
     return row >= 0 && row < static_cast<int>(m_rows.size()) ? row : -1;
 }
 
-void GotoBar::DrawInputRow(wxDC& dc, const wxRect& area)
+void GotoBar::DrawInputRow(widgets::Canvas& c, const widgets::Rect& area)
 {
     const theme::ThemeTokens& t = theme::current();
-    dc.SetFont(GetFont());
-    dc.SetTextForeground(theme_colour(t.text_primary));
-    wxString shown = m_sink.Value();
+    widgets::Font f;
+    f.px = Em();
+    c.set_font(f);
+    const int charH = c.measure_text(L"\u4e2d").y;
+    c.set_text_color(theme_colour(t.text_primary));
+    std::wstring shown = m_sink.Value();
     if (shown.empty()) {   // 空输入时把格式提示当占位符显示（输入框一直有焦点，不能让这一行空着）
-        dc.SetTextForeground(theme_colour(t.text_secondary));
-        shown = wxString::FromUTF8(std::string(lang::tr("ui.goto.hint")).c_str());
+        c.set_text_color(theme_colour(t.text_secondary));
+        shown = widgets::to_wide(std::string(lang::tr("ui.goto.hint")));
     }
     const int pad = PadX();
-    const int cy = area.y + (area.height - dc.GetCharHeight()) / 2;
-    dc.DrawText(shown, pad, cy);
+    const int cy = area.y + (area.height - charH) / 2;
+    c.draw_text(shown, pad, cy);
     if (InputFocused() && m_caretBlink.Visible()) {
-        const int caret = std::clamp(m_caret, 0, static_cast<int>(m_sink.Value().length()));
-        const wxString head = m_sink.Value().Left(static_cast<size_t>(caret));
-        const int cx = pad + dc.GetTextExtent(head).x;
-        dc.SetPen(wxPen(theme_colour(t.accent), 1));
-        dc.DrawLine(cx, cy, cx, cy + dc.GetCharHeight());
+        const std::wstring val = m_sink.Value();
+        const int caret = std::clamp(m_caret, 0, static_cast<int>(val.size()));
+        const int cx = pad + c.measure_text(val.substr(0, static_cast<size_t>(caret))).x;
+        c.set_pen(theme_colour(t.accent), 1);
+        c.line(cx, cy, cx, cy + charH);
     }
 }
 
-void GotoBar::OnPaint(wxPaintEvent&)
+void GotoBar::on_paint(widgets::Canvas& c)
 {
-    wxAutoBufferedPaintDC dc(this);
     const theme::ThemeTokens& t = theme::current();
-    const wxSize sz = GetClientSize();
-    dc.SetBackground(wxBrush(theme_colour(t.find_popup_bg)));
-    dc.Clear();
+    const widgets::Size sz = client_size();
+    c.clear(theme_colour(t.find_popup_bg));
     // 输入行与候选行之间一条 hairline（与目录分组行同一套分隔口径）。
     const int inputH = InputH();
-    dc.SetPen(wxPen(theme_colour(t.border), 1));
-    dc.DrawLine(0, inputH, sz.x, inputH);
-    DrawInputRow(dc, wxRect(0, 0, sz.x, inputH));
+    c.set_pen(theme_colour(t.border), 1);
+    c.line(0, inputH, sz.x, inputH);
+    DrawInputRow(c, widgets::Rect(0, 0, sz.x, inputH));
 
     const int pad = PadX();
-    const wxFont primary = GetFont();
-    wxFont secondary = primary;
-    secondary.SetPixelSize(wxSize(0, std::max(10, static_cast<int>(Em() * 0.93 + 0.5))));
+    widgets::Font primary;
+    primary.px = Em();
+    widgets::Font secondary = primary;
+    secondary.px = std::max(10, static_cast<int>(Em() * 0.93 + 0.5));
 
     if (m_rows.empty()) {
         if (!m_emptyHint.empty()) {
-            dc.SetFont(secondary);
-            dc.SetTextForeground(theme_colour(t.text_secondary));
-            const wxString msg = wxString::FromUTF8(m_emptyHint.c_str());
-            dc.DrawText(msg, pad, inputH + 1 + (RowH() - dc.GetCharHeight()) / 2);
+            c.set_font(secondary);
+            c.set_text_color(theme_colour(t.text_secondary));
+            const int h2 = c.measure_text(L"\u4e2d").y;
+            c.draw_text(widgets::to_wide(m_emptyHint), pad, inputH + 1 + (RowH() - h2) / 2);
         }
         return;
     }
@@ -212,25 +225,24 @@ void GotoBar::OnPaint(wxPaintEvent&)
         const bool sel = i == m_sel;
         const bool hot = !sel && i == m_hover;
         if (sel) {
-            dc.SetPen(*wxTRANSPARENT_PEN);
-            dc.SetBrush(wxBrush(theme_colour(t.accent_soft)));
-            dc.DrawRectangle(0, y, sz.x, rowH);
+            c.set_brush(theme_colour(t.accent_soft));
+            c.fill_rect(widgets::Rect(0, y, sz.x, rowH));
         } else if (hot) {
-            dc.SetPen(*wxTRANSPARENT_PEN);
-            dc.SetBrush(wxBrush(theme_colour(t.hover_bg)));
-            dc.DrawRectangle(0, y, sz.x, rowH);
+            c.set_brush(theme_colour(t.hover_bg));
+            c.fill_rect(widgets::Rect(0, y, sz.x, rowH));
         }
         // 左边界恒定：主行与次行都从同一个 pad 起，次行接在主行之后。
-        dc.SetFont(primary);
-        dc.SetTextForeground(theme_colour(t.text_primary));
-        const wxString label = wxString::FromUTF8(m_rows[static_cast<size_t>(i)].label.c_str());
-        const int cy = y + (rowH - dc.GetCharHeight()) / 2;
-        dc.DrawText(label, pad, cy);
-        int x = pad + dc.GetTextExtent(label).x + static_cast<int>(Em() * 0.6);
+        c.set_font(primary);
+        c.set_text_color(theme_colour(t.text_primary));
+        const std::wstring label = widgets::to_wide(m_rows[static_cast<size_t>(i)].label);
+        const int charH = c.measure_text(L"\u4e2d").y;
+        const int cy = y + (rowH - charH) / 2;
+        c.draw_text(label, pad, cy);
+        int x = pad + c.measure_text(label).x + static_cast<int>(Em() * 0.6);
         if (!m_rows[static_cast<size_t>(i)].hint.empty()) {
-            dc.SetFont(secondary);
-            dc.SetTextForeground(theme_colour(t.text_secondary));
-            dc.DrawText(wxString::FromUTF8(m_rows[static_cast<size_t>(i)].hint.c_str()), x, cy);
+            c.set_font(secondary);
+            c.set_text_color(theme_colour(t.text_secondary));
+            c.draw_text(widgets::to_wide(m_rows[static_cast<size_t>(i)].hint), x, cy);
         }
     }
 }

@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// FlowPlan.h —— 连续滚动「单一坐标空间 + 视口绘制计划」（std-only，零 wx / 零 litehtml）。
+// FlowPlan.height —— 连续滚动「单一坐标空间 + 视口绘制计划」（std-only，零 wx / 零 litehtml）。
 //
 // 连续模式下滚动位置的唯一真身是全局坐标 G（文档 px）：
 //   prefix[i] = Σ height[0..i-1]，total = prefix[n]

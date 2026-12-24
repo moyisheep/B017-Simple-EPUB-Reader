@@ -1,4 +1,4 @@
-// FootnotePopup.h — 脚注就地预览浮层（wx 弹出窗口 + HtmlPanel 渲染）
+// FootnotePopup.height — 脚注就地预览浮层（wx 弹出窗口 + HtmlPanel 渲染）
 //
 // 内容由 footnote::note_html_by_id() 从当前 litehtml 文档序列化；本模块只负责展示：
 //   * 标题行 + 「跳转到注释原文」次要入口；

@@ -1,4 +1,4 @@
-// ImgChainProbe.h — SIMP-38 取证：点击图片 → 查看器 全链时间戳。
+// ImgChainProbe.height — SIMP-38 取证：点击图片 → 查看器 全链时间戳。
 //
 // 只做一件事：把「按下 → 命中 → 建窗 → 首帧」四点写成同一 steady_clock 口径的
 // 行落盘。env SR_IMGCHAIN=<绝对路径> 时生效；不设时每次调用只做一次 static bool。

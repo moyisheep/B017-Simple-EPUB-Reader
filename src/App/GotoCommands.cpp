@@ -1,4 +1,4 @@
-// GotoCommands.cpp —— Ctrl+G 快速跳转的外壳接线（见 GotoCommands.h 的三条职责）。
+// GotoCommands.cpp —— Ctrl+G 快速跳转的外壳接线（见 GotoCommands.height 的三条职责）。
 #include "GotoCommands.h"
 
 #include "GotoBar.h"
@@ -14,14 +14,14 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <wx/wx.h>
+#include "../Widgets/Widgets.h"
 
 using namespace ui_portable;
 
 namespace {
 
 GotoBar* g_bar = nullptr;
-wxTimer* g_blurTimer = nullptr;
+widgets::Timer* g_blurTimer = nullptr;
 std::vector<goto_jump::Candidate> g_candidates;
 std::string g_lastError;
 double g_lastRefreshMs = 0.0;   // 最近一次按键（解析 + 候选重算）耗时，钩子取证用
@@ -92,10 +92,10 @@ std::string numbered(const char* key, int n) { return with_number(tr_utf8(key), 
 
 bool focus_inside_goto()
 {
-    wxWindow* w = wxWindow::FindFocus();
+    widgets::Widget* w = widgets::Widget::focus_widget();
     while (w) {
         if (w == g_bar) return true;
-        w = w->GetParent();
+        w = w->parent();
     }
     return false;
 }
@@ -224,37 +224,36 @@ void goto_open()
             const goto_jump::Candidate c = g_candidates[static_cast<size_t>(row)];
             if (apply_candidate(c)) goto_close();
         };
-        g_blurTimer = new wxTimer(g_bar);
-        g_bar->Bind(wxEVT_TIMER, [](wxTimerEvent&) {
+        g_blurTimer = new widgets::Timer(g_bar, 0);
+        g_blurTimer->on_tick = [](int) {
             if (!focus_inside_goto()) goto_close();
-        }, g_blurTimer->GetId());
+        };
     }
     g_bar->SetInput(std::string());
     refresh_rows();
-    g_bar->Show();
+    g_bar->show(true);
     g_bar->RelayoutPublic();
-    g_bar->Raise();
     g_bar->FocusInput();
-    if (g_blurTimer) g_blurTimer->Start(200);   // 失焦收起（点击阅读区/切走时自动关）
-    if (!g_bar->IsShown()) {
-        // 不静默：浮层没真正显示出来时留一条痕迹（本机 wx 兼容层的 Show 是空桩类的坑见过）。
+    if (g_blurTimer) g_blurTimer->start(200);   // 失焦收起（点击阅读区/切走时自动关）
+    if (!g_bar->visible()) {
+        // 不静默：浮层没真正显示出来时留一条痕迹。
         std::fprintf(stderr, "[goto] bar did not become visible\n");
     }
 }
 
 void goto_close()
 {
-    if (g_blurTimer) g_blurTimer->Stop();
-    if (g_bar && g_bar->IsShown()) g_bar->Hide();
+    if (g_blurTimer) g_blurTimer->stop();
+    if (g_bar && g_bar->visible()) g_bar->show(false);
     g_candidates.clear();
-    if (g_host.canvas) g_host.canvas->SetFocus();   // 关闭后正文仍可翻页
+    if (g_host.canvas) g_host.canvas->set_focus();   // 关闭后正文仍可翻页
 }
 
-bool goto_is_open() { return g_bar && g_bar->IsShown(); }
+bool goto_is_open() { return g_bar && g_bar->visible(); }
 
 bool goto_input_focused() { return g_bar && g_bar->InputFocused(); }
 
-wxWindow* goto_window() { return g_bar; }
+widgets::Widget* goto_window() { return g_bar; }
 
 void goto_set_text(const std::string& utf8)
 {
@@ -306,8 +305,8 @@ std::string goto_state_dump(const char* tag)
                   static_cast<int>(g_candidates.size()), g_bar ? g_bar->Selected() : -1, spine, pg,
                   total, vp, vt, static_cast<double>(nav_ratio_now()), scroll, docH,
                   book_metrics_active() ? 1 : 0,
-                  g_host.canvas ? g_host.canvas->GetClientSize().GetWidth() : 0,
-                  g_host.canvas ? g_host.canvas->GetClientSize().GetHeight() : 0,
+                  g_host.canvas ? g_host.canvas->client_size().x : 0,
+                  g_host.canvas ? g_host.canvas->client_size().y : 0,
                   static_cast<int>(g_host.active ? g_host.active->verticalLayout.columns.size() : 0),
                   static_cast<double>(g_host.active ? g_host.active->verticalLayout.column_width : 0.0f),
                   static_cast<double>(vertical_page_width()), g_lastRefreshMs,

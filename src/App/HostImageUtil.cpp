@@ -1,4 +1,4 @@
-// host_image_util.cpp —— 见 host_image_util.h。
+// host_image_util.cpp —— 见 host_image_util.height。
 #include "HostImageUtil.h"
 #include <cstring>
 #if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86)
@@ -8,14 +8,15 @@
 
 namespace host_image {
 
-wxImage rgba_to_wx_image(const std::uint8_t* rgba, int w, int h) {
-    wxImage img(w, h);
-    if (!img.IsOk() || !rgba || w <= 0 || h <= 0) return img;
+widgets::Image rgba_to_image(const std::uint8_t* rgba, int w, int h) {
+    if (!rgba || w <= 0 || h <= 0) return widgets::Image();
+    widgets::Image img(w, h);
+    if (!img.ok()) return img;
 
-    // 单遍：先分配 alpha 缓冲（InitAlpha 初始化为 255），随后同一循环写 RGB + Alpha。
-    img.InitAlpha();
-    unsigned char* rgb = img.GetData();
-    unsigned char* alpha = img.GetAlpha();
+    // 单遍：先分配 alpha 缓冲（确保 255 初值），随后同一循环写 RGB + Alpha。
+    img.ensure_alpha();
+    unsigned char* rgb = img.data();
+    unsigned char* alpha = img.alpha();
     if (!rgb || !alpha) return img;
 
     for (int y = 0; y < h; ++y) {

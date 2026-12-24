@@ -1,4 +1,4 @@
-// ThemeManager.cpp — 见 ThemeManager.h。
+// ThemeManager.cpp — 见 ThemeManager.height。
 #include "ThemeManager.h"
 
 #include <utility>

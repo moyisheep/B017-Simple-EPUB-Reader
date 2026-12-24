@@ -1,24 +1,15 @@
-// FontPicker.cpp —— 字体选择：全自绘界面（无 HTML / litehtml）。
+// FontPicker.cpp —— 字体选择：全 SDL3 自绘界面（无 HTML / litehtml）。
 //
-// 搜索框 + 字体列表 + 实时预览 + 覆盖开关 + 确定/取消，全部由 UiKit 绘制；
-// 搜索输入经 1px 原生编辑承接器支持输入法。字体枚举仍走 wx 中性 API
-// （MSW EnumFontFamilies / GTK fontconfig），两平台同源。
+// 搜索框 + 字体列表 + 实时预览 + 覆盖开关 + 确定/取消，全部由 widgets::Canvas 绘制；
+// 搜索输入经 widgets::TextInput 承接 IME。字体族由 plat::list_font_families()
+// （SDL_EnumerateDirectory + FreeType）给出，三平台同源。
 #include "HostInternal.h"
-#include "UiKit.h"
+#include "Draw.h"
 #include "SettingsWindow.h"
 #include "../Platform/Platform.h"   // plat::ui_scale_factor：离屏导出按设备像素分配位图
 
-#include <wx/app.h>
-#include <wx/dcclient.h>
-#include <wx/dcscreen.h>
-#include <wx/dialog.h>
-#include <wx/dcmemory.h>
-#include <wx/fontenum.h>
-#include <wx/image.h>
-#include <wx/sizer.h>
-
 #include <algorithm>
-#include <cmath>   // std::ceil：导出的设备像素尺寸
+#include <cmath>
 #include <cstdlib>
 #include <set>
 #include <string>
@@ -32,54 +23,48 @@ namespace ui_portable {
 
 namespace {
 
-using uikit::U8;
-using uikit::ToU8;
-using uikit::Col;
+using draw::U8;
+using draw::ToU8;
+using draw::Col;
 
 std::string Tr(const char* key, const char* def)
 {
     return std::string(lang::tr_or(key, def));
 }
 
-wxDialog* g_fontDlg = nullptr;
-wxArrayString s_fontFaces;
+widgets::Widget* g_fontDlg = nullptr;
+std::vector<std::wstring> s_fontFaces;
 std::string s_fontQuery;
 std::string s_fontSel;
 
-class FontPickerPanel : public wxPanel {
+std::wstring lower_w(const std::wstring& s)
+{
+    std::wstring out = s;
+    for (wchar_t& c : out)
+        if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+    return out;
+}
+
+class FontPickerPanel : public widgets::Widget {
 public:
-    explicit FontPickerPanel(wxWindow* parent)
-        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxWANTS_CHARS)
-        , caret_([this] { Refresh(false); })
+    explicit FontPickerPanel(widgets::Widget* parent)
+        : widgets::Widget(parent, widgets::Rect(0, 0, 520, 640),
+                          widgets::kWantChars | widgets::kTopLevel | widgets::kBorderNone)
+        , caret_([this] { invalidate(); })
     {
-        SetBackgroundStyle(wxBG_STYLE_PAINT);
         sink_.Bind(this);
         sink_.on_change = [this] { OnQueryChanged(); };
-        sink_.on_key = [this](wxKeyEvent& e) { return OnSinkKey(e); };
+        sink_.on_key = [this](const SDL_Event& e) { return OnSinkKey(e); };
         override_ = g_cfg.body_font_family_override;
-
-        Bind(wxEVT_PAINT, [this](wxPaintEvent&) {
-            // 顶层已有 Skia 后备缓冲；用 PaintDC 按脏矩形裁剪绘制即可。若用
-            // AutoBufferedPaintDC，光标每 530ms 闪烁都会整窗离屏重绘再整窗贴回，
-            // 字体选择窗空闲时也会持续占用 CPU 并卡住输入。
-            wxPaintDC dc(this);
-            RenderTo(dc);
-        });
-        Bind(wxEVT_SIZE, [this](wxSizeEvent& e) { e.Skip(); LayoutForSize(); Refresh(false); });
-        Bind(wxEVT_MOTION, &FontPickerPanel::OnMotion, this);
-        Bind(wxEVT_LEFT_UP, &FontPickerPanel::OnLeftUp, this);
-        Bind(wxEVT_MOUSEWHEEL, &FontPickerPanel::OnWheel, this);
-        Bind(wxEVT_LEAVE_WINDOW, [this](wxMouseEvent&) { hoverRow_ = -1; Refresh(false); });
         Refilter();
     }
 
     void FocusSearch()
     {
-        // 前景=背景：承接器只保留 1px 的字符切片，自身字形与系统 caret 一并隐藏，
-        // 编辑位置由面板自绘光标表达（高 DPI 下系统 caret 会被裁、深色主题下不可见）。
-        sink_.Style(FieldBg(), FieldBg(), uikit::FontPx(design_metrics::kFontControl));
-        sink_.SetInsertion(static_cast<long>(sink_.Value().length()));
-        Refresh(false);
+        // 前景=背景：承接器只保留 1px 的字符切片，编辑位置由面板自绘光标表达。
+        sink_.Style(FieldBg(), FieldBg(), draw::FontPx(design_metrics::kFontControl));
+        sink_.SetInsertion(static_cast<long>(sink_.Value().size()));
+        invalidate();
         UpdateSinkCaret();
         sink_.Focus();
     }
@@ -90,33 +75,81 @@ public:
         OnQueryChanged();
     }
 
-    void RenderForDump(wxDC& dc, const std::string& query)
+    void RenderForDump(draw::Canvas& cv, const std::string& query)
     {
         if (query != "@live") SetQuery(query);   // @live：保留输入框现值（IME 采帧用）
         LayoutForSize();
         hoverRow_ = -1;
-        RenderTo(dc);
+        RenderTo(cv);
+    }
+
+    widgets::Size client_size_hint() const { return client_size(); }
+
+    void on_paint(widgets::Canvas& c) override
+    {
+        draw::Canvas cv(c);
+        RenderTo(cv);
+    }
+
+    bool on_event(const SDL_Event& e) override
+    {
+        switch (e.type) {
+        case SDL_EVENT_WINDOW_RESIZED:
+            LayoutForSize();
+            invalidate();
+            return false;
+        case SDL_EVENT_MOUSE_MOTION: {
+            const widgets::Point p(static_cast<int>(e.motion.x) - rect().x,
+                                   static_cast<int>(e.motion.y) - rect().y);
+            OnMotion(p);
+            return false;
+        }
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            if (e.button.button == SDL_BUTTON_LEFT) {
+                const widgets::Point p(static_cast<int>(e.button.x) - rect().x,
+                                       static_cast<int>(e.button.y) - rect().y);
+                OnLeftUp(p);
+                return true;
+            }
+            return false;
+        case SDL_EVENT_MOUSE_WHEEL: {
+            const widgets::Point p(static_cast<int>(e.wheel.mouse_x) - rect().x,
+                                   static_cast<int>(e.wheel.mouse_y) - rect().y);
+            OnWheel(p, e.wheel.y);
+            return true;
+        }
+        case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+            hoverRow_ = -1;
+            invalidate();
+            return false;
+        default:
+            return false;
+        }
     }
 
 private:
-    int S(int v) const { return static_cast<int>(v * (GetDPI().y > 0 ? GetDPI().y / 96.0 : 1.0) + 0.5); }
+    int S(int v) const
+    {
+        const double f = plat::ui_scale_factor();
+        return static_cast<int>(v * (f > 0.0 ? f : 1.0) + 0.5);
+    }
 
     bool override_ = false;
 
-    wxColour FieldBg() const { return Col(theme::current().window_bg); }
+    widgets::Color FieldBg() const { return Col(theme::current().window_bg); }
 
     void LayoutForSize()
     {
-        const wxSize sz = GetClientSize();
+        const widgets::Size sz = client_size();
         const int m = S(24);
-        searchRect_ = wxRect(m, S(76), std::max(S(100), sz.x - m * 2), S(38));
+        searchRect_ = widgets::Rect(m, S(76), std::max(S(100), sz.x - m * 2), S(38));
         footerH_ = S(76);
-        previewRect_ = wxRect(m, sz.y - footerH_ - S(106), std::max(0, sz.x - m * 2), S(92));
-        listRect_ = wxRect(m, S(130), std::max(0, sz.x - m * 2),
-                           std::max(S(40), previewRect_.y - S(18) - S(130)));
-        checkRect_ = wxRect(m, sz.y - footerH_ + S(8), S(20), S(20));
-        okRect_ = wxRect(sz.x - m - S(92), sz.y - footerH_ + S(4), S(92), S(38));
-        cancelRect_ = wxRect(okRect_.x - S(12) - S(92), okRect_.y, S(92), S(38));
+        previewRect_ = widgets::Rect(m, sz.y - footerH_ - S(106), std::max(0, sz.x - m * 2), S(92));
+        listRect_ = widgets::Rect(m, S(130), std::max(0, sz.x - m * 2),
+                                  std::max(S(40), previewRect_.y - S(18) - S(130)));
+        checkRect_ = widgets::Rect(m, sz.y - footerH_ + S(8), S(20), S(20));
+        okRect_ = widgets::Rect(sz.x - m - S(92), sz.y - footerH_ + S(4), S(92), S(38));
+        cancelRect_ = widgets::Rect(okRect_.x - S(12) - S(92), okRect_.y, S(92), S(38));
         top_ = std::clamp(top_, 0, MaxTop());
     }
 
@@ -126,10 +159,10 @@ private:
 
     void Refilter()
     {
-        const wxString q = U8(s_fontQuery).Lower();
+        const std::wstring q = lower_w(U8(s_fontQuery));
         filtered_.clear();
         for (std::size_t i = 0; i < s_fontFaces.size(); ++i) {
-            if (!q.empty() && !s_fontFaces[i].Lower().Contains(q)) continue;
+            if (!q.empty() && lower_w(s_fontFaces[i]).find(q) == std::wstring::npos) continue;
             filtered_.push_back(static_cast<int>(i));
         }
         top_ = std::clamp(top_, 0, MaxTop());
@@ -158,19 +191,20 @@ private:
         top_ = 0;
         Refilter();
         UpdateSinkCaret();
-        Refresh(false);
+        invalidate();
     }
 
-    bool OnSinkKey(wxKeyEvent& e)
+    bool OnSinkKey(const SDL_Event& e)
     {
-        const int key = e.GetKeyCode();
-        if (key == WXK_UP || key == WXK_DOWN) {
-            MoveSelection(key == WXK_UP ? -1 : 1);
+        if (e.type != SDL_EVENT_KEY_DOWN) return false;
+        const SDL_Keycode key = e.key.key;
+        if (key == SDLK_UP || key == SDLK_DOWN) {
+            MoveSelection(key == SDLK_UP ? -1 : 1);
             return true;
         }
-        if (key == WXK_RETURN || key == WXK_NUMPAD_ENTER) { Apply(); return true; }
-        if (key == WXK_ESCAPE) { Cancel(); return true; }
-        if (key == WXK_TAB) return true;   // 唯一输入位：吞掉 Tab，避免焦点逃逸
+        if (key == SDLK_RETURN || key == SDLK_KP_ENTER) { Apply(); return true; }
+        if (key == SDLK_ESCAPE) { Cancel(); return true; }
+        if (key == SDLK_TAB) return true;   // 唯一输入位：吞掉 Tab，避免焦点逃逸
         return false;
     }
 
@@ -182,74 +216,70 @@ private:
         selPos_ = pos;
         s_fontSel = ToU8(s_fontFaces[static_cast<size_t>(filtered_[static_cast<size_t>(pos)])]);
         EnsureVisible(pos);
-        Refresh(false);
+        invalidate();
     }
 
-    void OnMotion(wxMouseEvent& e)
+    void OnMotion(const widgets::Point& p)
     {
-        const wxPoint p = e.GetPosition();
         int row = -1;
-        if (listRect_.Contains(p)) {
+        if (listRect_.contains(p)) {
             const int idx = top_ + (p.y - listRect_.y) / RowH();
             if (idx >= 0 && idx < static_cast<int>(filtered_.size())) row = idx;
         }
-        if (row != hoverRow_) { hoverRow_ = row; Refresh(false); }
+        if (row != hoverRow_) { hoverRow_ = row; invalidate(); }
 
         const bool hotDone = doneRectHot(p);
-        if (hotDone != doneHot_) { doneHot_ = hotDone; Refresh(false); }
-        e.Skip();
+        if (hotDone != doneHot_) { doneHot_ = hotDone; invalidate(); }
     }
 
-    bool doneRectHot(const wxPoint& p) const
+    bool doneRectHot(const widgets::Point& p) const
     {
-        return okRect_.Contains(p) || cancelRect_.Contains(p) || checkRect_.Contains(p);
+        return okRect_.contains(p) || cancelRect_.contains(p) || checkRect_.contains(p);
     }
 
-    void OnWheel(wxMouseEvent& e)
+    void OnWheel(const widgets::Point& p, float dy)
     {
-        if (listRect_.Contains(e.GetPosition())) {
-            const int delta = e.GetWheelRotation();
-            const int unit = std::max(1, e.GetWheelDelta());
-            const int step = (delta > 0 ? -1 : 1) * std::max(1, std::abs(delta / unit));
-            top_ = std::clamp(top_ + step, 0, MaxTop());
-            Refresh(false);
-        }
+        if (!listRect_.contains(p) || dy == 0.0f) return;
+        const int step = (dy > 0.0f ? -1 : 1) * std::max(1, static_cast<int>(std::lround(std::fabs(dy))));
+        top_ = std::clamp(top_ + step, 0, MaxTop());
+        invalidate();
     }
 
-    void OnLeftUp(wxMouseEvent& e)
+    void OnLeftUp(const widgets::Point& p)
     {
-        const wxPoint p = e.GetPosition();
-        if (okRect_.Contains(p)) { Apply(); return; }
-        if (cancelRect_.Contains(p)) { Cancel(); return; }
-        if (checkRect_.Contains(p)) {
+        if (okRect_.contains(p)) { Apply(); return; }
+        if (cancelRect_.contains(p)) { Cancel(); return; }
+        if (checkRect_.contains(p)) {
             override_ = !override_;
             FocusSearch();
-            Refresh(false);
+            invalidate();
             return;
         }
-        if (searchRect_.Contains(p)) {
-            const wxFont f = uikit::FontPx(design_metrics::kFontControl);
-            wxClientDC dc(this);
-            uikit::Canvas cv(dc);
-            const wxString val = sink_.Value();
+        if (searchRect_.contains(p)) {
+            const widgets::Font f = draw::FontPx(design_metrics::kFontControl);
+            SDL_Surface* scratch = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA32);
+            widgets::Canvas wc(scratch, 1.0);
+            draw::Canvas cv(wc);
+            const std::wstring val = sink_.Value();
             const int x = p.x - searchRect_.x - S(12);
             long best = 0;
             int bestD = 1 << 30;
-            for (long i = 0; i <= static_cast<long>(val.length()); ++i) {
-                const int d = std::abs(cv.Measure(val.Left(static_cast<size_t>(i)), f).x - x);
+            for (long i = 0; i <= static_cast<long>(val.size()); ++i) {
+                const int d = std::abs(cv.Measure(val.substr(0, static_cast<size_t>(i)), f).x - x);
                 if (d < bestD) { bestD = d; best = i; }
             }
+            if (scratch) SDL_DestroySurface(scratch);
             sink_.SetInsertion(best);
             FocusSearch();
             return;
         }
-        if (listRect_.Contains(p)) {
+        if (listRect_.contains(p)) {
             const int idx = top_ + (p.y - listRect_.y) / RowH();
             if (idx >= 0 && idx < static_cast<int>(filtered_.size())) {
                 selPos_ = idx;
                 s_fontSel = ToU8(s_fontFaces[static_cast<size_t>(filtered_[static_cast<size_t>(idx)])]);
                 FocusSearch();   // 搜索框保持输入焦点，点击列表不打断连续过滤
-                Refresh(false);
+                invalidate();
             }
         }
     }
@@ -266,35 +296,29 @@ private:
 
     void Cancel()
     {
-        if (g_fontDlg) g_fontDlg->Close();
+        if (g_fontDlg) g_fontDlg->close();
     }
 
-    void RenderTo(wxDC& dc)
+    void RenderTo(draw::Canvas& cv)
     {
         LayoutForSize();
-        const wxSize sz = GetClientSize();
+        const widgets::Size sz = client_size();
         const theme::ThemeTokens& t = theme::current();
-        uikit::Canvas cv(dc);
-        dc.SetBackground(wxBrush(Col(t.window_bg)));
-        dc.Clear();
+        cv.Rect(widgets::Rect(0, 0, sz.x, sz.y), Col(t.window_bg));
 
         // 标题与统计
-        // Q-42（Gemini 定）：标题 20 px 加粗（原来 uikit::FontPx(design_metrics::kFontTitle,true) 是 16pt ≈ 21px，
-        // 但磅值与 DPI 绑死；改成像素字号 20，与预览同一口径）。
         {
-            wxFont titleFont = uikit::FontPx(design_metrics::kFontSection, true);   // 字号由下面的 SetPixelSize 覆盖
-            titleFont.SetPixelSize(wxSize(0, std::max(12, S(20))));
-            titleFont.MakeBold();
+            widgets::Font titleFont = draw::FontPx(design_metrics::kFontSection, true);
+            titleFont.px = std::max(12, S(20));
             cv.Text(U8(Tr("dlg.font.caption", "字体")), S(24), S(20), titleFont,
                     Col(t.text_primary));
         }
-        const wxString count = wxString::Format(wxT("%d / %d "),
-                                                static_cast<int>(filtered_.size()),
+        const std::wstring count = draw::Format(L"%d / %d ", static_cast<int>(filtered_.size()),
                                                 static_cast<int>(s_fontFaces.size())) +
-                               U8(Tr("dlg.font.available", "可用字体"));
-        const wxFont fSmall = uikit::FontPx(design_metrics::kFontMeta);
-        cv.Text(count, sz.x - S(24) - cv.Measure(count, fSmall).x, S(28),
-                fSmall, Col(t.text_secondary));
+                                   U8(Tr("dlg.font.available", "可用字体"));
+        const widgets::Font fSmall = draw::FontPx(design_metrics::kFontMeta);
+        cv.Text(count, sz.x - S(24) - cv.Measure(count, fSmall).x, S(28), fSmall,
+                Col(t.text_secondary));
 
         DrawSearch(cv, t);
         DrawSearchCaret(cv, t);
@@ -304,202 +328,198 @@ private:
         UpdateSinkCaret();
     }
 
-    void DrawSearch(uikit::Canvas& cv, const theme::ThemeTokens& t)
+    void DrawSearch(draw::Canvas& cv, const theme::ThemeTokens& t)
     {
         cv.Round(searchRect_, S(design_metrics::kRadius8), FieldBg());
-        cv.RoundStroke(searchRect_, S(design_metrics::kRadius8), Col(t.focus_ring), design_metrics::kFocusRingWidth);
-        const wxString val = sink_.Value();
-        const wxFont f = uikit::FontPx(design_metrics::kFontControl);
+        cv.RoundStroke(searchRect_, S(design_metrics::kRadius8), Col(t.focus_ring),
+                       design_metrics::kFocusRingWidth);
+        const std::wstring val = sink_.Value();
+        const widgets::Font f = draw::FontPx(design_metrics::kFontControl);
         const int pad = S(12);
-        const int ty = searchRect_.y + (searchRect_.height - cv.Measure(wxT("X"), f).y) / 2;
+        const int ty = searchRect_.y + (searchRect_.height - cv.Measure(L"X", f).y) / 2;
         if (val.empty()) {
-            cv.Text(U8(Tr("dlg.font.search", "搜索字体…")), searchRect_.x + pad, ty,
-                    f, Col(t.text_secondary));
+            cv.Text(U8(Tr("dlg.font.search", "搜索字体…")), searchRect_.x + pad, ty, f,
+                    Col(t.text_secondary));
         } else {
             const long a = sink_.SelFrom(), b = sink_.SelTo();
             if (a != b) {
-                const int sx = searchRect_.x + pad + cv.Measure(val.Left(std::min<long>(a, b)), f).x;
-                const int ex = searchRect_.x + pad + cv.Measure(val.Left(std::max<long>(a, b)), f).x;
-                cv.Round(wxRect(sx, searchRect_.y + S(6), std::max(1, ex - sx),
-                                searchRect_.height - S(12)), S(design_metrics::kRadius3), Col(t.accent_soft));
+                const int sx = searchRect_.x + pad +
+                               cv.Measure(val.substr(0, static_cast<size_t>(std::min<long>(a, b))), f).x;
+                const int ex = searchRect_.x + pad +
+                               cv.Measure(val.substr(0, static_cast<size_t>(std::max<long>(a, b))), f).x;
+                cv.Round(widgets::Rect(sx, searchRect_.y + S(6), std::max(1, ex - sx),
+                                       searchRect_.height - S(12)),
+                         S(design_metrics::kRadius3), Col(t.accent_soft));
             }
-            cv.Text(uikit::Ellipsize(cv.dc(), val, searchRect_.width - pad * 2),
-                    searchRect_.x + pad, ty, f, Col(t.text_primary));
+            cv.Text(draw::Ellipsize(cv, val, f, searchRect_.width - pad * 2), searchRect_.x + pad, ty, f,
+                    Col(t.text_primary));
         }
     }
 
-    void DrawList(uikit::Canvas& cv, const theme::ThemeTokens& t)
+    void DrawList(draw::Canvas& cv, const theme::ThemeTokens& t)
     {
-        const wxFont f = uikit::FontPx(design_metrics::kFontControl);
-        const wxFont fSel = uikit::FontPx(design_metrics::kFontControl, true);
+        const widgets::Font f = draw::FontPx(design_metrics::kFontControl);
+        const widgets::Font fSel = draw::FontPx(design_metrics::kFontControl, true);
         if (filtered_.empty()) {
-            const wxString msg = U8(Tr("dlg.font.no_match", "没有匹配的字体"));
-            const wxSize ext = cv.Measure(msg, f);
+            const std::wstring msg = U8(Tr("dlg.font.no_match", "没有匹配的字体"));
+            const widgets::Size ext = cv.Measure(msg, f);
             cv.Text(msg, listRect_.x + std::max(0, (listRect_.width - ext.x) / 2),
-                    listRect_.y + std::max(S(8), (listRect_.height - ext.y) / 2),
-                    f, Col(t.text_secondary));
+                    listRect_.y + std::max(S(8), (listRect_.height - ext.y) / 2), f,
+                    Col(t.text_secondary));
             return;
         }
 
-        dc_clip_helper(cv);
         for (int i = top_; i < static_cast<int>(filtered_.size()); ++i) {
             const int y = listRect_.y + (i - top_) * RowH();
-            if (y >= listRect_.GetBottom()) break;
-            const wxRect row(listRect_.x, y, listRect_.width, RowH());
+            if (y >= listRect_.y + listRect_.height) break;
+            const widgets::Rect row(listRect_.x, y, listRect_.width, RowH());
             const bool sel = i == selPos_;
             const bool hot = !sel && i == hoverRow_;
             if (sel) {
-                cv.Round(wxRect(row.x, row.y + S(2), row.width, row.height - S(4)), S(design_metrics::kRadius8), Col(t.accent_soft));
-                cv.Round(wxRect(row.x + S(4), row.y + S(10), S(3), row.height - S(20)), S(3) / 2.0, Col(t.accent));
+                cv.Round(widgets::Rect(row.x, row.y + S(2), row.width, row.height - S(4)),
+                         S(design_metrics::kRadius8), Col(t.accent_soft));
+                cv.Round(widgets::Rect(row.x + S(4), row.y + S(10), S(3), row.height - S(20)),
+                         S(3) / 2.0, Col(t.accent));
             } else if (hot) {
-                cv.Round(wxRect(row.x, row.y + S(2), row.width, row.height - S(4)), S(design_metrics::kRadius8), Col(t.hover_bg));
+                cv.Round(widgets::Rect(row.x, row.y + S(2), row.width, row.height - S(4)),
+                         S(design_metrics::kRadius8), Col(t.hover_bg));
             }
-            const wxString name = s_fontFaces[static_cast<size_t>(filtered_[static_cast<size_t>(i)])];
-            cv.Text(uikit::Ellipsize(cv.dc(), name, row.width - S(40)),
-                    row.x + S(22), row.y + (row.height - cv.Measure(name, f).y) / 2,
-                    sel ? fSel : f, Col(sel ? t.text_primary : t.text_secondary));
+            const std::wstring name = s_fontFaces[static_cast<size_t>(filtered_[static_cast<size_t>(i)])];
+            cv.Text(draw::Ellipsize(cv, name, f, row.width - S(40)), row.x + S(22),
+                    row.y + (row.height - cv.Measure(name, f).y) / 2, sel ? fSel : f,
+                    Col(sel ? t.text_primary : t.text_secondary));
         }
-        cv.dc().DestroyClippingRegion();
 
         // 细滚动条
         if (MaxTop() > 0) {
-            const int x = listRect_.GetRight() + S(4);
+            const int x = listRect_.x + listRect_.width + S(4);
             const int h = listRect_.height;
-            const int thumbH = std::max(S(30), h * VisRows() / std::max(1, static_cast<int>(filtered_.size())));
+            const int thumbH =
+                std::max(S(30), h * VisRows() / std::max(1, static_cast<int>(filtered_.size())));
             const int span = std::max(1, h - thumbH);
             const int ty = listRect_.y + span * top_ / std::max(1, MaxTop());
-            cv.Round(wxRect(x, listRect_.y, S(5), h), S(5) / 2.0, Col(t.track_bg));
-            cv.Round(wxRect(x, ty, S(5), thumbH), S(5) / 2.0, Col(t.border));
+            cv.Round(widgets::Rect(x, listRect_.y, S(5), h), S(5) / 2.0, Col(t.track_bg));
+            cv.Round(widgets::Rect(x, ty, S(5), thumbH), S(5) / 2.0, Col(t.border));
         }
     }
 
-    void dc_clip_helper(uikit::Canvas& cv)
-    {
-        cv.dc().SetClippingRegion(listRect_);
-    }
-
-    void DrawPreview(uikit::Canvas& cv, const theme::ThemeTokens& t)
+    void DrawPreview(draw::Canvas& cv, const theme::ThemeTokens& t)
     {
         cv.Round(previewRect_, S(design_metrics::kRadius12), Col(t.status_bg));
         cv.RoundStroke(previewRect_, S(design_metrics::kRadius12), Col(t.border), 1.0);
 
-        const wxString sample = U8(Tr("dlg.font.preview_text",
+        const std::wstring sample = U8(Tr("dlg.font.preview_text",
             "The quick brown fox jumps over the lazy dog. 0123456789 汉字预览"));
-        // Q-42：预览样字 20 px（与标题同尺）。wxFontInfo 在本仓 shim 里只有 FaceName，
-        // 像素字号走 wxFont::SetPixelSize（SdlCompat sr_base.h:809）。
         const int previewPx = std::max(12, S(20));
-        wxFont f = uikit::FontPx(design_metrics::kFontSection);   // 字号由下面的 SetPixelSize 覆盖
-        f.SetPixelSize(wxSize(0, previewPx));
+        widgets::Font f = draw::FontPx(design_metrics::kFontSection);
+        f.px = previewPx;
         if (!s_fontSel.empty()) {
-            const wxString face = U8(s_fontSel);
-            if (face.length() > 0) {
-                wxFontInfo fi(15);
-                fi.FaceName(face);
-                f = wxFont(fi);
-                f.SetPixelSize(wxSize(0, previewPx));
+            const std::wstring face = U8(s_fontSel);
+            if (!face.empty()) {
+                f.face = face;
+                f.px = previewPx;
             }
         }
         const int pad = S(18);
         const int ty = previewRect_.y + S(16);
-        cv.Text(uikit::Ellipsize(cv.dc(), sample, previewRect_.width - pad * 2),
-                previewRect_.x + pad, ty, f, Col(t.text_primary));
-        const wxFont fName = uikit::FontPx(design_metrics::kFontMeta);
-        const wxString name = s_fontSel.empty()
-            ? U8(Tr("dlg.font.none_selected", "未选择字体"))
-            : U8(s_fontSel);
-        cv.Text(uikit::Ellipsize(cv.dc(), name, previewRect_.width - pad * 2),
-                previewRect_.x + pad, previewRect_.y + previewRect_.height - S(30),
-                fName, Col(t.text_secondary));
+        cv.Text(draw::Ellipsize(cv, sample, f, previewRect_.width - pad * 2), previewRect_.x + pad, ty,
+                f, Col(t.text_primary));
+        const widgets::Font fName = draw::FontPx(design_metrics::kFontMeta);
+        const std::wstring name = s_fontSel.empty() ? U8(Tr("dlg.font.none_selected", "未选择字体"))
+                                                    : U8(s_fontSel);
+        cv.Text(draw::Ellipsize(cv, name, fName, previewRect_.width - pad * 2), previewRect_.x + pad,
+                previewRect_.y + previewRect_.height - S(30), fName, Col(t.text_secondary));
     }
 
-    void DrawFooter(uikit::Canvas& cv, const theme::ThemeTokens& t)
+    void DrawFooter(draw::Canvas& cv, const theme::ThemeTokens& t)
     {
-        const wxFont f = uikit::FontPx(design_metrics::kFontControl);
+        const widgets::Font f = draw::FontPx(design_metrics::kFontControl);
         if (override_) {
             cv.Round(checkRect_, S(design_metrics::kRadius6), Col(t.accent));
-            cv.Checkmark(checkRect_.x, checkRect_.y, checkRect_.width, checkRect_.height,
-                         uikit::OnAccent(t), S(2));
+            cv.Checkmark(checkRect_.x, checkRect_.y, checkRect_.width, checkRect_.height, draw::OnAccent(t),
+                         S(2));
         } else {
             cv.Round(checkRect_, S(design_metrics::kRadius6), Col(t.window_bg));
             cv.RoundStroke(checkRect_, S(design_metrics::kRadius6), Col(t.border_control), 1.2);
         }
-        const wxString label = U8(Tr("dlg.prefs.override_font",
+        const std::wstring label = U8(Tr("dlg.prefs.override_font",
             "覆盖书内字体族（强制使用所选系统字体）"));
-        cv.Text(uikit::Ellipsize(cv.dc(), label, cancelRect_.x - checkRect_.GetRight() - S(24)),
-                checkRect_.GetRight() + S(10),
-                checkRect_.y + (checkRect_.height - cv.Measure(label, f).y) / 2, f,
-                Col(t.text_primary));
+        cv.Text(draw::Ellipsize(cv, label, f, cancelRect_.x - (checkRect_.x + checkRect_.width) - S(24)),
+                checkRect_.x + checkRect_.width + S(10),
+                checkRect_.y + (checkRect_.height - cv.Measure(label, f).y) / 2, f, Col(t.text_primary));
 
         // 取消（描边）
         cv.Round(cancelRect_, S(design_metrics::kRadius8), Col(t.window_bg));
-        cv.RoundStroke(cancelRect_, S(design_metrics::kRadius8), Col(doneHot_ ? t.accent : t.border_control), doneHot_ ? 1.5 : 1.1);
+        cv.RoundStroke(cancelRect_, S(design_metrics::kRadius8),
+                       Col(doneHot_ ? t.accent : t.border_control), doneHot_ ? 1.5 : 1.1);
         {
-            const wxString s = U8(Tr("dlg.cancel", "取消"));
+            const std::wstring s = U8(Tr("dlg.cancel", "取消"));
             cv.Text(s, cancelRect_.x + (cancelRect_.width - cv.Measure(s, f).x) / 2,
-                    cancelRect_.y + (cancelRect_.height - cv.Measure(s, f).y) / 2,
-                    f, Col(t.text_primary));
+                    cancelRect_.y + (cancelRect_.height - cv.Measure(s, f).y) / 2, f, Col(t.text_primary));
         }
         // 确定（强调色）
         cv.Round(okRect_, S(design_metrics::kRadius8), Col(s_fontSel.empty() ? t.track_bg : t.accent));
         {
-            const wxFont fb = uikit::FontPx(design_metrics::kFontControl, true);
-            const wxString s = U8(Tr("dlg.ok", "确定"));
+            const widgets::Font fb = draw::FontPx(design_metrics::kFontControl, true);
+            const std::wstring s = U8(Tr("dlg.ok", "确定"));
             cv.Text(s, okRect_.x + (okRect_.width - cv.Measure(s, fb).x) / 2,
-                    okRect_.y + (okRect_.height - cv.Measure(s, fb).y) / 2,
-                    fb, s_fontSel.empty() ? Col(t.text_secondary) : uikit::OnAccent(t));
+                    okRect_.y + (okRect_.height - cv.Measure(s, fb).y) / 2, fb,
+                    s_fontSel.empty() ? Col(t.text_secondary) : draw::OnAccent(t));
         }
     }
 
     void UpdateSinkCaret()
     {
-        const wxString val = sink_.Value();
-        const long caret = std::clamp<long>(sink_.InsertionPoint(), 0, val.length());
-        const wxString key = val + wxT("\n") + wxString::Format(wxT("%ld"), caret) +
-                             wxString::Format(wxT("\n%d,%d,%d,%d"), searchRect_.x, searchRect_.y,
+        const std::wstring val = sink_.Value();
+        const long caret = std::clamp<long>(sink_.InsertionPoint(), 0, static_cast<long>(val.size()));
+        const std::wstring key = val + L"\n" + draw::Format(L"%ld", caret) +
+                                 draw::Format(L"\n%d,%d,%d,%d", searchRect_.x, searchRect_.y,
                                               searchRect_.width, searchRect_.height);
-        sink_.Style(FieldBg(), FieldBg(), uikit::FontPx(design_metrics::kFontControl));
-        if (key == sinkCaretKey_) return; // 光标闪烁不改位置：避免每次都离屏重绘量宽度
+        sink_.Style(FieldBg(), FieldBg(), draw::FontPx(design_metrics::kFontControl));
+        if (key == sinkCaretKey_) return;   // 光标闪烁不改位置：避免每次都离屏重绘量宽度
         sinkCaretKey_ = key;
-        const wxSize sz = GetClientSize();
+        const widgets::Size sz = client_size();
         if (sz.x <= 0) return;
-        const wxFont f = uikit::FontPx(design_metrics::kFontControl);
-        wxScreenDC dc; // 仅用 GetTextExtent 量宽度，避免 ClientDC 触发整窗离屏渲染
-        uikit::Canvas cv(dc);
-        const int prefix = cv.Measure(val.Left(static_cast<size_t>(caret)), f).x;
+        const widgets::Font f = draw::FontPx(design_metrics::kFontControl);
+        SDL_Surface* scratch = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA32);
+        widgets::Canvas wc(scratch, 1.0);
+        draw::Canvas cv(wc);
+        const int prefix = cv.Measure(val.substr(0, static_cast<size_t>(caret)), f).x;
         const int pad = S(12);
         int x = searchRect_.x + pad + prefix;
-        x = std::clamp(x, searchRect_.x + pad, searchRect_.GetRight() - S(8));
-        const int h = std::max(S(16), cv.Measure(wxT("X"), f).y);
+        x = std::clamp(x, searchRect_.x + pad, searchRect_.x + searchRect_.width - S(8));
+        const int h = std::max(S(16), cv.Measure(L"X", f).y);
         const int y = searchRect_.y + (searchRect_.height - h) / 2;
-        sink_.ShowAt(wxRect(x - 1, y, 1, h));
+        if (scratch) SDL_DestroySurface(scratch);
+        sink_.ShowAt(widgets::Rect(x - 1, y, 1, h));
     }
 
-    void DrawSearchCaret(uikit::Canvas& cv, const theme::ThemeTokens& t)
+    void DrawSearchCaret(draw::Canvas& cv, const theme::ThemeTokens& t)
     {
         const bool focused = sink_.IsFocused();
         caret_.SetActive(focused);
-        const wxString val = sink_.Value();
-        const long caret = std::clamp<long>(sink_.InsertionPoint(), 0, static_cast<long>(val.length()));
-        const wxString key = val + wxT("\n") + wxString::Format(wxT("%ld"), caret);
+        const std::wstring val = sink_.Value();
+        const long caret = std::clamp<long>(sink_.InsertionPoint(), 0, static_cast<long>(val.size()));
+        const std::wstring key = val + L"\n" + draw::Format(L"%ld", caret);
         if (key != caretKey_) {
             caretKey_ = key;
             caret_.Kick();
         }
-        const wxString preedit = sink_.Preedit();
+        const std::wstring preedit = sink_.Preedit();
         const bool composing = !preedit.empty();
         if (!focused || (!caret_.Visible() && !composing)) return;
 
-        const wxFont f = uikit::FontPx(design_metrics::kFontControl);
+        const widgets::Font f = draw::FontPx(design_metrics::kFontControl);
         const int pad = S(12);
-        const int prefix = cv.Measure(val.Left(static_cast<size_t>(caret)), f).x;
+        const int prefix = cv.Measure(val.substr(0, static_cast<size_t>(caret)), f).x;
         int x = searchRect_.x + pad + prefix;
-        x = std::clamp(x, searchRect_.x + pad, searchRect_.GetRight() - S(8));
-        const int h = std::max(S(16), cv.Measure(wxT("X"), f).y);
+        x = std::clamp(x, searchRect_.x + pad, searchRect_.x + searchRect_.width - S(8));
+        const int h = std::max(S(16), cv.Measure(L"X", f).y);
         const int y = searchRect_.y + (searchRect_.height - h) / 2;
         if (composing) {
             // 组字串：下划线标识未提交，插入符顺延到组字光标之后。
-            uikit::DrawPreedit(cv, x, y, preedit, f, Col(t.text_primary), Col(t.accent));
-            x += uikit::PreeditCaretOffset(cv, preedit, sink_.PreeditCaret(), f);
+            draw::DrawPreedit(cv.canvas(), x, y, preedit, f, Col(t.text_primary), Col(t.accent));
+            x += draw::PreeditCaretOffset(cv.canvas(), preedit, sink_.PreeditCaret(), f);
         }
         cv.Line(x, y, x, y + h, Col(t.text_primary), 1.6);
     }
@@ -510,12 +530,12 @@ private:
     int selPos_ = -1;
     int hoverRow_ = -1;
     bool doneHot_ = false;
-    wxRect searchRect_, listRect_, previewRect_, checkRect_, okRect_, cancelRect_;
+    widgets::Rect searchRect_, listRect_, previewRect_, checkRect_, okRect_, cancelRect_;
     int footerH_ = 0;
-    uikit::TextSink sink_;
-    uikit::CaretBlink caret_;
-    wxString caretKey_;
-    wxString sinkCaretKey_;
+    draw::TextSink sink_;
+    draw::CaretBlink caret_;
+    std::wstring caretKey_;
+    std::wstring sinkCaretKey_;
 };
 
 FontPickerPanel* g_fontPanel = nullptr;
@@ -527,66 +547,61 @@ FontPickerPanel* g_fontPanel = nullptr;
 // ---------------------------------------------------------------------------
 void show_font_dialog()
 {
-    if (g_fontDlg) { g_fontDlg->Raise(); return; }
+    if (g_fontDlg) { g_fontDlg->invalidate(); return; }
 
-    wxFontEnumerator enumerator;
-    wxArrayString faces = enumerator.GetFacenames();
-    {
-        std::set<wxString> uniq(faces.begin(), faces.end());
-        faces.assign(uniq.begin(), uniq.end());
-        faces.Sort();
-    }
-    s_fontFaces = faces;
+    std::vector<std::string> faces = plat::list_font_families();
+    s_fontFaces.clear();
+    for (const std::string& f : faces) s_fontFaces.push_back(U8(f));
     s_fontQuery.clear();
 
     s_fontSel.clear();
     for (const char* want : { g_cfg.font_name.c_str(), g_cfg.default_font_name.c_str() }) {
         if (!want || !*want) continue;
-        const int k = s_fontFaces.Index(wxString::FromUTF8(want), false);
-        if (k != wxNOT_FOUND) { s_fontSel = std::string(s_fontFaces[k].utf8_str()); break; }
+        bool hit = false;
+        for (const std::string& f : faces) {
+            if (f == want) { s_fontSel = f; hit = true; break; }
+        }
+        if (hit) break;
     }
 
-    g_fontDlg = new wxDialog(parent_frame(), wxID_ANY,
-        U8(Tr("dlg.font.caption", "字体")), wxDefaultPosition, wxDefaultSize,
-        wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
-    uikit::ApplyAppIcon(g_fontDlg);
-    g_fontDlg->SetSize(g_fontDlg->FromDIP(wxSize(520, 640)));
-    auto* panel = new FontPickerPanel(g_fontDlg);
-    g_fontPanel = panel;
-    auto* root = new wxBoxSizer(wxVERTICAL);
-    root->Add(panel, 1, wxEXPAND);
-    g_fontDlg->SetSizer(root);
-    g_fontDlg->Layout();
-
-    g_fontDlg->Bind(wxEVT_CLOSE_WINDOW, [](wxCloseEvent& e) {
-        g_fontDlg = nullptr;
-        g_fontPanel = nullptr;
-        e.Skip();
-    });
-    g_fontDlg->Centre();
-    g_fontDlg->Show();
-    panel->FocusSearch();
+    auto* dlg = new FontPickerPanel(nullptr);
+    g_fontDlg = dlg;
+    g_fontPanel = dlg;
+    draw::ApplyAppIcon(dlg);
+    const int w = 520, h = 640;
+    SDL_Rect bounds{};
+    const SDL_DisplayID disp = SDL_GetPrimaryDisplay();
+    if (disp != 0 && SDL_GetDisplayUsableBounds(disp, &bounds)) {
+        dlg->set_rect(widgets::Rect(bounds.x + (bounds.w - w) / 2, bounds.y + (bounds.h - h) / 2, w, h));
+    } else {
+        dlg->set_rect(widgets::Rect(0, 0, w, h));
+    }
+    dlg->show(true);
+    dlg->FocusSearch();
 }
 
 bool dump_font_page_png(const std::string& path_utf8, const std::string& query)
 {
     show_font_dialog();
     if (!g_fontPanel) return false;
-    g_fontPanel->GetParent()->Layout();
-    const wxSize sz = g_fontPanel->GetClientSize();
+    const widgets::Size sz = g_fontPanel->client_size_hint();
     if (sz.x <= 0 || sz.y <= 0) return false;
-    // 位图按设备像素分配 + DC 同倍率绘制（同 SettingsWindow::render_page_png 的口径）。
-    // 24 位：GDI 文本绘制不写 alpha，32 位位图存 PNG 后文字/图形会被透明通道吞掉。
+    // 离屏：位图按设备像素分配，用同一份 RenderTo 画上去，再落 PNG。
     const double scale = plat::ui_scale_factor();
-    wxBitmap bmp(static_cast<int>(std::ceil(sz.x * scale)),
-                 static_cast<int>(std::ceil(sz.y * scale)), 24);
-    {
-        wxMemoryDC mdc(bmp);
-        mdc.SetContentScale(scale);
-        g_fontPanel->RenderForDump(mdc, query);
-    }
-    wxImage img = bmp.ConvertToImage();
-    return img.IsOk() && img.SaveFile(U8(path_utf8), wxBITMAP_TYPE_PNG);
+    const int pw = static_cast<int>(std::ceil(sz.x * scale));
+    const int ph = static_cast<int>(std::ceil(sz.y * scale));
+    SDL_Surface* surf = SDL_CreateSurface(pw, ph, SDL_PIXELFORMAT_RGBA32);
+    if (!surf) return false;
+    widgets::Canvas wc(surf, scale);
+    draw::Canvas cv(wc);
+    g_fontPanel->RenderForDump(cv, query);
+    wc.present(surf);
+    widgets::Image img(pw, ph);
+    bool ok = img.ok() && SDL_ConvertPixels(pw, ph, surf->format, surf->pixels, surf->pitch,
+                                           SDL_PIXELFORMAT_RGB24, img.data(), pw * 3);
+    if (ok) ok = img.save_png(path_utf8);
+    SDL_DestroySurface(surf);
+    return ok;
 }
 
 } // namespace ui_portable

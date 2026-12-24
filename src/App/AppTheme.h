@@ -1,4 +1,4 @@
-// AppTheme.h — App 层主题适配器（分层解耦）。
+// AppTheme.height — App 层主题适配器（分层解耦）。
 //
 // 背景（阶段 B）：Core/Theme 原实现直接 extern AppSettings g_cfg 并在 apply 内
 // 回写 theme_id/night_mode/background_color，造成 Core → App 的运行时耦合（分层倒置），

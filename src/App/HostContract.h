@@ -4,7 +4,7 @@
 // B2 宿主契约中间层（docs/wx-crossplatform-plan.md §1.4）
 //
 // 命令面自由函数集合 + 适配器注册接口，跨平台中性：本头不出现 HWND/RECT/
-// WPARAM/LPARAM 等平台类型；异步回调载荷走 NotifyPayload.h 的 notify::Payload。
+// WPARAM/LPARAM 等平台类型；异步回调载荷走 NotifyPayload.height 的 notify::Payload。
 //
 // 分层（方案 §1.2）：
 //   命令层 cmds（COMMON）只调 host::* 自由函数，不直连任一平台宿主实现；
@@ -52,7 +52,7 @@ struct Contract {
     std::function<void(bool)>      set_continuous;
 
     // ---- 标签实例 API（B5：中性契约面；Win 适配器委托 TabManager，
-    //      Linux 适配器对接快照式标签存储。返回值语义对齐 RenderHost.h） ----
+    //      Linux 适配器对接快照式标签存储。返回值语义对齐 RenderHost.height） ----
     std::function<void(const std::vector<std::string>&)> tabs_rebuild;
     std::function<int(const std::string&)>               tabs_add_instance;
     std::function<bool(int)>                             tabs_switch;

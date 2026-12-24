@@ -7,7 +7,8 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
-#include <wx/app.h>   // B-P1-2：worker 进度/完成经 CallAfter 回投 UI 线程
+#include "../Widgets/Widgets.h"
+#include "Draw.h"   // B-P1-2：worker 进度/完成经 App::post 回投 UI 线程
 
 namespace ui_portable {
 
@@ -32,7 +33,7 @@ static void fbs_scan_worker(std::shared_ptr<FbsSession> s, const JobToken& token
                 const auto now = clk::now();
                 if (!more || now - lastPost > std::chrono::milliseconds(100)) {
                     lastPost = now;
-                    wxTheApp->CallAfter([]() { refresh_fullbook_progress(); });
+                    widgets::App::instance().post([]() { refresh_fullbook_progress(); });
                 }
             }
             s->elapsedUs.store(std::chrono::duration_cast<std::chrono::microseconds>(
@@ -53,7 +54,7 @@ static void fbs_scan_worker(std::shared_ptr<FbsSession> s, const JobToken& token
     } catch (...) {
         s->done.store(true);
     }
-    wxTheApp->CallAfter([s]() { finish_fullbook_impl(s); });
+    widgets::App::instance().post([s]() { finish_fullbook_impl(s); });
 }
 
 // ---- moved from wx_portable_host.cpp line 3441 ----
@@ -61,7 +62,7 @@ void run_find_impl()
 {
     if (!g_host.findText || !g_host.findHits) return;
     if (g_host.fbsModeFull) { start_fullbook_impl(); return; }
-    const std::string q = to_lower(std::string(g_host.findText->GetValue().utf8_str()));
+    const std::string q = to_lower(widgets::to_utf8(g_host.findText->Value()));
     g_host.active->hitOffsets.clear();
     g_host.findHits->Clear();
     g_host.active->findSel = -1;
@@ -110,20 +111,20 @@ void refresh_find_state()
         const int total = static_cast<int>(g_host.fbsHits.size());
         const int cur = g_host.findHits ? g_host.findHits->GetSelection() : -1;
         if (total > 0 && cur >= 0 && cur < total) {
-            const wxString fmt = wxString::FromUTF8(std::string(lang::tr("ui.find.count")).c_str());
-            g_host.findCountText = wxString::Format(fmt, cur + 1, total);
+            const std::wstring fmt = widgets::to_wide(std::string(lang::tr("ui.find.count")).c_str());
+            g_host.findCountText = draw::Format(fmt.c_str(), cur + 1, total);
         } else {
             g_host.findCountText.clear();
         }
     } else if (n > 0) {
-        const wxString fmt = wxString::FromUTF8(std::string(lang::tr("ui.find.count")).c_str());
-        g_host.findCountText = wxString::Format(fmt, g_host.active->findSel + 1, n);
+        const std::wstring fmt = widgets::to_wide(std::string(lang::tr("ui.find.count")).c_str());
+        g_host.findCountText = draw::Format(fmt.c_str(), g_host.active->findSel + 1, n);
     } else {
         g_host.findCountText.clear();
     }
     if (g_host.findBar) {
-        g_host.findBar->Refresh(false);
-        if (g_host.findBar->IsShown()) position_find_float();
+        g_host.findBar->invalidate();
+        if (g_host.findBar->visible()) position_find_float();
     }
 }
 
@@ -140,12 +141,12 @@ void jump_to_hit_impl()
     float y = 0.0f, lineH = 0.0f;
     if (!text_offset_y(static_cast<std::uint32_t>(off), y, &lineH)) {
         // 索引未就绪（重排中/空章）：保持原地，不做比例跳动——跳错比不跳更糟。
-        if (g_host.canvas) g_host.canvas->Refresh(false);
+        if (g_host.canvas) g_host.canvas->invalidate();
         return;
     }
     nav_go_anchor(g_host.active->cur_spine, static_cast<double>(y));
     g_host.active->navTargetLineH = static_cast<double>(lineH);
-    if (g_host.canvas) g_host.canvas->Refresh(false);
+    if (g_host.canvas) g_host.canvas->invalidate();
 }
 
 // ---- 搜索结果导航单一出口：n / N（以及 F3 / Shift+F3）都走这里 ----------------
@@ -159,8 +160,8 @@ void jump_to_hit_impl()
 static void find_status_hint(const char* key, int cur, int total)
 {
     if (!key) return;
-    const wxString fmt = wxString::FromUTF8(std::string(lang::tr(key)).c_str());
-    set_status_text(std::string(wxString::Format(fmt, cur, total).utf8_str()));
+    const std::wstring fmt = widgets::to_wide(std::string(lang::tr(key)).c_str());
+    set_status_text(widgets::to_utf8(draw::Format(fmt.c_str(), cur, total)));
 }
 
 void find_next_impl(bool forward)
@@ -180,7 +181,7 @@ void find_next_impl(bool forward)
         if (g_host.findHits) g_host.findHits->SetSelection(next);
         jump_fullbook_hit_impl(next);
         refresh_find_state();
-        const bool barShown = g_host.findBar && g_host.findBar->IsShown();
+        const bool barShown = g_host.findBar && g_host.findBar->visible();
         if (wrapped) find_status_hint("ui.find.wrapped", next + 1, n);
         else if (!barShown) find_status_hint("ui.find.jump_info", next + 1, n);
         return;
@@ -190,7 +191,7 @@ void find_next_impl(bool forward)
         // 没有会话：浮层里有查询词就先跑一次；没有查询词时必须给出可见提示，
         // 不许静默什么都不做（CREW「禁止静默失败路径」）。
         const std::string q = g_host.findText
-                                  ? std::string(g_host.findText->GetValue().utf8_str())
+                                  ? widgets::to_utf8(g_host.findText->Value())
                                   : std::string();
         if (q.empty()) {
             set_status_text(std::string(lang::tr("ui.find.no_session")));
@@ -222,25 +223,25 @@ void refresh_fullbook_progress()
     const int hits = s->hitCount.load();
     if (s->done.load() && s->searcher) {
         if (hits == 0) {
-            g_host.fbsProgressText = wxString::FromUTF8(
+            g_host.fbsProgressText = widgets::to_wide(
                 std::string(lang::tr("ui.find.full_none")).c_str());
         } else {
-            const wxString fmt = wxString::FromUTF8(
+            const std::wstring fmt = widgets::to_wide(
                 std::string(lang::tr("ui.find.done_full")).c_str());
-            g_host.fbsProgressText = wxString::Format(fmt, s->hitChapters.load(), hits);
+            g_host.fbsProgressText = draw::Format(fmt.c_str(), s->hitChapters.load(), hits);
         }
     } else {
-        const wxString fmt = wxString::FromUTF8(
+        const std::wstring fmt = widgets::to_wide(
             std::string(lang::tr("ui.find.scanning")).c_str());
-        g_host.fbsProgressText = wxString::Format(fmt, scanned, total, hits);
+        g_host.fbsProgressText = draw::Format(fmt.c_str(), scanned, total, hits);
     }
-    if (g_host.findBar) g_host.findBar->Refresh(false);
+    if (g_host.findBar) g_host.findBar->invalidate();
 }
 
 // ---- moved from wx_portable_host.cpp line 3549 ----
 void finish_fullbook_impl(std::shared_ptr<FbsSession> session)
 {
-    if (g_host.fbsTimer) g_host.fbsTimer->Stop();
+    if (g_host.fbsTimer) g_host.fbsTimer->stop();
     // 仅当回调属于当前会话才收尾；过期回调（已取消 / 被新扫描取代）直接丢弃。
     if (!session || session != g_host.fbsSession) return;
     // 等 worker 退出，保证随后读 searcher->hits() 时不再有并发写。
@@ -283,7 +284,7 @@ void finish_fullbook_impl(std::shared_ptr<FbsSession> session)
 // ---- moved from wx_portable_host.cpp line 3585 ----
 void cancel_fullbook_impl()
 {
-    if (g_host.fbsTimer) g_host.fbsTimer->Stop();
+    if (g_host.fbsTimer) g_host.fbsTimer->stop();
     auto session = g_host.fbsSession;
     if (session) {
         // 置取消位，worker 在章边界 / step 预算返回后退出循环。
@@ -312,7 +313,7 @@ void start_fullbook_impl()
     cancel_fullbook_impl();
     if (!g_host.active->book) { refresh_find_state(); return; }
 
-    const std::string q = std::string(g_host.findText->GetValue().utf8_str());
+    const std::string q = widgets::to_utf8(g_host.findText->Value());
     if (q.empty()) { refresh_find_state(); return; }
 
     // SIMP-30 §3：没有文本层的书（纯图像页族）给明确语义，而不是"扫完全书 0 命中"。
@@ -322,9 +323,9 @@ void start_fullbook_impl()
         if (g_host.findHits) g_host.findHits->Clear();
         refresh_find_state();
         g_host.fbsCancelVisible = false;
-        g_host.fbsProgressText = wxString::FromUTF8(
+        g_host.fbsProgressText = widgets::to_wide(
             std::string(lang::tr("ui.find.no_text_layer")).c_str());
-        if (g_host.findBar) g_host.findBar->Refresh(false);
+        if (g_host.findBar) g_host.findBar->invalidate();
         position_find_float();
         return;
     }
@@ -366,17 +367,17 @@ void jump_fullbook_hit_impl(int sel)
             nav_go_anchor(g_host.active->cur_spine, static_cast<double>(y));
             g_host.active->navTargetLineH = static_cast<double>(lineH);
         }
-        if (g_host.canvas) g_host.canvas->Refresh(false);
+        if (g_host.canvas) g_host.canvas->invalidate();
     }
 }
 
 // ---- moved from wx_portable_host.cpp line 3650 ----
 bool focus_inside_find()
 {
-    wxWindow* w = wxWindow::FindFocus();
+    widgets::Widget* w = widgets::Widget::focus_widget();
     while (w) {
         if (w == g_host.findBar) return true;
-        w = w->GetParent();
+        w = w->parent();
     }
     return false;
 }
@@ -385,17 +386,15 @@ bool focus_inside_find()
 void position_find_float()
 {
     if (!g_host.findBar || !g_host.canvasWrap) return;
-    const wxSize wrap = g_host.canvasWrap->GetClientSize();
+    const widgets::Size wrap = g_host.canvasWrap->client_size();
     const int margin = 12;
     // A4-8：窄窗下浮层宽度随可用宽度收缩（下限 200），不再按固定宽度外溢被裁切。
     const int w = std::min(384, std::max(200, wrap.x - 2 * margin));
     // DoGetBestSize 依当前状态（进度行/命中列表）变化，wx 会缓存旧值；
     // 不失效缓存时“查询后出现列表”不会把浮层撑高，列表被裁掉。
-    g_host.findBar->InvalidateBestSize();
-    g_host.findBar->SetSize(wxSize(w, g_host.findBar->GetBestSize().GetHeight()));
+    g_host.findBar->set_size(w, g_host.findBar->rect().height);
     const int x = std::max(0, wrap.x - w - margin);
-    g_host.findBar->Move(wxPoint(x, margin));
-    g_host.findBar->Raise();  // 游离于 sizer 之外，确保浮层压在画布/滚动条之上
+    g_host.findBar->set_position(x, margin);
 }
 
 // ---- moved from wx_portable_host.cpp line 3674 ----
@@ -404,9 +403,9 @@ void close_find_bar_impl()
     // v7：收起浮层**不清命中集**——n/N 在浮层关闭后仍要在同一会话里前后跳。
     // 在扫的全书扫描也让它跑完（结果对关闭后的导航同样有效）；换书、换查询、
     // 切标签三条路径会显式 cancel_fullbook_impl() 清场。
-    if (g_host.findFocusTimer) g_host.findFocusTimer->Stop();
-    if (g_host.findBar) g_host.findBar->Hide();
-    if (g_host.canvas) g_host.canvas->SetFocus();
+    if (g_host.findFocusTimer) g_host.findFocusTimer->stop();
+    if (g_host.findBar) g_host.findBar->show(false);
+    if (g_host.canvas) g_host.canvas->set_focus();
 }
 
 } // namespace ui_portable

@@ -79,7 +79,9 @@ std::string make_hex(std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_
 // 选择几何按字形 advance 精确换算（IMetrics::text_advance_prefix），与绘制同口径。
 struct TextRun {
     std::string          text;
-    float                x = 0, y = 0, w = 0, h = 0;
+    float                x = 0, y = 0;
+    union { float w = 0; float width; };
+    union { float h = 0; float height; };
     litehtml::uint_ptr   font = 0;
 };
 
@@ -130,8 +132,8 @@ public:
             run.text = text;
             run.x = static_cast<float>(opt.pos.x);
             run.y = static_cast<float>(opt.pos.y);
-            run.w = static_cast<float>(opt.pos.width);
-            run.h = static_cast<float>(opt.pos.height);
+            run.width = static_cast<float>(opt.pos.width);
+            run.height = static_cast<float>(opt.pos.height);
             run.font = opt.font;
             runs_->push_back(std::move(run));
         }
@@ -991,8 +993,8 @@ int HtmlDocumentView::run_at(int x, int y) const
     float best_score = 1e30f;
     for (int i = 0; i < static_cast<int>(impl_->runs.size()); ++i) {
         const TextRun& r = impl_->runs[static_cast<std::size_t>(i)];
-        const float vy = (dy < r.y) ? (r.y - dy) : (dy > r.y + r.h ? dy - (r.y + r.h) : 0.0f);
-        const float vx = (dx < r.x) ? (r.x - dx) : (dx > r.x + r.w ? dx - (r.x + r.w) : 0.0f);
+        const float vy = (dy < r.y) ? (r.y - dy) : (dy > r.y + r.height ? dy - (r.y + r.height) : 0.0f);
+        const float vx = (dx < r.x) ? (r.x - dx) : (dx > r.x + r.width ? dx - (r.x + r.width) : 0.0f);
         // 垂直距离权重更高：同一行优先，跨行取最近的上下行。
         const float score = vy * 8.0f + vx;
         if (score < best_score) { best_score = score; best = i; }
@@ -1004,7 +1006,7 @@ std::size_t HtmlDocumentView::byte_at(int run_index, int x) const
 {
     if (run_index < 0 || run_index >= static_cast<int>(impl_->runs.size())) return 0;
     const TextRun& r = impl_->runs[static_cast<std::size_t>(run_index)];
-    const float local = std::clamp(static_cast<float>(x) - r.x, 0.0f, std::max(0.0f, r.w));
+    const float local = std::clamp(static_cast<float>(x) - r.x, 0.0f, std::max(0.0f, r.width));
     std::size_t byte = 0;
     while (byte < r.text.size()) {
         std::size_t next = byte + 1;
@@ -1131,12 +1133,12 @@ void HtmlDocumentView::draw_selection_highlight()
         const std::size_t end = (i == last_run) ? std::min(last_byte, r.text.size()) : r.text.size();
         if (end < start) continue;
         const float x0 = r.x + ((i == first_run) ? prefix(i, start) : 0.0f);
-        const float x1 = r.x + ((i == last_run) ? prefix(i, end) : r.w);
+        const float x1 = r.x + ((i == last_run) ? prefix(i, end) : r.width);
         litehtml::background_layer layer;
         layer.border_box.x = litehtml::pixel_t(x0);
         layer.border_box.y = litehtml::pixel_t(r.y - scroll);
         layer.border_box.width = litehtml::pixel_t(std::max(1.0f, x1 - x0));
-        layer.border_box.height = litehtml::pixel_t(r.h);
+        layer.border_box.height = litehtml::pixel_t(r.height);
         impl_->target->draw_solid_fill(layer, color);
     }
 }

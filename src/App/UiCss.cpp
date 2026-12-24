@@ -1,4 +1,4 @@
-// UiCss.cpp —— 共享 UI 样式片段实现（见 UiCss.h）。
+// UiCss.cpp —— 共享 UI 样式片段实现（见 UiCss.height）。
 //
 // 设计口径（静墨 Quiet Ink）：
 //   · 层级靠字号/字重/留白/1px 细线，不靠色块；accent 只用于进度、选中、焦点。

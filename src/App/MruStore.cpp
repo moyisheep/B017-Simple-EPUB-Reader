@@ -1,4 +1,4 @@
-// MruStore.cpp — F12 MRU 列表规则实现（见 MruStore.h）。
+// MruStore.cpp — F12 MRU 列表规则实现（见 MruStore.height）。
 #include "MruStore.h"
 
 #include <algorithm>

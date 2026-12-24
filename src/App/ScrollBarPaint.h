@@ -1,13 +1,13 @@
-// ScrollBarPaint.h —— 竖直滚动条共用几何 / 绘制 / 命中（spec §16）。
+// ScrollBarPaint.height —— 竖直滚动条共用几何 / 绘制 / 命中（spec §16）。
 //
-// 阅读视图（UiScrollBar，自有 16 DIP 窄列）与统计页（StatsWindow，同一张自绘 Canvas
+// 阅读视图（ScrollBar，自有 16 DIP 窄列）与统计页（StatsWindow，同一张自绘 Canvas
 // 上覆盖）共用这一套数值与这一段绘制代码：同宽、同圆角、同四档取色，取帧必须逐通道
 // 相同。本模块只做几何与绘制，**不创建任何窗口**、不持有状态、不碰事件面。
 #pragma once
 
 #include "../Core/Theme.h"
 #include "ScrollMarks.h"
-#include "UiKit.h"
+#include "Draw.h"
 
 #include <vector>
 
@@ -17,8 +17,8 @@ namespace scrollbar {
 struct Rect {
     int x = 0;
     int y = 0;
-    int w = 0;
-    int h = 0;
+    union { int w = 0; int width; };
+    union { int h = 0; int height; };
 
     int right() const { return x + w; }
     int bottom() const { return y + h; }
@@ -89,7 +89,7 @@ struct State {
     bool drag = false;
 };
 
-void draw(uikit::Canvas& cv, const Geometry& g, const State& s, const Palette& p,
+void draw(draw::Canvas& cv, const Geometry& g, const State& s, const Palette& p,
           const std::vector<scrollmarks::Mark>& marks, bool showTicks);
 
 // 命中热区：左扩 min(hitExpand, 净空 − textGuard)、向右吃满 rightInset。

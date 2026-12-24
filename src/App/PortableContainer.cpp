@@ -31,7 +31,7 @@ void cleanup_legacy_font_cache()
 }
 
 
-// ---- 图片预取子系统（自 PortableContainer.h 搬家，功能不变） ----
+// ---- 图片预取子系统（自 PortableContainer.height 搬家，功能不变） ----
 // UI 线程调用：后台解码 src 像素放入暂存（并发上限 2、暂存上限 4 张）。
 void PortableContainer::prefetch_image(const char* src) {
     if (!src || !*src || !book_ || !pf_) return;
@@ -161,8 +161,8 @@ bool PortableContainer::take_prefetched(const std::string& key) {
     }
     if (rgba.empty() || w <= 0 || h <= 0) return false;
     DecodedImg img;
-    img.w = w;
-    img.h = h;
+    img.width = w;
+    img.height = h;
     img.decoded_target = target;
     img.rgba = std::move(rgba);
     img_put(key, std::move(img));

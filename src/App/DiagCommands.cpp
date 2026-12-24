@@ -28,10 +28,7 @@
 #include <string>
 #include <vector>
 
-#include <wx/app.h>
-#include <wx/event.h>
-#include <wx/image.h>
-#include <wx/utils.h>
+#include "../Widgets/Widgets.h"
 
 // 宿主内部 API（g_host / settings_dir / scroll_by …）都在 ui_portable 命名空间里，
 // 与 TestHooks.cpp 同口径。
@@ -67,7 +64,7 @@ std::string shot_path(const std::string& name)
 void pump_events(int rounds = 1)
 {
     for (int i = 0; i < rounds; ++i) {
-        if (wxTheApp) wxTheApp->Yield(true);
+        widgets::App::instance().yield();
     }
 }
 
@@ -142,7 +139,7 @@ Reply cmd_book_open(const std::vector<std::string>& args)
                                   "\nspine=" + std::to_string(a->cur_spine));
         }
         pump_events();
-        wxMilliSleep(10);
+        SDL_Delay(10);
     }
     return Reply::error("book.open 已受理但 20 s 内未就绪：" + path +
                         "（book/doc 仍为空，检查 lastError）");
@@ -157,21 +154,21 @@ Reply cmd_view_screenshot(const std::vector<std::string>& args)
     if (!a || !a->target) return Reply::error("view.screenshot 当前没有画布（未开书？）");
     const std::string out = shot_path(name);
     if (g_host.canvas) {
-        g_host.canvas->Refresh(false);
+        g_host.canvas->invalidate();
         pump_events();
     }
     // 优先落屏帧（用户所见，含选区高亮）；基帧无效时回落离屏目标。
     sync_display_frame(a);
-    const wxImage& win = a->displayFrame;
+    const widgets::Image& win = a->displayFrame;
     bool ok = false;
     std::string src;
     int width = 0, height = 0;
-    if (a->baseFrameValid && win.Ok() && win.GetData()) {
-        ok = win.SaveFile(wxString::FromUTF8(out.c_str()), wxBITMAP_TYPE_PNG);
+    if (a->baseFrameValid && win.ok() && win.data()) {
+        ok = win.save_png(out);
         if (ok) {
             src = "window";
-            width = win.GetWidth();
-            height = win.GetHeight();
+            width = win.width();
+            height = win.height();
         }
     }
     if (!ok) {
@@ -239,15 +236,31 @@ Reply cmd_input_click(const std::vector<std::string>& args)
     if (!g_host.canvas) return Reply::error("input.click 当前没有画布（未开书？）");
     const int x = std::atoi(args[0].c_str());
     const int y = std::atoi(args[1].c_str());
-    auto* handler = g_host.canvas->GetEventHandler();
-    if (!handler) return Reply::error("input.click 画布没有事件处理器");
-    wxMouseEvent down(wxEVT_LEFT_DOWN);
-    down.SetPosition(wxPoint(x, y));
-    down.m_leftDown = true;
-    handler->ProcessEvent(down);
-    wxMouseEvent up(wxEVT_LEFT_UP);
-    up.SetPosition(wxPoint(x, y));
-    handler->ProcessEvent(up);
+    SDL_Window* win = g_host.canvas->sdl_window();
+    if (!win) return Reply::error("input.click 画布没有 SDL 窗口");
+    const widgets::Rect cr = g_host.canvas->rect();
+    const SDL_WindowID wid = SDL_GetWindowID(win);
+    SDL_Event ev{};
+    ev.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    ev.button.timestamp = SDL_GetTicksNS();
+    ev.button.windowID = wid;
+    ev.button.button = SDL_BUTTON_LEFT;
+    ev.button.down = true;
+    ev.button.clicks = 1;
+    ev.button.x = static_cast<float>(cr.x + x);
+    ev.button.y = static_cast<float>(cr.y + y);
+    SDL_PushEvent(&ev);
+    pump_events();
+    SDL_Event up{};
+    up.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    up.button.timestamp = SDL_GetTicksNS();
+    up.button.windowID = wid;
+    up.button.button = SDL_BUTTON_LEFT;
+    up.button.down = false;
+    up.button.clicks = 1;
+    up.button.x = static_cast<float>(cr.x + x);
+    up.button.y = static_cast<float>(cr.y + y);
+    SDL_PushEvent(&up);
     pump_events();
     if (g_host.active) scroll_trace_record(3, static_cast<float>(g_host.active->scroll_y), x, y);
     return Reply::success("x=" + std::to_string(x) + "\ny=" + std::to_string(y) + "\n" + active_state());
@@ -258,12 +271,12 @@ Reply cmd_find_query(const std::vector<std::string>& args)
     if (args.empty() || args[0].empty()) return Reply::error("find.query 需要 1 个参数：查询词");
     open_find_bar();
     if (!g_host.findText) return Reply::error("find.query 查找框没有创建出来（宿主状态异常）");
-    g_host.findText->SetValue(wxString::FromUTF8(args[0]));
+    g_host.findText->SetValue(widgets::to_wide(args[0]));
     run_find_impl();
     int hits = -1;
     for (int i = 0; i < 200; ++i) {
         pump_events();
-        wxMilliSleep(10);
+        SDL_Delay(10);
         if (g_host.findHits && g_host.findHits->Queried()) {
             hits = g_host.findHits->Count();
             break;
@@ -282,7 +295,7 @@ Reply cmd_export_png(const std::vector<std::string>& args)
     if (!a || !a->target) return Reply::error("export.png 当前没有离屏画布（未开书？）");
     const std::string out = shot_path(name);
     if (g_host.canvas) {
-        g_host.canvas->Refresh(false);
+        g_host.canvas->invalidate();
         pump_events();
     }
     if (!a->target->save_png(out)) return Reply::error("export.png 写 PNG 失败：" + out);

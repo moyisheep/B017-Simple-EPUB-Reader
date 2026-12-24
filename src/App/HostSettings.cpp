@@ -2,8 +2,7 @@
 // 改设置页逻辑时只重编本文件，不重编 HostContract 的渲染/滚动/开书管线。
 #include "HostInternal.h"
 
-#include <wx/app.h>
-#include <wx/utils.h>
+#include "../Widgets/Widgets.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -31,18 +30,56 @@ int effect_bits_to_legacy(reading::StateMask changed);
 
 // ---- 布局/刷新 ----
 
+namespace {
+
+// 根树手工布局（替代原 wxBoxSizer 链）：帧 → 根面板 → 标签条 / 分栏宿主 / 状态栏，
+// 分栏宿主内再排目录与「画布 + 纵向滚动条」。
+void layout_host_tree() {
+    if (!g_host.splitter) return;
+    widgets::Widget* root = g_host.splitter->parent();
+    if (!root) return;
+    widgets::Widget* frameW = root->parent();
+    const widgets::Size sz = frameW ? frameW->rect().size() : root->rect().size();
+    if (sz.x <= 0 || sz.y <= 0) return;
+    root->set_rect(widgets::Rect(0, 0, sz.x, sz.y));
+    int y = 0;
+    if (g_host.tabStrip && g_host.tabStrip->visible()) {
+        const int th = g_host.tabStrip->rect().h > 0 ? g_host.tabStrip->rect().h : 34;
+        g_host.tabStrip->set_rect(widgets::Rect(0, 0, sz.x, th));
+        y = th;
+    }
+    const int sh = (g_host.statusRow && g_host.statusRow->visible()) ? g_host.statusRow->rect().h : 0;
+    g_host.splitter->set_rect(widgets::Rect(0, y, sz.x, std::max(0, sz.y - y - sh)));
+    if (g_host.statusRow && sh > 0) g_host.statusRow->set_rect(widgets::Rect(0, sz.y - sh, sz.x, sh));
+    if (g_host.canvasWrap) {
+        const widgets::Size ws = g_host.canvasWrap->rect().size();
+        const int sbw = (g_host.vscroll && g_host.vscroll->visible()) ? g_host.vscroll->rect().w : 0;
+        if (g_host.canvas) g_host.canvas->set_rect(widgets::Rect(0, 0, std::max(0, ws.x - sbw), ws.y));
+        if (g_host.vscroll) g_host.vscroll->set_rect(widgets::Rect(ws.x - sbw, 0, sbw, ws.y));
+    }
+    g_host.splitter->Layout();
+}
+
+}  // namespace
+
 void layout_host() {
-    const wxSize canvasBefore = g_host.canvas ? g_host.canvas->GetClientSize() : wxSize(0, 0);
+    // 重入保护：set_rect 会同步回调 on_size_changed（画布 resize → update_viewport_geometry
+    // → sync_nav → update_status_context → apply_status_visibility → layout_host），
+    // 不设闸这里会无限递归（实测启动即栈溢出 0xC00000FD）。
+    static bool inLayout = false;
+    if (inLayout) return;
+    struct Guard { bool& f; ~Guard() { f = false; } } guard{inLayout};
+    inLayout = true;
+    layout_host_tree();
+    const widgets::Size canvasBefore = g_host.canvas ? g_host.canvas->client_size() : widgets::Size(0, 0);
     const float scrollBefore = g_host.active ? g_host.active->scroll_y : 0.0f;
     apply_toc_visibility();          // 目录三态：收起 / <680 DIP 整宽覆盖 / ≥680 并排
     toc_sync_overlay_geometry();     // 覆盖态：目录铺满内容区（非覆盖态无操作）
-    if (g_host.tabs && g_host.tabs->GetParent())
-        g_host.tabs->GetParent()->Layout();
     if (g_host.splitter) g_host.splitter->Layout();
     // 画布几何没变就不重排：窄窗覆盖层显示/收起正是这种（目录不吃宽度），
     // 而 render_current_chapter 末尾的 apply_pending_anchor() 会把 scroll_y 重新
     // 锚到上一次记录的锚点——实测收起目录把 1200 拉回 808。只补一帧并还原位置。
-    const wxSize canvasAfter = g_host.canvas ? g_host.canvas->GetClientSize() : wxSize(0, 0);
+    const widgets::Size canvasAfter = g_host.canvas ? g_host.canvas->client_size() : widgets::Size(0, 0);
     if (canvasBefore == canvasAfter) {
         if (g_host.active) g_host.active->scroll_y = scrollBefore;
         update_viewport_geometry();
@@ -52,7 +89,7 @@ void layout_host() {
 }
 
 void refresh_view() {
-    if (g_host.canvas) g_host.canvas->Refresh(false);
+    if (g_host.canvas) g_host.canvas->invalidate();
 }
 
 // ---- 状态栏 ----
@@ -82,8 +119,8 @@ void apply_status_visibility()
     // 都关掉，它也要有地方显示**，所以不再用「有没有可见字段」决定整条显隐；
     // 字段全关时行二整行收起、高度回落到单行（见 StatusBarView::ApplyHeight）。
     const bool show = !g_fullscreen_mode && g_cfg.displayStatusBar;
-    g_host.statusRow->Show(show);
-    if (auto* par = g_host.statusRow->GetParent()) par->Layout();
+    g_host.statusRow->show(show);
+    layout_host();
 }
 
 // ---- 主题 ----
@@ -91,10 +128,7 @@ void apply_status_visibility()
 void apply_panel_theme() {
     const theme::ThemeTokens& tk = theme::current();
     if (g_host.toc) g_host.toc->ApplyTheme();
-    if (g_host.canvasWrap) {
-        g_host.canvasWrap->SetBackgroundColour(rgba8(tk.window_bg));
-        g_host.canvasWrap->Refresh(false);
-    }
+    if (g_host.canvasWrap) g_host.canvasWrap->invalidate();
 }
 
 // 夜间图片亮度增益（0..255）：跟随主题——亮色主题下任何档位都原样，暗色主题按用户档位压暗。
@@ -193,8 +227,8 @@ static int on_settings_control_change_impl(const std::string& id, bool on)
     } else if (id == "displayScrollBar") {
         g_cfg.displayScrollBar = on;
         if (g_host.vscroll) {
-            g_host.vscroll->Show(on);
-            if (auto* par = g_host.vscroll->GetParent()) par->Layout();
+            g_host.vscroll->show(on);
+            layout_host();
         }
     } else if (id == "tooltipCtrlHover") {
         g_cfg.tooltipCtrlHover = on;
@@ -545,7 +579,7 @@ void open_data_dir()
     if (dir.empty()) return;
     std::string url = "file:///" + dir;
     for (char& ch : url) if (ch == '\\') ch = '/';
-    wxLaunchDefaultBrowser(wxString::FromUTF8(url.c_str()));
+    SDL_OpenURL(url.c_str());
 }
 
 // ============================================================

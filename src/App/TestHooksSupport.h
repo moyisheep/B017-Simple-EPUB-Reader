@@ -3,7 +3,7 @@
 #include "KeyMap.h"   // SIMP-34：键位表取证钩子按同一张表解析
 #include "FlowPlan.h"
 #include "HostImageUtil.h"
-#include "UiKit.h"          // uikit::ToU8（IME 钩子回写文本值）
+#include "Draw.h"          // draw::ToU8（IME 钩子回写文本值）
 #include "../Book/TextUtil.h"
 #include <atomic>   // 状态 dump 的采样序号（只增，让读端能判断是否读到旧文件）
 #include "../Platform/Platform.h"   // plat::ui_scale_factor：子窗口采帧按设备像素分配位图
@@ -13,7 +13,7 @@
 #include "GotoCommands.h"   // Ctrl+G 跳转条：真实输入/回车路径 + 状态断言
 #include "SettingsWindow.h"
 #include "StatsWindow.h"
-#include "UiMenuBar.h"
+#include "MenuBar.h"
 #include "../Engine/FootnoteNotes.h"
 #include "../Render/SdlBackend.h"   // render::run_text_bench：文本单价分解探针
 #include "../Render/SdlFont.h"      // take_glyph_raster_stats：首绘长帧的栅格化分段
@@ -31,23 +31,27 @@
 #include <sstream>
 #include <functional>
 #include <thread>
-#include <wx/app.h>
-#include <wx/dcclient.h>
-#include <wx/dcmemory.h>
-#include <wx/dcscreen.h>
-#include <wx/image.h>
+#include "../Widgets/Widgets.h"
 
 
-// UiMenuBar.cpp 提供：当前弹层链根/最深层窗口（MSW wxPopupWindow 不进
-// wxTopLevelWindows，测试钩子无法枚举，只能直取）。
-// **注意**：UiMenuBar.cpp 整体不在 ui_portable 命名空间里（文件内只有 uimenu 与匿名
+// MenuBar.cpp 提供：当前弹层链根/最深层的控件（弹层不进顶层窗口表，
+// 测试钩子无法枚举，只能直取）。
+// **注意**：MenuBar.cpp 整体不在 ui_portable 命名空间里（文件内只有 uimenu 与匿名
 // namespace），所以这个定义是全局符号 —— 声明必须留在全局作用域，否则链接期
 // 会去找 ui_portable::uimenu_test_popup 而 LNK2019。
-wxWindow* uimenu_test_popup(bool deepest);
+widgets::Widget* uimenu_test_popup(bool deepest);
 
 // SIMP-34 重构：TestHooks.cpp 按区段拆分后，被多个 TU 共用的东西集中声明在这里。
 // **只声明，不定义**：6 个采帧/统计助手仍定义在 TestHooks.cpp，定义体一字未改
 // （原先在文件内匿名 namespace 里，拆开后需要外部链接供各区段 TU 使用）。
+
+namespace testhooks {
+
+// 合成 SDL 鼠标 / 键盘事件并投递给目标控件（坐标是控件内 DIP）。
+void send_mouse(widgets::Widget* t, Uint32 type, int x, int y, bool leftDown = false);
+void send_key(widgets::Widget* t, SDL_Keycode key, unsigned mods = 0);
+
+} // namespace testhooks
 
 namespace ui_portable {
 

@@ -1,4 +1,4 @@
-// HomePanel.h —— 主页自绘面板（设计系统 v2，零 HTML/零 litehtml）。
+// HomePanel.height —— 主页自绘面板（设计系统 v2，零 HTML/零 litehtml）。
 //
 // 口径（数值唯一来源 `docs/design-spec-v1.md` §3 §4，Gemini Helium 定稿）：
 //   1. 版心 880（含左右 48）/ 窄窗 480（含左右 20）；报头 60 高、下 1 DIP hairline；
@@ -12,12 +12,12 @@
 // 与 HTML 模板版（Panels.cpp compose_homepage_html）同源，仅呈现端不同。
 #pragma once
 
-#include <wx/wx.h>
+#include "../Widgets/Widgets.h"
 
 #include <string>
 #include <vector>
 
-#include "UiKit.h"
+#include "Draw.h"
 
 namespace home {
 
@@ -94,7 +94,7 @@ struct Data {
 
 // 书脊书名截断前去掉尾部的悬空开括号/标点（`（「『《〈【( [ {` 与空格），
 // 避免出现「三体全集（十周年…」这种行末挂半个括号的观感。钩子直接调它做用例。
-wxString trim_open_tail(const wxString& in);
+std::wstring trim_open_tail(const std::wstring& in);
 
 // 聚合主页数据（统计/书目 → 呈现层模型）。成本 = 一次 stats_load，调用方按需缓存。
 Data load_data();
@@ -111,23 +111,23 @@ public:
     int Measure(int width, int height, double scale);
     // 绘制到 dc：窗口 DC 的 area 是设计 DIP（本后端画布 DC 已按 DPI 缩放），
     // 离屏物理位图则 area 是物理像素、scale 是折算倍率；scroll 为纵向滚动量（DIP）。
-    void Paint(wxDC& dc, const wxRect& area, float scroll, double scale);
+    void Paint(widgets::Canvas& c, const widgets::Rect& area, float scroll, double scale);
     int ContentHeight() const { return m_contentH; }
 
     // 钩子取证：版式盒（设计像素，未含滚动）。
-    const wxRect& geom_title() const { return m_title; }
-    const wxRect& geom_go() const { return m_go; }
-    const wxRect& geom_open_link() const { return m_openLink; }
-    const wxRect& geom_meta() const { return m_meta; }
-    const wxRect& geom_summary() const { return m_summary; }
-    wxRect geom_row(int i) const { return (i >= 0 && i < 8) ? m_rows[i] : wxRect(); }
-    const wxRect& geom_card() const { return m_card; }
-    const wxRect& geom_shelf_rule() const { return m_sideFootRule; }
-    const wxRect& geom_progress() const { return m_progress; }
+    const widgets::Rect& geom_title() const { return m_title; }
+    const widgets::Rect& geom_go() const { return m_go; }
+    const widgets::Rect& geom_open_link() const { return m_openLink; }
+    const widgets::Rect& geom_meta() const { return m_meta; }
+    const widgets::Rect& geom_summary() const { return m_summary; }
+    widgets::Rect geom_row(int i) const { return (i >= 0 && i < 8) ? m_rows[i] : widgets::Rect(); }
+    const widgets::Rect& geom_card() const { return m_card; }
+    const widgets::Rect& geom_shelf_rule() const { return m_sideFootRule; }
+    const widgets::Rect& geom_progress() const { return m_progress; }
     // 书脊两排文字（书名 / 作者·时长）的矩形，供钩子断言"矩形在书脊内且互不重叠"。
-    wxRect geom_cover_name(int i) const { return (i >= 0 && i < 4) ? m_coverName[i] : wxRect(); }
-    wxRect geom_cover_meta(int i) const { return (i >= 0 && i < 4) ? m_coverMeta[i] : wxRect(); }
-    wxRect geom_cover_fill(int i) const { return (i >= 0 && i < 4) ? m_coverFill[i] : wxRect(); }
+    widgets::Rect geom_cover_name(int i) const { return (i >= 0 && i < 4) ? m_coverName[i] : widgets::Rect(); }
+    widgets::Rect geom_cover_meta(int i) const { return (i >= 0 && i < 4) ? m_coverMeta[i] : widgets::Rect(); }
+    widgets::Rect geom_cover_fill(int i) const { return (i >= 0 && i < 4) ? m_coverFill[i] : widgets::Rect(); }
 
     // 命中测试：客户端物理像素坐标；无命中返回 kActNone。
     int Hit(int x, int y) const;
@@ -139,9 +139,9 @@ public:
     int StepSelection(int step) const;
 
 private:
-    void Layout(uikit::Canvas& cv, int width, int height, double draw_scale,
+    void Layout(draw::Canvas& cv, int width, int height, double draw_scale,
                 double metrics_scale);
-    void Draw(uikit::Canvas& cv, int dx, int dy) const;
+    void Draw(draw::Canvas& cv, int dx, int dy) const;
 
     Data m_data;
     bool m_built = false;
@@ -156,21 +156,21 @@ private:
     float m_scroll = 0.0f;   // 最近一次绘制的滚动量（命中测试换算用）
 
     // 版式盒（设计像素、未含滚动）。
-    wxRect m_mark, m_wordmark, m_tagline;
-    wxRect m_nav[4];
+    widgets::Rect m_mark, m_wordmark, m_tagline;
+    widgets::Rect m_nav[4];
     int m_mastRuleY = 0;
-    wxRect m_card;
-    wxRect m_continueHit, m_title, m_meta, m_go, m_pct;
+    widgets::Rect m_card;
+    widgets::Rect m_continueHit, m_title, m_meta, m_go, m_pct;
     bool m_titleTwoLines = false;   // 书名是否已在版式里换成两行（评审 1）
     // 续读卡书名折行结果（Layout 里按当前宽度算好，Draw 直接画，避免两处测量不一致）。
-    wxRect m_summary, m_openLink;          // 按钮下方摘要行 / 次要入口「打开文件」
-    wxRect m_progress;                     // 已读进度行
-    wxRect m_sideFootRule;   // 书架基线
-    wxRect m_rows[8];                      // 右列「最近阅读」书名行（点击直接打开）
-    wxRect m_pageFootRule, m_pageFoot;
-    wxRect m_emptyCta;
+    widgets::Rect m_summary, m_openLink;          // 按钮下方摘要行 / 次要入口「打开文件」
+    widgets::Rect m_progress;                     // 已读进度行
+    widgets::Rect m_sideFootRule;   // 书架基线
+    widgets::Rect m_rows[8];                      // 右列「最近阅读」书名行（点击直接打开）
+    widgets::Rect m_pageFootRule, m_pageFoot;
+    widgets::Rect m_emptyCta;
     // 书脊两排文字 + 填充区（Draw 是 const，绘制时顺手记下来给钩子取证）。
-    mutable wxRect m_coverName[4], m_coverMeta[4], m_coverFill[4];
+    mutable widgets::Rect m_coverName[4], m_coverMeta[4], m_coverFill[4];
 };
 
 // 进程内唯一主页面板（UI 线程独占）。

@@ -3,8 +3,10 @@
 // （content_theme_key / flow_unit_ready / flow_view_key / stamp_base_frame_meta /
 //  base_frame_key_current / selection_fast_path_ok）——它们只被绘制层使用，保持内部链接。
 // 跨 TU 可见性只新增两条：flush_selection_pending()（选区与绘制共用，已去匿名化，声明在
-// HostInternal.h）与 g_segStrip（SegStat，定义仍在 HostContract.cpp）。
+// HostInternal.height）与 g_segStrip（SegStat，定义仍在 HostContract.cpp）。
 #include "../Platform/DebugLog.h"
+#include "../Widgets/Widgets.h"
+#include "Draw.h"
 #include "HostInternal.h"
 #include "../Platform/StatsFormat.h"
 #include "../Platform/Platform.h"   // plat::ui_scale_factor：截图按设备像素分配位图
@@ -14,11 +16,11 @@
 #include "ThemeManager.h"   // 阶段D：主题变更观察者通知中心
 #include "AppTheme.h"        // 阶段B/E：主题应用与配置镜像回写
 #include "SettingsWindow.h"  // 设置页独立窗口（全自绘）
-#include "UiKit.h"           // 自绘控件套件（查找浮层）
+#include "Draw.h"           // 自绘控件套件（查找浮层）
 #include "NoticePage.h"      // 错误页/空章页自绘面板
-#include "UiScrollBar.h"        // 自绘滚动条（不抢 wx 焦点）
+#include "ScrollBar.h"        // 自绘滚动条（不抢 wx 焦点）
 #include "ScrollMarks.h"       // 轨道上的章节分隔刻度（纯几何）
-#include "UiMenuBar.h"          // 自绘菜单顶栏 + 主题化右键菜单弹层
+#include "MenuBar.h"          // 自绘菜单顶栏 + 主题化右键菜单弹层
 #include "ImageViewer.h"        // 插图查看器（点图打开覆盖层查看）
 #include "ImgChainProbe.h"     // SIMP-38：down→hit→create→first_paint 时间戳
 #include "AccelDefs.h"          // 右键菜单回显快捷键：与加速器表同源
@@ -36,7 +38,6 @@
 #include <fstream>
 #include <cmath>
 #include <cstdlib>
-#include <wx/graphics.h>
 #include <thread>
 #include <chrono>
 #include <condition_variable>
@@ -50,17 +51,13 @@
 #include <map>
 #include <set>
 #include <memory>
-#include <wx/app.h>   // B-P1-1：wxTheApp->CallAfter 后台开书完成回投 UI 线程
-#include <wx/dcbuffer.h>
-#include <wx/rawbmp.h>   // 落屏位图复用：直接写 DIB 像素，免逐帧 wxImage→wxBitmap 构造
-#include <wx/utils.h>  // 设置页：打开数据目录
 
-#include "HostImageUtil.h"   // P2-1/P2-5/L8：RGBA→RGB/wxImage 共用助手
+#include "HostImageUtil.h"   // P2-1/P2-5/L8：RGBA→RGB/widgets::Image 共用助手
 #include "BookCache.h"       // metrics_cache：高度表 SQLite 持久化
 #include "../Engine/FootnoteNotes.h"   // epub:type 脚注识别/序列化
 #include "FootnotePopup.h"             // 脚注浮层展示
 #include "PgMath.h"          // 分页设计 B：翻页整页 ±1 步进（pgmath::page_step）
-#include "../Render/SdlBackend.h"    // SR_PAINT_STATS：DrawProfile（后端无关，RenderInterfaces.h）
+#include "../Render/SdlBackend.h"    // SR_PAINT_STATS：DrawProfile（后端无关，RenderInterfaces.height）
 #include "../Render/SdlFont.h"       // has_usable_font：字体全不可用时的降级判定
 #include "DesignMetrics.h"
 
@@ -268,8 +265,8 @@ struct FrameGeometry {
 static FrameGeometry frame_geometry_snapshot() {
     FrameGeometry g;
     if (!g_host.active) return g;
-    g.canvas_w = g_host.canvas ? std::max(0, g_host.canvas->GetClientSize().x) : 0;
-    g.canvas_h = g_host.canvas ? std::max(0, g_host.canvas->GetClientSize().y) : 0;
+    g.canvas_w = g_host.canvas ? std::max(0, g_host.canvas->client_size().x) : 0;
+    g.canvas_h = g_host.canvas ? std::max(0, g_host.canvas->client_size().y) : 0;
     g.layout_w = g_host.active->container ? g_host.active->container->layout_width() : 0;
     g.zoom = g_host.active->zoom > 0.0f ? g_host.active->zoom : 1.0f;
     g.offset_x = g_host.active->offset_x_doc;
@@ -578,7 +575,7 @@ static int band_rows_for(int h_phys) {
 
 bool band_slot_meta_current(const BandSlotState& b, int w_phys, int h_phys, float dsf) {
     TabState* a = g_host.active;
-    if (!(b.valid && b.w == w_phys && b.viewHPhys == h_phys && b.dsf == dsf &&
+    if (!(b.valid && b.width == w_phys && b.viewHPhys == h_phys && b.dsf == dsf &&
           b.doc == a->doc.get() && b.spine == a->cur_spine && b.zoom == a->zoom &&
           b.offsetX == a->offset_x_doc && b.offsetY == a->offset_y_doc &&
           b.theme == content_theme_key()))
@@ -633,11 +630,11 @@ bool band_render_slot(int slot, int w, int h, int w_phys, int h_phys, float dsf,
     a->scroll_y = saved;
     const auto& rgba = a->target->rgba();
     if (rgba.size() < static_cast<std::size_t>(w_phys) * rows * 4) return false;
-    if (!b.image.Ok() || b.image.GetWidth() != w_phys || b.image.GetHeight() != rows)
-        b.image.Create(w_phys, rows);
-    if (!b.image.GetData()) return false;
-    host_image::rgba_to_rgb_into(rgba.data(), w_phys, rows, b.image.GetData());
-    b.w = w_phys;
+    if (!b.image.ok() || b.image.width() != w_phys || b.image.height() != rows)
+        b.image = widgets::Image(w_phys, rows);
+    if (!b.image.data()) return false;
+    host_image::rgba_to_rgb_into(rgba.data(), w_phys, rows, b.image.data());
+    b.width = w_phys;
     b.rows = rows;
     b.base = base;
     b.viewHPhys = h_phys;
@@ -678,7 +675,7 @@ static bool unit_raster_key_current(const UnitRasterState& r, const void* doc, i
     const TabState* a = g_host.active;
     return r.valid && r.doc == doc && r.spine == spine &&
            r.book == a->book.get() &&
-           std::fabs(r.unitH - unitH) < 0.01f && r.w == w_phys && r.dsf == dsf &&
+           std::fabs(r.unitH - unitH) < 0.01f && r.width == w_phys && r.dsf == dsf &&
            r.zoom == a->zoom && r.offsetX == a->offset_x_doc &&
            r.offsetY == a->offset_y_doc && r.theme == content_theme_key();
 }
@@ -728,14 +725,14 @@ static UnitRasterState* unit_raster_get(litehtml::document* d, int spine, float 
         slot->valid = false;
         return nullptr;
     }
-    if (!slot->image.Ok() || slot->image.GetWidth() != w_phys ||
-        slot->image.GetHeight() != static_cast<int>(rows))
-        slot->image.Create(w_phys, static_cast<int>(rows));
-    if (!slot->image.GetData()) { slot->valid = false; return nullptr; }
+    if (!slot->image.ok() || slot->image.width() != w_phys ||
+        slot->image.height() != static_cast<int>(rows))
+        slot->image = widgets::Image(w_phys, static_cast<int>(rows));
+    if (!slot->image.data()) { slot->valid = false; return nullptr; }
     {
         SegScope segConv(g_segBakeConv);
         host_image::rgba_to_rgb_into(rgba.data(), w_phys, static_cast<int>(rows),
-                                     slot->image.GetData());
+                                     slot->image.data());
     }
     slot->w = w_phys;
     slot->rows = static_cast<int>(rows);
@@ -753,28 +750,28 @@ static UnitRasterState* unit_raster_get(litehtml::document* d, int spine, float 
     return slot;
 }
 
-// 落屏位图缓存：复用同一 wxBitmap（DIB 后端，MSW 下由 wxImage 构造）并直接写像素，
-// 避免每帧 wxBitmap(wxImage) 重新分配/转换整帧（实测 2.5–5ms/帧，120fps 预算下过大）。
+// 落屏位图缓存：复用同一 wxBitmap（DIB 后端，MSW 下由 widgets::Image 构造）并直接写像素，
+// 避免每帧 wxBitmap(widgets::Image) 重新分配/转换整帧（实测 2.5–5ms/帧，120fps 预算下过大）。
 // 「用户所见最后一帧」的唯一维护点：displayFrame 的懒镜像只在这里补齐/维护，
 // 调用方不再各自 sync_display_frame() 或各自判 displayMirrorStale。
 //   srcFrame == nullptr  → 落 displayFrame（先补齐懒镜像，保证不是陈旧/空白帧）
 //   srcFrame != nullptr  → 落外部帧（基帧）；无高亮时把镜像标为待同步
 //   withOverlays == true → 有选区/命中时先把源帧拷进 displayFrame 并叠高亮再落屏
-static void present_display_frame(wxDC& dc, TabState* a, const wxImage* srcFrame = nullptr,
+static void present_display_frame(widgets::Canvas& dc, TabState* a, const widgets::Image* srcFrame = nullptr,
                                   bool withOverlays = false, float overlayDsf = 1.0f) {
     if (!a) return;
-    const wxImage* frame = srcFrame;
+    const widgets::Image* frame = srcFrame;
     if (withOverlays && srcFrame) {
         const bool hasSel = selection_fast_path_ok() &&
             (text_selection_active() || (a->selection.valid && !a->selection.empty()));
         const bool hasHit = find_hit_highlight_active();
         if (hasSel || hasHit) {
-            const int sw = srcFrame->GetWidth(), sh = srcFrame->GetHeight();
-            if (!a->displayFrame.Ok() || a->displayFrame.GetWidth() != sw ||
-                a->displayFrame.GetHeight() != sh)
-                a->displayFrame.Create(sw, sh);
-            if (unsigned char* df = a->displayFrame.GetData())
-                std::memcpy(df, srcFrame->GetData(), static_cast<std::size_t>(sw) * sh * 3);
+            const int sw = srcFrame->width(), sh = srcFrame->height();
+            if (!a->displayFrame.ok() || a->displayFrame.width() != sw ||
+                a->displayFrame.height() != sh)
+                a->displayFrame = widgets::Image(sw, sh);
+            if (unsigned char* df = a->displayFrame.data())
+                std::memcpy(df, srcFrame->data(), static_cast<std::size_t>(sw) * sh * 3);
             // 顺序：命中在下（浅）、选区在上（深），两者可同时存在。
             if (hasHit) blend_find_hit_highlight(a->displayFrame, overlayDsf);
             if (hasSel) blend_selection_highlight(a->displayFrame, overlayDsf);
@@ -789,109 +786,14 @@ static void present_display_frame(wxDC& dc, TabState* a, const wxImage* srcFrame
     } else {
         a->displayMirrorStale = true;
     }
-    if (!frame || !frame->Ok() || !frame->GetData()) return;
-    const wxImage& frameRef = *frame;
-    struct Cache {
-        wxBitmap bmp;
-        int w = 0, h = 0;
-        std::uint64_t seq = 0;
-        const void* owner = nullptr;
-        bool rawOk = false;
-    };
-    static Cache cache;
-    const int w = frameRef.GetWidth();
-    const int h = frameRef.GetHeight();
-    if (w <= 0 || h <= 0) return;
-    // 直写落屏快速通道：脏区恰为画布且非整窗重绘时，把最终 RGB 帧直写 SDL 表面，
-    // 跳过 cache.bmp 拷贝 + DrawBitmap RGB→RGBA 展开 + 软件画布→SDL 全窗转换。
-    if (SrPaintCtx* pctx = plat::current_paint_ctx()) {
-        wxWindow* cw = pctx->window;
-        const bool elig = cw && plat::direct_present_eligible(cw);
-        if (elig &&
-            plat::direct_present_rgb(cw, frameRef.GetData(), w, h)) {
-            // 判据 B 的「真上屏」同步点：SR_PRESENT_SYNC=1 时才真的等（测量臂），
-            // 默认 no-op，否则会把帧时间拉长。
-            plat::present_sync_now(cw);
-            plat::direct_present_commit(cw);
-            return;
-        }
-    }
-    const bool sameSlot = cache.bmp.IsOk() && cache.w == w && cache.h == h &&
-                          cache.owner == a;
-    if (!sameSlot) {
-        cache.bmp = wxBitmap(wxImage(w, h, false));
-        cache.w = w;
-        cache.h = h;
-        cache.owner = a;
-        cache.seq = 0;
-        cache.rawOk = false;
-        wxNativePixelData probe(cache.bmp);
-        cache.rawOk = static_cast<bool>(probe);
-    }
-    if (cache.seq != a->displayFrameSeq) {
-        cache.seq = a->displayFrameSeq;
-        bool written = false;
-        if (cache.rawOk) {
-            wxNativePixelData pd(cache.bmp);
-            if (pd) {
-                const unsigned char* src = frameRef.GetData();
-                const int stride = pd.GetRowStride();
-                auto it = pd.GetPixels();
-                unsigned char* base = it.m_ptr;
-                using Fmt = wxNativePixelFormat;
-                const std::size_t rowSrc = static_cast<std::size_t>(w) * 3;
-                if constexpr (Fmt::RED == 0 && Fmt::GREEN == 1 && Fmt::BLUE == 2 &&
-                              Fmt::SizePixel == 3) {
-                    for (int y = 0; y < h; ++y)
-                        std::memcpy(base + static_cast<std::size_t>(y) * stride,
-                                    src + static_cast<std::size_t>(y) * rowSrc, rowSrc);
-                    written = true;
-                } else if constexpr (Fmt::RED == 2 && Fmt::GREEN == 1 && Fmt::BLUE == 0 &&
-                                     Fmt::SizePixel == 3) {
-                    // 4 像素（12 字节）批量换序：按 3 个 32 位字装载重排，避免逐字节循环。
-                    for (int y = 0; y < h; ++y) {
-                        unsigned char* d = base + static_cast<std::size_t>(y) * stride;
-                        const unsigned char* s = src + static_cast<std::size_t>(y) * rowSrc;
-                        int x = 0;
-                        for (; x + 4 <= w; x += 4, s += 12, d += 12) {
-                            std::uint32_t u0, u1, u2;
-                            std::memcpy(&u0, s, 4);
-                            std::memcpy(&u1, s + 4, 4);
-                            std::memcpy(&u2, s + 8, 4);
-                            const std::uint32_t o0 =
-                                ((u0 >> 16) & 0xFFu) | (u0 & 0xFF00u) |
-                                ((u0 & 0xFFu) << 16) | ((u1 & 0xFF00u) << 16);
-                            const std::uint32_t o1 =
-                                (u1 & 0xFFu) | ((u0 >> 24) << 8) |
-                                ((u2 & 0xFFu) << 16) | ((u1 >> 24) << 24);
-                            const std::uint32_t o2 =
-                                ((u1 >> 16) & 0xFFu) | (((u2 >> 24) & 0xFFu) << 8) |
-                                (((u2 >> 16) & 0xFFu) << 16) |
-                                (((u2 >> 8) & 0xFFu) << 24);
-                            std::memcpy(d, &o0, 4);
-                            std::memcpy(d + 4, &o1, 4);
-                            std::memcpy(d + 8, &o2, 4);
-                        }
-                        for (; x < w; ++x, s += 3, d += 3) {
-                            d[0] = s[2];
-                            d[1] = s[1];
-                            d[2] = s[0];
-                        }
-                    }
-                    written = true;
-                }
-            }
-        }
-        if (!written) {
-            cache.bmp = wxBitmap(frameRef);
-            cache.rawOk = false;
-        }
-    }
-    if (cache.bmp.IsOk()) dc.DrawBitmap(cache.bmp, 0, 0, false);
+    if (!frame || !frame->ok() || !frame->data()) return;
+    const widgets::Image& frameRef = *frame;
+    widgets::Bitmap bmp(*frame);
+    if (bmp.ok()) dc.draw_bitmap(bmp, 0, 0);
 }
 
 // 命中即整帧落屏；任一可视单元未就绪/超高 → 整帧回退常规绘制（不留半帧）。
-bool unit_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, float dsf) {
+bool unit_cache_try_present(widgets::Canvas& dc, int w, int h, int w_phys, int h_phys, float dsf) {
     TabState* a = g_host.active;
     if (!a || !a->book || !a->target) return false;
     const ScrollMode mode = resolve_scroll_mode();
@@ -904,10 +806,10 @@ bool unit_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, floa
     int first = -1, last = -1;
     a->bookMetrics.visible_range(g, vh, first, last);
     if (first < 0 || last < first) return false;
-    if (!a->baseFrame.Ok() || a->baseFrame.GetWidth() != w_phys ||
-        a->baseFrame.GetHeight() != h_phys)
-        a->baseFrame.Create(w_phys, h_phys);
-    unsigned char* bf = a->baseFrame.GetData();
+    if (!a->baseFrame.ok() || a->baseFrame.width() != w_phys ||
+        a->baseFrame.height() != h_phys)
+        a->baseFrame = widgets::Image(w_phys, h_phys);
+    unsigned char* bf = a->baseFrame.data();
     if (!bf) return false;
 
     // 先按主题底色铺满（单元之间的缝隙/未覆盖行不留黑）。
@@ -936,7 +838,7 @@ bool unit_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, floa
         {
             SegScope segRow(g_segCopy);
             std::memcpy(bf + static_cast<std::size_t>(dstRow) * rowBytes,
-                        r->image.GetData() + static_cast<std::size_t>(srcRow) * rowBytes,
+                        r->image.data() + static_cast<std::size_t>(srcRow) * rowBytes,
                         static_cast<std::size_t>(rows) * rowBytes);
         }
     }
@@ -948,7 +850,7 @@ bool unit_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, floa
     return true;
 }
 
-static bool band_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, float dsf) {
+static bool band_cache_try_present(widgets::Canvas& dc, int w, int h, int w_phys, int h_phys, float dsf) {
     if (!band_cache_eligible()) {
         g_host.bands[0].valid = false;
         g_host.bands[1].valid = false;
@@ -973,12 +875,12 @@ static bool band_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phy
     const float scale = a->zoom * dsf;
     int row0 = static_cast<int>(std::lround((a->scroll_y - b.base) * scale));
     row0 = std::clamp(row0, 0, std::max(0, b.rows - h_phys));
-    const unsigned char* src = b.image.GetData() +
+    const unsigned char* src = b.image.data() +
         static_cast<std::size_t>(row0) * static_cast<std::size_t>(w_phys) * 3;
-    if (!a->baseFrame.Ok() || a->baseFrame.GetWidth() != w_phys ||
-        a->baseFrame.GetHeight() != h_phys)
-        a->baseFrame.Create(w_phys, h_phys);
-    unsigned char* bf = a->baseFrame.GetData();
+    if (!a->baseFrame.ok() || a->baseFrame.width() != w_phys ||
+        a->baseFrame.height() != h_phys)
+        a->baseFrame = widgets::Image(w_phys, h_phys);
+    unsigned char* bf = a->baseFrame.data();
     if (!bf) return false;
     const std::size_t bytes = static_cast<std::size_t>(w_phys) * h_phys * 3;
     std::memcpy(bf, src, bytes);
@@ -1001,14 +903,14 @@ void sync_display_frame(TabState* a)
                               std::chrono::steady_clock::now() - t0).count();
         }
     } mirrorTimer;
-    if (!a->baseFrame.Ok() || !a->baseFrame.GetData()) return;
-    const int w = a->baseFrame.GetWidth();
-    const int h = a->baseFrame.GetHeight();
-    if (!a->displayFrame.Ok() || a->displayFrame.GetWidth() != w ||
-        a->displayFrame.GetHeight() != h)
-        a->displayFrame.Create(w, h);
-    if (unsigned char* df = a->displayFrame.GetData())
-        std::memcpy(df, a->baseFrame.GetData(), static_cast<std::size_t>(w) * h * 3);
+    if (!a->baseFrame.ok() || !a->baseFrame.data()) return;
+    const int w = a->baseFrame.width();
+    const int h = a->baseFrame.height();
+    if (!a->displayFrame.ok() || a->displayFrame.width() != w ||
+        a->displayFrame.height() != h)
+        a->displayFrame = widgets::Image(w, h);
+    if (unsigned char* df = a->displayFrame.data())
+        std::memcpy(df, a->baseFrame.data(), static_cast<std::size_t>(w) * h * 3);
     a->displayMirrorStale = false;
 }
 
@@ -1020,7 +922,7 @@ void sync_display_frame(TabState* a)
 //   行位移 0 或超过条带容量 → 回退整帧绘制。
 // 已知取舍：position:fixed 元素按绘制目标顶定位，条带内会贴条带顶（与带缓存同）；
 // 文档内图片异步解码完成的刷新帧 scroll 未变（行位移 0）走整帧，会自愈。
-static bool stream_strip_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, float dsf) {
+static bool stream_strip_try_present(widgets::Canvas& dc, int w, int h, int w_phys, int h_phys, float dsf) {
     TabState* a = g_host.active;
     const bool stripTrace = std::getenv("SR_PAINT_TRACE") != nullptr;
     if (!a || !a->doc || !a->target || !stream_scroll_active()) {
@@ -1036,7 +938,7 @@ static bool stream_strip_try_present(wxDC& dc, int w, int h, int w_phys, int h_p
         return false;
     const float scale = a->zoom * dsf;
     if (!(scale > 0.0f)) return false;
-    if (!a->baseFrameValid || !a->baseFrame.Ok()) return false;
+    if (!a->baseFrameValid || !a->baseFrame.ok()) return false;
     if (a->baseFrameW != w_phys || a->baseFrameH != h_phys ||
         a->baseFrameLogW != w || a->baseFrameLogH != h ||
         a->baseFrameScale != scale)
@@ -1064,7 +966,7 @@ static bool stream_strip_try_present(wxDC& dc, int w, int h, int w_phys, int h_p
             d, ad, h_phys, kStripMax, a->scroll_y, a->baseFrameScrollY, a->baseFrameValid?1:0);
         return false;
     }
-    unsigned char* bf = a->baseFrame.GetData();
+    unsigned char* bf = a->baseFrame.data();
     if (!bf) return false;
     const std::size_t rowBytes = static_cast<std::size_t>(w_phys) * 3;
     // 条带按 32 设备行分桶：桶越小单帧越便宜（帧率越高），表面重建次数仍很少。
@@ -1200,7 +1102,7 @@ static bool stream_strip_try_present(wxDC& dc, int w, int h, int w_phys, int h_p
             if (snapIdx < snapMax && g_host.canvas) {
                 const std::string path = std::string(snapDir) + "strip_frame_" +
                                          std::to_string(snapIdx) + ".png";
-                if (plat::dump_window_png(g_host.canvas, path)) {
+                if (draw::DumpWindowPng(g_host.canvas, path)) {
                     scroll_trace_record(4, static_cast<float>(a->scroll_y), snapIdx, d);
                     ++snapIdx;
                 }
@@ -1218,7 +1120,7 @@ void scroll_prefetch_schedule() {
     g_host.prefetchScrollY = g_host.active->scroll_y;
     g_host.prefetchSpine = g_host.active->cur_spine;
     g_host.prefetchDoc = g_host.active->doc.get();
-    g_host.scrollPrefetchTimer->StartOnce(180);
+    g_host.scrollPrefetchTimer->start(180, true);
 }
 
 // ---- moved from wx_portable_host.cpp line 2982 ----
@@ -1256,7 +1158,7 @@ struct PaintTimer {
 // surface 底（不透明）+ 1px border 边 + 圆角 6 DIP，文字 primary，**不做阴影/不做过渡**。
 // 它画在画布的 wxPaintDC 上、不创建任何窗口，所以提示带覆盖区域的点击/滚轮/拖选
 // 全部照常落到正文（判据 D）。
-void on_paint_impl(wxPaintEvent&);   // 定义在下方（提示带叠在它之上）
+void on_paint_impl(widgets::Canvas& dc);   // 定义在下方（提示带叠在它之上）
 
 // 上一帧提示带的矩形（DIP），取证用：判「覆盖面积 <= 画布 3%」。
 static int g_toastBandRect[4] = { 0, 0, 0, 0 };
@@ -1270,26 +1172,26 @@ void toast_band_clear()
     g_toastBandRect[2] = g_toastBandRect[3] = 0;
 }
 
-static void paint_toast_band(wxDC& dc, int w, int h, float dsf)
+static void paint_toast_band(widgets::Canvas& dc, int w, int h, float dsf)
 {
     if (!toast_active()) return;
     const theme::ThemeTokens& tk = theme::current();
-    wxFont f = g_host.canvas ? g_host.canvas->GetFont() : wxFont();
-    f.SetPixelSize(wxSize(0, 12));                 // spec §19.7：12/16
-    dc.SetFont(f);
+    widgets::Font f;
+    f.px = 12;                                            // spec §19.7：12/16
+    dc.set_font(f);
     // spec §19.7（SIMP-75 按 Captain 裁点）：底距状态栏上缘 16、内边距 纵 8 / 横 16、
     // 圆角 8、最大宽 360。画布底边 == 状态栏上缘，所以「距上缘 16」= 距画布底 16。
     const int padX = 16, padY = 8, gapBottom = 16, radius = 8;
     std::string text = toast_text();
     // 超宽按字符边界截断并加省略号（U+2026）。
     const int maxBand = std::max(80, std::min(360, w - 2 * 16));
-    const wxString ellipsis = wxString::FromUTF8("\xe2\x80\xa6");
-    auto measure = [&dc](const wxString& t) { return dc.GetTextExtent(t).x; };
-    wxString shown = wxString::FromUTF8(text.c_str());
+    const std::wstring ellipsis = widgets::to_wide("\xe2\x80\xa6");
+    auto measure = [&dc](const std::wstring& t) { return dc.measure_text(t).x; };
+    std::wstring shown = widgets::to_wide(text.c_str());
     if (!shown.empty() && measure(shown) + 2 * padX > maxBand) {
-        size_t keep = shown.length();
-        while (keep > 0 && measure(shown.Left(keep) + ellipsis) + 2 * padX > maxBand) --keep;
-        shown = shown.Left(keep) + ellipsis;
+        size_t keep = shown.size();
+        while (keep > 0 && measure(shown.substr(0, keep) + ellipsis) + 2 * padX > maxBand) --keep;
+        shown = shown.substr(0, keep) + ellipsis;
     }
     const int bandW = std::min(maxBand, measure(shown) + 2 * padX);
     // 行高固定 16（spec §19.7 的 12/16）：带高 = 16 + 上下内边距，不跟字体实际行高漂。
@@ -1297,11 +1199,12 @@ static void paint_toast_band(wxDC& dc, int w, int h, float dsf)
     const int bandX = std::max(0, (w - bandW) / 2);
     const int bandY = std::max(0, h - gapBottom - bandH);
     // wxDC 的圆角矩形就够：surface 底（不透明）+ 1px border 边，不做阴影。
-    dc.SetPen(wxPen(rgba8(tk.rule_strong), 1));
-    dc.SetBrush(wxBrush(rgba8(tk.bg_elevated)));     // 抬升面（spec §19.7）
-    dc.DrawRoundedRectangle(bandX, bandY, bandW, bandH, radius);
-    dc.SetTextForeground(rgba8(tk.text_primary));
-    dc.DrawText(shown, bandX + padX, bandY + padY + (16 - dc.GetCharHeight()) / 2);
+    dc.set_pen(rgba8(tk.rule_strong), 1);
+    dc.set_brush(rgba8(tk.bg_elevated));     // 抬升面（spec §19.7）
+    dc.fill_round(widgets::Rect(bandX, bandY, bandW, bandH), radius);
+    dc.stroke_round(widgets::Rect(bandX, bandY, bandW, bandH), radius);
+    dc.set_text_color(rgba8(tk.text_primary));
+    dc.draw_text(shown, bandX + padX, bandY + padY + (16 - dc.measure_text(L"\u4e2d").y) / 2);
     g_toastBandRect[0] = bandX;
     g_toastBandRect[1] = bandY;
     g_toastBandRect[2] = bandW;
@@ -1309,33 +1212,29 @@ static void paint_toast_band(wxDC& dc, int w, int h, float dsf)
     (void)dsf;
 }
 
-void on_paint(wxPaintEvent& e)
+void on_paint(widgets::Canvas& dc)
 {
-    on_paint_impl(e);
+    on_paint_impl(dc);
     // 提示带叠在已落屏的正文之上（不改正文布局，所以「正文可视高度」不受影响）。
     if (g_host.canvas && toast_active()) {
-        wxPaintDC dc(g_host.canvas);
-        const wxSize sz = g_host.canvas->GetClientSize();
-        paint_toast_band(dc, sz.GetWidth(), sz.GetHeight(),
-                         static_cast<float>(g_host.canvas->GetContentScaleFactor()));
+        const widgets::Size sz = g_host.canvas->client_size();
+        paint_toast_band(dc, sz.x, sz.y, static_cast<float>(plat::ui_scale_factor()));
     }
     // 目录长标题揭示叠加层：与提示带同一套（画在画布 DC 上、不建窗口、不吃事件）。
-    // 坐标换算：目录面板客户区原点 → 画布客户区原点，两个都是同一个顶层窗的子窗。
     if (g_host.canvas && g_host.toc && g_host.toc->TipOverlayActive()) {
-        wxPaintDC dc(g_host.canvas);
-        const wxSize sz = g_host.canvas->GetClientSize();
-        dc.SetClippingRegion(0, 0, sz.x, sz.y);
+        const widgets::Size sz = g_host.canvas->client_size();
+        dc.set_clip(widgets::Rect(0, 0, sz.x, sz.y));
         // 面板坐标 → 画布坐标的偏移（都是同一个顶层窗的子窗）。
-        const wxPoint off = g_host.toc->ClientToScreen(wxPoint(0, 0)) -
-                            g_host.canvas->ClientToScreen(wxPoint(0, 0));
+        const widgets::Point off(g_host.toc->rect().x - g_host.canvas->rect().x,
+                                 g_host.toc->rect().y - g_host.canvas->rect().y);
         g_host.toc->PaintTipOverlay(dc, off);
-        dc.DestroyClippingRegion();
+        dc.clear_clip();
     }
 }
 
-static wxTimer* g_openRingTimer = nullptr;   // SIMP-97：加载环重绘节拍（仅等待期运行）
+static widgets::Timer* g_openRingTimer = nullptr;   // SIMP-97：加载环重绘节拍（仅等待期运行）
 
-void on_paint_impl(wxPaintEvent&) {
+void on_paint_impl(widgets::Canvas& dc) {
     const auto t0 = std::chrono::steady_clock::now();
     if (!g_host.canvas) return;
     PaintTimer paintTimer;
@@ -1343,15 +1242,14 @@ void on_paint_impl(wxPaintEvent&) {
     if (g_host.active) scroll_trace_record(1, static_cast<float>(g_host.active->scroll_y));
     autoscroll_sync();   // F8：开关/速度变化后下一帧即启停定时器（壳层 scroll_timer 为空回调）
     const auto t_auto = std::chrono::steady_clock::now();
-    wxPaintDC dc(g_host.canvas);
     const auto t_dc = std::chrono::steady_clock::now();
-    const wxSize sz = g_host.canvas->GetClientSize();
-    const int w = std::max(1, sz.GetWidth());    // 逻辑 DIP
-    const int h = std::max(1, sz.GetHeight());
+    const widgets::Size sz = g_host.canvas->client_size();
+    const int w = std::max(1, sz.width);    // 逻辑 DIP
+    const int h = std::max(1, sz.height);
 
     // DPI 物理分辨率：缓冲尺寸 = 逻辑 ClientSize × 内容缩放比取整；文字在物理分辨率
     // 下矢量栅格化，避免低分辨率栅格再被显示缩放拉伸糊化。
-    const float dsf = static_cast<float>(g_host.canvas->GetContentScaleFactor());
+    const float dsf = static_cast<float>(plat::ui_scale_factor());
     const int w_phys = std::max(1, static_cast<int>(std::round(static_cast<float>(w) * dsf)));
     const int h_phys = std::max(1, static_cast<int>(std::round(static_cast<float>(h) * dsf)));
     // 排障（SR_ERR_TRACE=1）：错误页几何链路第一跳——进 on_paint 时的真实尺寸，
@@ -1363,7 +1261,7 @@ void on_paint_impl(wxPaintEvent&) {
     }
 
     if (std::getenv("SR_PAINT_TRACE") || std::getenv("SR_DEBUG")) {
-        const wxPoint abs = g_host.canvas->ClientToScreen(wxPoint(0, 0));
+        const widgets::Point abs = widgets::Point(g_host.canvas->rect().x, g_host.canvas->rect().y);
         char buf[256];
         std::snprintf(buf, sizeof(buf),
                       "[frame] scroll=%.3f offy=%.2f canvas=%dx%d phys=%dx%d dsf=%.3f abs=%d,%d\n",
@@ -1386,7 +1284,7 @@ void on_paint_impl(wxPaintEvent&) {
 
     // 自绘提示页（错误页/空章页）：与主页同口径，不走 litehtml / 目标缓冲。
     if (g_host.active->noticePage != 0) {
-        notice::panel().Paint(dc, wxRect(0, 0, w, h), g_host.active->scroll_y,
+        notice::panel().Paint(dc, widgets::Rect(0, 0, w, h), g_host.active->scroll_y,
                               static_cast<double>(dsf));
         return;
     }
@@ -1401,7 +1299,7 @@ void on_paint_impl(wxPaintEvent&) {
     const bool oldHomeArm = std::getenv("SR_STARTUP_HOME_OLD") != nullptr;
     if (g_host.active->homeActive || (openingWait && oldHomeArm)) {
         const auto t_home0 = std::chrono::steady_clock::now();
-        home::panel().Paint(dc, wxRect(0, 0, w, h), g_host.active->scroll_y,
+        home::panel().Paint(dc, widgets::Rect(0, 0, w, h), g_host.active->scroll_y,
                             static_cast<double>(dsf));
         const double homeMs = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - t_home0).count();
@@ -1412,7 +1310,7 @@ void on_paint_impl(wxPaintEvent&) {
             plat::debug_log(buf);
             std::fputs(buf, stderr);
         }
-        if (!openingWait && g_openRingTimer && g_openRingTimer->IsRunning()) g_openRingTimer->Stop();
+        if (!openingWait && g_openRingTimer && g_openRingTimer->running()) g_openRingTimer->stop();
         if (openingWait) {
             // SIMP-97（reading-view-plan §二.4）：等待期反馈按 150 ms / 1500 ms 门控——
             // <150 不出任何东西；≥150 出 14 DIP 细环（§18.2，描边 1.5，800 ms/圈）；
@@ -1424,32 +1322,32 @@ void on_paint_impl(wxPaintEvent&) {
             const bool wantRing = waitMs >= 150.0;
             if (g_host.canvas && !reduce && (openingWait)) {
                 if (!g_openRingTimer) {
-                    g_openRingTimer = new wxTimer(g_host.canvas, wxID_HIGHEST + 118);
-                    g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent&) {
-                        if (g_host.canvas) g_host.canvas->Refresh(false);
-                    }, wxID_HIGHEST + 118);
+                    g_openRingTimer = new widgets::Timer(g_host.canvas, 0);
+                    g_openRingTimer->on_tick = [](int) {
+                        if (g_host.canvas) g_host.canvas->invalidate();
+                    };
                 }
-                if (!wantRing && !g_openRingTimer->IsRunning()) {
+                if (!wantRing && !g_openRingTimer->running()) {
                     // 150 ms 之前也要有一次唤醒：到点把环画出来。
-                    g_openRingTimer->Start(std::max(1, static_cast<int>(150.0 - waitMs) + 1), true);
-                } else if (wantRing && !g_openRingTimer->IsRunning()) {
-                    g_openRingTimer->Start(60);
+                    g_openRingTimer->start(std::max(1, static_cast<int>(150.0 - waitMs) + 1), true);
+                } else if (wantRing && !g_openRingTimer->running()) {
+                    g_openRingTimer->start(60);
                 }
-            } else if (!wantRing && g_openRingTimer && g_openRingTimer->IsRunning()) {
-                g_openRingTimer->Stop();
+            } else if (!wantRing && g_openRingTimer && g_openRingTimer->running()) {
+                g_openRingTimer->stop();
             }
             if (wantRing) {
-                wxString name = wxString::FromUTF8(g_host.active->title.c_str());
-                const int dot = name.Find(wxT('.'), true);
-                if (dot > 0) name = name.Left(static_cast<std::size_t>(dot));
-                const wxString line = wxString::FromUTF8("正在打开《") + name + wxString::FromUTF8("》…");
+                std::wstring name = widgets::to_wide(g_host.active->title.c_str());
+                const int dot = name.rfind(L'.');
+                if (dot > 0) name = name.substr(0, static_cast<std::size_t>(dot));
+                const std::wstring line = widgets::to_wide("正在打开《") + name + widgets::to_wide("》…");
                 const bool showText = waitMs >= 1500.0;
                 const int ringD = 14;
                 int tx = 0, ty = 24;
                 int textW = 0, textH = 0;
                 if (showText) {
-                    dc.SetFont(uikit::FontPx(17));
-                    const wxSize ts = dc.GetTextExtent(line);
+                    dc.set_font(draw::FontPx(17));
+                    const widgets::Size ts = dc.measure_text(line);
                     textW = ts.x;
                     textH = ts.y;
                     const int total = ringD + 8 + textW;
@@ -1463,9 +1361,9 @@ void on_paint_impl(wxPaintEvent&) {
                 const double r = (ringD - 1.5) / 2.0;
                 const double phase = reduce ? 0.0
                     : std::fmod(waitMs / 800.0, 1.0) * 2.0 * 3.14159265358979323846;
-                // SdlCompat 的 wxGraphicsPath 没有 AddArc：用 24 段折线画 270° 弧。
-                if (wxGraphicsContext* gc = wxGraphicsContext::Create(dc)) {
-                    gc->SetPen(wxPen(uikit::Col(theme::current().text_secondary), 2));
+                // 用 24 段折线画 270° 弧（端点取整到设备像素）。
+                dc.set_pen(draw::Col(theme::current().text_secondary), 2);
+                {
                     const int seg = 24;
                     double px = cx + r * std::cos(phase);
                     double py = cy + r * std::sin(phase);
@@ -1474,16 +1372,15 @@ void on_paint_impl(wxPaintEvent&) {
                                                      static_cast<double>(i) / seg;
                         const double nx = cx + r * std::cos(a);
                         const double ny = cy + r * std::sin(a);
-                        gc->DrawLine(px, py, nx, ny);
+                        dc.line(static_cast<int>(std::lround(px)), static_cast<int>(std::lround(py)),
+                                static_cast<int>(std::lround(nx)), static_cast<int>(std::lround(ny)));
                         px = nx;
                         py = ny;
                     }
-                    delete gc;
                 }
                 if (showText) {
-                    dc.SetTextForeground(uikit::Col(theme::current().text_secondary));
-                    dc.SetBackgroundMode(wxBRUSHSTYLE_TRANSPARENT);
-                    dc.DrawText(line, tx, ty);
+                    dc.set_text_color(draw::Col(theme::current().text_secondary));
+                                dc.draw_text(line, tx, ty);
                 }
             }
         }
@@ -1496,21 +1393,19 @@ void on_paint_impl(wxPaintEvent&) {
     // 不调用 home::panel().Paint，不弹窗、不遮罩、不加框（ui-design-rules §1/§2）。
     if (openingWait || startupWait) {
         const auto t_skel0 = std::chrono::steady_clock::now();
-        dc.SetBackground(wxBrush(uikit::Col(theme::current().window_bg)));
-        dc.Clear();
+        dc.clear(draw::Col(theme::current().window_bg));
         const std::string& title = g_host.active->book ? g_host.active->title
                                                        : g_host.startupOpeningTitle;
-        wxString name = wxString::FromUTF8(title.c_str());
-        const int dot = name.Find(wxT('.'), true);
-        if (dot > 0) name = name.Left(static_cast<std::size_t>(dot));
-        const wxString line = name.empty()
-            ? wxString::FromUTF8("正在打开…")
-            : wxString::FromUTF8("正在打开《") + name + wxString::FromUTF8("》…");
-        dc.SetTextForeground(uikit::Col(theme::current().text_secondary));
-        dc.SetFont(uikit::FontPx(17));
-        dc.SetBackgroundMode(wxBRUSHSTYLE_TRANSPARENT);
-        const wxSize ts = dc.GetTextExtent(line);
-        dc.DrawText(line, std::max(0, (w - ts.x) / 2), 24);
+        std::wstring name = widgets::to_wide(title.c_str());
+        const int dot = name.rfind(L'.');
+        if (dot > 0) name = name.substr(0, static_cast<std::size_t>(dot));
+        const std::wstring line = name.empty()
+            ? widgets::to_wide("正在打开…")
+            : widgets::to_wide("正在打开《") + name + widgets::to_wide("》…");
+        dc.set_text_color(draw::Col(theme::current().text_secondary));
+        dc.set_font(draw::FontPx(17));
+        const widgets::Size ts = dc.measure_text(line);
+        dc.draw_text(line, std::max(0, (w - ts.x) / 2), 24);
         const double skelMs = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - t_skel0).count();
         if (std::getenv("SR_HOME_TRACE")) {
@@ -1528,11 +1423,11 @@ void on_paint_impl(wxPaintEvent&) {
     // RGBA 读回 / 下一页绘制，只做一次基帧 memcpy + 高亮矩形 alpha 混合后落屏。
     if (g_host.active->selDragging && g_host.active->baseFrameValid &&
         base_frame_key_current(w_phys, h_phys) && selection_fast_path_ok() &&
-        g_host.active->baseFrame.Ok()) {
-        if (!g_host.active->displayFrame.Ok() || g_host.active->displayFrame.GetWidth() != w_phys ||
-            g_host.active->displayFrame.GetHeight() != h_phys)
-            g_host.active->displayFrame.Create(w_phys, h_phys);
-        if (unsigned char* dst = g_host.active->displayFrame.GetData()) {
+        g_host.active->baseFrame.ok()) {
+        if (!g_host.active->displayFrame.ok() || g_host.active->displayFrame.width() != w_phys ||
+            g_host.active->displayFrame.height() != h_phys)
+            g_host.active->displayFrame = widgets::Image(w_phys, h_phys);
+        if (unsigned char* dst = g_host.active->displayFrame.data()) {
             // P1：选区增量重绘。band 有效且正文像素未变时只拷这一带、只在这一带落屏；
             // 任何一项不满足（band 缺失/越界/正文失效/取证开关）都退回整帧 —— 慢一帧但不会错。
             // P2：帧边界解算待决拖动点（在拷贝基帧之前，保证本帧画的是最新选区）。
@@ -1544,7 +1439,7 @@ void on_paint_impl(wxPaintEvent&) {
                                  scope.x1 > scope.x0 && scope.y1 > scope.y0 &&
                                  scope.x1 <= w_phys && scope.y1 <= h_phys;
             const unsigned char* src =
-                static_cast<const unsigned char*>(g_host.active->baseFrame.GetData());
+                static_cast<const unsigned char*>(g_host.active->baseFrame.data());
             if (useBand) {
                 const std::size_t rowBytes = static_cast<std::size_t>(w_phys) * 3;
                 for (int y = scope.y0; y < scope.y1; ++y) {
@@ -1565,15 +1460,15 @@ void on_paint_impl(wxPaintEvent&) {
             g_host.active->displayMirrorStale = false;
             if (find_hit_highlight_active())      // v7：拖拽帧上也保留命中高亮
                 blend_find_hit_highlight(g_host.active->displayFrame, dsf);
-            const wxRect bandRect(scope.x0, scope.y0, scope.x1 - scope.x0,
+            const widgets::Rect bandRect(scope.x0, scope.y0, scope.x1 - scope.x0,
                                   scope.y1 - scope.y0);
             blend_selection_highlight_clip(g_host.active->displayFrame, dsf,
                                            useBand ? &bandRect : nullptr);
             ++g_host.active->displayFrameSeq;
             if (useBand) {
-                dc.SetClippingRegion(bandRect);
+                dc.set_clip(bandRect);
                 present_display_frame(dc, g_host.active);
-                dc.DestroyClippingRegion();
+                dc.clear_clip();
             } else {
                 present_display_frame(dc, g_host.active);
             }
@@ -1645,8 +1540,8 @@ void on_paint_impl(wxPaintEvent&) {
     if (rgba.size() < static_cast<std::size_t>(w_phys) * h_phys * 4) return;
 
     // P2：离屏位图缓冲跨帧复用——仅在物理尺寸变化时重建，避免每帧分配堆内存。
-    if (!g_host.paintImage.Ok() || g_host.paintW != w_phys || g_host.paintH != h_phys) {
-        g_host.paintImage.Create(w_phys, h_phys);
+    if (!g_host.paintImage.ok() || g_host.paintW != w_phys || g_host.paintH != h_phys) {
+        g_host.paintImage = widgets::Image(w_phys, h_phys);
         g_host.paintW = w_phys;
         g_host.paintH = h_phys;
         g_host.paintHaveSrc = false;   // 尺寸变化后强制重新转换
@@ -1667,7 +1562,7 @@ void on_paint_impl(wxPaintEvent&) {
     if (host_image::paint_source_changed(g_host.paintHaveSrc, g_host.paintLastSync,
                                          g_host.paintLastSize, syncCount, rgba.size(),
                                          g_host.paintLastTarget, targetId)) {
-        unsigned char* dst = g_host.paintImage.GetData();
+        unsigned char* dst = g_host.paintImage.data();
         host_image::rgba_to_rgb_into(rgba.data(), w_phys, h_phys, dst);
         g_host.paintLastSync = syncCount;
         g_host.paintLastSize = rgba.size();
@@ -1682,11 +1577,11 @@ void on_paint_impl(wxPaintEvent&) {
     // C5/C6：spread 帧同样缓存，供拖拽快速路径复用（槽位反算已支持）。
     if (converted) {
         // 屏幕拷贝归属交换：刚转换好的 paintImage 直接接管为基帧，旧基帧缓冲留给下一帧
-        // 转换复用（wxImage 内部是 vector，swap O(1)）；原先 Copy() 每帧多一次全屏拷贝
+        // 转换复用（widgets::Image 内部是 vector，swap O(1)）；原先 Copy() 每帧多一次全屏拷贝
         // （1080p ≈6MB）。paintW/paintH 必须跟着更新，否则下一帧会按旧尺寸跳过重建。
         std::swap(g_host.paintImage, g_host.active->baseFrame);
-        g_host.paintW = g_host.paintImage.GetWidth();
-        g_host.paintH = g_host.paintImage.GetHeight();
+        g_host.paintW = g_host.paintImage.width();
+        g_host.paintH = g_host.paintImage.height();
         g_host.paintHaveSrc = false;   // paintImage 现在是上一帧基帧内容
         g_host.active->stripShiftCarry = 0.0f;
         stamp_base_frame_meta(g_host.active, w_phys, h_phys, w, h,
@@ -1695,7 +1590,7 @@ void on_paint_impl(wxPaintEvent&) {
     const auto presT2 = std::chrono::steady_clock::now();
 
     // 落屏：干净基帧直交 present_display_frame；有选区/命中由它拷贝镜像并叠高亮。
-    const wxImage& clean = g_host.active->baseFrameValid ? g_host.active->baseFrame
+    const widgets::Image& clean = g_host.active->baseFrameValid ? g_host.active->baseFrame
                                                         : g_host.paintImage;
     const bool hasSel = selection_fast_path_ok() && (text_selection_active() ||
         (g_host.active->selection.valid && !g_host.active->selection.empty()));
@@ -1727,7 +1622,7 @@ void on_paint_impl(wxPaintEvent&) {
             if (fullIdx < fullMax) {
                 const std::string path = std::string(fullDir) + "full_frame_" +
                                          std::to_string(fullIdx) + ".png";
-                if (plat::dump_window_png(g_host.canvas, path)) {
+                if (draw::DumpWindowPng(g_host.canvas, path)) {
                     scroll_trace_record(5, static_cast<float>(g_host.active->scroll_y), fullIdx, 0);
                     ++fullIdx;
                 }

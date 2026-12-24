@@ -14,16 +14,15 @@
 
 #include "../App/PaletteCatalog.h"
 
-class wxWindow;
-class wxMenuBar;
-class wxFrame;
+#include "../Widgets/Widgets.h"
+#include "../Widgets/Menu.h"
 
 namespace ui_portable {
 
 // 由壳层菜单 / 快捷键调用的宿主命令面（实现体在 cpp 内匿名状态上操作）。
 
 // 创建宿主根面板；返回值供壳层判空。
-wxWindow* create_host(wxWindow* parent);
+widgets::Widget* create_host(widgets::Widget* parent);
 
 // 既有命令面（B2 起壳层/命令层调用）。路径为 UTF-8 窄串；wx 边缘调用方自行转换。
 bool open_book(const std::string& path);
@@ -54,14 +53,14 @@ void apply_status_visibility();
 void status_text(const std::string& utf8);
 
 // 菜单栏接入（菜单显隐 / 勾选同步需要引用）。
-void attach_menu_bar(wxMenuBar* mb);
+void attach_menu_bar(widgets::MenuBar* mb);
 // 菜单栏显隐落点（自绘顶栏：壳层注册；未注册时回退原生 wxMenuBar::Show）。
 void attach_menu_visibility_sink(std::function<void(bool)> fn);
 // 按 g_cfg.displayMenuBar 应用到菜单栏（设置页勾选 / 命令切换统一入口）。
 void apply_menu_visibility(bool show);
 // 全屏：平台层真切（失败回退去边框+最大化）。全屏期间 chrome（菜单栏/状态栏）
 // 一律不显示，退出后按 g_cfg 里用户自己的设置复原——全屏是瞬时态，不写设置。
-void toggle_fullscreen(wxFrame* frame);
+void toggle_fullscreen(widgets::Widget* frame);
 // 当前是否处于全屏（供启动时恢复全屏后抑制 chrome）。
 extern bool g_fullscreen_mode;
 void set_fullscreen_mode(bool on);

@@ -7,8 +7,8 @@
 #include <cstdint>
 #include <functional>
 
-// E5 可移植颜色：Color4F / ColorRGBA8 已抽到 Core/ColorTypes.h（Core 与 App 共用，
-// 消除 Theme.h → AppSettings.h 的头文件层依赖）；此处 include 保持既有消费方零改动。
+// E5 可移植颜色：Color4F / ColorRGBA8 已抽到 Core/ColorTypes.height（Core 与 App 共用，
+// 消除 Theme.height → AppSettings.height 的头文件层依赖）；此处 include 保持既有消费方零改动。
 #include "../Core/ColorTypes.h"
 // 阅读状态根：排版相关项的单一枚举 + 指纹（纯标准库，无 App 依赖）。
 #include "../Render/ReadingState.h"
@@ -163,7 +163,7 @@ struct AppSettings {
     // D6 自动滚屏：0=关，>0 = 恒速（像素/秒）
     int autoscroll_px = 0;
 
-    // F2.4 状态栏信息位逐项显隐：INI [statusbar] 段（键=项名，见 Constants.h
+    // F2.4 状态栏信息位逐项显隐：INI [statusbar] 段（键=项名，见 Constants.height
     // kStatusItems 的 ini_key；值 0/1）。无记录的键 = 显示（默认全 1 = 现集合）。
     std::map<std::string, int> statusbar_items;
     // [statusbar] 段版本。2 = C17（字段默认全开）之后的语义；缺键 = 2026-12-22 那版

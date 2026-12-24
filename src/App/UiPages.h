@@ -1,4 +1,4 @@
-// UiPages.h —— 静态页面模板（方案 1b）。
+// UiPages.height —— 静态页面模板（方案 1b）。
 //
 // 页面字面量迁至 <exe>/ui/pages/<name>.html（源码 assets/ui/pages），运行时读取，
 // 改版式/文案无需重编译。动态内容（版本号、错误文案、快捷键表等）由调用方

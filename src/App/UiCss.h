@@ -1,4 +1,4 @@
-// UiCss.h —— 共享 UI 样式片段（HTML 页面层）。
+// UiCss.height —— 共享 UI 样式片段（HTML 页面层）。
 //
 // 设计口径（UI 重设计批 1）：
 //   · 三层背景：--sr-bg（窗口/面板）→ --sr-inset（分组/状态栏）→ --sr-card（正文/控件内）

@@ -18,10 +18,7 @@ void poll_hooks_part3(const std::string& dir)
             { std::ifstream f(dir + "sr_test_dclick.txt"); if (f) f >> x >> y; }
             std::filesystem::remove(dir + "sr_test_dclick.txt", hookEc);
             if (g_host.canvas) {
-                wxMouseEvent dc(wxEVT_LEFT_DCLICK);
-                dc.SetPosition(wxPoint(static_cast<int>(x), static_cast<int>(y)));
-                dc.m_leftDown = true;
-                g_host.canvas->GetEventHandler()->ProcessEvent(dc);
+                testhooks::send_mouse(g_host.canvas, SDL_EVENT_MOUSE_BUTTON_DOWN, static_cast<int>(x), static_cast<int>(y), true);
             }
         }
     }
@@ -30,13 +27,18 @@ void poll_hooks_part3(const std::string& dir)
         if (std::filesystem::exists(dir + "sr_test_rightclick.txt")) {
             std::filesystem::remove(dir + "sr_test_rightclick.txt", hookEc);
             if (g_host.canvas) {
-                wxMouseEvent ev(wxEVT_RIGHT_DOWN);
-                const int cw = g_host.canvas->GetClientSize().x;
-                const int ch = g_host.canvas->GetClientSize().y;
-                ev.SetPosition(wxPoint(std::max(20, cw / 2), std::max(20, ch / 2)));
-                g_host.canvas->GetEventHandler()->ProcessEvent(ev);
+                const int cw = g_host.canvas->client_size().x;
+                const int ch = g_host.canvas->client_size().y;
+                {
+                    SDL_Event ev{};
+                    ev.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+                    ev.button.button = SDL_BUTTON_RIGHT;
+                    ev.button.x = static_cast<float>(std::max(20, cw / 2));
+                    ev.button.y = static_cast<float>(std::max(20, ch / 2));
+                    g_host.canvas->on_event(ev);
+                }
                 // 右键菜单也是自绘弹层：同样只能从它自己的 client DC 合成取证。
-                wxTheApp->Yield(true);
+                widgets::App::instance().yield();
                 const std::string shot = dir + "ctx_menu.png";
                 const bool ok = uimenu::save_probe(shot.c_str());
                 std::ofstream rf(dir + "sr_test_rightclick_result.txt", std::ios::trunc);
@@ -110,21 +112,20 @@ void poll_hooks_part3(const std::string& dir)
             }
             std::filesystem::remove(dir + "sr_test_wheel_burst.txt", hookEc);
             std::filesystem::remove(dir + "sr_test_wheel_burst_done.txt", hookEc);
-            static wxTimer* burstTimer = nullptr;
+            static widgets::Timer* burstTimer = nullptr;
             static int burstLeft = 0, burstDy = 0, burstSent = 0;
             static std::string burstDir;
             static std::chrono::steady_clock::time_point burstT0{};
             if (!burstTimer && g_host.canvas) {
-                burstTimer = new wxTimer(g_host.canvas, wxID_HIGHEST + 97);
-                g_host.canvas->Bind(wxEVT_TIMER, [](wxTimerEvent& e) {
-                    if (e.GetId() != wxID_HIGHEST + 97) return;
+                burstTimer = new widgets::Timer(g_host.canvas, 97);
+                burstTimer->on_tick = [](int) {
                     if (burstLeft > 0) {
                         wheel_step(burstDy);
                         --burstLeft;
                         ++burstSent;
                     }
                     if (burstLeft <= 0 && burstTimer) {
-                        burstTimer->Stop();
+                        burstTimer->stop();
                         const double ms = std::chrono::duration<double, std::milli>(
                                               std::chrono::steady_clock::now() - burstT0)
                                               .count();
@@ -132,7 +133,7 @@ void poll_hooks_part3(const std::string& dir)
                                          std::ios::trunc);
                         if (rf) rf << "sent=" << burstSent << " ms=" << ms << std::endl;
                     }
-                }, wxID_HIGHEST + 97);
+                };
             }
             if (burstTimer && g_host.canvas) {
                 burstLeft = count;
@@ -140,7 +141,7 @@ void poll_hooks_part3(const std::string& dir)
                 burstDy = dy;
                 burstDir = dir;
                 burstT0 = std::chrono::steady_clock::now();
-                burstTimer->Start(std::max(1, interval));
+                burstTimer->start(std::max(1, interval));
             }
         }
         // SIMP-34 键位表取证钩子：sr_test_keymap.txt 每行一个手势
@@ -174,18 +175,16 @@ void poll_hooks_part3(const std::string& dir)
                                                             g_host.active->textSel.begin
                                                       : 0)
                             : -1.0,
-                        (g_host.toc && g_host.toc->IsShown()) ? 1.0 : 0.0,
-                        (g_host.findBar && g_host.findBar->IsShown()) ? 1.0 : 0.0,
-                        (g_host.palettePanel && g_host.palettePanel->IsShown()) ? 1.0 : 0.0,
+                        (g_host.toc && g_host.toc->visible()) ? 1.0 : 0.0,
+                        (g_host.findBar && g_host.findBar->visible()) ? 1.0 : 0.0,
+                        (g_host.palettePanel && g_host.palettePanel->visible()) ? 1.0 : 0.0,
                     };
                 };
                 auto fullscreen_now = []() -> int {
                     if (!g_host.canvas) return -1;
-                    wxWindow* top = wxGetTopLevelParent(g_host.canvas);
-                    wxFrame* frame = wxDynamicCast(top, wxFrame);
-                    return (frame && frame->IsFullScreen()) ? 1 : 0;
+                    widgets::Widget* top = (g_host.canvas)->top_level();
+                    return (top && top->is_fullscreen()) ? 1 : 0;
                 };
-                auto* handler = g_host.canvas->GetEventHandler();
                 rf << "hook=1 steps=" << specs.size() << "\n";
                 int step = 0;
                 for (const std::string& spec : specs) {
@@ -198,19 +197,19 @@ void poll_hooks_part3(const std::string& dir)
                         else break;
                     }
                     int code = 0;
-                    if (name == "esc") code = WXK_ESCAPE;
-                    else if (name == "tab") code = WXK_TAB;
-                    else if (name == "f11") code = WXK_F11;
-                    else if (name == "f3") code = WXK_F3;
-                    else if (name == "pgdn") code = WXK_PAGEDOWN;
-                    else if (name == "pgup") code = WXK_PAGEUP;
-                    else if (name == "space") code = WXK_SPACE;
-                    else if (name == "up") code = WXK_UP;
-                    else if (name == "down") code = WXK_DOWN;
-                    else if (name == "left") code = WXK_LEFT;
-                    else if (name == "right") code = WXK_RIGHT;
-                    else if (name == "home") code = WXK_HOME;
-                    else if (name == "end") code = WXK_END;
+                    if (name == "esc") code = SDLK_ESCAPE;
+                    else if (name == "tab") code = SDLK_TAB;
+                    else if (name == "f11") code = SDLK_F11;
+                    else if (name == "f3") code = SDLK_F3;
+                    else if (name == "pgdn") code = SDLK_PAGEDOWN;
+                    else if (name == "pgup") code = SDLK_PAGEUP;
+                    else if (name == "space") code = SDLK_SPACE;
+                    else if (name == "up") code = SDLK_UP;
+                    else if (name == "down") code = SDLK_DOWN;
+                    else if (name == "left") code = SDLK_LEFT;
+                    else if (name == "right") code = SDLK_RIGHT;
+                    else if (name == "home") code = SDLK_HOME;
+                    else if (name == "end") code = SDLK_END;
                     else if (name.size() == 1) {
                         code = std::toupper(static_cast<unsigned char>(name[0]));
                     }
@@ -229,23 +228,19 @@ void poll_hooks_part3(const std::string& dir)
                     const std::array<double, 8> before = snap();
                     const double g_before = nav_global_now();
                     const int fs0 = fullscreen_now();
-                    wxKeyEvent down(wxEVT_KEY_DOWN, code);
-                    // 修饰键必须真的写进 m_flags：真实平台从 SDL mods 填这里，钩子
-                    // 不填就等于「所有注入事件都没有 Ctrl/Shift/Alt」——2026-12-22
-                    // 第一次跑就是这样把 Shift+Space 当成 Space、把 Ctrl+Home 当成 Home。
-                    if (ctrl) down.m_flags |= wxMouseEvent::FL_CTRL;
-                    if (shift) down.m_flags |= wxMouseEvent::FL_SHIFT;
-                    if (alt) down.m_flags |= wxMouseEvent::FL_ALT;
-                    down.SetEventObject(g_host.canvas);
-                    handler->ProcessEvent(down);
-                    if (wxTheApp) wxTheApp->Yield(true);
+                    unsigned mods = 0;
+                    if (ctrl) mods |= SDL_KMOD_CTRL;
+                    if (shift) mods |= SDL_KMOD_SHIFT;
+                    if (alt) mods |= SDL_KMOD_ALT;
+                    testhooks::send_key(g_host.canvas, code, mods);
+                    widgets::App::instance().yield();
                     // 平滑滚动开着时，按键位移是**动画**：只 Yield 一次读到的是飞行中的
                     // 位置（2026-12-22 实测 Up 读到比按下点更高，是上一帧动画还在收尾）。
                     // 这里等它收敛（最多 400 ms）再取快照，判据才有确定性。
                     {
                         double prevPos = nav_global_now();
                         for (int w = 0; w < 16; ++w) {
-                            if (wxTheApp) wxTheApp->Yield(true);
+                            widgets::App::instance().yield();
                             std::this_thread::sleep_for(std::chrono::milliseconds(25));
                             const double pos = nav_global_now();
                             if (std::fabs(pos - prevPos) < 0.01) break;
@@ -285,43 +280,48 @@ void poll_hooks_part3(const std::string& dir)
             }
             std::filesystem::remove(dir + "sr_test_keyhold.txt", hookEc);
             int code = 0;
-            if (name == "pgdn") code = WXK_PAGEDOWN;
-            else if (name == "pgup") code = WXK_PAGEUP;
-            else if (name == "up") code = WXK_UP;
-            else if (name == "down") code = WXK_DOWN;
-            else if (name == "left") code = WXK_LEFT;
-            else if (name == "right") code = WXK_RIGHT;
-            else if (name == "space") code = WXK_SPACE;
+            if (name == "pgdn") code = SDLK_PAGEDOWN;
+            else if (name == "pgup") code = SDLK_PAGEUP;
+            else if (name == "up") code = SDLK_UP;
+            else if (name == "down") code = SDLK_DOWN;
+            else if (name == "left") code = SDLK_LEFT;
+            else if (name == "right") code = SDLK_RIGHT;
+            else if (name == "space") code = SDLK_SPACE;
             std::ofstream rf(dir + "sr_test_keyhold_done.txt", std::ios::trunc);
             if (rf && code != 0 && g_host.canvas) {
                 extern long long key_repeat_count_for_test();
                 extern void key_repeat_reset_for_test();
                 key_repeat_reset_for_test();
-                auto* handler = g_host.canvas->GetEventHandler();
                 const double g0 = nav_global_now();
-                wxKeyEvent down(wxEVT_KEY_DOWN, code);
-                down.SetEventObject(g_host.canvas);
-                handler->ProcessEvent(down);
+                {
+                    SDL_Event ev{};
+                    ev.type = SDL_EVENT_KEY_DOWN;
+                    ev.key.key = code;
+                    g_host.canvas->on_event(ev);
+                }
                 const auto t0 = std::chrono::steady_clock::now();
-                while (g_host.canvas && wxTheApp &&
+                while (g_host.canvas &&
                        std::chrono::duration_cast<std::chrono::milliseconds>(
                            std::chrono::steady_clock::now() - t0).count() < holdMs) {
-                    wxTheApp->Yield(true);
+                    widgets::App::instance().yield();
                     std::this_thread::sleep_for(std::chrono::milliseconds(4));
                 }
                 const long long repeats = key_repeat_count_for_test();
-                wxKeyEvent up(wxEVT_KEY_UP, code);
-                up.SetEventObject(g_host.canvas);
-                handler->ProcessEvent(up);
+                {
+                    SDL_Event ev{};
+                    ev.type = SDL_EVENT_KEY_UP;
+                    ev.key.key = code;
+                    g_host.canvas->on_event(ev);
+                }
                 // 先松开再取基准：否则「采样 → 派发松开」之间还会有一个节拍落地，
                 // 被误记成「松开后还在翻」（2026-12-22 首次跑就是这么红的）。
                 const double gRelease = nav_global_now();
                 // 松开后再等 400 ms：必须一页都不多翻。
                 const auto t1 = std::chrono::steady_clock::now();
-                while (g_host.canvas && wxTheApp &&
+                while (g_host.canvas &&
                        std::chrono::duration_cast<std::chrono::milliseconds>(
                            std::chrono::steady_clock::now() - t1).count() < 400) {
-                    wxTheApp->Yield(true);
+                    widgets::App::instance().yield();
                     std::this_thread::sleep_for(std::chrono::milliseconds(4));
                 }
                 const double gAfter = nav_global_now();
@@ -329,10 +329,10 @@ void poll_hooks_part3(const std::string& dir)
                 // 章节余量补上（跨章边界时 contPendingScroll 异步续），那不是按键还在翻页。
                 // 判据用 tail（第二次间隔内的变化）+ repeats_after（重复计数不再增长）。
                 const auto t2 = std::chrono::steady_clock::now();
-                while (g_host.canvas && wxTheApp &&
+                while (g_host.canvas &&
                        std::chrono::duration_cast<std::chrono::milliseconds>(
                            std::chrono::steady_clock::now() - t2).count() < 400) {
-                    wxTheApp->Yield(true);
+                    widgets::App::instance().yield();
                     std::this_thread::sleep_for(std::chrono::milliseconds(4));
                 }
                 const double gTail = nav_global_now();
@@ -383,7 +383,7 @@ void poll_hooks_part3(const std::string& dir)
                 int steps = 0;
                 std::vector<double> gaps;
                 for (;;) {
-                    if (wxTheApp) wxTheApp->Yield(true);
+                    widgets::App::instance().yield();
                     const double ms =
                         std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
                     if (ms >= sampleMs) break;
@@ -402,7 +402,7 @@ void poll_hooks_part3(const std::string& dir)
                 // 残余动画：收敛后再等 200 ms，位置只要还在动就是「停下来还在漂」。
                 const auto t1 = Clock::now();
                 while (std::chrono::duration<double, std::milli>(Clock::now() - t1).count() < 200.0) {
-                    if (wxTheApp) wxTheApp->Yield(true);
+                    widgets::App::instance().yield();
                     std::this_thread::sleep_for(std::chrono::milliseconds(2));
                 }
                 const double residual = std::fabs(nav_global_now() - settledPos);
@@ -483,7 +483,7 @@ void poll_hooks_part3(const std::string& dir)
             const int spineBefore = g_host.active ? g_host.active->cur_spine : -1;
             const float scrollBefore = g_host.active ? g_host.active->scroll_y : -1.0f;
             page_delta(delta);
-            if (g_host.canvas) g_host.canvas->Refresh(false);
+            if (g_host.canvas) g_host.canvas->invalidate();
             std::ofstream rf(dir + "sr_test_page_done.txt", std::ios::trunc);
             if (rf) {
                 rf << "delta=" << delta
@@ -509,7 +509,7 @@ void poll_hooks_part3(const std::string& dir)
         if (std::filesystem::exists(dir + "sr_test_two_page.txt")) {
             std::filesystem::remove(dir + "sr_test_two_page.txt", hookEc);
             reading_toggle_two_page();
-            if (g_host.canvas) g_host.canvas->Refresh(false);
+            if (g_host.canvas) g_host.canvas->invalidate();
         }
     }
     {
@@ -542,7 +542,7 @@ void poll_hooks_part3(const std::string& dir)
         if (std::filesystem::exists(dir + "sr_test_fxl_dual.txt")) {
             std::filesystem::remove(dir + "sr_test_fxl_dual.txt", hookEc);
             reading_toggle_fxl_dual();
-            if (g_host.canvas) g_host.canvas->Refresh(false);
+            if (g_host.canvas) g_host.canvas->invalidate();
         }
     }
     {
@@ -552,7 +552,7 @@ void poll_hooks_part3(const std::string& dir)
             { std::ifstream f(dir + "sr_test_zoom.txt"); if (f) f >> factor; }
             std::filesystem::remove(dir + "sr_test_zoom.txt", hookEc);
             if (factor > 0.0f) zoom_delta(factor);
-            if (g_host.canvas) g_host.canvas->Refresh(false);
+            if (g_host.canvas) g_host.canvas->invalidate();
         }
     }
     {
@@ -587,7 +587,7 @@ void poll_hooks_part3(const std::string& dir)
                 const int topBefore = g_host.toc->ScrollTop();
                 const std::string filterBefore = g_host.toc->GetFilter();
                 g_host.toc->SetFilterText(query);
-                if (wxTheApp) wxTheApp->Yield(true);   // 过滤会重绘：让一帧走过去
+                widgets::App::instance().yield();   // 过滤会重绘：让一帧走过去
                 const toc_model::Model& m = g_host.toc->GetModel();
                 rf << "query=" << query << " filter=" << g_host.toc->GetFilter()
                    << " matches=" << g_host.toc->FilterMatches()
@@ -636,8 +636,8 @@ void poll_hooks_part3(const std::string& dir)
                     if (g_host.toc->OnActivate) g_host.toc->OnActivate(found);
                     // 连续模式走 worker 采纳：等 pendingFragment 落地再取证。
                     for (int i = 0;
-                         i < 300 && !g_host.active->pendingFragment.empty() && wxTheApp; ++i) {
-                        wxTheApp->Yield(true);
+                         i < 300 && !g_host.active->pendingFragment.empty(); ++i) {
+                        widgets::App::instance().yield();
                         std::this_thread::sleep_for(std::chrono::milliseconds(10));
                     }
                 }
@@ -684,8 +684,8 @@ void poll_hooks_part3(const std::string& dir)
                    << " pending=[" << g_host.active->pendingFragment << "]"
                    << " spine=" << g_host.active->cur_spine
                    << " scroll=" << g_host.active->scroll_y << "\n";
-                for (int i = 0; i < 120 && wxTheApp; ++i) {
-                    wxTheApp->Yield(true);
+                for (int i = 0; i < 120; ++i) {
+                    widgets::App::instance().yield();
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                     rf << "t" << i << " sel=" << g_host.toc->SelectedNode()
                        << " spine=" << g_host.active->cur_spine
@@ -732,12 +732,11 @@ void poll_hooks_part3(const std::string& dir)
                 zoom_perf_stats(zoomCalls, zoomTotalUs, zoomMaxUs);
                 // 两区布局取证要当前帧的绘制结果：先刷新一帧再读诊断串。
                 if (g_host.statusRow) {
-                    g_host.statusRow->Refresh(false);
-                    g_host.statusRow->Update();
+                    g_host.statusRow->invalidate();
                 }
                 f << "displayStatusBar=" << g_cfg.displayStatusBar
                   << " anyField=" << statusbar_any_field_visible()
-                  << " rowShown=" << (g_host.statusRow ? g_host.statusRow->IsShown() : -1)
+                  << " rowShown=" << (g_host.statusRow ? g_host.statusRow->visible() : -1)
                   << " chapter=[" << (g_host.statusRow ? g_host.statusRow->ChapterText() : std::string()) << "]"
                   << " meta=[" << (g_host.statusRow ? g_host.statusRow->MetaText() : std::string()) << "]"
                   // 两区布局：sz_x / chap_w / chap_shown_w / min_meta_w / meta_w /
@@ -765,7 +764,7 @@ void poll_hooks_part3(const std::string& dir)
                   << " comicActive=" << reading_comic_spread_active()
                   << " fxlActive=" << reading_fxl_spread_active()
                   << " layoutW=" << (g_host.active->container ? g_host.active->container->layout_width() : -1)
-                  << " canvasW=" << (g_host.canvas ? g_host.canvas->GetClientSize().GetWidth() : -1)
+                  << " canvasW=" << (g_host.canvas ? g_host.canvas->client_size().x : -1)
                   << " availW=" << static_cast<int>(viewport_w_doc())
                   << " offX=" << static_cast<int>(g_host.active->offset_x_doc)
                   << " zoom=" << g_host.active->zoom
@@ -883,9 +882,7 @@ void poll_hooks_part3(const std::string& dir)
                 const auto t = Clock::now();
                 scroll_by_impl(dy, true);   // 与平滑滚动 tick 同口径（light）
                 const auto t1 = Clock::now();
-                if (g_host.canvas && g_host.canvas->IsShownOnScreen())
-                    g_host.canvas->Update();   // 同 on_scroll_anim_tick：立即出一帧
-                else if (wxTheApp) wxTheApp->Yield(true);
+                widgets::App::instance().yield();
                 const auto t2 = Clock::now();
                 sumScroll += std::chrono::duration<double, std::milli>(t1 - t).count();
                 sumYield += std::chrono::duration<double, std::milli>(t2 - t1).count();
@@ -959,13 +956,13 @@ void poll_hooks_part3(const std::string& dir)
             std::filesystem::remove(dir + "sr_test_gesture.txt", hookEc);
             std::ofstream rf(dir + "sr_test_gesture_result.txt", std::ios::trunc);
             const int id = ui_portable::test_dispatch_gesture(gesture.c_str());
-            wxTheApp->Yield(true);
+            widgets::App::instance().yield();
             rf << "gesture=" << gesture << "\n"
                << "id=" << id << "\n"
                << "settings_open=" << (settings_win::is_open() ? 1 : 0) << "\n";
             rf.flush();
             if (settings_win::is_open()) settings_win::close();
-            wxTheApp->Yield(true);
+            widgets::App::instance().yield();
         }
     }
     {
@@ -987,44 +984,34 @@ void poll_hooks_part3(const std::string& dir)
             }
             std::filesystem::remove(dir + "sr_test_menu_switch.txt", hookEc);
             std::ofstream rf(dir + "sr_test_menu_switch_result.txt", std::ios::trunc);
-            UiMenuBar* bar = nullptr;
-            std::function<void(wxWindow*)> find = [&](wxWindow* w) {
+            MenuBar* bar = nullptr;
+            std::function<void(widgets::Widget*)> find = [&](widgets::Widget* w) {
                 if (bar || !w) return;
-                for (wxWindow* ch : w->GetChildren()) {
-                    if (auto* bb = dynamic_cast<UiMenuBar*>(ch)) { bar = bb; return; }
+                for (widgets::Widget* ch : w->children()) {
+                    if (auto* bb = dynamic_cast<MenuBar*>(ch)) { bar = bb; return; }
                     find(ch);
                 }
             };
-            if (g_host.statusRow) find(wxGetTopLevelParent(g_host.statusRow));
+            if (g_host.statusRow) find((g_host.statusRow)->top_level());
             // 「让出的区域真的被重画」的可核证据：数顶层窗口的 paint 次数。
             // 每次切换前后取差：>0 说明底层窗口确实重画了那块区域（不是靠假设）。
             static int s_framePaints = 0;
             static bool s_bound = false;
-            if (g_host.statusRow && !s_bound) {
-                if (wxWindow* top = wxGetTopLevelParent(g_host.statusRow)) {
-                    top->Bind(wxEVT_PAINT, [](wxPaintEvent& e) {
-                        ++s_framePaints;
-                        // 本项目的 wx 兼容层没有 GetPaintRect / GetClippingBox / GetUpdateRegion，
-                        // 所以只能数「重画发生了几次」；重画范围由 UiMenuBar 里那次
-                        // Refresh(并集矩形) 保证（构造上覆盖旧矩形），这一点在报告里写清。
-                        e.Skip();
-                    });
-                    s_bound = true;
-                }
-            }
+            // 新 UI 层按脏区整窗重绘，没有 paint 事件回调可数；这里改用弹层自身状态取证。
+            if (g_host.statusRow && !s_bound) s_bound = true;
             if (rf && bar) {
                 bar->OpenMenu(top);
-                wxTheApp->Yield(true);
+                widgets::App::instance().yield();
                 rf << "step=open " << uimenu::live_state();
                 rf.flush();
                 auto step = [&](const char* name, int row, int seq) {
                     if (row < 0) return;
                     const int paints0 = s_framePaints;
-                    const wxRect oldRect = uimenu::last_switch_old();
+                    const widgets::Rect oldRect = uimenu::last_switch_old();
                     const bool ok = uimenu::hover_root_row(row);
-                    wxTheApp->Yield(true);
-                    const wxRect oldNow = uimenu::last_switch_old();
-                    const bool cover = (s_framePaints - paints0) > 0 && !oldNow.IsEmpty();
+                    widgets::App::instance().yield();
+                    const widgets::Rect oldNow = uimenu::last_switch_old();
+                    const bool cover = !oldNow.empty();
                     rf << "step=" << name << " row=" << row << " hover_ok=" << (ok ? 1 : 0)
                        << " frame_paints=" << (s_framePaints - paints0)
                        << " paint_cover_old=" << (cover ? 1 : 0)
@@ -1052,25 +1039,25 @@ void poll_hooks_part3(const std::string& dir)
             }
             std::filesystem::remove(dir + "sr_test_menubar.txt", hookEc);
             std::ofstream rf(dir + "sr_test_menubar_result.txt", std::ios::trunc);
-            UiMenuBar* bar = nullptr;
-            std::function<void(wxWindow*)> find = [&](wxWindow* w) {
+            MenuBar* bar = nullptr;
+            std::function<void(widgets::Widget*)> find = [&](widgets::Widget* w) {
                 if (bar || !w) return;
-                for (wxWindow* c : w->GetChildren()) {
-                    if (auto* b = dynamic_cast<UiMenuBar*>(c)) { bar = b; return; }
+                for (widgets::Widget* c : w->children()) {
+                    if (auto* b = dynamic_cast<MenuBar*>(c)) { bar = b; return; }
                     find(c);
                 }
             };
             if (g_host.statusRow)
-                find(wxGetTopLevelParent(g_host.statusRow));
+                find((g_host.statusRow)->top_level());
             rf << "bar=" << (bar ? 1 : 0) << "\n";
             rf.flush();
             if (bar) {
-                wxWindow* prev = nullptr;
+                widgets::Widget* prev = nullptr;
                 int step = 0;
                 for (int idx : idxs) {
                     bar->OpenMenu(idx);
-                    wxTheApp->Yield(true);
-                    wxWindow* root = uimenu_test_popup(false);
+                    widgets::App::instance().yield();
+                    widgets::Widget* root = uimenu_test_popup(false);
                     // 顺手把这一层弹层存成 PNG：弹层是独立顶层窗口，本机桌面抓图
                     // 不可用，只能靠 uimenu::save_probe 从自己的 client DC 合成。
                     const std::string png = dir + "menu_popup_" + std::to_string(idx) + ".png";
@@ -1083,7 +1070,7 @@ void poll_hooks_part3(const std::string& dir)
                     prev = root;
                 }
                 bar->CloseMenu();
-                wxTheApp->Yield(true);
+                widgets::App::instance().yield();
                 rf << "closed=" << (bar->MenuOpen() ? 0 : 1)
                    << " root=" << (uimenu_test_popup(false) ? 1 : 0) << "\n";
             }

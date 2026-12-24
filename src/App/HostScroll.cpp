@@ -81,7 +81,7 @@ void spread_scroll_stream(float dy) {
     const int units = bm.count();
     if (units <= 0) return;
     const float vh = g_host.canvas
-        ? static_cast<float>(g_host.canvas->GetClientSize().y) : viewport_h_doc();
+        ? static_cast<float>(g_host.canvas->client_size().y) : viewport_h_doc();
     const double maxG = std::max(0.0, bm.total() - static_cast<double>(vh));
     const int unit = std::clamp(stream_anchor_unit(), 0, units - 1);
     const double g = bm.prefix(unit) + static_cast<double>(a->scroll_y);
@@ -105,7 +105,7 @@ void spread_scroll_stream(float dy) {
         g_recorder->m_book_record.lastSpineId = a->cur_spine;
         g_recorder->m_book_record.lastOffset = static_cast<int>(a->scroll_y);
     }
-    if (g_host.canvas) g_host.canvas->Refresh(false);
+    if (g_host.canvas) g_host.canvas->invalidate();
     sync_nav();
 }
 
@@ -220,7 +220,7 @@ void continuous_scroll_stream(float dyDoc, bool light) {
             g_recorder->m_book_record.lastOffset = static_cast<int>(a->scroll_y);
         }
         scroll_crumb("chain", dyDoc);
-        if (g_host.canvas) g_host.canvas->Refresh(false);
+        if (g_host.canvas) g_host.canvas->invalidate();
         if (!light) sync_nav();
         return;
     }
@@ -276,7 +276,7 @@ void continuous_scroll_stream(float dyDoc, bool light) {
         g_recorder->m_book_record.lastSpineId = a->cur_spine;
         g_recorder->m_book_record.lastOffset = static_cast<int>(a->scroll_y);
     }
-    if (g_host.canvas) g_host.canvas->Refresh(false);
+    if (g_host.canvas) g_host.canvas->invalidate();
     if (!light) sync_nav();
 }
 
@@ -316,7 +316,7 @@ void scroll_by_impl(int dy, bool light) {
         g_plJumpLocal = std::clamp(g_plJumpLocal + static_cast<double>(dyDoc), 0.0,
                                    static_cast<double>(std::max(0.0f, g_host.active->doc_h - vh)));
         g_host.active->scroll_y = static_cast<float>(g_plJumpLocal);
-        g_host.canvas->Refresh(false);
+        g_host.canvas->invalidate();
         return;
     }
     // 连续文本流走滚动条带复用：基帧按 scroll_y 差值平移复用，不能每帧作废
@@ -327,7 +327,7 @@ void scroll_by_impl(int dy, bool light) {
     smooth_dbg_log("inv", std::chrono::duration<double, std::milli>(
                              std::chrono::steady_clock::now() - invT0).count(), 0, 0.0f);
     if (pg_is_paged()) {
-        const int h = std::max(1, g_host.canvas->GetClientSize().GetHeight());
+        const int h = std::max(1, g_host.canvas->client_size().y);
         g_host.active->scroll_y = std::clamp(g_host.active->scroll_y + static_cast<float>(dy),
                                      0.0f, std::max(0.0f, g_host.active->doc_h - h));
     } else {
@@ -351,7 +351,7 @@ void scroll_by_impl(int dy, bool light) {
         g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;
         g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.active->scroll_y);
     }
-    g_host.canvas->Refresh(false);
+    g_host.canvas->invalidate();
     if (!light) sync_nav();
 }
 
@@ -616,11 +616,7 @@ int g_scrollTimerPeriod = 0;
 
 void scroll_precise_cb(void*) {
     if (g_scrollTickPosted.exchange(true)) return;
-    if (!wxTheApp) {
-        g_scrollTickPosted.store(false, std::memory_order_release);
-        return;
-    }
-    wxTheApp->CallAfter([] {
+    widgets::App::instance().post([] {
         g_scrollTickPosted.store(false, std::memory_order_release);
         if (!g_host.canvas || !g_host.active) return;
         on_scroll_anim_tick();
@@ -638,8 +634,8 @@ void scroll_timer_start() {
         g_scrollTimerPeriod = period;
     }
     if (g_scrollPreciseTimer == 0 && g_host.scrollAnimTimer &&
-        !g_host.scrollAnimTimer->IsRunning())
-        g_host.scrollAnimTimer->Start(period);
+        !g_host.scrollAnimTimer->running())
+        g_host.scrollAnimTimer->start(period);
 }
 
 void scroll_timer_stop() {
@@ -649,7 +645,7 @@ void scroll_timer_stop() {
         g_scrollTimerPeriod = 0;
     }
     g_scrollTickPosted.store(false, std::memory_order_release);
-    if (g_host.scrollAnimTimer) g_host.scrollAnimTimer->Stop();
+    if (g_host.scrollAnimTimer) g_host.scrollAnimTimer->stop();
 }
 
 } // namespace
@@ -672,7 +668,7 @@ void scroll_anim_stop(bool commit) {
     if (!commit || !g_host.active || !g_host.canvas) return;
     // 滚动期间可能走了「重复上一帧」的兜底（章界整场景重画被推迟），
     // 停下后必须补一次完整重画，否则画面停在旧帧上。
-    g_host.canvas->Refresh(false);
+    g_host.canvas->invalidate();
     if (g_recorder) {
         g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;
         g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.active->scroll_y);
@@ -885,18 +881,15 @@ void on_scroll_anim_tick() {
         arrive_dbg_log(now - g_curve.t0, dbgP1, dbgCur, wantDevRaw, stepDev, g_stepCarry,
                        capDev, ended, static_cast<double>(g_host.active->scroll_y), rest, true);
         smooth_dbg_log("tick", now - ss.lastMs, moved, g_host.active->scroll_y);
-        if (g_host.canvas && g_host.canvas->IsShownOnScreen()) g_host.canvas->Update();
         scroll_anim_stop(true);
         return;
     }
 
     const auto t1 = std::chrono::steady_clock::now();
-    if (g_host.canvas && g_host.canvas->IsShownOnScreen()) g_host.canvas->Update();
     const auto t2 = std::chrono::steady_clock::now();
     if (g_firstPixPending) {
         g_firstPixPending = false;
-        const double tFirst = plat::last_present_done_ms > 0.0 ? plat::last_present_done_ms
-                                                              : smooth_now_ms();
+        const double tFirst = smooth_now_ms();
         // dt 只在这里算一次并落盘：读端拿到的是「输入→首帧落屏完成」的真差值，
         // 不用两端各自换算时钟（跨进程时钟不可比）。
         smooth_dbg_log("firstpix", tFirst - g_lastInputMs, 0, static_cast<float>(tFirst));
@@ -935,12 +928,12 @@ void on_scroll_prefetch_tick() {
     TabState* a = g_host.active;
     if (a->doc.get() != g_host.prefetchDoc || a->cur_spine != g_host.prefetchSpine ||
         std::fabs(a->scroll_y - g_host.prefetchScrollY) > 0.5f ||
-        !g_host.canvas->IsShownOnScreen())
+        !g_host.canvas->visible())
         return;
-    const wxSize sz = g_host.canvas->GetClientSize();
-    const int w = std::max(1, sz.GetWidth());
-    const int h = std::max(1, sz.GetHeight());
-    const float dsf = static_cast<float>(g_host.canvas->GetContentScaleFactor());
+    const widgets::Size sz = g_host.canvas->client_size();
+    const int w = std::max(1, sz.width);
+    const int h = std::max(1, sz.height);
+    const float dsf = static_cast<float>(plat::ui_scale_factor());
     const int w_phys = std::max(1, static_cast<int>(std::lround(static_cast<float>(w) * dsf)));
     const int h_phys = std::max(1, static_cast<int>(std::lround(static_cast<float>(h) * dsf)));
     extern int band_find_slot(float, float, int, int);

@@ -7,8 +7,8 @@
 #include <cstdint>
 
 // B1：本头空实现（Timer/TimerOutput）不使用任何 Win32 符号，历史遗留的
-// Windows.h include 已移除。定时器句柄类型对齐 plat::start_precise_timer
-// 的 uintptr_t 口径（见 Platform.h）；OS 定时器句柄 extern 仍在 Constants.h，
+// Windows.height include 已移除。定时器句柄类型对齐 plat::start_precise_timer
+// 的 uintptr_t 口径（见 Platform.height）；OS 定时器句柄 extern 仍在 Constants.height，
 // B4 切 plat::start_precise_timer/stop_precise_timer。
 namespace timer {
 using Id = std::uintptr_t;

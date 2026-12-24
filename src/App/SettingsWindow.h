@@ -1,4 +1,4 @@
-// SettingsWindow.h — 设置页独立窗口（全自绘，无 HTML）。
+// SettingsWindow.height — 设置页独立窗口（全自绘，无 HTML）。
 //
 // 版式与交互全部由 wxDC + 主题 token 直接绘制；文本输入经 1px 原生编辑
 // 承接器支持输入法。取值/落盘仍走 ui_portable::on_settings_* 通道。

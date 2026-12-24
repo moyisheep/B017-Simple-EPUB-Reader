@@ -1,6 +1,6 @@
 // SIMP-39 阶段四：从 HostContract.cpp 整族搬出的导航/跳转块（handoff §9 的 F 块，15 个函数）。
 // 纯搬移：函数体逐字未改，只改了两处链接可见性——
-//   1) 原文件级 static 计数器 g_refine* 提升为 ui_portable 作用域（HostInternal.h 里 extern），
+//   1) 原文件级 static 计数器 g_refine* 提升为 ui_portable 作用域（HostInternal.height 里 extern），
 //      因为校验统计出口 pl_jump_refine_stats() 仍在 HostContract.cpp；
 //   2) text_prefetch_neighbors() 仍定义在 HostContract.cpp（该文件 1346 行也在用），此处按 extern 调用。
 #include "HostInternal.h"
@@ -42,7 +42,7 @@ void sync_vscroll()
         static int lastTotal = -1;
         static int lastTrack = -1;
         const int units = g_host.active->bookMetrics.count();
-        const int trackPx = g_host.vscroll->GetClientSize().GetHeight();
+        const int trackPx = g_host.vscroll->client_size().y;
         const int totalRounded = static_cast<int>(std::llround(total));
         if (units != lastUnits || totalRounded != lastTotal || trackPx != lastTrack) {
             lastUnits = units;
@@ -93,7 +93,7 @@ void update_viewport_geometry() {
                                   ? (avail_w - layout_w) * 0.5f : 0.0f;
     }
     const float vh = pg_is_paged()
-        ? static_cast<float>(std::max(1, g_host.canvas->GetClientSize().GetHeight()))
+        ? static_cast<float>(std::max(1, g_host.canvas->client_size().y))
         : viewport_h_doc();
     // 分页设计 B：连续页带的 scroll_y 跨页滑动，上限含相邻下一页高度；
     // 与 sync_vscroll / render_current_chapter 出口共用 band_max_scroll 口径。
@@ -104,7 +104,7 @@ void update_viewport_geometry() {
         : reading::cont::band_max_scroll(
             g_host.active->doc_h, contStack ? cont_next_height() : 0.0f, vh, contStack);
     g_host.active->scroll_y = std::clamp(g_host.active->scroll_y, 0.0f, maxY);
-    g_host.canvas->Refresh(false);
+    g_host.canvas->invalidate();
     sync_nav();
 }
 
@@ -234,12 +234,12 @@ void cont_promote(int delta, float new_scroll, int new_spine)
     const int cur = g_host.active->cur_spine;
     // 异步补齐缺失一侧的邻居文档（不占滚动帧）；lambda 只读取 g_host 状态，
     // 复用既有 ensure_* 缓存判重，重复调度安全。
-    if (wxTheApp && (cur + 1 < n || cur > 0)) {
-        wxTheApp->CallAfter([cur, n]() {
+    if (cur + 1 < n || cur > 0) {
+        widgets::App::instance().post([cur, n]() {
             float hh = 0.0f;
             if (cur + 1 < n) (void)ensure_cont_next_doc(cur + 1, hh);
             if (cur > 0) (void)ensure_cont_prev_doc(cur - 1, hh);
-            if (g_host.canvas) g_host.canvas->Refresh(false);
+            if (g_host.canvas) g_host.canvas->invalidate();
         });
     }
 }
@@ -267,7 +267,7 @@ static void jump_to_global_impl(double g, bool refining) {
     if (spread_units_active()) {
         TabState* a = g_host.active;
         const float vh = g_host.canvas
-            ? static_cast<float>(g_host.canvas->GetClientSize().y) : viewport_h_doc();
+            ? static_cast<float>(g_host.canvas->client_size().y) : viewport_h_doc();
         const double maxG = std::max(0.0, a->bookMetrics.total() - static_cast<double>(vh));
         const double gg = std::clamp(g, 0.0, maxG);
         const scrollmetrics::ChapterPos pos = a->bookMetrics.locate(gg);
@@ -278,7 +278,7 @@ static void jump_to_global_impl(double g, bool refining) {
         if (first >= 0) a->cur_spine = first;
         a->scroll_y = static_cast<float>(std::max(0.0, gg - a->bookMetrics.prefix(unit)));
         a->doc_h = static_cast<float>(a->bookMetrics.height(unit));
-        if (g_host.canvas) g_host.canvas->Refresh(false);
+        if (g_host.canvas) g_host.canvas->invalidate();
         sync_nav();
         return;
     }
@@ -366,7 +366,7 @@ static void jump_to_global_impl(double g, bool refining) {
                 render_current_chapter();
             }
             sync_nav();
-            if (g_host.canvas) g_host.canvas->Refresh(false);
+            if (g_host.canvas) g_host.canvas->invalidate();
         } else {
             render_current_chapter();
         }
@@ -382,7 +382,7 @@ static void jump_to_global_impl(double g, bool refining) {
         g_host.active->scroll_y = std::clamp(g_host.active->scroll_y, 0.0f, maxY);
     }
     sync_nav();
-    if (g_host.canvas) g_host.canvas->Refresh(false);
+    if (g_host.canvas) g_host.canvas->invalidate();
     text_prefetch_neighbors();
     if (promoted && !refining) {
         // 相邻章晋升后实测修正了 prefix：按全局目标做一次收敛校正。
@@ -438,7 +438,7 @@ void nav_go_anchor(int spine, double local_doc)
             a->scroll_y = std::clamp(static_cast<float>(local_doc), 0.0f,
                                      std::max(0.0f, a->doc_h - viewport_h_doc()));
             sync_nav();
-            if (g_host.canvas) g_host.canvas->Refresh(false);
+            if (g_host.canvas) g_host.canvas->invalidate();
         }
         return;
     }

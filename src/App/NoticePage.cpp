@@ -1,4 +1,4 @@
-// NoticePage.cpp —— 错误页 / 空章页自绘实现（见 NoticePage.h）。
+// NoticePage.cpp —— 错误页 / 空章页自绘实现（见 NoticePage.height）。
 #include "NoticePage.h"
 
 #include "HostInternal.h"
@@ -30,15 +30,15 @@ constexpr int kBottomSlack  = 24;
 
 double px(double design_px) { return design_px * 0.75; }   // 1 px = 0.75 pt @ 96dpi
 
-wxFont weight_font(double design_px, int weight)
+widgets::Font weight_font(double design_px, int weight)
 {
-    wxFont f = uikit::FontPx(static_cast<int>(design_px + 0.5));
-    f.SetWeight(weight);
+    widgets::Font f = draw::FontPx(static_cast<int>(design_px + 0.5));
+    f.weight = weight;
     return f;
 }
 
 struct Fonts {
-    wxFont eyebrow, title, body, file, btn, hint;
+    widgets::Font eyebrow, title, body, file, btn, hint;
 };
 
 Fonts make_fonts()
@@ -54,9 +54,9 @@ Fonts make_fonts()
 }
 
 struct Skin {
-    wxColour page;    // content_bg
-    wxColour ink1, ink2, ink3;
-    wxColour accent, onAccent, hover, borderControl, focusRing;
+    widgets::Color page;    // content_bg
+    widgets::Color ink1, ink2, ink3;
+    widgets::Color accent, onAccent, hover, borderControl, focusRing;
 };
 
 unsigned char to8(float v)
@@ -68,25 +68,25 @@ Skin make_skin()
 {
     const theme::ThemeTokens& t = theme::current();
     Skin s;
-    s.page     = wxColour(to8(t.content_bg.r), to8(t.content_bg.g), to8(t.content_bg.b));
-    s.ink1     = uikit::Col(t.text_primary);
-    s.ink2     = uikit::Col(t.text_secondary);
-    s.ink3     = uikit::Col(t.text_muted);
-    s.accent   = uikit::Col(t.accent);
+    s.page     = widgets::rgb(to8(t.content_bg.r), to8(t.content_bg.g), to8(t.content_bg.b));
+    s.ink1     = draw::Col(t.text_primary);
+    s.ink2     = draw::Col(t.text_secondary);
+    s.ink3     = draw::Col(t.text_muted);
+    s.accent   = draw::Col(t.accent);
     s.onAccent = s.page;
-    s.hover    = uikit::Col(t.hover_bg);
-    s.borderControl = uikit::Col(t.border_control);
-    s.focusRing = uikit::Col(t.focus_ring);
+    s.hover    = draw::Col(t.hover_bg);
+    s.borderControl = draw::Col(t.border_control);
+    s.focusRing = draw::Col(t.focus_ring);
     return s;
 }
 
-int line_h(uikit::Canvas& cv, const wxFont& f, double scale)
+int line_h(draw::Canvas& cv, const widgets::Font& f, double scale)
 {
-    const int phys = cv.Measure(wxT("Ag"), f).y;
+    const int phys = cv.Measure(L"Ag", f).y;
     return static_cast<int>(std::lround(phys / std::max(0.05, scale)));
 }
 
-bool inside(const wxRect& r, double x, double y)
+bool inside(const widgets::Rect& r, double x, double y)
 {
     return r.width > 0 && r.height > 0 &&
            x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
@@ -203,17 +203,18 @@ void Panel::SetData(Data data)
 
 int Panel::Measure(int width, int height, double scale)
 {
-    wxBitmap bmp(1, 1);
-    wxMemoryDC mdc(bmp);
-    uikit::Canvas cv(mdc);
+    SDL_Surface* scratch = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA32);
+    widgets::Canvas mc(scratch, 1.0);
+    draw::Canvas cv(mc);
     Layout(cv, width, height, 1.0, scale > 0.0 ? scale : 1.0);
+    if (scratch) SDL_DestroySurface(scratch);
     return m_contentH;
 }
 
-void Panel::Paint(wxDC& dc, const wxRect& area, float scroll, double scale)
+void Panel::Paint(widgets::Canvas& dc, const widgets::Rect& area, float scroll, double scale)
 {
-    uikit::Canvas cv(dc);
-    const bool dip_dc = dynamic_cast<wxWindowDC*>(&dc) != nullptr;
+    draw::Canvas cv(dc);
+    const bool dip_dc = true;
     const double s_draw = dip_dc ? 1.0 : (scale > 0.0 ? scale : 1.0);
     const int w_dip = dip_dc ? area.width
                              : static_cast<int>(std::lround(area.width / s_draw));
@@ -227,7 +228,7 @@ void Panel::Paint(wxDC& dc, const wxRect& area, float scroll, double scale)
     Draw(cv, area.x, dy);
 }
 
-void Panel::Layout(uikit::Canvas& cv, int width, int height, double draw_scale,
+void Panel::Layout(draw::Canvas& cv, int width, int height, double draw_scale,
                    double metrics_scale)
 {
     m_scale = draw_scale > 0.0 ? draw_scale : 1.0;
@@ -240,10 +241,10 @@ void Panel::Layout(uikit::Canvas& cv, int width, int height, double draw_scale,
     m_colW = std::max(80, std::min(kColMaxW, width - 2 * kPadSide));
     m_x0 = (width - m_colW) / 2;
 
-    auto phys_w = [&](const std::string& t, const wxFont& fo) {
-        return static_cast<int>(std::lround(cv.Measure(uikit::U8(t), fo).x / ms));
+    auto phys_w = [&](const std::string& t, const widgets::Font& fo) {
+        return static_cast<int>(std::lround(cv.Measure(draw::U8(t), fo).x / ms));
     };
-    const auto wrap = [&](const std::string& text, const wxFont& fo) {
+    const auto wrap = [&](const std::string& text, const widgets::Font& fo) {
         return wrap_lines(text, m_colW, [&](const std::string& t) { return phys_w(t, fo); });
     };
 
@@ -297,43 +298,43 @@ void Panel::Layout(uikit::Canvas& cv, int width, int height, double draw_scale,
     top = std::clamp(top, 16, std::max(16, static_cast<int>(height * 0.4)));
 
     int y = top;
-    m_ring = wxRect(m_x0 + (m_colW - kRingSize) / 2, y, kRingSize, kRingSize);
+    m_ring = widgets::Rect(m_x0 + (m_colW - kRingSize) / 2, y, kRingSize, kRingSize);
     y += kRingSize + kGapRingTitle;
 
     if (!m_data.eyebrow.empty()) {
-        m_eyebrow = wxRect(m_x0, y, m_colW, lhEyebrow);
+        m_eyebrow = widgets::Rect(m_x0, y, m_colW, lhEyebrow);
         y += lhEyebrow + kGapRow;
     } else {
-        m_eyebrow = wxRect();
+        m_eyebrow = widgets::Rect();
     }
     if (!m_data.title.empty()) {
-        m_title = wxRect(m_x0, y, m_colW, lhTitle);
+        m_title = widgets::Rect(m_x0, y, m_colW, lhTitle);
         y += lhTitle + kGapTitleBody;
     } else {
-        m_title = wxRect();
+        m_title = widgets::Rect();
     }
     if (m_bodyLines > 0) {
-        m_body = wxRect(m_x0, y, m_colW, m_bodyLines * lhBody);
+        m_body = widgets::Rect(m_x0, y, m_colW, m_bodyLines * lhBody);
         y += m_bodyLines * lhBody;
     } else {
-        m_body = wxRect();
+        m_body = widgets::Rect();
     }
     if (m_causeLines > 0) {
         y += kGapRow;
-        m_cause = wxRect(m_x0, y, m_colW, m_causeLines * lhBody);
+        m_cause = widgets::Rect(m_x0, y, m_colW, m_causeLines * lhBody);
         y += m_causeLines * lhBody;
     } else {
-        m_cause = wxRect();
+        m_cause = widgets::Rect();
     }
     if (m_pathLines > 0) {
         y += kGapBodyPath;
-        m_path = wxRect(m_x0, y, m_colW, m_pathLines * lhFile);
+        m_path = widgets::Rect(m_x0, y, m_colW, m_pathLines * lhFile);
         y += m_pathLines * lhFile;
     } else {
-        m_path = wxRect();
+        m_path = widgets::Rect();
     }
 
-    m_actions.assign(static_cast<size_t>(std::max(0, nAct)), wxRect());
+    m_actions.assign(static_cast<size_t>(std::max(0, nAct)), widgets::Rect());
     if (nAct > 0) {
         y += kGapActions;
         int rowStart = 0;
@@ -342,7 +343,7 @@ void Panel::Layout(uikit::Canvas& cv, int width, int height, double draw_scale,
             int x = m_x0 + (m_colW - widthSum) / 2;
             for (int i = rowStartIdx; i < rowEndIdx; ++i) {
                 const int w = actW[static_cast<size_t>(i)];
-                m_actions[static_cast<size_t>(i)] = wxRect(x, rowTop, w, kBtnH);
+                m_actions[static_cast<size_t>(i)] = widgets::Rect(x, rowTop, w, kBtnH);
                 x += w + kBtnGapX;
             }
         };
@@ -365,10 +366,10 @@ void Panel::Layout(uikit::Canvas& cv, int width, int height, double draw_scale,
 
     if (!m_data.hint.empty()) {
         y += kGapHint;
-        m_hint = wxRect(m_x0, y, m_colW, lhHint);
+        m_hint = widgets::Rect(m_x0, y, m_colW, lhHint);
         y += lhHint;
     } else {
-        m_hint = wxRect();
+        m_hint = widgets::Rect();
     }
 
     const int naturalH = y + kBottomSlack;
@@ -376,7 +377,7 @@ void Panel::Layout(uikit::Canvas& cv, int width, int height, double draw_scale,
     m_contentH = std::max(naturalH, viewH);
 }
 
-void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
+void Panel::Draw(draw::Canvas& cv, int dx, int dy) const
 {
     const Data& d = m_data;
     const Skin s = make_skin();
@@ -386,11 +387,11 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
     auto X = [&](double v) { return static_cast<int>(std::lround(v * sc)) + dx; };
     auto Y = [&](double v) { return static_cast<int>(std::lround(v * sc)) + dy; };
     auto W = [&](double v) { return static_cast<int>(std::lround(v * sc)); };
-    auto R = [&](const wxRect& r) { return wxRect(X(r.x), Y(r.y), W(r.width), W(r.height)); };
+    auto R = [&](const widgets::Rect& r) { return widgets::Rect(X(r.x), Y(r.y), W(r.width), W(r.height)); };
 
-    auto put = [&](const wxString& t, const wxFont& fo, const wxColour& c,
-                   const wxRect& r, int align) {
-        const wxSize m = cv.Measure(t, fo);
+    auto put = [&](const std::wstring& t, const widgets::Font& fo, const widgets::Color& c,
+                   const widgets::Rect& r, int align) {
+        const widgets::Size m = cv.Measure(t, fo);
         int x = X(r.x);
         if (align == 1) x = X(r.x) + (W(r.width) - m.x) / 2;
         else if (align == 2) x = X(r.x + r.width) - m.x;
@@ -405,63 +406,63 @@ void Panel::Draw(uikit::Canvas& cv, int dx, int dy) const
         const double radius = (W(kRingSize) - W(kRingStroke)) / 2.0;
         cv.CircleStroke(cx, cy, static_cast<int>(std::lround(radius)), s.focusRing, stroke);
         if (d.kind == kPageError) {
-            const wxString bang = wxString::FromUTF8("!");
-            const wxSize bm = cv.Measure(bang, f.title);
+            const std::wstring bang = widgets::to_wide("!");
+            const widgets::Size bm = cv.Measure(bang, f.title);
             cv.Text(bang, cx - bm.x / 2, cy - bm.y / 2, f.title, s.focusRing);
         }
     }
 
-    if (m_eyebrow.height > 0) put(uikit::U8(d.eyebrow), f.eyebrow, s.ink3, m_eyebrow, 1);
-    if (m_title.height > 0) put(uikit::Ellipsize(cv, uikit::U8(d.title), f.title, W(m_title.width)),
+    if (m_eyebrow.height > 0) put(draw::U8(d.eyebrow), f.eyebrow, s.ink3, m_eyebrow, 1);
+    if (m_title.height > 0) put(draw::Ellipsize(cv, draw::U8(d.title), f.title, W(m_title.width)),
                                 f.title, s.ink1, m_title, 1);
     {
         const int lh = m_bodyLines > 0 ? m_body.height / m_bodyLines : 0;
         for (int i = 0; i < m_bodyLines; ++i) {
-            const wxRect row(m_body.x, m_body.y + i * lh, m_body.width, lh);
-            put(uikit::U8(m_bodyWrapped[static_cast<size_t>(i)]), f.body, s.ink2, row, 1);
+            const widgets::Rect row(m_body.x, m_body.y + i * lh, m_body.width, lh);
+            put(draw::U8(m_bodyWrapped[static_cast<size_t>(i)]), f.body, s.ink2, row, 1);
         }
     }
     {
         const int lh = m_causeLines > 0 ? m_cause.height / m_causeLines : 0;
         for (int i = 0; i < m_causeLines; ++i) {
-            const wxRect row(m_cause.x, m_cause.y + i * lh, m_cause.width, lh);
-            put(uikit::U8(m_causeWrapped[static_cast<size_t>(i)]), f.body, s.ink2, row, 1);
+            const widgets::Rect row(m_cause.x, m_cause.y + i * lh, m_cause.width, lh);
+            put(draw::U8(m_causeWrapped[static_cast<size_t>(i)]), f.body, s.ink2, row, 1);
         }
     }
     {
         const int lh = m_pathLines > 0 ? m_path.height / m_pathLines : 0;
         for (int i = 0; i < m_pathLines; ++i) {
-            const wxRect row(m_path.x, m_path.y + i * lh, m_path.width, lh);
-            put(uikit::U8(m_pathWrapped[static_cast<size_t>(i)]), f.file, s.ink3, row, 1);
+            const widgets::Rect row(m_path.x, m_path.y + i * lh, m_path.width, lh);
+            put(draw::U8(m_pathWrapped[static_cast<size_t>(i)]), f.file, s.ink3, row, 1);
         }
     }
 
     // ---- 动作按钮（唯一主按钮 accent 填充；其余描边走 border_control）----
     for (int i = 0; i < static_cast<int>(m_actions.size()) && i < static_cast<int>(d.actions.size()); ++i) {
         const Action& a = d.actions[static_cast<size_t>(i)];
-        const wxRect box = m_actions[static_cast<size_t>(i)];
-        const wxRect r = R(box);
+        const widgets::Rect box = m_actions[static_cast<size_t>(i)];
+        const widgets::Rect r = R(box);
         const double radius = r.height / 2.0;
         if (a.primary) {
             cv.Round(r, radius, m_hover == i ? s.ink1 : s.accent);
-            put(uikit::U8(a.label), f.btn, s.onAccent, box, 1);
+            put(draw::U8(a.label), f.btn, s.onAccent, box, 1);
         } else {
             if (m_hover == i) cv.Round(r, radius, s.hover);
             cv.RoundStroke(r, radius, s.borderControl, W(1));
-            put(uikit::U8(a.label), f.btn, s.ink1, box, 1);
+            put(draw::U8(a.label), f.btn, s.ink1, box, 1);
         }
         if (m_focus == i) {
-            uikit::FocusRing ring;
+            draw::FocusRing ring;
             ring.color = s.focusRing;
             ring.width = 2.0 * sc;
             ring.insetLeft = ring.insetTop = ring.insetRight = W(1);
             ring.insetBottom = 0;
             ring.radius = radius + W(1);
-            uikit::DrawFocusRing(cv, r, ring);
+            draw::DrawFocusRing(cv.canvas(), r, ring);
         }
     }
 
-    if (m_hint.height > 0) put(uikit::U8(d.hint), f.hint, s.ink3, m_hint, 1);
+    if (m_hint.height > 0) put(draw::U8(d.hint), f.hint, s.ink3, m_hint, 1);
 }
 
 int Panel::Hit(int x, int y) const

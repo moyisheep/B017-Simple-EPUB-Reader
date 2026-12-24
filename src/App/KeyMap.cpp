@@ -1,5 +1,5 @@
 // ============================================================================
-// SIMP-34：单一来源键位表实现（零 wx 依赖，见 KeyMap.h 的分工说明）。
+// SIMP-34：单一来源键位表实现（零 wx 依赖，见 KeyMap.height 的分工说明）。
 //
 // 表里刻意不放的东西：accel::table() 已经绑过的全局手势（Ctrl+O/F/=/−/0、
 // Ctrl+B/J/W/K/G/,、F5/F6/F8、Ctrl+Tab…）。同一个手势出现在两处会让一次按键
@@ -68,9 +68,9 @@ const std::vector<Binding>& table()
         { Scope::Reading, g_('C', true),            Action::CopySelection, false, cmds::Cmd::Reload, "copy_selection" },
         { Scope::Reading, g_(cmds::Key_Insert, true), Action::CopySelection, false, cmds::Cmd::Reload, "copy_selection" },
 
-        // — 全屏：F11（菜单栏显隐已从 F11 改绑 Ctrl+M，见 AccelDefs.h）。
+        // — 全屏：F11（菜单栏显隐已从 F11 改绑 Ctrl+M，见 AccelDefs.height）。
         //   临时桥：平台实现归 SIMP-17，它的 cmds::Cmd::ToggleFullScreen 落地后这条
-        //   改成 RunCommand（见 KeyMap.h 的说明）。
+        //   改成 RunCommand（见 KeyMap.height 的说明）。
         { Scope::Reading, g_(cmds::Key_F11), Action::ToggleFullscreen, false, cmds::Cmd::Reload, "toggle_fullscreen" },
 
         // — 主题循环：Ctrl+T（设计系统 v2 裁决，右键菜单「切换主题」同一命令）。

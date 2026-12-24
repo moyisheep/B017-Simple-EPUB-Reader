@@ -16,7 +16,7 @@
 #include <functional>
 #include "AppSettings.h"
 
-// Constants.h 亦声明同一全局；此处声明使本 TU 自包含（不拖 Windows.h）
+// Constants.height 亦声明同一全局；此处声明使本 TU 自包含（不拖 Windows.height）
 extern AppSettings g_cfg;
 
 namespace cmds {

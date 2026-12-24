@@ -1,5 +1,5 @@
 #pragma once
-// Split from HostInternal.h — PortableContainer class definition (~900 lines).
+// Split from HostInternal.height — PortableContainer class definition (~900 lines).
 // Most translation units only need the forward declaration; include this header
 // only when the full class body is required.
 
@@ -56,7 +56,7 @@ extern AppSettings g_cfg;
 
 namespace ui_portable {
 
-// Forward-declare helpers from HostInternal.h free-function block.
+// Forward-declare helpers from HostInternal.height free-function block.
 bool looks_like_font(const std::string& href);
 void cleanup_legacy_font_cache();
 bool night_remap_on();
@@ -197,18 +197,18 @@ public:
                 load_image_impl(key_src(key).c_str(), key_base(key).c_str());
                 it = img_cache_.find(key);
             }
-            if (it != img_cache_.end() && it->second.w > 0 && it->second.h > 0 &&
+            if (it != img_cache_.end() && it->second.width > 0 && it->second.height > 0 &&
                 it->second.rgba.empty()) {
                 (void)ensure_image_full(key);
             }
-            if (it != img_cache_.end() && it->second.w > 0 && it->second.h > 0 &&
+            if (it != img_cache_.end() && it->second.width > 0 && it->second.height > 0 &&
                 !it->second.rgba.empty()) {
                 // 保持宽高比：litehtml 在贴底/贴左时会把盒缩到图幅，若盒与图幅比例不一致
                 // （书里给了 list-style-image 的尺寸），按 contain 方式居中，避免拉伸变形。
                 const float box_w = static_cast<float>(marker.pos.width);
                 const float box_h = static_cast<float>(marker.pos.height);
-                const float natural_w = static_cast<float>(it->second.w);
-                const float natural_h = static_cast<float>(it->second.h);
+                const float natural_w = static_cast<float>(it->second.width);
+                const float natural_h = static_cast<float>(it->second.height);
                 const float scale = std::min(box_w / natural_w, box_h / natural_h);
                 const float draw_w = natural_w * scale;
                 const float draw_h = natural_h * scale;
@@ -216,16 +216,16 @@ public:
                                      static_cast<float>(marker.pos.y) + (box_h - draw_h) * 0.5f,
                                      draw_w, draw_h,
                                      it->second.rgba.data(),
-                                     static_cast<std::size_t>(it->second.w) * 4,
-                                     it->second.h, render::ScaleContext::Marker);
+                                     static_cast<std::size_t>(it->second.width) * 4,
+                                     it->second.height, render::ScaleContext::Marker);
                 return;
             }
         }
         rt_->draw_list_marker(m);
     }
     struct DecodedImg {
-        int w = 0;
-        int h = 0;
+        union { int w = 0; int width; };
+        union { int h = 0; int height; };
         std::vector<std::uint8_t> rgba;   // 空 = 仅头信息（像素在首次绘制时解码）
         // 像素面的来源尺寸：>0 = 按该目标长边向 Book 直接取的像素（页族按需解码）；
         // 0 = 通用解码（字节流解码出的源分辨率，无法再取更大的版本）。
@@ -458,8 +458,8 @@ public:
             if (book_->page_rgba(src, want_long_side, rgba, pw, ph) && pw > 0 && ph > 0 &&
                 !rgba.empty()) {
                 img_bytes_ -= img.rgba.size();
-                img.w = pw;
-                img.h = ph;
+                img.width = pw;
+                img.height = ph;
                 img.decoded_target = (std::max)(pw, ph);
                 img.rgba = std::move(rgba);
                 img_bytes_ += img.rgba.size();
@@ -496,8 +496,8 @@ public:
         }
         if (!ok) return false;
         img_bytes_ -= img.rgba.size();
-        img.w    = w;
-        img.h    = h;
+        img.width    = w;
+        img.height    = h;
         img.decoded_target = 0;
         img.rgba = std::move(rgba);
         img_bytes_ += img.rgba.size();
@@ -560,8 +560,8 @@ public:
             int hw = 0, hh = 0;
             if (book_->image_size_hint(src, hw, hh) && hw > 0 && hh > 0) {
                 DecodedImg img;
-                img.w = hw;
-                img.h = hh;
+                img.width = hw;
+                img.height = hh;
                 img_put(key, std::move(img));
                 img_evict();
                 return;
@@ -582,15 +582,15 @@ public:
                 int sw = 0, sh = 0;
                 std::vector<std::uint8_t> srgb;
                 if (rasterize_svg(code, sw, sh, srgb)) {
-                    img.w    = sw;
-                    img.h    = sh;
+                    img.width    = sw;
+                    img.height    = sh;
                     img.rgba = std::move(srgb);
                 } else {
                     // 解析失败也要有可见占位：若留 0×0，下面会判成失败条目而不入缓存，
                     // 结果就是「静默空白」，用户与排查者都无法区分缺图与坏图。
                     std::fprintf(stderr, "[img] svg 渲染失败，置占位: len=%zu head=%.80s\n",
                                  code.size(), code.c_str());
-                    make_svg_placeholder(img.w, img.h, img.rgba);
+                    make_svg_placeholder(img.width, img.height, img.rgba);
                 }
             } else {
                 // 布局阶段仅读头信息取固有尺寸（扫描版图册 181 张大图全解码 ≈10s+）；
@@ -598,21 +598,21 @@ public:
                 int w = 0, h = 0, comp = 0;
                 if (stbi_info_from_memory(bin.data(), static_cast<int>(bin.size()), &w, &h, &comp) &&
                     w > 0 && h > 0) {
-                    img.w = w;
-                    img.h = h;
+                    img.width = w;
+                    img.height = h;
                 } else {
                     unsigned char* data = stbi_load_from_memory(bin.data(), static_cast<int>(bin.size()),
                                                                 &w, &h, &comp, 4);
                     if (data && w > 0 && h > 0) {
-                        img.w = w;
-                        img.h = h;
+                        img.width = w;
+                        img.height = h;
                         img.rgba.assign(data, data + static_cast<std::size_t>(w) * h * 4);
                     }
                     if (data) stbi_image_free(data);
                 }
             }
         }
-        if (img.w <= 0 || img.h <= 0) {
+        if (img.width <= 0 || img.height <= 0) {
             // 失败条目不入缓存：0×0 条目会让 load_image/draw_image 永久短路，
             // 一次瞬时失败（base 未就绪、zip 读错）就让该图整本空白。
             ++img_fail_[key];
@@ -639,8 +639,8 @@ public:
                 if (it == img_cache_.end()) {
                     // 不需要同步解码整页；先落一条“仅尺寸”缓存，首次绘制再取像素。
                     DecodedImg img;
-                    img.w = hw;
-                    img.h = hh;
+                    img.width = hw;
+                    img.height = hh;
                     img_put(key, std::move(img));
                     img_evict();
                     it = img_cache_.find(key);
@@ -657,8 +657,8 @@ public:
         }
         if (it != img_cache_.end()) {
             img_touch(key);
-            sz.width = static_cast<litehtml::pixel_t>(it->second.w);
-            sz.height = static_cast<litehtml::pixel_t>(it->second.h);
+            sz.width = static_cast<litehtml::pixel_t>(it->second.width);
+            sz.height = static_cast<litehtml::pixel_t>(it->second.height);
         }
     }
 
@@ -666,7 +666,7 @@ public:
     // 其余按照片。采样器阈值本身在 render::pick_sampler，这里只负责选对上下文。
     render::ScaleContext image_scale_context(const DecodedImg& img) const {
         if (book_ && book_->is_paged()) return render::ScaleContext::PageBitmap;
-        if (img.w > 0 && img.h > 0 && img.w <= 64 && img.h <= 64)
+        if (img.width > 0 && img.height > 0 && img.width <= 64 && img.height <= 64)
             return render::ScaleContext::InlineLineArt;
         return render::ScaleContext::InlinePhoto;
     }
@@ -679,11 +679,11 @@ public:
         const std::string base = !base_url.empty() ? base_url : resource_base();
         const std::string key = base + "|" + url;
         auto it = img_cache_.find(key);
-        if (it == img_cache_.end() || it->second.w <= 0 || it->second.h <= 0) {
+        if (it == img_cache_.end() || it->second.width <= 0 || it->second.height <= 0) {
             load_image_impl(url.c_str(), base_url.c_str());
             it = img_cache_.find(key);
         }
-        if (it == img_cache_.end() || it->second.w <= 0 || it->second.h <= 0)
+        if (it == img_cache_.end() || it->second.width <= 0 || it->second.height <= 0)
             return;
         // 页族书按「这一张在屏幕上实际画多长」决定解码尺寸：放大时才会重解更大的一版，
         // 缩小/常规视口不再白解 2400px。
@@ -713,8 +713,8 @@ public:
         // 按目标网格假定源尺寸；图片被 CSS 缩放（如 DjVu 整页扫描 max-width:100%）时
         // 源缓冲与盒尺寸不一致，会误采样为左上裁剪块（GUI 整幅暗块根因）。
         rt_->draw_image(layer, key, it->second.rgba.data(),
-                        static_cast<std::size_t>(it->second.w) * 4,
-                        it->second.w, it->second.h, image_scale_context(it->second));
+                        static_cast<std::size_t>(it->second.width) * 4,
+                        it->second.width, it->second.height, image_scale_context(it->second));
     }
     // 上游 97a0c1ba 起图片走 id：load_image 返回 id，尺寸/绘制收 id。
     // id ↔ "base|src" 的映射在 LitehtmlContainerBase（锁内取值），真实解码/缓存在 impl 里不变。
@@ -813,7 +813,7 @@ public:
                     load_image_impl(key_src(key).c_str(), key_base(key).c_str());
                     it = img_cache_.find(key);
                 }
-                if (it != img_cache_.end() && it->second.w > 0 && it->second.h > 0) {
+                if (it != img_cache_.end() && it->second.width > 0 && it->second.height > 0) {
                     // 布局期只取了头信息，这里必须把像素解出来，否则 rgba 为空、
                     // 后端 make_mask_image_shader 拿到 nullptr 整个遮罩层被丢弃。
                     if (it->second.rgba.empty()) {
@@ -823,9 +823,9 @@ public:
                     if (it != img_cache_.end() && !it->second.rgba.empty()) {
                         img_touch(key);
                         p.rgba = it->second.rgba.data();
-                        p.img_w = it->second.w;
-                        p.img_h = it->second.h;
-                        p.stride = static_cast<std::size_t>(it->second.w) * 4;
+                        p.img_w = it->second.width;
+                        p.img_h = it->second.height;
+                        p.stride = static_cast<std::size_t>(it->second.width) * 4;
                     }
                 }
             }
@@ -1040,7 +1040,7 @@ public:
             text.assign(bin.begin(), bin.end());
             // 书源 CSS 归一化：厂商前缀属性改名到引擎认识的无前缀名、overflow-x/y 折叠成
             // overflow。不在表里的属性名会被 litehtml 静默丢弃（语料实测 32.4% 的书带
-            // letter-spacing、7.6% 带 -webkit-/-moz- 前缀的可修复属性），详见 CssCompat.h。
+            // letter-spacing、7.6% 带 -webkit-/-moz- 前缀的可修复属性），详见 CssCompat.height。
             text = bookcss::normalize(text);
             // 回填解析后的 CSS 文件路径：后续 @import/@font-face/url() 须相对
             // CSS 所在目录解析（litehtml 契约：baseurl 为 in/out）。不回填则
@@ -1257,7 +1257,7 @@ public:
             std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - tSync).count());
     }
 
-    // 登记一个待加载字面；「同一个字面」只登记一次（判定口径见 FontDedup.h）。
+    // 登记一个待加载字面；「同一个字面」只登记一次（判定口径见 FontDedup.height）。
     // 返回 true 表示确实是新加的。
     bool append_unique_font(std::vector<std::uint8_t>&& bin, const std::string& href) {
         if (!book_ || bin.empty()) return false;

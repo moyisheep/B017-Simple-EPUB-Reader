@@ -1,4 +1,4 @@
-// StatusBarView.h —— 状态栏自绘行（静墨版，固定单行 24 DIP）。
+// StatusBarView.height —— 状态栏自绘行（静墨版，固定单行 24 DIP）。
 //
 // 布局（2026-12-22 用户拍板 C；2026-12-23 SIMP-75 按 spec §22 + SIMP-74 实测重排）：
 //   · 总高恒 24 DIP 单行；瞬时消息一律走画布底部提示带（HostState::show_toast），
@@ -14,8 +14,7 @@
 // theme::current()。
 #pragma once
 
-#include <wx/wx.h>
-#include <wx/dcbuffer.h>
+#include "../Widgets/Widgets.h"
 
 #include <algorithm>
 #include <functional>
@@ -40,15 +39,26 @@ inline bool status_diag_enabled()
     return on;
 }
 
-class StatusBarView : public wxPanel {
+class StatusBarView : public widgets::Widget {
 public:
-    explicit StatusBarView(wxWindow* parent)
-        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(-1, kBarHeight))
+    explicit StatusBarView(widgets::Widget* parent)
+        : widgets::Widget(parent, widgets::Rect(0, 0, 0, kBarHeight), widgets::kBorderNone)
     {
-        SetBackgroundStyle(wxBG_STYLE_PAINT);
-        SetMinSize(wxSize(-1, kBarHeight));
-        Bind(wxEVT_PAINT, &StatusBarView::OnPaint, this);
-        Bind(wxEVT_LEFT_UP, &StatusBarView::OnLeftUp, this);
+    }
+
+    void on_paint(widgets::Canvas& c) override { Render(c, client_size()); }
+    bool on_event(const SDL_Event& e) override
+    {
+        if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT) {
+            const widgets::Point p(static_cast<int>(e.button.x) - rect().x,
+                                   static_cast<int>(e.button.y) - rect().y);
+            const int hx0 = kPadX - kGapAfterAlert, hx1 = hx0 + 24;
+            if (m_alert && p.x >= hx0 && p.x < hx1 && p.y >= 0 && p.y < kBarHeight) {
+                if (m_onAlertClick) m_onAlertClick();
+                return true;
+            }
+        }
+        return false;
     }
 
     // 内容：可选字段段 + 全书进度（0..1）+ 完整字段（右键菜单兜底）。瞬时信息走
@@ -74,7 +84,7 @@ public:
         m_segs = std::move(segs);
         m_progress = std::clamp(progress, 0.0f, 1.0f);
         m_full = fullMeta;
-        Refresh(false);
+        invalidate();
     }
 
     // 告警槽（单写者的「状态指示」侧）：true = 本次会话有未读开书错误。
@@ -82,7 +92,7 @@ public:
     {
         if (m_alert == on) return;
         m_alert = on;
-        Refresh(false);
+        invalidate();
     }
     bool AlertShown() const { return m_alert; }
     // 点击告警槽的处理器（由宿主装配：把最近一条错误按错误档重新弹一次）。
@@ -105,11 +115,10 @@ public:
         m_transient = text;
         if (legacy_status_toast()) {
             const int want = text.empty() ? kBarHeight : kBarHeightTwoRows;
-            SetMinSize(wxSize(-1, want));
-            SetSize(wxSize(GetSize().x, want));
-            if (wxWindow* parent = GetParent()) { parent->Layout(); parent->Refresh(false); }
+            set_size(rect().width, want);
+            if (widgets::Widget* p = parent()) p->invalidate();
         }
-        Refresh(false);
+        invalidate();
     }
 
     // 钩子取证：行一当前文本（无消息时为空）。
@@ -117,7 +126,7 @@ public:
     const std::string& FullMeta() const { return m_full; }
     bool HasMeta() const { return !m_segs.empty(); }
     // 钩子取证：当前高度。
-    int BarHeight() const { return GetSize().GetHeight(); }
+    int BarHeight() const { return rect().height; }
 
     // 实际渲染的字段文本（测试/诊断用）：段间以 " · " 连接。
     std::string MetaText() const
@@ -130,31 +139,35 @@ public:
         return out;
     }
 
-    void ApplyTheme() { Refresh(false); }
+    void ApplyTheme() { invalidate(); }
 
-    // 离屏渲染（取证用）：同一套绘制代码画进内存位图。本机没有桌面抓图、状态栏又是
-    // wx 子窗口（不进画布合成），所以位图只能这样拿。suppressTransient=true 时
+    // 离屏渲染（取证用）：同一套绘制代码画进离屏 Image。suppressTransient=true 时
     // 临时抑制行一，得到「只有字段」的基准帧。
-    bool RenderToBitmap(wxBitmap& out, const wxSize& sz, bool suppressTransient)
+    bool RenderToImage(widgets::Image& out, const widgets::Size& sz, bool suppressTransient)
     {
         if (sz.x <= 0 || sz.y <= 0) return false;
-        wxBitmap bmp(sz.x, sz.y, 32);
-        if (!bmp.IsOk()) return false;
+        SDL_Surface* surf = SDL_CreateSurface(sz.x, sz.y, SDL_PIXELFORMAT_RGBA32);
+        if (!surf) return false;
         const std::string saved = m_transient;
         if (suppressTransient) m_transient.clear();
         {
-            wxMemoryDC mdc(bmp);
-            Render(mdc, sz);
-            mdc.SelectObject(wxNullBitmap);
+            widgets::Canvas wc(surf, 1.0);
+            Render(wc, sz);
+            wc.present(surf);
         }
         m_transient = saved;
-        out = bmp;
-        return true;
+        widgets::Image img(sz.x, sz.y);
+        const bool ok = img.ok() && SDL_ConvertPixels(sz.x, sz.y, surf->format, surf->pixels,
+                                                     surf->pitch, SDL_PIXELFORMAT_RGB24,
+                                                     img.data(), sz.x * 3);
+        SDL_DestroySurface(surf);
+        if (ok) out = std::move(img);
+        return ok;
     }
 
 private:
     template <typename C>
-    static wxColour col(const C& c) { return wxColour(c.r, c.g, c.b, c.a); }
+    static widgets::Color col(const C& c) { return widgets::rgb(c.r, c.g, c.b, c.a); }
 
     // 窄窗口丢弃顺序（重要性逆序）：时长 → 格式 → 编码 → 文档宽 → 行距 → 字号 → 缩放 →
     // 明细(均·高·低) → 开书耗时 → 微形 → 渲染 → 帧率。
@@ -176,56 +189,32 @@ private:
     }
 
     // 状态栏字号：12 DIP（行高 16）。显式 token，不跟系统 UI 字体漂。
-    wxFont UiFont()
+    widgets::Font UiFont() const
     {
-        if (!m_font.IsOk()) {
-            wxFont f = GetFont();
-            f.SetPixelSize(wxSize(0, kFontPx));
-            m_font = f;
-        }
-        return m_font;
+        widgets::Font f;
+        f.px = kFontPx;
+        return f;
     }
 
-    void OnLeftUp(wxMouseEvent& e)
-    {
-        const wxPoint p = e.GetPosition();
-        // 命中区 24×24（WCAG 2.5.8）：视觉 16 DIP 不变，向左借 8 DIP 左内边距、
-        // 向右吃 8 DIP 槽后间距；右缘 28 == 第一个字段的起点，与文字墨迹不相交。
-        const int hx0 = kPadX - kGapAfterAlert, hx1 = hx0 + 24;
-        if (m_alert && p.x >= hx0 && p.x < hx1 && p.y >= 0 && p.y < kBarHeight) {
-            if (m_onAlertClick) m_onAlertClick();
-            return;
-        }
-        e.Skip();
-    }
-
-    void OnPaint(wxPaintEvent&)
-    {
-        wxAutoBufferedPaintDC dc(this);
-        Render(dc, GetClientSize());
-    }
-
-    void Render(wxDC& dc, const wxSize& sz)
+    void Render(widgets::Canvas& dc, const widgets::Size& sz)
     {
         const theme::ThemeTokens& tk = theme::current();
 
-        dc.SetBackground(wxBrush(col(tk.status_bg)));
-        dc.Clear();
+        dc.clear(col(tk.status_bg));
 
         // 顶边只有一条 1 px 发丝线（「一块区域 ≤1 种边界手段」）。
         // 原 2 px accent 进度段已删：进度由字段表达，两种边界叠在同一行读成两套编码。
-        dc.SetPen(*wxTRANSPARENT_PEN);
-        dc.SetBrush(wxBrush(col(tk.border)));
-        dc.DrawRectangle(0, 0, sz.x, 1);
+        dc.set_brush(col(tk.border));
+        dc.fill_rect(widgets::Rect(0, 0, sz.x, 1));
 
-        dc.SetFont(UiFont());
-        const int charH = dc.GetCharHeight();
+        dc.set_font(UiFont());
+        const int charH = dc.measure_text(L"\u4e2d").y;
         // 垂直居中（SIMP-74 实测旧实现文字偏下 1.5 DIP：24−17 的余量被整段压到上边距）。
         const int y = std::max(1, (sz.y - charH) / 2);
 
         const auto measure = [&dc](const std::string& t) {
             if (t.empty()) return 0;
-            return dc.GetTextExtent(wxString::FromUTF8(t.c_str())).x;
+            return dc.measure_text(widgets::to_wide(t)).x;
         };
         // 等宽数字：本帧最宽数字的字宽作为所有数字的格宽。
         int digitW = 0;
@@ -276,13 +265,12 @@ private:
         if (m_alert) {
             const int d = 12;
             const int cx = kPadX + (kAlertSlotW - d) / 2;
-            dc.SetPen(*wxTRANSPARENT_PEN);
-            dc.SetBrush(wxBrush(col(tk.danger)));
-            dc.DrawEllipse(cx, (sz.y - d) / 2, d, d);
-            dc.SetTextForeground(col(tk.status_bg));
-            const wxString bang = wxT("!");
-            const wxSize bw = dc.GetTextExtent(bang);
-            dc.DrawText(bang, cx + (d - bw.x) / 2, y);
+            dc.set_brush(col(tk.danger));
+            dc.circle(cx + d / 2, (sz.y - d) / 2 + d / 2, d / 2);
+            dc.set_text_color(col(tk.status_bg));
+            const std::wstring bang = L"!";
+            const widgets::Size bw = dc.measure_text(bang);
+            dc.draw_text(bang, cx + (d - bw.x) / 2, y);
         }
 
         // 字段流水线：组内 sepW，组间 32 DIP。
@@ -293,13 +281,13 @@ private:
         {
             int x = firstX;
             int prevEnd = firstX;
-            dc.SetTextForeground(col(tk.text_muted));
+            dc.set_text_color(col(tk.text_muted));
             for (size_t i = 0; i < kept.size(); ++i) {
                 if (i) {
                     const int g = status_fields::gap_between(kept[i - 1], kept[i], sepW, kGroupGap);
                     if (g == sepW) {
-                        dc.SetTextForeground(col(tk.text_muted));
-                        dc.DrawText(wxString::FromUTF8(dotText.c_str()), x + 6, y);
+                        dc.set_text_color(col(tk.text_muted));
+                        dc.draw_text(widgets::to_wide(dotText), x + 6, y);
                     }
                     x += g;
                 }
@@ -307,21 +295,21 @@ private:
                 if (pipeX < 0) pipeX = x;
                 if (!row2Xs.empty()) row2Xs += ",";
                 row2Xs += std::to_string(x);
-                dc.SetTextForeground(col(tk.text_muted));
+                dc.set_text_color(col(tk.text_muted));
                 if (value_suffix(kept[i])) {
                     const status_fields::Seg& s = kept[i];
                     const std::string prefix = s.text.substr(0, s.text.size() - s.value.size());
                     const int prefixW = measure(prefix);
-                    dc.DrawText(wxString::FromUTF8(prefix.c_str()), x, y);
+                    dc.draw_text(widgets::to_wide(prefix), x, y);
                     const int slotW = slot_px(s);
                     int cx = x + prefixW + slotW - tab_w(s.value);   // 槽内右对齐
                     for (char c : s.value) {
-                        dc.DrawText(wxString::FromUTF8(std::string(1, c).c_str()), cx, y);
+                        dc.draw_text(widgets::to_wide(std::string(1, c)), cx, y);
                         cx += (c >= '0' && c <= '9') ? digitW : measure(std::string(1, c));
                     }
                     x += prefixW + slotW;
                 } else {
-                    dc.DrawText(wxString::FromUTF8(kept[i].text.c_str()), x, y);
+                    dc.draw_text(widgets::to_wide(kept[i].text), x, y);
                     x += tab_w(kept[i].text);
                 }
                 if (prevEnd > segStart) overlapPx = std::max(overlapPx, prevEnd - segStart);
@@ -398,7 +386,6 @@ private:
     // 组间间距（位置 | 排版 | 性能），spec §22：组内 19 DIP，组间 32 DIP（比 1.67 ≥ 1.5）。
     static constexpr int kGroupGap = 32;
 
-    wxFont m_font;
     std::string m_transient;   // 行一：瞬时信息（仅反臂）
     std::vector<status_fields::Seg> m_segs;   // 可选字段
     float m_progress = 0.0f;

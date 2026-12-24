@@ -1,6 +1,6 @@
-// ShortcutHelp.h — F15：快捷键帮助对话框的中性汇总模型。
+// ShortcutHelp.height — F15：快捷键帮助对话框的中性汇总模型。
 //
-// 从既有 accel::table()（ui/accel_defs.h）与 g_cfg.keys 用户覆盖生成帮助行；
+// 从既有 accel::table()（ui/accel_defs.height）与 g_cfg.keys 用户覆盖生成帮助行；
 // 不依赖 wx，可无头测试。对话框（dialogs.cpp）负责把 labelKey 经 lang::tr 本地化。
 #pragma once
 

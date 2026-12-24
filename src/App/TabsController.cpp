@@ -40,15 +40,15 @@ int tab_index_of(const TabState* ts) {
 // 显隐口径 = 多标签才显示（与旧 wxNotebook 页签一致，单标签阅读时零占用）。
 void tabs_sync_strip() {
     if (!g_host.tabStrip) return;
-    std::vector<wxString> titles;
+    std::vector<std::wstring> titles;
     titles.reserve(g_host.tabStates.size());
     for (const auto& ts : g_host.tabStates)
-        titles.push_back(wxString::FromUTF8(ts->title));
+        titles.push_back(widgets::to_wide(ts->title));
     g_host.tabStrip->SetTabs(std::move(titles), tab_index_of(g_host.active));
     const bool show = g_host.tabStates.size() > 1;
-    if (g_host.tabStrip->IsShown() != show) {
-        g_host.tabStrip->Show(show);
-        if (auto* par = g_host.tabStrip->GetParent()) par->Layout();
+    if (g_host.tabStrip->visible() != show) {
+        g_host.tabStrip->show(show);
+        layout_host();
     }
 }
 
@@ -94,8 +94,7 @@ static int tab_state_add(const std::string& path) {
 
 static void tab_add_page(const TabState& ts) {
     if (!g_host.tabs) return;
-    g_host.tabs->AddPage(new wxPanel(g_host.tabs),
-                         wxString::FromUTF8(ts.title), false);
+    g_host.tabs->add_tab(widgets::to_wide(ts.title));
 }
 
 // 方案 A3：per-book 阅读设置快照随标签存取。viewPrefs 已迁 TabState（每标签
@@ -132,7 +131,7 @@ void tabs_rebuild_impl(const std::vector<std::string>& paths) {
     g_host.active = &g_host.defaultTab;
     if (g_host.tabs) {
         g_host.suppressTabEvent = true;
-        g_host.tabs->DeleteAllPages();
+        g_host.tabs->clear();
         g_host.suppressTabEvent = false;
     }
     for (const auto& p : paths) {
@@ -208,20 +207,20 @@ bool tabs_switch_impl(int idx) {
         // 已加载标签：文档/位置/渲染对象全在 TabState 保活，
         // 零重建零脚本重跑——只恢复渲染目标与视口，不重走 open_book。
         if (plan.kind == uitabs::SwitchKind::Fast) {
-            if (g_host.tabs && g_host.tabs->GetSelection() != idx) {
+            if (g_host.tabs && g_host.tabs->selection() != idx) {
                 g_host.suppressTabEvent = true;
-                g_host.tabs->SetSelection(idx);
+                g_host.tabs->set_selection(idx);
                 g_host.suppressTabEvent = false;
             }
             tabs_sync_strip();
             // 恢复该标签的离屏渲染目标到共享画布尺寸。
             if (g_host.canvas && ts->target) {
-                const wxSize sz = g_host.canvas->GetClientSize();
-                if (sz.GetWidth() > 0 && sz.GetHeight() > 0) {
-                    ts->target->begin(sz.GetWidth(), sz.GetHeight());
+                const widgets::Size sz = g_host.canvas->client_size();
+                if (sz.width > 0 && sz.height > 0) {
+                    ts->target->begin(sz.width, sz.height);
                     ts->target->end();
                     if (ts->container)
-                        ts->container->set_viewport(sz.GetWidth(), sz.GetHeight());
+                        ts->container->set_viewport(sz.width, sz.height);
                 }
             }
             // 位置（cur_spine/scroll_y）常驻 TabState，无需从平行数组回填。
@@ -280,7 +279,7 @@ void tabs_close_impl(int idx) {
     pl_pool_erase(idx);   // A2：该标签预排版池一并销毁
     if (g_host.tabs) {
         g_host.suppressTabEvent = true;
-        g_host.tabs->DeletePage(idx);
+        g_host.tabs->remove_tab(idx);
         g_host.suppressTabEvent = false;
     }
     if (wasActive) {
@@ -391,8 +390,8 @@ static void tab_state_release_full(TabState& ts) {
     ts.copiedText.clear();
     ts.pendingHit = false;
     ts.pendingHitOffset = 0;
-    ts.baseFrame = wxImage();
-    ts.displayFrame = wxImage();
+    ts.baseFrame = widgets::Image();
+    ts.displayFrame = widgets::Image();
     ts.baseFrameW = 0;
     ts.baseFrameH = 0;
     ts.baseFrameValid = false;
@@ -408,7 +407,7 @@ static void tab_state_release_full(TabState& ts) {
     ts.baseFrameScale = 0.0f;
     ts.baseFrameStreamEpoch = -1;
     ts.stripShiftCarry = 0.0f;
-    ts.lastSelRefreshRect = wxRect();
+    ts.lastSelRefreshRect = widgets::Rect();
     ts.selHitRects.clear();
     ts.selHitValid = false;
     ts.selHitTextValid = false;

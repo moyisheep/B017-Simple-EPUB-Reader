@@ -1,4 +1,4 @@
-// MathElement.cpp — 见 MathElement.h。
+// MathElement.cpp — 见 MathElement.height。
 #include "MathElement.h"
 
 #include "../Engine/MathFontBridge.h"
@@ -128,7 +128,7 @@ void el_math::delete_fonts() {
     auto doc = get_document();
     litehtml::document_container* cont = doc ? doc->container() : nullptr;
     if (cont) {
-        for (auto& kv : fonts_) cont->delete_font(kv.second.h);
+        for (auto& kv : fonts_) cont->delete_font(kv.second.height);
     }
     fonts_.clear();
 }
@@ -224,7 +224,7 @@ el_math::FontRec el_math::font_rec(int size, bool bold, bool italic) {
     d.weight = bold ? 700 : 400;
     d.style = italic ? litehtml::font_style_italic : litehtml::font_style_normal;
     litehtml::font_metrics fm{};
-    rec.h = cont->create_font(d, doc.get(), &fm);
+    rec.height = cont->create_font(d, doc.get(), &fm);
     rec.asc = static_cast<int>(fm.ascent);
     rec.desc = static_cast<int>(fm.descent);
     if (rec.asc <= 0) rec.asc = size;
@@ -252,18 +252,18 @@ void el_math::measure() {
     TextMetrics tm;
     tm.width = [this](const std::string& t, int sz, bool b, bool i) -> int {
         const FontRec f = font_rec(sz, b, i);
-        if (!f.h) return static_cast<int>(t.size()) * std::max(1, sz / 2);
-        return static_cast<int>(get_document()->container()->text_width(t.c_str(), f.h));
+        if (!f.height) return static_cast<int>(t.size()) * std::max(1, sz / 2);
+        return static_cast<int>(get_document()->container()->text_width(t.c_str(), f.height));
     };
     tm.ascent = [this](int sz, bool b, bool i) { return font_rec(sz, b, i).asc; };
     tm.descent = [this](int sz, bool b, bool i) { return font_rec(sz, b, i).desc; };
-    // 墨迹盒：间隔/根号顶线右端/重音贴合都按墨迹量（见 MathLayout.h MathOp::ink_*）。
+    // 墨迹盒：间隔/根号顶线右端/重音贴合都按墨迹量（见 MathLayout.height MathOp::ink_*）。
     tm.ink_bbox = [this](const std::string& t, int sz, bool b, bool i,
                          int* l, int* top, int* r, int* bottom) -> bool {
         const FontRec f = font_rec(sz, b, i);
-        if (!f.h) return false;
+        if (!f.height) return false;
         float fl = 0, ft = 0, fr = 0, fb = 0;
-        if (!render::sdl_detail::text_ink_box(f.h, t.c_str(), static_cast<float>(sz),
+        if (!render::sdl_detail::text_ink_box(f.height, t.c_str(), static_cast<float>(sz),
                                               &fl, &ft, &fr, &fb))
             return false;
         *l = static_cast<int>(std::lround(fl));
@@ -302,7 +302,7 @@ void el_math::measure() {
     if (fallback_ && alt_.empty()) alt_ = "[math]";   // 不可排版也要可见，不能空白
     if (fallback_) {
         const FontRec f = font_rec(root_fs_, false, false);
-        fallback_w_ = f.h ? static_cast<int>(cont->text_width(alt_.c_str(), f.h)) : 0;
+        fallback_w_ = f.height ? static_cast<int>(cont->text_width(alt_.c_str(), f.height)) : 0;
         layout_baseline_ = f.asc;
     } else {
         layout_baseline_ = layout_.baseline;
@@ -349,7 +349,7 @@ void el_math::draw(litehtml::uint_ptr hdc, litehtml::pixel_t x, litehtml::pixel_
     if (fallback_) {
         const FontRec f = font_rec(root_fs_, false, false);
         litehtml::draw_text_opt opt;
-        opt.font = f.h;
+        opt.font = f.height;
         opt.color = color;
         opt.pos = litehtml::position(pos.x, pos.y, litehtml::pixel_t(0), litehtml::pixel_t(f.asc + f.desc));
         opt.clip = clip_chain;
@@ -376,9 +376,9 @@ void el_math::draw(litehtml::uint_ptr hdc, litehtml::pixel_t x, litehtml::pixel_
         const MathOp& op = layout_.ops[opIndex];
         if (op.kind == OpKind::Text) {
             const FontRec f = font_rec(op.size, op.bold, op.italic);
-            if (!f.h) { ++opIndex; continue; }
+            if (!f.height) { ++opIndex; continue; }
             std::string merged;
-            int runW = static_cast<int>(cont->text_width(op.text.c_str(), f.h));
+            int runW = static_cast<int>(cont->text_width(op.text.c_str(), f.height));
             size_t next = opIndex + 1;
             while (next < layout_.ops.size()) {
                 const MathOp& n2 = layout_.ops[next];
@@ -389,8 +389,8 @@ void el_math::draw(litehtml::uint_ptr hdc, litehtml::pixel_t x, litehtml::pixel_
                 const std::string candidate =
                     (merged.empty() ? op.text : merged) + n2.text;
                 const int candidateW =
-                    static_cast<int>(cont->text_width(candidate.c_str(), f.h));
-                const int partW = static_cast<int>(cont->text_width(n2.text.c_str(), f.h));
+                    static_cast<int>(cont->text_width(candidate.c_str(), f.height));
+                const int partW = static_cast<int>(cont->text_width(n2.text.c_str(), f.height));
                 if (candidateW != runW + partW) break;
                 merged = candidate;
                 runW = candidateW;
@@ -401,7 +401,7 @@ void el_math::draw(litehtml::uint_ptr hdc, litehtml::pixel_t x, litehtml::pixel_
                                         litehtml::pixel_t(0),
                                         litehtml::pixel_t(f.asc + f.desc));
             litehtml::draw_text_opt op_opt;
-            op_opt.font  = f.h;
+            op_opt.font  = f.height;
             op_opt.color = op_color(color, op);
             op_opt.pos   = tp;
             op_opt.clip  = clip_chain;
@@ -452,18 +452,18 @@ void el_math::draw(litehtml::uint_ptr hdc, litehtml::pixel_t x, litehtml::pixel_
             const litehtml::web_color rc = op_color(color, op);
             const FontRec f = font_rec(glyphFs, false, false);
             int glyphW = std::max(6, glyphFs / 2);
-            if (f.h) {
+            if (f.height) {
                 const litehtml::position tp(pos.x + op.x, pos.y + op.y2 - f.asc,
                                             litehtml::pixel_t(0),
                                             litehtml::pixel_t(f.asc + f.desc));
                 litehtml::draw_text_opt sqrt_opt;
-                sqrt_opt.font  = f.h;
+                sqrt_opt.font  = f.height;
                 sqrt_opt.color = rc;
                 sqrt_opt.pos   = tp;
                 sqrt_opt.clip  = clip_chain;
                 cont->draw_text(hdc, "\xE2\x88\x9A", sqrt_opt);
                 glyphW = std::max(glyphW,
-                                  static_cast<int>(cont->text_width("\xE2\x88\x9A", f.h)));
+                                  static_cast<int>(cont->text_width("\xE2\x88\x9A", f.height)));
             }
             // 顶线与竖干同厚（RadicalRuleThickness），且与 HLine 一样按整数 DIP 落位：
             // 半像素相位会被容器 clip/lround 的分歧吃掉（见上面 HLine 分支的注释）。
@@ -481,7 +481,7 @@ void el_math::draw(litehtml::uint_ptr hdc, litehtml::pixel_t x, litehtml::pixel_
             const int stemX = op.x + std::min(headW - 2, std::max(2, glyphW - 1));
             const int lineY = op.y + 1;
             fill_h(stemX, lineY, op.x2);
-            const int glyphTop = op.y2 - (f.h ? f.asc : glyphFs);
+            const int glyphTop = op.y2 - (f.height ? f.asc : glyphFs);
             if (glyphTop > lineY + 2) {
                 litehtml::background_layer layer;
                 layer.border_box = litehtml::position(

@@ -7,7 +7,7 @@
 // 仅读写 g_cfg.keys 手势串，冲突检测复用 cmds::parse_gestures。
 // 范围限既有命令集，不登记未落地功能。
 // SIMP-34：F11 从「菜单栏显隐」改绑「全屏」，菜单栏挪到 Ctrl+M；全屏的平台实现
-// 归 SIMP-17（ShowFullScreen 目前是空桩），键位先落在 src/App/KeyMap.h 的阅读作用域。
+// 归 SIMP-17（ShowFullScreen 目前是空桩），键位先落在 src/App/KeyMap.height 的阅读作用域。
 // ============================================================================
 
 #include <cstddef>

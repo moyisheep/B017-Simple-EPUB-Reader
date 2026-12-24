@@ -1,5 +1,5 @@
 #pragma once
-// Split from HostInternal.h — BandSlotState, HostState, g_host extern, host_init_active().
+// Split from HostInternal.height — BandSlotState, HostState, g_host extern, host_init_active().
 
 #include <chrono>
 #include <cstdint>
@@ -9,19 +9,6 @@
 #include <string>
 #include <vector>
 
-#include <wx/image.h>
-#include <wx/timer.h>
-#include <wx/splitter.h>
-#include <wx/simplebook.h>
-#include <wx/panel.h>
-#include <wx/button.h>
-#include <wx/choice.h>
-#include <wx/statbmp.h>
-#include <wx/stattext.h>
-#include <wx/textctrl.h>
-#include <wx/dialog.h>
-#include <wx/frame.h>
-#include <wx/menu.h>
 
 #include <litehtml/el_text.h>
 
@@ -30,7 +17,10 @@
 #include "StatusBarView.h"         // StatusBarView
 #include "TocListView.h"           // TocListView
 #include "TabStripView.h"          // TabStripView
-#include "UiScrollBar.h"           // UiScrollBar
+#include "TabHost.h"               // TabHost
+#include "MenuBar.h"               // MenuBar
+#include "Splitter.h"              // Splitter
+#include "ScrollBar.h"           // ScrollBar
 #include "GenerationGate.h"        // uigate::GenerationGate
 #include "BookSessionState.h"      // BookSessionState (reference in comments only — but keep for safety)
 #include "PaletteCatalog.h"        // palette::Entry
@@ -40,8 +30,8 @@ namespace ui_portable {
 // 滚动高带缓存槽：一块按设备像素渲染的位图 + 其虚拟文档坐标/渲染上下文。
 // 双槽轮换：当前视口带 + 空闲预渲染的前向邻带，连续滚动可先消费两槽再同步补渲染。
 struct BandSlotState {
-    wxImage image;              // RGB24：w × rows
-    int w = 0;
+    widgets::Image image;              // RGB24：w × rows
+    union { int w = 0; int width; };
     int rows = 0;
     float base = 0.0f;          // 带顶的虚拟文档坐标（三章窗口口径，可为负）
     bool valid = false;
@@ -76,17 +66,17 @@ struct HostState {
     // 单标签/首页兜底：无标签时 active 指向这里（行为与旧单例等价）。
     TabState defaultTab;
 
-    wxSplitterWindow* splitter = nullptr;
+    Splitter* splitter = nullptr;
     TocListView* toc = nullptr;   // 目录栏自绘扁平分级列表（批 6）
-    wxWindow* canvas = nullptr;
-    wxPanel* canvasWrap = nullptr;   // 画布 + 原生纵向滚动条横向容器
-    UiScrollBar* vscroll = nullptr;  // 文档区自绘纵向滚动条（主题 token 绘制，不抢焦点）
+    widgets::Widget* canvas = nullptr;
+    widgets::Widget* canvasWrap = nullptr;   // 画布 + 原生纵向滚动条横向容器
+    ScrollBar* vscroll = nullptr;  // 文档区自绘纵向滚动条（主题 token 绘制，不抢焦点）
     // SIMP-34 取证用：壳层自绘菜单顶栏的指针（壳启动时注册）。只为「滚动期间 chrome
     // 颜色是否逐字节不变」这类判据能抓到真实界面，不参与任何产品逻辑。
-    wxWindow* uiBar = nullptr;
+    widgets::Widget* uiBar = nullptr;
     // v2 状态栏：宿主根面板底部一行自建（章节主字段 + 右侧排版元信息），不用原生 wxStatusBar。
     StatusBarView* statusRow = nullptr;   // 状态栏 v3 自绘行（进度线 + 分段指标）
-    wxMenuBar* menubar = nullptr;
+    widgets::MenuBar* menubar = nullptr;   // 原生菜单数据模型（自绘顶栏见 uiBar）
 
     // A2：目录展开状态按书记忆。tocStateBookPath = 当前目录模型的书路径；
     // 切书/退出时由 flush_toc_state() 收集展开节点写入 g_cfg.toc_state。
@@ -94,7 +84,7 @@ struct HostState {
 
     // batch25：标签状态唯一真源是 tabStates（见结构体顶部）；tabs 仅是内容页
     // 容器（wxSimplebook，无原生页签），可见标签条由 tabStrip 自绘。
-    wxSimplebook* tabs = nullptr;
+    TabHost* tabs = nullptr;
     TabStripView* tabStrip = nullptr;   // 自绘标签条（多标签时显示）
     bool suppressTabEvent = false;
     // 当前标签下标不再单独维护：读时用 tab_index_of(g_host.active) 反查。
@@ -121,7 +111,7 @@ struct HostState {
     // 以下共享帧缓冲/应用级字段保留 HostState。
 
     // ---- P2：跨帧复用的离屏位图缓冲（on_paint 不再每帧分配 w*h*3 字节） ----
-    wxImage paintImage;
+    widgets::Image paintImage;
     int paintW = 0;
     int paintH = 0;
     // P2-1：host 侧 RGBA→RGB 转换帧去重（消费后端只增的 pixel_sync_count）。
@@ -139,8 +129,8 @@ struct HostState {
     int bandRenderSlot = 0;     // 下次整带渲染优先覆盖的槽（双槽轮换）
 
     // 空闲预渲染：滚动停稳 180ms 且位置未变时，用空闲槽渲染紧邻的前向邻带。
-    wxTimer* scrollPrefetchTimer = nullptr;
-    wxTimer* frameRateTimer = nullptr;
+    widgets::Timer* scrollPrefetchTimer = nullptr;
+    widgets::Timer* frameRateTimer = nullptr;
     bool     frameRateEnabled = false;
     uint64_t frameRateLastPaint = 0;
     int64_t  frameRateLastUs = 0;
@@ -171,18 +161,18 @@ struct HostState {
     int lastBandDir = 1;        // 最近滚动方向（+1 向下 / -1 向上）
 
     // ---- B5/B6：查找条（#2 框架 + #3 命中列表自绘） ----
-    wxPanel*    findBar = nullptr;
-    wxTextCtrl* findText = nullptr;       // 1px 输入承接器（显示与光标由浮层自绘）
+    widgets::Widget*    findBar = nullptr;
+    draw::TextSink* findText = nullptr;       // 1px 输入承接器（显示与光标由浮层自绘）
     FindHitList* findHits = nullptr;
-    wxString    findCountText;            // 自绘计数文案（右缘字段内）
-    wxTimer*    findFocusTimer = nullptr;  // 失焦延迟收起浮层
+    std::wstring    findCountText;            // 自绘计数文案（右缘字段内）
+    widgets::Timer*    findFocusTimer = nullptr;  // 失焦延迟收起浮层
     bool findKeepOpen = false;  // 测试钩子置位：采帧期间禁用失焦自动收起
 
     // ---- A1-2：命令面板浮层（Ctrl+K；复用查找浮层主题 token 与失焦收起口径） ----
-    wxPanel*      palettePanel = nullptr;
-    wxTextCtrl*   paletteText = nullptr;
+    widgets::Widget*      palettePanel = nullptr;
+    draw::TextSink*   paletteText = nullptr;
     PaletteList*  paletteList = nullptr;
-    wxTimer*      paletteFocusTimer = nullptr;
+    widgets::Timer*      paletteFocusTimer = nullptr;
     std::vector<palette::Entry> paletteRows;
     bool          paletteKeepOpen = false;
     std::function<void(const palette::Entry&)> paletteExecutor;
@@ -190,29 +180,29 @@ struct HostState {
     // ---- A1-1/B-P1-2：全书搜索（worker 线程分片扫描；会话自持私有 Book+Searcher，
     //      原子进度节流回投 UI；cancel 时 join 后释放，关书/关窗安全终止） ----
     std::shared_ptr<FbsSession> fbsSession;
-    wxTimer*    fbsTimer = nullptr;   // 保留字段：扫描线程化后不再启动，destroy/cancel 仍 Stop 兜底
-    wxString    fbsProgressText;      // 自绘进度/汇总文案（空 = 不显示进度行）
+    widgets::Timer*    fbsTimer = nullptr;   // 保留字段：扫描线程化后不再启动，destroy/cancel 仍 Stop 兜底
+    std::wstring    fbsProgressText;      // 自绘进度/汇总文案（空 = 不显示进度行）
     bool        fbsCancelVisible = false;  // 自绘"取消"胶囊显隐
     std::vector<fbs::Hit> fbsHits;
     bool fbsModeFull = false;
     bool fbsAutoJump = false;       // 测试钩子：扫描完成后自动选中首条命中并跳转
 
     // ---- B5：tooltip 弹层（#11；#39-4 文档悬停：文本摘要 / 图片缩略双形态） ----
-    wxFrame* tooltip = nullptr;
-    wxStaticText* tooltipLabel = nullptr;
-    wxStaticBitmap* tooltipBitmap = nullptr;
-    wxTimer* tooltipTimer = nullptr;
-    wxTimer* toastTimer = nullptr;   // 画布底部提示带的过期检查（200 ms 一跳）
+    widgets::Widget* tooltip = nullptr;
+    widgets::Widget* tooltipLabel = nullptr;
+    widgets::Widget* tooltipBitmap = nullptr;
+    widgets::Timer* tooltipTimer = nullptr;
+    widgets::Timer* toastTimer = nullptr;   // 画布底部提示带的过期检查（200 ms 一跳）
     std::string tooltipPending;
-    wxImage  tooltipImage;
+    widgets::Image  tooltipImage;
     bool     tooltipIsImage = false;
     litehtml::element::ptr lastHoverEl;
-    wxPoint tooltipPos;
+    widgets::Point tooltipPos;
 
     // ---- B5：图片窗（#10） ----
-    wxButton*      imgPrev = nullptr;
-    wxButton*      imgNext = nullptr;
-    wxStaticText*  imgZoomLabel = nullptr;
+    widgets::Widget*      imgPrev = nullptr;
+    widgets::Widget*      imgNext = nullptr;
+    widgets::Widget*  imgZoomLabel = nullptr;
 
     // ---- N3：自定义背景图解码缓存（路径变更时重建；空 = 无图，沿用纯色清屏） ----
     std::string  bgCachePath;
@@ -221,10 +211,10 @@ struct HostState {
     std::vector<std::uint8_t> bgCacheRgba;
 
     // ---- B5：定时器（重排防抖 / 记录 tick / drain 落盘 / 测试钩子轮询） ----
-    wxTimer* relayoutTimer = nullptr;
-    wxTimer* recordTimer = nullptr;
-    wxTimer* flushTimer = nullptr;
-    wxTimer* hookTimer = nullptr;
+    widgets::Timer* relayoutTimer = nullptr;
+    widgets::Timer* recordTimer = nullptr;
+    widgets::Timer* flushTimer = nullptr;
+    widgets::Timer* hookTimer = nullptr;
 
     // ---- R1/R4：tick 计时与前台活跃判定 ----
     int64_t lastTickUs = 0;
@@ -235,12 +225,12 @@ struct HostState {
     std::function<void()> themeChanged;   // N1：主题变更 → 壳层同步 wx 外观
 
     // ---- E1 阅读体验功能批：F8 自动滚屏定时器（应用级）；其余 per-book 态已迁 TabState ----
-    wxTimer* autoScrollTimer = nullptr;
+    widgets::Timer* autoScrollTimer = nullptr;
 
     // ---- B 平滑滚动：滚轮累积目标偏移，16ms 节拍按指数趋近（τ≈70ms）逼近；
     //      帧内走轻量滚动（跳过 recorder/sync_nav），落定时统一提交一次。
     //      文档/章/缩放切换或外部滚动改写 scroll_y 即取消动画。
-    wxTimer* scrollAnimTimer = nullptr;
+    widgets::Timer* scrollAnimTimer = nullptr;
     struct SmoothScrollState {
         bool        active = false;
         float       target = 0.0f;     // 目标 scroll_y（锚点章内文档 px；非连续流模式）

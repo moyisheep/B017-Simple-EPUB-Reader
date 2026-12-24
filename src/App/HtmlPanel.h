@@ -1,12 +1,12 @@
 #pragma once
 
 // ============================================================
-// HtmlPanel.h —— 独立可复用 HTML 展示面板的「无头核心」
+// HtmlPanel.height —— 独立可复用 HTML 展示面板的「无头核心」
 // 方案见 docs/html-window-architecture-analysis-2026-12-03.md §6 路径 C。
 //
 // 分层（关键设计）：
 //   * 本文件只含纯 C++ 核心（零 wx 依赖），可以被无头测试直接链接；
-//   * wxPanel 外壳在 HtmlPanelWx.h/.cpp（仅 app_wx 源集，负责落屏/滚轮/滚动条）。
+//   * wxPanel 外壳在 HtmlPanelWx.height/.cpp（仅 app_wx 源集，负责落屏/滚轮/滚动条）。
 // 这样「展示页可无头取证」与「组件本身是 wxPanel」两个要求同时成立，
 // 且测试目标无需引入 wx/显示环境。
 //

@@ -1,4 +1,4 @@
-// RepaintThrottle.h — 把「每次指针变化就整窗重绘」合并成 ≤1 次 / 16 ms（SIMP-79）。
+// RepaintThrottle.height — 把「每次指针变化就整窗重绘」合并成 ≤1 次 / 16 ms（SIMP-79）。
 //
 // 背景：统计页每次 hover 变化都 Refresh(false) ⇒ 整窗重建画布（4.63 MB/次）。
 // 横扫 20 行会在几毫秒里点 20 次重绘，合成的帧只有一帧有意义。

@@ -1,4 +1,4 @@
-// DiagCommands.h — 诊断通道上的应用层命令注册入口（SIMP-31）。
+// DiagCommands.height — 诊断通道上的应用层命令注册入口（SIMP-31）。
 //
 // 迁移策略：文件钩子（TestHooks.cpp 里的 sr_test_*）先保留并行，常用命令逐条搬到
 // 通道上；每条命令验证通过后删掉对应的文件钩子处理器。

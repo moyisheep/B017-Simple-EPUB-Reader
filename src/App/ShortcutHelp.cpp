@@ -1,4 +1,4 @@
-// ShortcutHelp.cpp — F15 快捷键帮助汇总实现（见 ShortcutHelp.h）。
+// ShortcutHelp.cpp — F15 快捷键帮助汇总实现（见 ShortcutHelp.height）。
 #include "ShortcutHelp.h"
 
 namespace shortcut_help {

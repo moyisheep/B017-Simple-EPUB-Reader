@@ -1,4 +1,4 @@
-// GotoResolver.h —— 快速跳转（Ctrl+G）的输入解析：纯标准库、零 UI、可无头测试。
+// GotoResolver.height —— 快速跳转（Ctrl+G）的输入解析：纯标准库、零 UI、可无头测试。
 //
 // 支持三种目标：
 //   - 页码：`123`（仅页族书 PDF/CBZ/DjVu，spine 单位就是页）

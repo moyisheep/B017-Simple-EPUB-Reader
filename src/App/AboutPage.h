@@ -1,7 +1,7 @@
 #pragma once
 
 // ============================================================
-// AboutPage.h —— 关于页 HTML 模板（纯数据绑定，零 wx / 零 Book 依赖）
+// AboutPage.height —— 关于页 HTML 模板（纯数据绑定，零 wx / 零 Book 依赖）
 // 信息源：CMakeLists.txt project(SimpleReader VERSION 1.0.0)
 //         构建期宏 SR_APP_VERSION / SR_BUILD_TYPE（platform  PUBLIC definitions）
 //         LICENSE（MIT）/ NOTICE（第三方组件清单）

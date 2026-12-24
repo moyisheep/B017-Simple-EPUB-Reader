@@ -7,20 +7,24 @@ if(SIMPLEADER_BUILD_WX)
     # SDL3Config.cmake（SDL3::SDL3 别名指向 SDL3-shared）。
     find_package(SDL3 CONFIG REQUIRED)
     set(SR_WX_LIBS SDL3::SDL3)
-    set(SR_SDLCOMPAT_SOURCES
-        src/Platform/SdlCompat/SdlCompatCore.cpp
-        src/Platform/SdlCompat/SdlCompatWindow.cpp
-        src/Platform/SdlCompat/SdlCompatDraw.cpp
-        src/Platform/SdlCompat/SdlCompatSoft.cpp
-        src/Platform/SdlCompat/SdlCompatMenu.cpp
-        src/Platform/SdlCompat/RgbConvertAvx2.cpp   # 仅此文件 /arch:AVX2，见下
-    )
+    set(SR_WX_LIBS SDL3::SDL3)
 
-    # SDL3 兼容层独立成库：app_wx 与依赖 wxImage 等兼容实现的测试（如 host_image_util）
-    # 共用同一份实现，避免测试侧只能拿到声明、链接期缺 InitAlpha 之类符号。
-    add_library(sdl_compat STATIC ${SR_SDLCOMPAT_SOURCES})
-    target_include_directories(sdl_compat
-        PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform/SdlCompat
+    # -----------------------------------------------------------------------
+    # widgets：SDL3 原生控件层（跨平台，零 wx 符号）。窗口/事件/定时器/剪贴板走
+    # SDL3，光栅与文本走自绘软件画布 + FreeType。层级：platform -> render -> widgets -> app。
+    # 迁移期间与 sdl_compat 并存，迁完删 sdl_compat。
+    # -----------------------------------------------------------------------
+    set(SR_UI_SOURCES
+        src/Widgets/Loop.cpp
+        src/Widgets/Text.cpp
+        src/Widgets/Window.cpp
+        src/Widgets/SoftCanvas.cpp
+        src/Widgets/TextInput.cpp
+        src/Widgets/Menu.cpp
+    )
+    add_library(widgets STATIC ${SR_UI_SOURCES})
+    target_include_directories(widgets
+        PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/src/Widgets
         PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src/App
             ${CMAKE_CURRENT_SOURCE_DIR}/src/Core
@@ -29,22 +33,12 @@ if(SIMPLEADER_BUILD_WX)
             ${SR_TOMLPP_INCLUDE_DIR}
             ${STB_INCLUDE_DIR}
     )
-    target_compile_definitions(sdl_compat PRIVATE SR_RENDER_BACKEND_SDL=1)
-    target_compile_features(sdl_compat PUBLIC cxx_std_17)
-    target_link_libraries(sdl_compat
-        PRIVATE platform render htmlcore   # htmlcore：litehtml 公共头（SdlFont.h 等）
+    target_compile_definitions(widgets PRIVATE SR_RENDER_BACKEND_SDL=1)
+    target_compile_features(widgets PUBLIC cxx_std_17)
+    target_link_libraries(widgets
+        PRIVATE platform render
         PUBLIC  ${SR_WX_LIBS}
     )
-
-    # AVX2 转换实现单独编译：只给这一个文件开 /arch:AVX2，sdl_compat 其余部分仍是
-    # SSE2 基线，避免代码生成口径整体迁移（那会污染滚动帧测量的归因）。
-    if(MSVC AND SIMPLEADER_ENABLE_AVX2)
-        set_source_files_properties(src/Platform/SdlCompat/RgbConvertAvx2.cpp
-            PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
-        target_compile_definitions(sdl_compat PUBLIC SR_RGB_AVX2=1)   # PUBLIC：单测按同一开关点名 AVX2 实现
-    else()
-        target_compile_definitions(sdl_compat PUBLIC SR_RGB_AVX2=0)
-    endif()
 
 
     # -----------------------------------------------------------------------
@@ -62,7 +56,8 @@ if(SIMPLEADER_BUILD_WX)
         src/App/StatsPageData.cpp
         src/App/StatsWords.cpp
         src/App/StatNumberFormat.cpp
-        src/App/UiKit.cpp
+        src/App/Draw.cpp
+        src/App/TabStripView.cpp
         src/App/FontPicker.cpp
         src/App/HtmlPanelWx.cpp
         src/Book/StatsCsv.cpp
@@ -70,10 +65,11 @@ if(SIMPLEADER_BUILD_WX)
         src/Book/ChapterStats.cpp
         src/App/FootnotePopup.cpp
         src/App/ImageViewer.cpp
-        src/App/UiScrollBar.cpp
+        src/App/ScrollBar.cpp
         src/App/ScrollBarPaint.cpp
         src/App/ScrollMarks.cpp
-        src/App/UiMenuBar.cpp
+        src/App/MenuBar.cpp
+        src/App/Splitter.cpp
     )
 
     # B7：旧 Win32 壳 / 旧 D2D/DWrite 后端已物理退役出工作树（源码回溯见本批之前的
@@ -164,7 +160,7 @@ if(SIMPLEADER_BUILD_WX)
         # 仅保留第三方私有头（stb/tomlpp 在上游是 PRIVATE）。
         target_include_directories(app_wx
             PRIVATE
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform/SdlCompat
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Widgets
                 ${SR_TOMLPP_INCLUDE_DIR}
                 ${STB_INCLUDE_DIR}
         )
@@ -192,7 +188,7 @@ if(SIMPLEADER_BUILD_WX)
                 recorder
                 render
                 appcore
-                sdl_compat
+                widgets
                 ${SR_WX_LIBS}
                 lunasvg::lunasvg
                 Freetype::Freetype
@@ -330,7 +326,7 @@ if(SIMPLEADER_BUILD_WX)
         # gumbo/src 在 Linux 下需要（gumbo 头被部分 Book 源码直接引用）。
         target_include_directories(app_wx
             PRIVATE
-                ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform/SdlCompat
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/Widgets
                 ${CMAKE_CURRENT_SOURCE_DIR}/third_party/litehtml/src/gumbo/src
                 ${SR_TOMLPP_INCLUDE_DIR}
                 ${STB_INCLUDE_DIR}
@@ -352,7 +348,7 @@ if(SIMPLEADER_BUILD_WX)
                 src/Platform/DiagChannel.cpp
                 src/App/DiagCommands.cpp)
         endif()
-        target_link_libraries(app_wx PRIVATE lunasvg::lunasvg sdl_compat)
+        target_link_libraries(app_wx PRIVATE lunasvg::lunasvg widgets)
 
         target_link_libraries(app_wx
             PRIVATE

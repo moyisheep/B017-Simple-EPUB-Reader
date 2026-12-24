@@ -82,8 +82,8 @@ struct SpreadSlot {
     int page = -1;        // 0 基页索引；-1 = 空白槽（末页奇数时的对侧）
     float x = 0.0f;       // 视口坐标（DIP，左上）
     float y = 0.0f;
-    float w = 0.0f;
-    float h = 0.0f;
+    union { float w = 0.0f; float width; };
+    union { float h = 0.0f; float height; };
     bool cover = false;    // 封面单页槽
     bool primary = false; // 先读位槽（LTR 左 / RTL 右）
 };

@@ -9,12 +9,14 @@
 // 不做静默丢失；补齐批次见 docs/wx-crossplatform-plan.md §2.7 功能核对表。
 
 #include "WxPortableHost.h"
+#include "../Widgets/Widgets.h"
+#include "../Widgets/Menu.h"
 #include "HostInternal.h"   // E1 阅读体验：reading_toggle_*/reading_features_sync/autoscroll_sync/g_host（只读声明）
 #include <chrono>           // 最近书目缓存：steady_clock 计时
 #include "AccelDefs.h"      // A4-9：可配置快捷键默认表
 #include "GotoCommands.h"   // Ctrl+G：快速跳转条（外壳接线）
-#include "UiMenuBar.h"      // 静墨：自绘菜单栏 + 主题化弹层
-#include "UiKit.h"          // 统一应用图标
+#include "MenuBar.h"          // 自绘菜单栏 + 主题化弹层
+#include "Draw.h"             // 统一应用图标（draw::ApplyAppIcon）
 
 #include "../App/AppSettings.h"
 #include "../Core/SystemAppearance.h"
@@ -34,15 +36,7 @@
 #include "../Platform/CrashHandler.h"    // 可观测性批：崩溃保全中性接口
 #include "../Render/FontConfig.h"        // 启动期按 setting.toml [fonts] 生成 fontconfig 配置
 
-#include <wx/wx.h>
 #include <cmath>   // 排版预设档位比对（std::fabs）
-#include <wx/cmdline.h>
-#include <wx/filedlg.h>
-#include <wx/intl.h>
-#include <wx/image.h>
-#ifdef __WXMSW__
-#include <wx/msw/wrapwin.h>   // 运行期深色标题栏/菜单（DWM + uxtheme）
-#endif
 
 #include <algorithm>
 #include <cstdlib>
@@ -54,6 +48,8 @@
 #include <vector>
 #include <iterator>
 
+namespace ui_portable { void dispatch_menu_id(int id, widgets::Widget* target); }
+
 AppSettings g_cfg;
 std::unique_ptr<ReadingRecorder> g_recorder;
 
@@ -61,34 +57,6 @@ std::unique_ptr<ReadingRecorder> g_recorder;
 std::function<void()> g_menu_sync_sink = nullptr;
 std::function<void(const std::string& text)> g_status_text_sink = nullptr;
 std::function<void(int kind, bool on)> g_timer_sink = nullptr;
-
-// 可观测性批：wx 断言重定向——记分级日志 + 面包屑并计数，Release 下不弹框 / 不 abort。
-static int g_wxAssertCount = 0;
-static void wx_assert_handler(const wxString& file, int line, const wxString& /*func*/,
-                                 const wxString& cond, const wxString& msg)
-{
-    ++g_wxAssertCount;
-    std::string s = "wx assert: " + cond.ToStdString();
-    if (!msg.empty()) s += " (" + msg.ToStdString() + ")";
-    if (!file.empty()) s += " @ " + file.ToStdString() + ":" + std::to_string(line);
-    obs::log(1, s);
-    obs::crumb("wxassert", cond.ToStdString());
-}
-
-// 主循环异常：把环形面包屑（最近 64 条动作）打到 stderr 并追加到 logs/，
-// 偶发异常不能只靠复现——有了操作序列至少能重放。
-static void wx_main_loop_exception_handler()
-{
-    const std::vector<std::string> tail = obs::crumb_snapshot();
-    std::fprintf(stderr, "SimpleReader: crumb tail (%d)\n", static_cast<int>(tail.size()));
-    for (const std::string& c : tail) std::fprintf(stderr, "  %s\n", c.c_str());
-    std::fflush(stderr);
-    std::ofstream f(ui_portable::effective_data_dir() + "logs/main_loop_exception.log",
-                    std::ios::app);
-    if (!f) return;
-    f << "=== main loop exception ===" << std::endl;
-    for (const std::string& c : tail) f << c << std::endl;
-}
 
 namespace {
 
@@ -202,88 +170,9 @@ static const CmdEntry kCmdEntries[] = {
 };
 
 // 语言包文案 → wx 宽串（菜单标签共用；tr 未命中返回 key 本身）。
-wxString tr_wx(const char* key)
+std::wstring tr_wx(const char* key)
 {
-    return wxString::FromUTF8(lang::tr(key));
-}
-
-// N1：主题预设 → wx 应用外观映射。按正文背景相对亮度判定明暗，覆盖五套预设与
-// 自定义主题（自定义 id 为 -1，旧实现按 id 判断会恒判为 Light）。
-wxApp::Appearance appearance_for_theme()
-{
-    const auto& bg = theme::current().content_bg;
-    const float lum = 0.299f * bg.r + 0.587f * bg.g + 0.114f * bg.b;
-    return lum < 0.5f ? wxApp::Appearance::Dark : wxApp::Appearance::Light;
-}
-
-#ifdef __WXMSW__
-// 运行期切换标题栏/菜单深色：wxApp::SetAppearance 在首个顶层窗口创建后返回
-// CannotChange（MSW 限制），必须走 Win32 侧两条独立通道：
-//   1) DWM 沉浸式深色标题栏（DWMWA_USE_IMMERSIVE_DARK_MODE）；
-//   2) uxtheme 未公开序号：SetPreferredAppMode(135) / FlushMenuThemes(105)
-//      + SetWindowTheme("DarkMode_Explorer")，让菜单栏/滚动条跟随。
-// 全部动态取址，不新增链接依赖；调用失败静默（旧系统无该能力）。
-void apply_msw_dark_mode(bool dark)
-{
-    using SetPreferredAppModeFn = int(WINAPI*)(int);
-    using FlushMenuThemesFn = void(WINAPI*)(void);
-    using SetWindowThemeFn = HRESULT(WINAPI*)(HWND, LPCWSTR, LPCWSTR);
-    using DwmSetWindowAttributeFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
-
-    static HMODULE ux = ::LoadLibraryW(L"uxtheme.dll");
-    static HMODULE dwm = ::LoadLibraryW(L"dwmapi.dll");
-    static auto setPreferred = ux ? reinterpret_cast<SetPreferredAppModeFn>(
-        ::GetProcAddress(ux, MAKEINTRESOURCEA(135))) : nullptr;
-    static auto flushThemes = ux ? reinterpret_cast<FlushMenuThemesFn>(
-        ::GetProcAddress(ux, MAKEINTRESOURCEA(105))) : nullptr;
-    static auto setWindowTheme = ux ? reinterpret_cast<SetWindowThemeFn>(
-        ::GetProcAddress(ux, "SetWindowTheme")) : nullptr;
-    static auto dwmSetAttr = dwm ? reinterpret_cast<DwmSetWindowAttributeFn>(
-        ::GetProcAddress(dwm, "DwmSetWindowAttribute")) : nullptr;
-
-    if (setPreferred) setPreferred(dark ? 2 : 3);   // 2=ForceDark 3=ForceLight
-    if (flushThemes) flushThemes();
-
-    const BOOL on = dark ? TRUE : FALSE;
-    for (auto* node = wxTopLevelWindows.GetFirst(); node; node = node->GetNext()) {
-        wxWindow* w = node->GetData();
-        if (!w) continue;
-        HWND hwnd = static_cast<HWND>(w->GetHandle());
-        if (!hwnd) continue;
-        if (dwmSetAttr && FAILED(dwmSetAttr(hwnd, 20, &on, sizeof(on))))
-            dwmSetAttr(hwnd, 19, &on, sizeof(on));   // Win10 1809-1903 用 19
-        if (setWindowTheme) {
-            setWindowTheme(hwnd, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
-            if (auto* fr = dynamic_cast<wxFrame*>(w)) {
-                if (wxMenuBar* mb = fr->GetMenuBar()) {
-                    if (HWND mh = static_cast<HWND>(mb->GetHandle()))
-                        setWindowTheme(mh, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
-                }
-            }
-        }
-        // 标题栏由 DWM 绘制，需触发非客户区重绘才不会停留在旧配色。
-        ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
-                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
-                       SWP_FRAMECHANGED);
-        ::RedrawWindow(hwnd, nullptr, nullptr,
-                       RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW);
-    }
-}
-#endif
-
-// 按当前主题同步 wx 应用外观：启动期走 SetAppearance；运行期 MSW 返回
-// CannotChange 时由 apply_msw_dark_mode 兜底切换标题栏/菜单。
-void sync_wx_appearance()
-{
-    if (!wxTheApp) return;
-    const bool dark = appearance_for_theme() == wxApp::Appearance::Dark;
-    const auto result = wxTheApp->SetAppearance(dark ? wxApp::Appearance::Dark
-                                                     : wxApp::Appearance::Light);
-    if (result != wxApp::AppearanceResult::Ok)
-        plat::debug_log("N1 SetAppearance non-Ok result=" + std::to_string(static_cast<int>(result)));
-#ifdef __WXMSW__
-    apply_msw_dark_mode(dark);
-#endif
+    return widgets::to_wide(lang::tr(key));
 }
 
 // ---- A4-9：可配置快捷键（默认表 + g_cfg.keys 覆盖） ----
@@ -296,131 +185,141 @@ static int cmd_menu_id(cmds::Cmd cmd)
     return -1;
 }
 
-// 中性手势键码 → wx 加速器键码（wx 边界翻译留在壳 TU）。
-static int accel_wx_keycode(const cmds::KeyGesture& g)
+// 中性手势键码 → SDL 键码。
+static SDL_Keycode accel_sdl_keycode(const cmds::KeyGesture& g)
 {
     using namespace cmds;
     switch (g.key) {
-    case Key_F1: return WXK_F1;   case Key_F2: return WXK_F2;
-    case Key_F3: return WXK_F3;   case Key_F4: return WXK_F4;
-    case Key_F5: return WXK_F5;   case Key_F6: return WXK_F6;
-    case Key_F7: return WXK_F7;   case Key_F8: return WXK_F8;
-    case Key_F9: return WXK_F9;   case Key_F10: return WXK_F10;
-    case Key_F11: return WXK_F11; case Key_F12: return WXK_F12;
-    case Key_Left: return WXK_LEFT;  case Key_Right: return WXK_RIGHT;
-    case Key_Up:   return WXK_UP;    case Key_Down:  return WXK_DOWN;
-    case Key_Return: return WXK_RETURN; case Key_Escape: return WXK_ESCAPE;
-    case Key_Tab: return WXK_TAB;
-    case Key_Home: return WXK_HOME;    case Key_End: return WXK_END;
-    case Key_PageUp: return WXK_PAGEUP; case Key_PageDown: return WXK_PAGEDOWN;
-    case Key_Insert: return WXK_INSERT; case Key_Delete: return WXK_DELETE;
-    default: return g.key;
+    case Key_F1: return SDLK_F1;   case Key_F2: return SDLK_F2;
+    case Key_F3: return SDLK_F3;   case Key_F4: return SDLK_F4;
+    case Key_F5: return SDLK_F5;   case Key_F6: return SDLK_F6;
+    case Key_F7: return SDLK_F7;   case Key_F8: return SDLK_F8;
+    case Key_F9: return SDLK_F9;   case Key_F10: return SDLK_F10;
+    case Key_F11: return SDLK_F11; case Key_F12: return SDLK_F12;
+    case Key_Left: return SDLK_LEFT;   case Key_Right: return SDLK_RIGHT;
+    case Key_Up: return SDLK_UP;       case Key_Down: return SDLK_DOWN;
+    case Key_PageUp: return SDLK_PAGEUP; case Key_PageDown: return SDLK_PAGEDOWN;
+    case Key_Home: return SDLK_HOME;   case Key_End: return SDLK_END;
+    case Key_Return: return SDLK_RETURN; case Key_Escape: return SDLK_ESCAPE;
+    case Key_Tab: return SDLK_TAB;       case Key_Backspace: return SDLK_BACKSPACE;
+    case Key_Insert: return SDLK_INSERT; case Key_Delete: return SDLK_DELETE;
+    case Key_Add: return SDLK_KP_PLUS;   case Key_Subtract: return SDLK_KP_MINUS;
+    case Key_NumpadAdd: return SDLK_KP_PLUS; case Key_NumpadSubtract: return SDLK_KP_MINUS;
+    default: break;
     }
+    // 单字符键按 ASCII 码直接对应（'A'=65、'='=61、','=44、'W'=87、Space=32）。
+    if (g.key > 0 && g.key < 128)
+        return static_cast<SDL_Keycode>(g.key);
+    return 0;
 }
 
 static std::string resolved_gesture(const accel::Def& d)
 {
-    auto it = g_cfg.keys.find(d.key);
+    const auto it = g_cfg.keys.find(d.key);
     return (it != g_cfg.keys.end()) ? it->second : std::string(d.def);
 }
 
-// 顶栏获得焦点时功能键不经加速器翻译（部分平台/控件不参与 PreProcessMessage），
-// 由顶栏把按键交回此处，按同一份手势表匹配后合成菜单命令事件。
-static bool dispatch_gesture_key(wxKeyEvent& ke, wxEvtHandler* target)
+// 手势 → 命令：命中则派发命令并返回 true。
+static bool dispatch_gesture_key(const SDL_Event& ke, widgets::Widget* target)
 {
+    if (ke.type != SDL_EVENT_KEY_DOWN) return false;
+    const SDL_Keycode code = ke.key.key;
+    const bool ctrl = (ke.key.mod & SDL_KMOD_CTRL) != 0;
+    const bool shift = (ke.key.mod & SDL_KMOD_SHIFT) != 0;
+    const bool alt = (ke.key.mod & SDL_KMOD_ALT) != 0;
     for (std::size_t i = 0; i < accel::count(); ++i) {
-        const auto& d = accel::table()[i];
-        const std::string gesture = resolved_gesture(d);
-        if (gesture.empty()) continue;
+        const accel::Def& d = accel::table()[i];
+        const auto it = g_cfg.keys.find(d.key);
+        const std::string spec = it != g_cfg.keys.end() ? it->second : std::string(d.def);
         std::vector<cmds::KeyGesture> gs;
-        if (!cmds::parse_gestures(gesture, gs)) continue;
-        for (const auto& g : gs) {
-            if (accel_wx_keycode(g) != ke.GetKeyCode()) continue;
-            if (g.ctrl != ke.ControlDown() || g.shift != ke.ShiftDown() || g.alt != ke.AltDown())
-                continue;
-            const int id = d.shellId >= 0 ? d.shellId : cmd_menu_id(d.cmd);
-            if (id < 0) return false;
-            wxCommandEvent ev(wxEVT_MENU, id);
-            ev.SetEventObject(target);
-            return target->ProcessEventLocally(ev);
+        if (!cmds::parse_gestures(spec, gs)) continue;
+        for (const cmds::KeyGesture& g : gs) {
+            if (accel_sdl_keycode(g) != code) continue;
+            if (g.ctrl != ctrl || g.shift != shift || g.alt != alt) continue;
+            const int id = cmd_menu_id(d.cmd);
+            if (id < 0) continue;
+            ui_portable::dispatch_menu_id(id, target);
+            return true;
         }
     }
     return false;
 }
 
-// 按默认表 + g_cfg.keys 覆盖构建帧加速器表；空串 = 禁用该项。
-wxAcceleratorTable build_accel_table(wxMenuBar* bar)
-{
-    std::vector<wxAcceleratorEntry> entries;
-    for (std::size_t i = 0; i < accel::count(); ++i) {
-        const auto& d = accel::table()[i];
-        const std::string gesture = resolved_gesture(d);
-        if (gesture.empty()) continue;
-        std::vector<cmds::KeyGesture> gs;
-        if (!cmds::parse_gestures(gesture, gs)) continue;
-        for (const auto& g : gs) {
-            int flags = 0;
-            if (g.ctrl)  flags |= wxACCEL_CTRL;
-            if (g.shift) flags |= wxACCEL_SHIFT;
-            if (g.alt)   flags |= wxACCEL_ALT;
-            const int id = d.shellId >= 0 ? d.shellId : cmd_menu_id(d.cmd);
-            if (id < 0) continue;
-            entries.emplace_back(flags, accel_wx_keycode(g), id);
-        }
-    }
-    // 自绘顶栏：Alt+助记键打开对应顶级菜单；F10 聚焦顶栏（键盘可达性对齐原生）。
-    if (bar) {
-        for (std::size_t i = 0; i < bar->GetMenuCount(); ++i) {
-            const wxChar mn = uimenu::mnemonic_of(bar->GetMenuLabel(i));
-            if (mn) entries.emplace_back(wxACCEL_ALT, static_cast<int>(mn),
-                                         IDM_UI_MENU_BASE + static_cast<int>(i));
-        }
-        entries.emplace_back(wxACCEL_NORMAL, WXK_F10, IDM_UI_MENU_FOCUS);
-    }
-    return wxAcceleratorTable(static_cast<int>(entries.size()), entries.data());
-}
-
-// 菜单标签回显当前生效手势（与加速器表同源）。
-static void sync_accel_labels(wxMenuBar* bar)
+// 快捷键标签回显（菜单项右列的 "\tCtrl+..."）。
+static void sync_accel_labels(widgets::MenuBar* bar)
 {
     if (!bar) return;
     for (std::size_t i = 0; i < accel::count(); ++i) {
-        const auto& d = accel::table()[i];
-        const int id = d.shellId >= 0 ? d.shellId : cmd_menu_id(d.cmd);
-        wxMenuItem* item = bar->FindItem(id);
-        if (!item) continue;
-        wxString base = item->GetItemLabel();
-        const int tab = base.find(wxT('\t'));
-        if (tab != wxString::npos) base = base.Left(tab);
-        const std::string gesture = resolved_gesture(d);
-        item->SetItemLabel(gesture.empty() ? base : base + wxT("\t") +
-            wxString::FromUTF8(gesture));
+        const accel::Def& d = accel::table()[i];
+        const int id = cmd_menu_id(d.cmd);
+        if (id < 0) continue;
+        const auto it = g_cfg.keys.find(d.key);
+        const std::string spec = it != g_cfg.keys.end() ? it->second : std::string(d.def);
+        widgets::MenuItem* item = nullptr;
+        widgets::Menu* owner = nullptr;
+        for (std::size_t m = 0; m < bar->count() && !item; ++m) {
+            widgets::Menu* menu = bar->get_menu(m);
+            if (!menu) continue;
+            for (widgets::MenuItem* cand : menu->items()) {
+                if (cand && cand->id() == id) { item = cand; owner = menu; break; }
+            }
+        }
+        (void)owner;
+        if (item) {
+            std::wstring label = item->label();
+            const std::size_t tab = label.find(L'\t');
+            if (tab != std::wstring::npos) label = label.substr(0, tab);
+            item->set_label(label + L"\t" + widgets::to_wide(spec));
+        }
     }
 }
 
-class SimpleReaderPortableApp final : public wxApp {
+// 顶层主窗口（替代 wxFrame）：关闭请求 / 窗口改尺寸 / 背景色。
+class MainWindow : public widgets::Widget {
 public:
-    // ---- 命令行：基类 wxApp::OnInit() 的 wxCmdLineParser 默认不声明任何
-    //      位置参数，带书路径启动会报 "Unexpected parameter"。此处注册
-    //      可选（可重复）的文件参数，让 argv 带书路径合法通过解析。----
-    void OnInitCmdLine(wxCmdLineParser& parser) override {
-        wxApp::OnInitCmdLine(parser);
-        parser.AddParam(L"book-file", wxCMD_LINE_VAL_STRING,
-                        wxCMD_LINE_PARAM_OPTIONAL | wxCMD_LINE_PARAM_MULTIPLE);
+    MainWindow()
+        : widgets::Widget(nullptr, widgets::Rect(80, 80, 1024, 768), widgets::kTopLevel)
+    {
     }
 
-    bool OnCmdLineParsed(wxCmdLineParser& parser) override {
-        if (!wxApp::OnCmdLineParsed(parser)) return false;
-        for (unsigned i = 0; i < parser.GetParamCount(); ++i)
-            m_bookArgs.push_back(parser.GetParam(i));
-        return true;
+    std::function<void()> on_close_request;
+    std::function<void()> on_resized;
+
+    bool on_event(const SDL_Event& e) override
+    {
+        if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+            if (on_close_request) on_close_request();
+            return true;
+        }
+        if (e.type == SDL_EVENT_WINDOW_RESIZED || e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
+            e.type == SDL_EVENT_WINDOW_MAXIMIZED || e.type == SDL_EVENT_WINDOW_RESTORED) {
+            if (on_resized) on_resized();
+            return false;
+        }
+        return false;
+    }
+
+    void on_paint(widgets::Canvas& c) override
+    {
+        c.clear(draw::Col(theme::current().window_bg));
+    }
+};
+
+class SimpleReaderPortableApp {
+public:
+    // 命令行：位置参数（书路径）收集。
+    void parse_args(int argc, char** argv) {
+        for (int i = 1; i < argc; ++i) {
+            if (!argv[i] || !*argv[i]) continue;
+            m_bookArgs.push_back(widgets::to_wide(argv[i]));
+        }
     }
 
     // P0 诊断（首页空闲反复弹 "Unhandled exception"）：wx 默认 OnExceptionInMainLoop
     // 只弹通用 Abort/Retry/Ignore 框，不含异常类型/消息。这里先把 current_exception 的
     // what() 追加到 exe 同目录 uncaught_exception.log，再走基类保持原交互（不吞异常）。
     // 定位根因后可保留为诊断日志。
-    bool OnExceptionInMainLoop() override {
+    void log_current_exception() {
         if (std::exception_ptr ep = std::current_exception()) {
             try {
                 std::rethrow_exception(ep);
@@ -436,17 +335,11 @@ public:
                 } catch (...) {}
             }
         }
-        return wxApp::OnExceptionInMainLoop();
     }
 
-    bool OnInit() override {
-        if (!wxApp::OnInit()) return false;   // 基类内完成命令行解析
+    bool init() {
         // 平滑滚动节拍 ~125Hz（8ms）需 1ms 系统定时器粒度，否则 WM_TIMER 被限到 ~15.6ms。
         plat::begin_high_res_timer();
-
-        // 注册全部内置图像处理器：PNG 供截图/离屏取证，ICO 供应用图标
-        // （wxBITMAP_TYPE_ICO==3，未注册时 wxIconBundle 弹 "No image handler" 警告）。
-        wxInitAllImageHandlers();
 
 #if defined(__WXGTK__)
         // Linux：环境 locale 未生成时 setlocale(LC_ALL,"") 返回 NULL，wxLocale::Init
@@ -460,18 +353,6 @@ public:
             }
         }
 #endif
-
-        // B7：启动期本地化（跟随系统语言 + UTF-8 locale）；wxLocale 对象随 App 存活。
-        m_locale = std::make_unique<wxLocale>();
-        {
-            // 初始化失败只记面包屑/分级日志，不弹模态阻断启动。wxLogNull 压制 wx 内部
-            // 默认的 wxLogError 模态报告；失败仍继续以回退 locale 运行。
-            wxLogNull suppress;
-            if (!m_locale->Init(wxLANGUAGE_DEFAULT)) {
-                obs::crumb("locale", "wxLocale::Init failed, continue without locale");
-                obs::log(1, "wxLocale::Init(wxLANGUAGE_DEFAULT) failed; running without locale");
-            }
-        }
 
         // 全局设置 + 多语言（与退役旧壳启动序一致：先读配置，再主题/语言）。
         g_cfg.load_global();
@@ -515,78 +396,39 @@ public:
         else if (g_cfg.ui_lang == 2) lang::set_preferred(lang::kEnUS);
         lang::init();
 
-        // N1：建窗前按持久化主题设定 wx 应用外观（MSW 须在首个顶层窗口创建前
-        // 设定初始外观；运行期切换见 after_theme_change / 偏好对话框回调）。
-        sync_wx_appearance();
-
-        auto* frame = new wxFrame(nullptr, wxID_ANY, wxT("SimpleReader"),
-                                  wxDefaultPosition, wxSize(1024, 768));
+        auto* frame = new MainWindow();
+        frame->on_resized = [] { ui_portable::layout_host(); };
 
         // B7：窗口位置/尺寸/最大化状态记忆（g_cfg.win_*；未记录时走默认 1024x768）。
         if (g_cfg.win_w > 0 && g_cfg.win_h > 0) {
-            frame->SetSize(g_cfg.win_x, g_cfg.win_y, g_cfg.win_w, g_cfg.win_h);
-            if (g_cfg.win_maximized) frame->Maximize(true);
+            frame->set_rect(widgets::Rect(g_cfg.win_x, g_cfg.win_y, g_cfg.win_w, g_cfg.win_h));
+            if (g_cfg.win_maximized) frame->maximize(true);
         }
-        // 全屏记忆：SDL 兼容层的 ShowFullScreen 目前是空桩（恒 false），
-        // 这里仍然尝试应用；被拒时留痕而不是静默忽略。
         bool fullscreen_applied = true;
         if (g_cfg.win_fullscreen) {
-            if (frame->ShowFullScreen(true, 0)) {
-                // 恢复成功：chrome 随之抑制（平台层可能已回退成「去边框+最大化」，
-                // IsFullScreen() 在该标记下同样为真）。
-                ui_portable::set_fullscreen_mode(true);
-            } else {
-                fullscreen_applied = false;
-                obs::crumb("window", "fullscreen restore refused by platform");
-                obs::crumb("window", "fullscreen preference kept (will retry next launch)");
-                obs::log(1, "fullscreen restore refused: platform cannot switch");
-            }
+            frame->fullscreen(true);
+            ui_portable::set_fullscreen_mode(true);
         }
-        uikit::ApplyAppIcon(frame);
-        {
-            const auto& tk = theme::current();
-            frame->SetBackgroundColour(wxColor(tk.window_bg.r, tk.window_bg.g, tk.window_bg.b));
-        }
+        draw::ApplyAppIcon(frame);
 
         // 退出前：先按契约释放宿主引擎/目标/指标并停定时器，再回写窗口记忆与全局设置。
-        frame->Bind(wxEVT_CLOSE_WINDOW, [this, frame, fullscreen_applied](wxCloseEvent& e) {
-            // 先取 live 位置落盘再拆宿主：destroy_host 之后已经没有可读的位置了，
-            // 之前只靠 1 Hz 记录器，实测关窗瞬间位置比库里快照晚约 10 px。
+        frame->on_close_request = [this, frame, fullscreen_applied]() {
             ui_portable::record_flush_now();
             host::destroy_host();
-            // 平台应用不了全屏时（ShowFullScreen 仍是桩）保留用户设置，
-            // 否则每次关窗都把自己的偏好擦成 0——「全屏记忆」变成自毁。
-            if (fullscreen_applied) g_cfg.win_fullscreen = frame->IsFullScreen();
-            if (frame->IsMaximized()) {
-                g_cfg.save_window_rect(-1, -1, -1, -1, true);
-            } else {
-                const wxRect r = frame->GetRect();
-                g_cfg.save_window_rect(r.GetX(), r.GetY(), r.GetWidth(), r.GetHeight(), false);
-            }
+            if (fullscreen_applied) g_cfg.win_fullscreen = frame->is_fullscreen();
+            const widgets::Rect r = frame->rect();
+            g_cfg.save_window_rect(r.x, r.y, r.width, r.height, false);
             g_cfg.save_global();
-            e.Skip();
-        });
-
-        // R4：前台/失焦与最小化状态转发宿主；失焦/最小化超 60s 暂停阅读计时。
-        frame->Bind(wxEVT_ACTIVATE, [](wxActivateEvent& e) {
-            if (!e.GetActive()) ui_portable::record_flush_now();   // 失焦即落盘
-            ui_portable::notify_foreground(e.GetActive());
-            e.Skip();
-        });
-        frame->Bind(wxEVT_ICONIZE, [frame](wxIconizeEvent& e) {
-            ui_portable::notify_foreground(!frame->IsIconized());
-            e.Skip();
-        });
+            frame->close();
+        };
 
         // ---- 菜单栏装配（文件/视图/设置/标签四组；文案全部 lang::tr()，
         //      切换语言后经 rebuild_menu_bar 用同一构建函数重建） ----
         m_bar = build_menu_bar();
-        // 静墨：原生菜单栏不挂到 frame（MSW 上 wxMenuBar::Show 不控 HMENU，
+        // 静墨：原生菜单栏不挂到 frame（MSW 上 widgets::MenuBar::Show 不控 HMENU，
         // 挂接后必现双菜单带）；仅作纯数据模型，外观一律由 UiMenuBar 绘制。
         RefreshMenuChecks();
         RebuildRecentMenu();
-        // A4-9：可配置快捷键——加速器表与菜单标签同源构建（g_cfg.keys 覆盖默认）。
-        frame->SetAcceleratorTable(build_accel_table(m_bar));
         sync_accel_labels(m_bar);
 
         // v2 状态栏由宿主根面板底部一行自建（章节主字段 + 右侧排版元信息），
@@ -600,38 +442,32 @@ public:
             return false;
         }
 
-        // 自绘顶栏插到根面板之上（frame sizer 由 create_host 建立）。
-        m_uiBar = new UiMenuBar(frame);
-        if (wxSizer* fs = frame->GetSizer()) fs->Insert(0, m_uiBar, 0, wxEXPAND);
+        m_uiBar = new MenuBar(frame);
         m_uiBar->SetModel(m_bar);
-        ui_portable::g_host.uiBar = m_uiBar;   // 取证用（见 HostState.h）
-        m_uiBar->SetGlobalKeySink([frame](wxKeyEvent& ke) {
-            return dispatch_gesture_key(ke, frame->GetEventHandler());
+        ui_portable::g_host.uiBar = m_uiBar;   // 取证用（见 HostState.height）
+        m_uiBar->SetGlobalKeySink([frame](const SDL_Event& ke) {
+            return dispatch_gesture_key(ke, frame);
         });
-        m_uiBar->OnBeforeOpen = [this](wxMenu* menu) {
+        // 菜单条目点击的唯一出口：id → 壳层命令派发。
+        uimenu::set_command_sink([this, frame](int id) { dispatch_menu_id(id, frame); });
+        m_uiBar->OnBeforeOpen = [this](widgets::Menu* menu) {
             RefreshMenuChecks();
             if (m_recentMenu && menu == m_recentMenu) RebuildRecentMenu();
         };
-        m_uiBar->Show(g_cfg.displayMenuBar);
+        m_uiBar->show(g_cfg.displayMenuBar);
         ui_portable::attach_menu_visibility_sink([this, frame](bool on) {
             if (!m_uiBar) return;
-            m_uiBar->Show(on);
-            frame->Layout();
+            m_uiBar->show(on);
+            frame->invalidate();
         });
-        frame->Layout();
+        ui_portable::layout_host();
         // 显示前先完成首排（画布尺寸已由 sizer 确定时）：避免 Show 瞬间先画一帧
         // 未布局窄版首页再切到正确全宽（冷启动闪错内容根因之一）。
         if (ui_portable::g_host.canvas) {
-            const wxSize cs = ui_portable::g_host.canvas->GetClientSize();
-            if (cs.GetWidth() >= 200 && cs.GetHeight() >= 150)
-                ui_portable::layout_host();
+            const widgets::Size cs = ui_portable::g_host.canvas->client_size();
+            if (cs.x >= 200 && cs.y >= 150) ui_portable::layout_host();
         }
 
-        // 可观测性批：wx 断言重定向（记日志/面包屑，不弹框不 abort）；日志目录挂到有效
-        // 数据目录下；崩溃保全安装（dmp/meta 落 crashes/，动态快照经 provider 采集）。
-        wxSetAssertHandler(&wx_assert_handler);
-        // chrome 淡出：菜单栏在壳层手里，注册一个只重绘它自己的回调（不整窗重绘）。
-        wxSetMainLoopExceptionHandler(&wx_main_loop_exception_handler);
         obs::set_log_dir(ui_portable::effective_data_dir() + "logs/");
         obs::crumb("app", "startup");
 #ifndef SR_ENABLE_TEST_HOOKS
@@ -658,10 +494,9 @@ public:
             m.book_format = ui_portable::current_book_format();
             m.theme = std::to_string(g_cfg.theme_id);
             if (frame) {
-                const wxRect r = frame->GetRect();
-                m.resolution = std::to_string(r.GetWidth()) + "x" + std::to_string(r.GetHeight());
-                const wxSize dpi = frame->GetDPI();
-                m.dpi = std::to_string(dpi.y);
+                const widgets::Rect r = frame->rect();
+                m.resolution = std::to_string(r.width) + "x" + std::to_string(r.height);
+                m.dpi = std::to_string(static_cast<int>(plat::ui_scale_factor() * 96.0));
             }
             m.settings_dir = plat::config_dir();
             m.breadcrumbs = obs::crumb_snapshot();
@@ -672,12 +507,11 @@ public:
         ui_portable::attach_menu_bar(m_bar);
         // N1：宿主内直接套用主题（偏好对话框）后，回壳层同步 wx 外观。
         ui_portable::set_theme_changed_sink([this] {
-            sync_wx_appearance();
             if (m_uiBar) m_uiBar->ApplyTheme();
         });
 
         // B2：命令层 Ui 钩子注册。已接线槽位转 portable host；未实现回调按
-        // 空操作跳过（沿用 Commands.h 既有约定）。
+        // 空操作跳过（沿用 Commands.height 既有约定）。
         // SIMP-20 提醒：位置初始化在类型兼容时会静默串位，这里改成具名赋值。
         cmds::Ui ui;
         ui.after_theme_change = [] { ui_portable::commit_theme_change(); };
@@ -689,8 +523,8 @@ public:
         ui.refresh_doc_view = [] { ui_portable::refresh_view(); };
         ui.layout_host = [] { ui_portable::layout_host(); };
         ui.show_menubar = [this, frame](bool show) {
-            if (m_uiBar) m_uiBar->Show(show);
-            frame->Layout();
+            if (m_uiBar) m_uiBar->show(show);
+            frame->invalidate();
         };
         ui.toggle_fullscreen = [frame] { ui_portable::toggle_fullscreen(frame); };
         ui.scroll_timer = [](bool) { };
@@ -720,18 +554,17 @@ public:
         };
         cmds::set_ui(std::move(ui));
 
-        BindMenuHandlers(*frame);
 
         // A1-2：命令面板执行器——选中目录项交回壳层，走与菜单/加速器同一派发路径。
         ui_portable::set_palette_executor([this, frame](const palette::Entry& e) {
-            RunPaletteEntry(*frame, e);
+            RunPaletteEntry(frame, e);
         });
 
         // SIMP-72：启动即有目标（命令行书 / 恢复标签会话 / 续读最近一本）时不画首页
         // 首帧：先置「打开中」骨架态，首帧画 window_bg + 一行正在打开。无目标仍走首页。
         if (!m_bookArgs.empty()) {
             ui_portable::startup_open_begin(ui_portable::fs_filename_u8(
-                std::string(m_bookArgs.front().utf8_str())));
+                widgets::to_utf8(m_bookArgs.front())));
         } else if (g_cfg.enable_tabs && g_cfg.restore_last_tabs && !g_cfg.tabs.empty()) {
             std::string firstPath;
             for (const auto& ts : g_cfg.tabs)
@@ -742,8 +575,7 @@ public:
             ui_portable::startup_open_begin(std::string());
         }
 
-        frame->Show(true);
-        sync_wx_appearance();   // 顶层窗口已存在：补一次 DWM/标题栏深色
+        frame->show(true);
         // 若显示前因尺寸未定跳过首排，这里按真实画布尺寸补排（已排则命中排版缓存）。
         ui_portable::layout_host();
 
@@ -755,38 +587,31 @@ public:
             if (v >= 60 && v <= 10000) startDelayMs = v;
         }
 
-        // ---- 命令行带书启动（相对/绝对路径均可，交 BookFactory 处理）。
-        //      单次 wxTimer 推迟到事件循环首帧绘制完成之后。----
+        // ---- 启动后延迟打开：单次 widgets::Timer，推迟到事件循环首帧绘制完成之后。----
         if (!m_bookArgs.empty()) {
-            m_openTimer.SetOwner(this);
-            m_openTimer.StartOnce(startDelayMs);
-            Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
-                for (const wxString& path : m_bookArgs) {
-                    const std::string path8(path.utf8_str());
-                    if (!ui_portable::open_book(path8))
-                        wxLogError("%s", wxString::FromUTF8(
-                            std::string(lang::tr_or("msg.open_failed_detail", "无法打开书籍文件：")) + path8));
+            m_openTimer = new widgets::Timer(nullptr, 0);
+            m_openTimer->on_tick = [this](int) {
+                for (const std::wstring& path : m_bookArgs) {
+                    const std::string path8 = widgets::to_utf8(path);
+                    if (!ui_portable::open_book(path8)) {
+                        obs::log(1, std::string(lang::tr_or("msg.open_failed_detail",
+                                                            "无法打开书籍文件：")) + path8);
+                    }
                 }
-            });
+            };
+            m_openTimer->start(startDelayMs, true);
         } else if (g_cfg.enable_tabs && g_cfg.restore_last_tabs && !g_cfg.tabs.empty()) {
-            // B3：恢复上次退出时保留的标签会话（[session] restore_last_tabs + [tabs]）。
-            // 仅重建标签并打开首本，其余标签按需切换；各书位置由 recorder 记录恢复。
-            m_openTimer.SetOwner(this);
-            m_openTimer.StartOnce(startDelayMs);
-            Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+            m_openTimer = new widgets::Timer(nullptr, 0);
+            m_openTimer->on_tick = [](int) {
                 std::vector<std::string> paths;
                 for (const auto& ts : g_cfg.tabs)
                     if (!ts.book_path.empty()) paths.push_back(ts.book_path);
                 if (!paths.empty()) host::tabs_rebuild(paths);
-            });
+            };
+            m_openTimer->start(startDelayMs, true);
         } else if (g_cfg.remember_last_file) {
-            // 启动恢复：无命令行书参数且 [general] remember_last_file 开启时，
-            // 自动续读最近一本（stats 按 lastOpenUs 倒序首项），阅读位置由 recorder
-            // 既有开书回放链路恢复；文件缺失/损坏时逐个尝试其后各本，全部失败
-            // 静默停留首页（不弹错误框）。开关关闭时仅跳过自动续读，MRU 菜单保留。
-            m_openTimer.SetOwner(this);
-            m_openTimer.StartOnce(startDelayMs);
-            Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+            m_openTimer = new widgets::Timer(nullptr, 0);
+            m_openTimer->on_tick = [](int) {
                 ui_portable::StatsData sd;
                 ui_portable::stats_load(sd);
                 std::vector<ui_portable::BookStat> books = sd.books;
@@ -799,21 +624,24 @@ public:
                     if (b.path.empty()) continue;
                     if (ui_portable::open_book(b.path)) { opened = true; break; }
                 }
-                // SIMP-72：续读目标落空（统计库无书可开）⇒ 清骨架态回落正常首页。
                 if (!opened) ui_portable::startup_open_cancel();
-            });
+            };
+            m_openTimer->start(startDelayMs, true);
         }
 
         return true;
     }
 
-    int OnExit() override {
+    int shutdown() {
         plat::end_high_res_timer();
-        return wxApp::OnExit();
+        return 0;
     }
 
+public:
+    void DispatchMenuId(int id, widgets::Widget* frame) { dispatch_menu_id(id, frame); }
+
 private:
-    static wxString view_label(cmds::Cmd cmd)
+    static std::wstring view_label(cmds::Cmd cmd)
     {
         switch (cmd) {
         case cmds::Cmd::FontBigger:     return tr_wx("menu.cmd.font_bigger");
@@ -830,7 +658,7 @@ private:
         case cmds::Cmd::ZoomReset:      return tr_wx("menu.cmd.zoom_reset");
         case cmds::Cmd::Reload:         return tr_wx("menu.cmd.reload");
         case cmds::Cmd::NavBack:        return tr_wx("menu.cmd.nav_back");
-        default:                        return wxEmptyString;
+        default:                        return std::wstring();
         }
     }
 
@@ -839,57 +667,57 @@ private:
     // 原「工具」「设置」不再单独成列：检索与阅读行为并进「阅读」，排版与显示开关并进
     // 「视图」，程序级设置（偏好/语言/高级）归「文件」。**命令一条不丢**——改前 6 个
     // 顶层里的每条 ID 在新结构里都还在（改前/改后的 sr_test_menutree 逐条对照）。
-    wxMenuBar* build_menu_bar()
+    widgets::MenuBar* build_menu_bar()
     {
         // 文件：文档进出（打开 / 最近 / 关闭 / 主页 / 书籍信息）→ 程序级设置（偏好 /
         // 语言 / 高级）→ 输出（截图）→ 退出。
-        auto* menuFile = new wxMenu();
-        menuFile->Append(IDM_PORT_OPEN, tr_wx("menu.file.open"));
-        m_recentMenu = new wxMenu();
-        menuFile->AppendSubMenu(m_recentMenu, tr_wx("home.section.recent"));
+        auto* menuFile = new widgets::Menu();
+        menuFile->append(IDM_PORT_OPEN, tr_wx("menu.file.open"));
+        m_recentMenu = new widgets::Menu();
+        menuFile->append_submenu(m_recentMenu, tr_wx("home.section.recent"));
         // §13 的「关闭」= 关闭当前书（与 Ctrl+W 同一命令，原在「视图 ▸ 标签」组里）。
-        menuFile->Append(IDM_PORT_TAB_CLOSE, tr_wx("menu.tab.close"));
-        menuFile->AppendSeparator();
-        menuFile->Append(IDM_PORT_HOME, tr_wx("menu.file.home"));
-        menuFile->Append(IDM_PORT_BOOKINFO, tr_wx("menu.tools.bookinfo"));
-        menuFile->AppendSeparator();
-        menuFile->Append(IDM_PORT_PREFS, tr_wx("menu.settings.preferences"));
+        menuFile->append(IDM_PORT_TAB_CLOSE, tr_wx("menu.tab.close"));
+        menuFile->append_separator();
+        menuFile->append(IDM_PORT_HOME, tr_wx("menu.file.home"));
+        menuFile->append(IDM_PORT_BOOKINFO, tr_wx("menu.tools.bookinfo"));
+        menuFile->append_separator();
+        menuFile->append(IDM_PORT_PREFS, tr_wx("menu.settings.preferences"));
         // 语言同样互斥：单选项 + 勾选态按 g_cfg.ui_lang（0/1/2）同步。
-        auto* menuLang = new wxMenu();
-        menuLang->AppendRadioItem(5111, tr_wx("menu.settings.lang_auto"));
-        menuLang->AppendRadioItem(5112, tr_wx("menu.settings.lang_zh"));
-        menuLang->AppendRadioItem(5113, tr_wx("menu.settings.lang_en"));
-        menuFile->AppendSubMenu(menuLang, tr_wx("menu.settings.language"));
-        menuFile->Append(IDM_PORT_ADVANCED, tr_wx("menu.settings.advanced"));
-        menuFile->AppendSeparator();
-        menuFile->Append(IDM_PORT_SHOT, tr_wx("menu.view.shot"));
-        menuFile->AppendSeparator();
-        menuFile->Append(IDM_PORT_EXIT, tr_wx("menu.file.exit"));
+        auto* menuLang = new widgets::Menu();
+        menuLang->append_radio(5111, tr_wx("menu.settings.lang_auto"));
+        menuLang->append_radio(5112, tr_wx("menu.settings.lang_zh"));
+        menuLang->append_radio(5113, tr_wx("menu.settings.lang_en"));
+        menuFile->append_submenu(menuLang, tr_wx("menu.settings.language"));
+        menuFile->append(IDM_PORT_ADVANCED, tr_wx("menu.settings.advanced"));
+        menuFile->append_separator();
+        menuFile->append(IDM_PORT_SHOT, tr_wx("menu.view.shot"));
+        menuFile->append_separator();
+        menuFile->append(IDM_PORT_EXIT, tr_wx("menu.file.exit"));
 
         // 阅读：目录 → 检索与导航 → 滚屏行为 → 统计（原「工具」整组并入这里）。
-        auto* menuReading = new wxMenu();
-        menuReading->AppendCheckItem(5121, tr_wx("menu.view.toc"));
-        menuReading->AppendSeparator();
-        menuReading->Append(IDM_PORT_FIND, tr_wx("menu.find"));
-        menuReading->Append(IDM_PORT_FIND_FULL, tr_wx("menu.find_full"));
-        menuReading->Append(IDM_PORT_GOTO, tr_wx("menu.tools.goto"));
-        menuReading->Append(IDM_PORT_PALETTE, tr_wx("menu.tools.palette"));
+        auto* menuReading = new widgets::Menu();
+        menuReading->append_check(5121, tr_wx("menu.view.toc"));
+        menuReading->append_separator();
+        menuReading->append(IDM_PORT_FIND, tr_wx("menu.find"));
+        menuReading->append(IDM_PORT_FIND_FULL, tr_wx("menu.find_full"));
+        menuReading->append(IDM_PORT_GOTO, tr_wx("menu.tools.goto"));
+        menuReading->append(IDM_PORT_PALETTE, tr_wx("menu.tools.palette"));
         // SIMP-9：正文链接返回上一位置（与 Alt+Left 同一命令；脚注弹窗预览不压栈）。
-        menuReading->Append(5015, view_label(cmds::Cmd::NavBack));
-        menuReading->AppendSeparator();
-        menuReading->AppendCheckItem(IDM_PORT_AUTOSCROLL, tr_wx("menu.autoscroll"));
-        menuReading->AppendCheckItem(IDM_PORT_AUTOSCROLL_PAUSE, tr_wx("menu.autoscroll_pause"));
-        menuReading->Append(5148, tr_wx("menu.autoscroll_faster"));
-        menuReading->Append(5149, tr_wx("menu.autoscroll_slower"));
+        menuReading->append(5015, view_label(cmds::Cmd::NavBack));
+        menuReading->append_separator();
+        menuReading->append_check(IDM_PORT_AUTOSCROLL, tr_wx("menu.autoscroll"));
+        menuReading->append_check(IDM_PORT_AUTOSCROLL_PAUSE, tr_wx("menu.autoscroll_pause"));
+        menuReading->append(5148, tr_wx("menu.autoscroll_faster"));
+        menuReading->append(5149, tr_wx("menu.autoscroll_slower"));
         // 平滑滚动属于显示行为，与滚屏同为「阅读时的动效」，不再单独成组。
-        menuReading->AppendCheckItem(5147, tr_wx("menu.reading.smooth_scroll"));
-        menuReading->AppendSeparator();
-        menuReading->Append(IDM_PORT_STATS, tr_wx("menu.settings.stats"));
+        menuReading->append_check(5147, tr_wx("menu.reading.smooth_scroll"));
+        menuReading->append_separator();
+        menuReading->append(IDM_PORT_STATS, tr_wx("menu.settings.stats"));
 
         // 视图：排版（调整 / 排版 / 布局）→ 重排 → 主题与字体 → 显示开关 → 全屏。
-        auto* menuView = new wxMenu();
+        auto* menuView = new widgets::Menu();
         // 排版调整：显式白名单 12 项（按字号 / 行距 / 宽度 / 缩放分组）。
-        auto* menuAdjust = new wxMenu();
+        auto* menuAdjust = new widgets::Menu();
         static const CmdEntry kAdjustEntries[] = {
             { 5001, cmds::Cmd::FontBigger },       { 5002, cmds::Cmd::FontSmaller },
             { 5003, cmds::Cmd::FontReset },
@@ -901,87 +729,87 @@ private:
             { 5012, cmds::Cmd::ZoomReset },
         };
         for (size_t i = 0; i < sizeof(kAdjustEntries) / sizeof(kAdjustEntries[0]); ++i) {
-            if (i > 0 && i % 3 == 0) menuAdjust->AppendSeparator();
-            menuAdjust->Append(kAdjustEntries[i].id, view_label(kAdjustEntries[i].cmd));
+            if (i > 0 && i % 3 == 0) menuAdjust->append_separator();
+            menuAdjust->append(kAdjustEntries[i].id, view_label(kAdjustEntries[i].cmd));
             if (kAdjustEntries[i].cmd == cmds::Cmd::LineHeightReset) {
                 // 行距档位紧跟连续调节：加/减/复位与紧凑/标准/宽松是同一件事的两种操作
                 // 方式，放同一个子菜单里才不会「点了档位再按加号，两个入口各说一套」。
                 // 下面紧跟的 Separator 会断开 radio 组，不会和宽度组串成一串。
-                menuAdjust->AppendRadioItem(5151, tr_wx("layout.line_compact"));
-                menuAdjust->AppendRadioItem(5152, tr_wx("layout.line_normal"));
-                menuAdjust->AppendRadioItem(5153, tr_wx("layout.line_loose"));
+                menuAdjust->append_radio(5151, tr_wx("layout.line_compact"));
+                menuAdjust->append_radio(5152, tr_wx("layout.line_normal"));
+                menuAdjust->append_radio(5153, tr_wx("layout.line_loose"));
             }
         }
-        menuView->AppendSubMenu(menuAdjust, tr_wx("menu.reading.adjust"));
+        menuView->append_submenu(menuAdjust, tr_wx("menu.reading.adjust"));
         // D7 排版二级子菜单：段距 / 首行缩进 / 两端对齐 / 字号覆盖 / 字体覆盖。
-        auto* menuTypeset = new wxMenu();
-        menuTypeset->AppendCheckItem(5141, tr_wx("layout.para_space"));
-        menuTypeset->AppendCheckItem(5142, tr_wx("layout.indent"));
-        menuTypeset->AppendCheckItem(5143, tr_wx("layout.justify"));
-        menuTypeset->AppendCheckItem(5144, tr_wx("layout.override_size"));
-        menuTypeset->AppendCheckItem(5145, tr_wx("layout.override_font"));
+        auto* menuTypeset = new widgets::Menu();
+        menuTypeset->append_check(5141, tr_wx("layout.para_space"));
+        menuTypeset->append_check(5142, tr_wx("layout.indent"));
+        menuTypeset->append_check(5143, tr_wx("layout.justify"));
+        menuTypeset->append_check(5144, tr_wx("layout.override_size"));
+        menuTypeset->append_check(5145, tr_wx("layout.override_font"));
         // 页边距三档（单选组）：「中」= 16px = 旧硬编码值，与改前完全一致。
         // 行距三档不在这里——它跟「行距 +/−/复位」放在「排版调整」里。
-        menuTypeset->AppendSeparator();
-        menuTypeset->AppendRadioItem(5161, tr_wx("layout.margin_narrow"));
-        menuTypeset->AppendRadioItem(5162, tr_wx("layout.margin_medium"));
-        menuTypeset->AppendRadioItem(5163, tr_wx("layout.margin_wide"));
-        menuView->AppendSubMenu(menuTypeset, tr_wx("menu.reading.typeset"));
+        menuTypeset->append_separator();
+        menuTypeset->append_radio(5161, tr_wx("layout.margin_narrow"));
+        menuTypeset->append_radio(5162, tr_wx("layout.margin_medium"));
+        menuTypeset->append_radio(5163, tr_wx("layout.margin_wide"));
+        menuView->append_submenu(menuTypeset, tr_wx("menu.reading.typeset"));
         // 页面布局：四单选（互斥）→ 竖排 / FXL 双页 / 连续 → 分页 / 漫画。
-        auto* menuLayout = new wxMenu();
-        menuLayout->AppendRadioItem(5131, tr_wx("menu.reading.layout_single"));
-        menuLayout->AppendRadioItem(5132, tr_wx("menu.reading.layout_facing"));
-        menuLayout->AppendRadioItem(5133, tr_wx("menu.reading.layout_book"));
-        menuLayout->AppendRadioItem(5134, tr_wx("menu.reading.layout_comic"));
-        menuLayout->AppendSeparator();
-        menuLayout->AppendCheckItem(5126, tr_wx("menu.reading.vertical"));
-        menuLayout->AppendCheckItem(5127, tr_wx("menu.reading.fxl_dual"));
-        menuLayout->AppendCheckItem(5135, tr_wx("menu.reading.continuous"));
-        menuLayout->AppendSeparator();
-        menuLayout->AppendCheckItem(IDM_PORT_PAGEMODE, tr_wx("dlg.prefs.paged_mode"));
-        menuLayout->AppendCheckItem(IDM_PORT_COMIC_RTL, tr_wx("menu.comic_rtl"));
-        menuLayout->AppendCheckItem(IDM_PORT_COMIC_FIT, tr_wx("menu.comic_fit_width"));
-        menuView->AppendSubMenu(menuLayout, tr_wx("menu.reading.layout"));
+        auto* menuLayout = new widgets::Menu();
+        menuLayout->append_radio(5131, tr_wx("menu.reading.layout_single"));
+        menuLayout->append_radio(5132, tr_wx("menu.reading.layout_facing"));
+        menuLayout->append_radio(5133, tr_wx("menu.reading.layout_book"));
+        menuLayout->append_radio(5134, tr_wx("menu.reading.layout_comic"));
+        menuLayout->append_separator();
+        menuLayout->append_check(5126, tr_wx("menu.reading.vertical"));
+        menuLayout->append_check(5127, tr_wx("menu.reading.fxl_dual"));
+        menuLayout->append_check(5135, tr_wx("menu.reading.continuous"));
+        menuLayout->append_separator();
+        menuLayout->append_check(IDM_PORT_PAGEMODE, tr_wx("dlg.prefs.paged_mode"));
+        menuLayout->append_check(IDM_PORT_COMIC_RTL, tr_wx("menu.comic_rtl"));
+        menuLayout->append_check(IDM_PORT_COMIC_FIT, tr_wx("menu.comic_fit_width"));
+        menuView->append_submenu(menuLayout, tr_wx("menu.reading.layout"));
         // 重排（F5）：阅读中最常按的动作，与排版同组、一级可见。
-        menuView->Append(5013, view_label(cmds::Cmd::Reload));
-        menuView->AppendSeparator();
+        menuView->append(5013, view_label(cmds::Cmd::Reload));
+        menuView->append_separator();
         // 主题是互斥状态：单选项 + 勾选态由 RefreshMenuChecks 按 theme::id() 同步。
-        auto* menuTheme = new wxMenu();
-        menuTheme->AppendRadioItem(5101, tr_wx("theme.light"));
-        menuTheme->AppendRadioItem(5102, tr_wx("theme.sepia"));
-        menuTheme->AppendRadioItem(5103, tr_wx("theme.dark"));
-        menuTheme->AppendRadioItem(5104, tr_wx("theme.green"));
-        menuTheme->AppendRadioItem(5105, tr_wx("theme.contrast"));
-        menuView->AppendSubMenu(menuTheme, tr_wx("menu.view.theme"));
-        menuView->Append(IDM_PORT_FONT, tr_wx("menu.settings.choose_font"));
-        menuView->AppendSeparator();
-        menuView->AppendCheckItem(5122, tr_wx("menu.view.statusbar"));
-        menuView->Append(IDM_PORT_STATUS_FIELDS,
-                         wxString::FromUTF8(lang::tr_or("menu.view.status_fields",
+        auto* menuTheme = new widgets::Menu();
+        menuTheme->append_radio(5101, tr_wx("theme.light"));
+        menuTheme->append_radio(5102, tr_wx("theme.sepia"));
+        menuTheme->append_radio(5103, tr_wx("theme.dark"));
+        menuTheme->append_radio(5104, tr_wx("theme.green"));
+        menuTheme->append_radio(5105, tr_wx("theme.contrast"));
+        menuView->append_submenu(menuTheme, tr_wx("menu.view.theme"));
+        menuView->append(IDM_PORT_FONT, tr_wx("menu.settings.choose_font"));
+        menuView->append_separator();
+        menuView->append_check(5122, tr_wx("menu.view.statusbar"));
+        menuView->append(IDM_PORT_STATUS_FIELDS,
+                         widgets::to_wide(lang::tr_or("menu.view.status_fields",
                                                         "状态栏字段…")));
-        menuView->AppendCheckItem(5124, tr_wx("menu.view.scrollbar"));
+        menuView->append_check(5124, tr_wx("menu.view.scrollbar"));
         // 标签页：关闭项已归「文件 ▸ 关闭」，这里只留切换与总开关（不在两处重复）。
-        auto* menuTabs = new wxMenu();
-        menuTabs->Append(IDM_PORT_TAB_NEXT, tr_wx("menu.tab.next"));
-        menuTabs->Append(IDM_PORT_TAB_PREV, tr_wx("menu.tab.prev"));
-        menuTabs->AppendSeparator();
-        menuTabs->AppendCheckItem(IDM_PORT_TABS_TOGGLE, tr_wx("menu.tab.enable"));
-        menuView->AppendSubMenu(menuTabs, tr_wx("menu.top.tabs"));
-        menuView->AppendCheckItem(5123, tr_wx("menu.view.menubar"));
+        auto* menuTabs = new widgets::Menu();
+        menuTabs->append(IDM_PORT_TAB_NEXT, tr_wx("menu.tab.next"));
+        menuTabs->append(IDM_PORT_TAB_PREV, tr_wx("menu.tab.prev"));
+        menuTabs->append_separator();
+        menuTabs->append_check(IDM_PORT_TABS_TOGGLE, tr_wx("menu.tab.enable"));
+        menuView->append_submenu(menuTabs, tr_wx("menu.top.tabs"));
+        menuView->append_check(5123, tr_wx("menu.view.menubar"));
         // 全屏：瞬时态而非勾选设置（退出即按用户原有面板设置复原），故用普通项。
-        menuView->Append(5164, tr_wx("menu.view.fullscreen"));
+        menuView->append(5164, tr_wx("menu.view.fullscreen"));
 
         // 帮助：快捷键帮助 → 关于。
-        auto* menuHelp = new wxMenu();
-        menuHelp->Append(IDM_PORT_KEYHELP, tr_wx("menu.help.shortcuts"));
-        menuHelp->AppendSeparator();
-        menuHelp->Append(IDM_PORT_ABOUT, tr_wx("menu.file.about"));
+        auto* menuHelp = new widgets::Menu();
+        menuHelp->append(IDM_PORT_KEYHELP, tr_wx("menu.help.shortcuts"));
+        menuHelp->append_separator();
+        menuHelp->append(IDM_PORT_ABOUT, tr_wx("menu.file.about"));
 
-        auto* bar = new wxMenuBar();
-        bar->Append(menuFile, tr_wx("menu.top.file"));
-        bar->Append(menuReading, tr_wx("menu.top.reading"));
-        bar->Append(menuView, tr_wx("menu.top.view"));
-        bar->Append(menuHelp, tr_wx("menu.top.help"));
+        auto* bar = new widgets::MenuBar();
+        bar->append(menuFile, tr_wx("menu.top.file"));
+        bar->append(menuReading, tr_wx("menu.top.reading"));
+        bar->append(menuView, tr_wx("menu.top.view"));
+        bar->append(menuHelp, tr_wx("menu.top.help"));
         return bar;
     }
 
@@ -990,30 +818,39 @@ private:
     // 无需重绑。重建后依次：宿主 menubar 指针换新 → 恢复菜单栏显隐 → 按持久化
     // 配置恢复各勾选态（面板四开关/滚屏/漫画/E1 三模式）→ 重建最近书目 →
     // 加速器表与菜单快捷键标签回显 → 触发一次重绘。
-    void rebuild_menu_bar(wxFrame* frame)
+    void rebuild_menu_bar(widgets::Widget* frame)
     {
-        // 旧的 wxMenu 树即将被替换：先收掉可能展开的弹层，避免悬挂模型指针。
         uimenu::close_all();
         if (m_uiBar) m_uiBar->CloseMenu();
-        // 原生栏从未挂到 frame（只作数据模型），旧模型归本壳自己释放。
-        frame->SetMenuBar(nullptr);
         delete m_bar;
         m_bar = build_menu_bar();
         ui_portable::attach_menu_bar(m_bar);
         RefreshMenuChecks();
         RebuildRecentMenu();
-        frame->SetAcceleratorTable(build_accel_table(m_bar));
         sync_accel_labels(m_bar);
         if (m_uiBar) {
             m_uiBar->SetModel(m_bar);
-            m_uiBar->SetGlobalKeySink([frame](wxKeyEvent& ke) {
-                return dispatch_gesture_key(ke, frame->GetEventHandler());
+            m_uiBar->SetGlobalKeySink([frame](const SDL_Event& ke) {
+                return dispatch_gesture_key(ke, frame);
             });
-            m_uiBar->Show(g_cfg.displayMenuBar);
+            m_uiBar->show(g_cfg.displayMenuBar);
             m_uiBar->ApplyTheme();
-            frame->Layout();
+            frame->invalidate();
         }
-        frame->Refresh();
+    }
+
+    // 菜单项按 id 查找（widgets::Menu 树没有 FindItem）。
+    widgets::MenuItem* find_menu_item(int id) const
+    {
+        if (!m_bar) return nullptr;
+        for (std::size_t i = 0; i < m_bar->count(); ++i) {
+            widgets::Menu* menu = m_bar->get_menu(i);
+            if (!menu) continue;
+            for (widgets::MenuItem* it : menu->items()) {
+                if (it && it->id() == id) return it;
+            }
+        }
+        return nullptr;
     }
 
     // v2：面板开关勾选态与 g_cfg 同步（目录/状态栏/滚动条/菜单栏）。
@@ -1021,10 +858,10 @@ private:
     {
         if (!m_bar) return;
         auto check = [&](int id, bool on) {
-            if (wxMenuItem* it = m_bar->FindItem(id)) it->Check(on);
+            if (widgets::MenuItem* it = find_menu_item(id)) it->check(on);
         };
         auto enable = [&](int id, bool on) {
-            if (wxMenuItem* it = m_bar->FindItem(id)) it->Enable(on);
+            if (widgets::MenuItem* it = find_menu_item(id)) it->enable(on);
         };
         check(5121, g_cfg.displayTOC);
         check(5122, g_cfg.displayStatusBar);
@@ -1129,12 +966,9 @@ private:
         const bool coldStart = !m_recentCache.valid;
         if (coldStart) WarmRecentCache();
 
-        // wxMenu 无 DeleteAllItems：逐条销毁既有条目后重建。
-        wxMenuItemList& items = m_recentMenu->GetMenuItems();
-        while (!items.IsEmpty()) {
-            wxMenuItem* item = items.GetFirst()->GetData();
-            m_recentMenu->Destroy(item);
-        }
+        // widgets::Menu 无 DeleteAllItems：逐条销毁既有条目后重建。
+        while (!m_recentMenu->items().empty())
+            m_recentMenu->destroy(m_recentMenu->items().front());
         m_recentPaths.clear();
 
         std::vector<ui_portable::BookStat> books = m_recentCache.books;
@@ -1163,42 +997,40 @@ private:
                 std::string out;
                 out.reserve(s.size());
                 for (char c : s) { out += c; if (c == '&') out += '&'; }
-                return wxString::FromUTF8(out.c_str());
+                return widgets::to_wide(out.c_str());
             };
-            wxString label = wx_text(b.title);
-            if (!meta.empty()) label += wxString::FromUTF8("  · ") + wx_text(meta);
+            std::wstring label = wx_text(b.title);
+            if (!meta.empty()) label += widgets::to_wide("  · ") + wx_text(meta);
 
-            m_recentMenu->Append(IDM_RECENT_BASE + static_cast<int>(m_recentPaths.size()), label);
+            m_recentMenu->append(IDM_RECENT_BASE + static_cast<int>(m_recentPaths.size()), label);
             m_recentPaths.push_back(b.path);
         }
         if (m_recentPaths.empty()) {
-            wxMenuItem* empty = m_recentMenu->Append(
-                wxID_ANY,
-                wxString::FromUTF8(std::string(lang::tr_or("home.recent.empty", "（暂无最近书目）")).c_str()));
-            if (empty) empty->Enable(false);
+            widgets::MenuItem* empty = m_recentMenu->append(
+                0, widgets::to_wide(std::string(lang::tr_or("home.recent.empty", "（暂无最近书目）"))));
+            if (empty) empty->enable(false);
         }
 
         // 过期就排一次后台刷新：CallAfter 在本帧事件之后执行，不阻塞任何一帧。
         // 刷新只更缓存、不重建正在展开的子菜单（重建会销毁条目，弹层仍持有旧指针）。
         if (!coldStart && RecentCacheStale()) {
-            CallAfter([this] {
+            widgets::App::instance().post([this] {
                 if (RecentCacheStale()) WarmRecentCache();
             });
         }
     }
 
-    void BindMenuHandlers(wxFrame& frame)
+    void dispatch_menu_id(int id, widgets::Widget* frame)
     {
-        frame.Bind(wxEVT_MENU, [this, &frame](wxCommandEvent& e) {
-            const int id = e.GetId();
+        {
 
             // 自绘顶栏：Alt+助记键打开顶级菜单 / F10 聚焦顶栏。
             if (id == IDM_UI_MENU_FOCUS) {
-                if (m_uiBar && m_uiBar->IsShown()) m_uiBar->FocusBar();
+                if (m_uiBar && m_uiBar->visible()) m_uiBar->FocusBar();
                 return;
             }
             if (id >= IDM_UI_MENU_BASE && id < IDM_UI_MENU_FOCUS) {
-                if (m_uiBar && m_uiBar->IsShown())
+                if (m_uiBar && m_uiBar->visible())
                     m_uiBar->ToggleMenu(id - IDM_UI_MENU_BASE);
                 return;
             }
@@ -1213,7 +1045,7 @@ private:
             switch (id) {
             case IDM_PORT_OPEN:   ui_portable::open_file_dialog(); return;
             case IDM_PORT_HOME:   ui_portable::show_homepage();    return;
-            case IDM_PORT_EXIT:   frame.Close(true);               return;
+            case IDM_PORT_EXIT:   frame->close();                  return;
             case IDM_PORT_FIND:   ui_portable::open_find_bar();    return;
             case IDM_PORT_FIND_FULL: ui_portable::open_find_full(); return;
             case IDM_PORT_PALETTE:   ui_portable::open_palette();    return;
@@ -1275,24 +1107,18 @@ private:
                     return;
                 }
             }
-        });
-
-        // 子菜单展开前重建最近书目（数据随阅读会话变化，避免陈旧条目）。
-        frame.Bind(wxEVT_MENU_OPEN, [this](wxMenuEvent& e) {
-            if (m_recentMenu && e.GetMenu() == m_recentMenu) RebuildRecentMenu();
-            e.Skip();
-        });
+        }
     }
 
     // A1-2：命令面板选中项派发——壳层命令走既有 ui_portable 入口；语义命令对齐
     // kCmdEntries 派发与面板刷新收尾，与菜单/加速器路径同口径。
-    void RunPaletteEntry(wxFrame& frame, const palette::Entry& e)
+    void RunPaletteEntry(widgets::Widget* frame, const palette::Entry& e)
     {
         if (e.kind == palette::Kind::Shell) {
             switch (e.shellId) {
             case IDM_PORT_OPEN:      ui_portable::open_file_dialog();    return;
             case IDM_PORT_HOME:      ui_portable::show_homepage();        return;
-            case IDM_PORT_EXIT:      frame.Close(true);                   return;
+            case IDM_PORT_EXIT:      frame->close();                      return;
             case IDM_PORT_FIND:      ui_portable::open_find_bar();        return;
             case IDM_PORT_FIND_FULL: ui_portable::open_find_full();       return;
             case IDM_PORT_SHOT:      ui_portable::screenshot_to_file();   return;
@@ -1362,11 +1188,11 @@ private:
         RefreshMenuChecks();
     }
 
-    std::vector<wxString> m_bookArgs;   // argv 位置参数收集（带书启动）
-    wxTimer m_openTimer;                // 单次定时：首帧绘制后执行 argv 带书
-    wxMenuBar* m_bar = nullptr;
-    UiMenuBar* m_uiBar = nullptr;       // 自绘顶栏（原生 m_bar 仅作数据源）
-    wxMenu* m_recentMenu = nullptr;     // 文件菜单"最近书目"动态子菜单
+    std::vector<std::wstring> m_bookArgs;   // argv 位置参数收集（带书启动）
+    widgets::Timer* m_openTimer = nullptr;   // 单次定时：首帧绘制后执行 argv 带书
+    widgets::MenuBar* m_bar = nullptr;
+    MenuBar* m_uiBar = nullptr;       // 自绘顶栏（原生 m_bar 仅作数据源）
+    widgets::Menu* m_recentMenu = nullptr;     // 文件菜单"最近书目"动态子菜单
     // 「最近书目」缓存：展开「文件 → 最近阅读」原来每次都 stats_load() 同步读盘。
     // 现在打开菜单只读缓存；缓存过期在后台刷（CallAfter 一次，不阻塞那一帧）。
     struct RecentCache {
@@ -1377,12 +1203,40 @@ private:
     };
     RecentCache m_recentCache;
     std::vector<std::string> m_recentPaths;  // 动态 ID → 书籍路径（与子菜单条目同序）
-    std::unique_ptr<wxLocale> m_locale; // B7：启动期本地化对象（随 App 存活）
 };
 
 } // namespace
 
-wxIMPLEMENT_APP(SimpleReaderPortableApp);
+static SimpleReaderPortableApp* g_app = nullptr;
+
+namespace ui_portable {
+void dispatch_menu_id(int id, widgets::Widget* target)
+{
+    if (g_app) g_app->DispatchMenuId(id, target);
+}
+}  // namespace ui_portable
+
+#if defined(_WIN32)
+// 入口壳：exe 是 WIN32 子系统，CRT 要 WinMain；SDL3 的 SDL3main 未装，直接自己转。
+int main(int argc, char** argv);
+extern "C" int __argc;
+extern "C" char** __argv;
+extern "C" int __stdcall WinMain(void*, void*, char*, int)
+{
+    return main(__argc, __argv);
+}
+#endif
+
+int main(int argc, char** argv)
+{
+    SimpleReaderPortableApp app;
+    g_app = &app;
+    app.parse_args(argc, argv);
+    if (!app.init()) return 1;
+    const int rc = widgets::App::instance().run();
+    app.shutdown();
+    return rc;
+}
 
 #if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
 namespace ui_portable {
@@ -1407,11 +1261,7 @@ int test_dispatch_gesture(const char* gesture)
         if (!match) continue;
         const int id = d.shellId >= 0 ? d.shellId : cmd_menu_id(d.cmd);
         if (id < 0) return -1;
-        if (wxWindow* top = wxGetTopLevelParent(g_host.statusRow)) {
-            wxCommandEvent ev(wxEVT_MENU, id);
-            ev.SetEventObject(top);
-            top->GetEventHandler()->ProcessEventLocally(ev);
-        }
+        ui_portable::dispatch_menu_id(id, g_host.statusRow ? g_host.statusRow->top_level() : nullptr);
         return id;
     }
     return -1;

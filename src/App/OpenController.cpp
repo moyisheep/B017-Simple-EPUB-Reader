@@ -14,7 +14,8 @@
 #include <fstream>
 #include <map>
 #include <memory>
-#include <wx/app.h>
+#include "../Widgets/Widgets.h"
+#include "Draw.h"
 
 namespace ui_portable {
 
@@ -183,7 +184,7 @@ void open_trace_paint_done() {
     g_host.openLayoutMs = static_cast<float>(layoutMs);
     g_host.openFrameMs = static_cast<float>(frameMs);
     g_host.openTotalMs = static_cast<float>(totalMs);
-    if (wxTheApp) wxTheApp->CallAfter([]() { update_status_context(); });
+    widgets::App::instance().post([]() { update_status_context(); });
 }
 
 // SIMP-30 §2：位置迁移的章节纯文本适配器。只服务"结构版本变了"这一条罕见路径
@@ -328,7 +329,7 @@ bool open_book(const std::string& path) {
                          std::string("words=") +
                              (job->wordsDeferred ? "deferred"
                                                  : std::to_string(job->totalWords)));
-        wxTheApp->CallAfter([job]() { apply_open_book(job); });
+        widgets::App::instance().post([job]() { apply_open_book(job); });
         return true;
     }
     job_queue().submit(JobPriority::Background, [job](const JobToken&) {
@@ -474,7 +475,7 @@ bool open_book(const std::string& path) {
             open_trace_stage(*job, "load", job->loadMs, "fail=" + job->error);
         }
         // CallAfter 线程安全：把结果投递到 wx 主循环（UI 线程）执行。
-        wxTheApp->CallAfter([job]() { apply_open_book(job); });
+        widgets::App::instance().post([job]() { apply_open_book(job); });
     });
     return true;
 }
@@ -496,8 +497,8 @@ static void start_deferred_word_count(uint64_t gen, std::shared_ptr<Book> book,
             if (file_stamp(identity_path, sz, mt))
                 ui_portable::book_cache_update_words(identity_path, sz, mt, words);
         }
-        if (words <= 0 || token.cancelled() || !wxTheApp) return;
-        wxTheApp->CallAfter([gen, book, identity_path, words]() {
+        if (words <= 0 || token.cancelled()) return;
+        widgets::App::instance().post([gen, book, identity_path, words]() {
             if (g_host.openGeneration.current() != gen) return;
             if (g_host.active->book != book) return;
             if (!g_recorder) return;
@@ -588,13 +589,11 @@ void toc_rebuild_tree(const std::shared_ptr<Book>& book, const std::string& path
                 constexpr size_t kMaxIndexRows = 1500;
                 const size_t rows = std::min(keyword_index.size(), kMaxIndexRows);
                 const int header_spine = keyword_index.front().spine;
-                const std::string fmt_utf8 =
-                    std::string(tr_label("ui.toc.chm.index").utf8_str());
-                const wxString header = wxString::Format(
-                    wxString::FromUTF8(fmt_utf8.c_str()), static_cast<int>(rows));
+                const std::wstring header = draw::Format(
+                    tr_label("ui.toc.chm.index").c_str(), static_cast<int>(rows));
                 depths.push_back(0);
                 spines.push_back(header_spine);
-                labels.push_back(std::string(header.utf8_str()));
+                labels.push_back(widgets::to_utf8(header));
                 keys.push_back("chm-index");
                 hrefs.push_back(spine[static_cast<size_t>(header_spine)].href);
                 for (size_t i = 0; i < rows; ++i) {
@@ -632,7 +631,7 @@ void toc_rebuild_tree(const std::shared_ptr<Book>& book, const std::string& path
     // C 批：DjVu 无 NAVM/OUTL 大纲时目录为逐页索引回退，面板首项插入说明行
     //（不可导航、无编号；文案走两份 lang）。
     if (book->toc_is_page_index())
-        toc_model::add_note(model, std::string(tr_label("ui.toc.djvu.page_index").utf8_str()));
+        toc_model::add_note(model, widgets::to_utf8(tr_label("ui.toc.djvu.page_index")));
     const auto tFinalize = std::chrono::steady_clock::now();
     toc_model::finalize(model);
     g_tocPhase.finalize = ms_since(tFinalize);
@@ -646,7 +645,7 @@ void toc_rebuild_tree(const std::shared_ptr<Book>& book, const std::string& path
     // 标题收集撞上限：显式在**末尾**留一行说明，用户读到最后一章就知道「还有没进来的」，
     // 而不是以为目录就这么长（2000 上限时代的静默截断）。
     if (book->toc_heading_truncated()) {
-        std::string msg(tr_label("ui.toc.truncated").utf8_str());
+        std::string msg = widgets::to_utf8(tr_label("ui.toc.truncated"));
         const std::size_t capN = book->toc_heading_cap() > 0 ? book->toc_heading_cap()
                                                             : toc_model::kHeadingCapShown;
         const std::string cap = std::to_string(capN);
@@ -771,24 +770,23 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
             // AddPage 首页会把选择从 -1 切到 0 并触发 PAGE_CHANGED；抑制重入，
             // 避免事件回调内再次 open_book 形成递归开书路径。
             g_host.suppressTabEvent = true;
-            g_host.tabs->AddPage(new wxPanel(g_host.tabs),
-                wxString::FromUTF8(g_host.tabStates.back()->title), false);
+            g_host.tabs->add_tab(widgets::to_wide(g_host.tabStates.back()->title));
             g_host.suppressTabEvent = false;
             existing = static_cast<int>(g_host.tabStates.size()) - 1;
         }
         else if (!multiTabs && existing >= 0 &&
-                 g_host.tabs->GetPageCount() > existing)
+                 g_host.tabs->tab_count() > existing)
         {
             // S-2：单标签模式复用槽位——标签标题同步为新书名（标签条一并更新）。
             g_host.suppressTabEvent = true;
-            g_host.tabs->SetPageText(existing, wxString::FromUTF8(fs_filename_u8(path)));
+            g_host.tabs->set_tab_title(existing, widgets::to_wide(fs_filename_u8(path)));
             g_host.suppressTabEvent = false;
             g_host.tabStates[static_cast<size_t>(existing)]->title = fs_filename_u8(path);
         }
         if (existing >= 0) {
-            if (g_host.tabs->GetSelection() != existing) {
+            if (g_host.tabs->selection() != existing) {
                 g_host.suppressTabEvent = true;
-                g_host.tabs->SetSelection(existing);
+                g_host.tabs->set_selection(existing);
                 g_host.suppressTabEvent = false;
             }
             // 方案 A：active 重指到该标签的 TabState（开书路径同书缓存命中）。
@@ -1052,7 +1050,6 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
         open_trace_layout_done();
         open_first_frame_content_ready();
     }   // 页族书同步出文档 → 排版段闭合
-    if (g_host.canvas && g_host.active->doc) g_host.canvas->Update();
     // batch16 遗留-3：窗口标题随书名更新（沿父链找 wxFrame；argv/菜单/拖放
     // 三种入口统一在此生效）。D6：走唯一出口（与状态更新同一份截断/清理规则）。
     apply_window_title(window_book_title(b.get(), path), std::string());

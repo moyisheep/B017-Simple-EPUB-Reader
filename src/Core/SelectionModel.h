@@ -115,8 +115,8 @@ struct TextRange {
 struct Rect {
     float x = 0.0f;
     float y = 0.0f;
-    float w = 0.0f;
-    float h = 0.0f;
+    union { float w = 0.0f; float width; };
+    union { float h = 0.0f; float height; };
     bool valid = false;
 
     Rect() = default;

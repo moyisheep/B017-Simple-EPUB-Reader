@@ -4,7 +4,7 @@
 // B1 中性回调载荷（跨平台契约面）
 //
 // 替代旧编码：WPARAM 高 16 位携带 ownerTag、低 16 位 flags；LPARAM 以 float
-// 位模式携带 delta。位编码仅保留在 Windows 投递层（Constants.h vd_pack_*），
+// 位模式携带 delta。位编码仅保留在 Windows 投递层（Constants.height vd_pack_*），
 // 壳/宿主回调在后续批次直接读本结构，不接触平台消息位宽（WPARAM/LPARAM）。
 //
 // 本头仅依赖标准库，Windows / Linux / macOS 同源可编译。
@@ -35,7 +35,7 @@ enum class Event : std::uint32_t {
 constexpr std::uint32_t F_RELOAD = 0x1;
 constexpr std::uint32_t F_ANCHOR = 0x2;
 
-// 结构化加载失败信息：与 src/Book/LoadFailure.h 同形，但本头必须保持 std-only
+// 结构化加载失败信息：与 src/Book/LoadFailure.height 同形，但本头必须保持 std-only
 // （不依赖 Book 层），故在此镜像一份；Book → 本结构的映射在 OpenController 里做。
 // 用途：错误页字段、sr://error/copy 的可复制报告、缺陷诊断。
 struct LoadFailureInfo {

@@ -1,6 +1,6 @@
 #pragma once
-// Split from HostInternal.h — BookDropTarget, BookChapterSource, FbsSession,
-// BookStat, StatsDayBucket, StatsData, FindHit, FindHitList, PaletteList.
+// HostWidgets.height — 宿主侧的数据结构与列表控件（BookChapterSource / FbsSession /
+// BookStat / StatsData / FindHit / FindHitList / PaletteList）。
 
 #include <algorithm>
 #include "StatsPageData.h"   // StatsPage + stats_page::build（统计页整页数据）
@@ -13,33 +13,51 @@
 #include <string>
 #include <vector>
 
-#include <wx/panel.h>
-#include <wx/dnd.h>
-#include <wx/event.h>
-#include <wx/scrolbar.h>
-#include <wx/font.h>
+#include "../Widgets/Widgets.h"
+#include "../Platform/Platform.h"
 
 #include "../Book/Book.h"
 #include "../Core/FullBookSearch.h"   // fbs::IChapterSource, fbs::Searcher, fbs::Hit
 #include "../Core/SelectionModel.h"   // sel::Point (palette float panel)
 #include "PaletteCatalog.h"           // palette::Entry
-#include "UiScrollBar.h"             // UiScrollBar (FindHitList member)
-#include "WxPortableHost.h"            // open_book (used by BookDropTarget::OnDropFiles)
-#include "ChapterTextCache.h"        // chapter_text_cache_get/put
-#include "GenerationGate.h"          // uigate::GenerationGate (FbsSession uses JobToken fwd)
+#include "ScrollBar.h"                // ScrollBar (FindHitList member)
+#include "WxPortableHost.h"           // open_book
+#include "ChapterTextCache.h"         // chapter_text_cache_get/put
+#include "GenerationGate.h"           // uigate::GenerationGate
 
 namespace ui_portable {
 
+// 控件客户坐标 ↔ 屏幕坐标（原 wxWindow::ClientToScreen / ScreenToClient）。
+inline widgets::Point client_to_screen(widgets::Widget* w, widgets::Point p)
+{
+    int ax = 0, ay = 0;
+    for (widgets::Widget* q = w; q; q = q->parent()) { ax += q->rect().x; ay += q->rect().y; }
+    if (w) {
+        if (SDL_Window* win = w->sdl_window()) {
+            SDL_Point wp{0, 0};
+            SDL_GetWindowPosition(win, &wp.x, &wp.y);
+            ax += wp.x;
+            ay += wp.y;
+        }
+    }
+    return widgets::Point(ax + p.x, ay + p.y);
+}
+
+inline widgets::Point screen_to_client(widgets::Widget* w, widgets::Point p)
+{
+    const widgets::Point s = client_to_screen(w, widgets::Point(0, 0));
+    return widgets::Point(p.x - s.x, p.y - s.y);
+}
+
 class JobToken;   // forward (C2: unified task-queue token)
 
-// Free function from HostInternal.h needed by BookChapterSource::chapter_plain inline body.
 std::string html_to_plain(const std::string& html);
 
-class BookDropTarget final : public wxFileDropTarget {
-public:
-    bool OnDropFiles(wxCoord, wxCoord, const wxArrayString& files) override {
+// 文件拖放：SDL_EVENT_DROP_FILE（宿主的 SDL 事件循环把它转到这里）。
+struct BookDropTarget {
+    bool on_drop_files(const std::vector<std::string>& files) {
         if (files.empty()) return false;
-        open_book(std::string(files[0].utf8_str()));
+        open_book(files[0]);
         return true;
     }
 };
@@ -57,8 +75,6 @@ public:
         return book_->get_chapter_name_by_id(i);
     }
     // B4：章节纯文本走进程级共享缓存（解压 + 抽文本每章只做一次）。
-    // SIMP-30 §3：抽取改走 Book 层统一通道 get_plain_text——TXT 等格式在这里
-    // 走自己的廉价路径，不再被"渲染用 HTML"这一步绑住。
     std::string chapter_plain(int i) const override {
         if (!book_) return {};
         const auto& spine = book_->get_spine();
@@ -81,42 +97,38 @@ private:
     mutable int cacheMisses_ = 0;
 };
 
-// B-P1-2：全书搜索后台扫描会话（定义于此以便 HostState 持有 shared_ptr 时类型完整；
-// worker 线程体在 find_fullbook.cpp）。B2：scanBook 与主 Book 共享（只读并发），
+// B-P1-2：全书搜索后台扫描会话。B2：scanBook 与主 Book 共享（只读并发），
 // cancel/换书先 join 再释放；UI 仅读原子快照。
 struct FbsSession {
     std::string query;
-    std::shared_ptr<Book> scanBook;                  // 主 Book（共享所有权，防换书悬空）
+    std::shared_ptr<Book> scanBook;
     std::unique_ptr<BookChapterSource> source;
     std::unique_ptr<fbs::Searcher> searcher;
-    std::shared_ptr<JobToken> jobToken;              // C2：统一队列任务（wait 等价原 join）
+    std::shared_ptr<JobToken> jobToken;
     std::atomic<bool> stop{false};
     std::atomic<bool> done{false};
     std::atomic<int> scanned{0};
     std::atomic<int> total{0};
     std::atomic<int> hitCount{0};
     std::atomic<int> hitChapters{0};
-    std::atomic<long long> elapsedUs{0};   // B4：扫描墙钟（worker 结束回填，trace 用）
+    std::atomic<long long> elapsedUs{0};
 };
 
 struct BookStat
 {
-    std::string title;        // books.title（为空回退路径文件名）
-    std::string author;       // books.author（可空）
-    std::string path;         // books.path（UTF-8 绝对路径，可空）
-    bool        orphan = false;      // 碎片在册书已不在 Books.db（孤儿/失联）
+    std::string title;
+    std::string author;
+    std::string path;
+    bool        orphan = false;
     int         openCount = 0;
     int         totalWords = 0;
-    int64_t     totalSec = 0;        // Time.db 碎片合计秒（排行/占比口径）
-    int64_t     cachedTotalSec = 0;  // Books.db total_time_s 缓存（对照，不参与排行）
-    int64_t     firstOpenUs = 0;     // books.first_open_us（微秒；0 = 未知）
-    int64_t     lastOpenUs = 0;      // books.last_open_us（微秒）
-    int         sessionCount = 0;    // 会话段数（30 分钟间隔切分，近似）
-    int64_t     avgSessionSec = 0;   // 累计时长 / 会话数
+    int64_t     totalSec = 0;
+    int64_t     cachedTotalSec = 0;
+    int64_t     firstOpenUs = 0;
+    int64_t     lastOpenUs = 0;
+    int         sessionCount = 0;
+    int64_t     avgSessionSec = 0;
     int64_t     longestSessionUs = 0;
-    // 章节进度来源（Books.db last_spine_id / spine_count）：主页续读卡的百分比
-    // 取 (lastSpine+1)/spineCount；spineCount<=0 视为无数据（不画占位 0%）。
-    // -1 = 旧库没有这两列（迁移未跑）→ 同样按无数据处理，绝不当 0。
     int         lastSpine = -1;
     int         spineCount = -1;
 };
@@ -133,57 +145,44 @@ struct StatsData
     bool    booksOk = false;
     int64_t totalSec = 0;
     int64_t todaySec = 0;
-    int64_t monthSec = 0;     // 本月（本地日历月）；旧口径，滚动口径见 last30Sec
-    int64_t last30Sec = 0;    // 近 30 个本地日（滚动）合计秒数 —— 界面与导出的「近 30 天」用这个
-    int64_t dayAvgSec = 0;    // 近 7 日合计 / 近 7 日活跃天数
+    int64_t monthSec = 0;
+    int64_t last30Sec = 0;
+    int64_t dayAvgSec = 0;
     int     streak   = 0;
-    int     bookCount = 0;    // Books.db 累计书目数（全表计数，不受 TopN 截断）
+    int     bookCount = 0;
     int64_t weekTotalSec = 0;
     int     weekActiveDays = 0;
-    double  day7Sec[7] = {};   // index 0 = 6 天前，6 = 今天
+    double  day7Sec[7] = {};
     int64_t day7Num[7] = {};
     int64_t todayNum  = 0;
     std::string day7Label[7];
-    std::array<int64_t, 24> hourUs{};          // 24h 时段分布（碎片开始时刻本地小时）
-    std::vector<StatsDayBucket> last30;        // 近 30 天趋势（旧 → 新）
-    std::vector<StatsDayBucket> heatDays;       // 热力图：所有有阅读记录的日（旧 → 新）
-    int64_t longestSessionSec = 0;             // 全局最长单次阅读（秒）
+    std::array<int64_t, 24> hourUs{};
+    std::vector<StatsDayBucket> last30;
+    std::vector<StatsDayBucket> heatDays;
+    int64_t longestSessionSec = 0;
     std::vector<BookStat> books;
 };
 
 struct FindHit
 {
-    std::string chapter;   // 章名行
-    std::string context;   // 上下文纯文本（UTF-8）
-    size_t hit_off = 0;    // 命中段在 context 内字节偏移
-    size_t hit_len = 0;    // 命中段字节长度
-    int    spine = -1;     // A1-1：章节下标（全书模式；章节内查找为 -1）
-    size_t chapter_offset = 0; // A1-1：命中段在本章纯文本内偏移（章内定位）
+    std::string chapter;
+    std::string context;
+    size_t hit_off = 0;
+    size_t hit_len = 0;
+    int    spine = -1;
+    size_t chapter_offset = 0;
 };
 
-class FindHitList : public wxPanel
+class FindHitList : public widgets::Widget
 {
 public:
     std::function<void(int)> OnSelect;
 
-    explicit FindHitList(wxWindow* parent)
-        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE)
+    explicit FindHitList(widgets::Widget* parent)
+        : widgets::Widget(parent, widgets::Rect(0, 0, 0, 0), widgets::kBorderNone)
     {
-        SetBackgroundStyle(wxBG_STYLE_PAINT);
-        m_scroll = new UiScrollBar(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxSB_VERTICAL);
-        Bind(wxEVT_PAINT, &FindHitList::OnPaint, this);
-        Bind(wxEVT_MOTION, &FindHitList::OnMotion, this);
-        Bind(wxEVT_LEAVE_WINDOW, &FindHitList::OnLeave, this);
-        Bind(wxEVT_LEFT_DOWN, &FindHitList::OnDown, this);
-        Bind(wxEVT_MOUSEWHEEL, &FindHitList::OnWheel, this);
-        Bind(wxEVT_SCROLL_TOP, &FindHitList::OnScroll, this);
-        Bind(wxEVT_SCROLL_BOTTOM, &FindHitList::OnScroll, this);
-        Bind(wxEVT_SCROLL_LINEUP, &FindHitList::OnScroll, this);
-        Bind(wxEVT_SCROLL_LINEDOWN, &FindHitList::OnScroll, this);
-        Bind(wxEVT_SCROLL_PAGEUP, &FindHitList::OnScroll, this);
-        Bind(wxEVT_SCROLL_PAGEDOWN, &FindHitList::OnScroll, this);
-        Bind(wxEVT_SCROLL_THUMBTRACK, &FindHitList::OnScroll, this);
-        Bind(wxEVT_SIZE, [](wxSizeEvent& e) { e.Skip(); });
+        m_scroll = new ScrollBar(this, widgets::Rect(0, 0, 16, 0));
+        m_scroll->on_scroll = [this](ScrollEvent, int) { OnScroll(); };
     }
 
     void SetHits(std::vector<FindHit> hits, std::vector<size_t> plainOffsets)
@@ -193,7 +192,7 @@ public:
         m_queried = true;
         m_sel = -1; m_hover = -1; m_top = 0;
         SyncScroll();
-        Refresh(false);
+        invalidate();
     }
     void Clear()
     {
@@ -201,8 +200,7 @@ public:
         m_queried = false;
         m_sel = -1; m_hover = -1; m_top = 0;
         SyncScroll();
-        Refresh(false);
-
+        invalidate();
     }
     int GetSelection() const { return m_sel; }
     int Count() const { return static_cast<int>(m_hits.size()); }
@@ -214,23 +212,57 @@ public:
         if (idx < m_top) m_top = idx;
         else if (idx >= m_top + VisRows()) m_top = idx - VisRows() + 1;
         SyncScroll();
-        Refresh(false);
+        invalidate();
     }
     size_t PlainOffset(int i) const
     {
         return i >= 0 && i < static_cast<int>(m_plain.size()) ? m_plain[i] : 0;
     }
 
+    void on_paint(widgets::Canvas& c) override;
+
+    bool on_event(const SDL_Event& e) override
+    {
+        switch (e.type) {
+        case SDL_EVENT_MOUSE_MOTION:
+            m_hover = HitTest(widgets::Point(static_cast<int>(e.motion.x) - rect().x,
+                                             static_cast<int>(e.motion.y) - rect().y));
+            invalidate();
+            return false;
+        case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+            m_hover = -1;
+            invalidate();
+            return false;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            if (e.button.button == SDL_BUTTON_LEFT) {
+                const int r = HitTest(widgets::Point(static_cast<int>(e.button.x) - rect().x,
+                                                     static_cast<int>(e.button.y) - rect().y));
+                if (r >= 0) { SetSelection(r); if (OnSelect) OnSelect(r); }
+                return true;
+            }
+            return false;
+        case SDL_EVENT_MOUSE_WHEEL: {
+            const int d = e.wheel.y > 0.0f ? -1 : 1;
+            m_top = std::clamp(m_top + d, 0, std::max(0, static_cast<int>(m_hits.size()) - VisRows()));
+            SyncScroll();
+            invalidate();
+            return true;
+        }
+        default:
+            return false;
+        }
+    }
+
 private:
     std::vector<FindHit> m_hits;
     std::vector<size_t> m_plain;
-    UiScrollBar* m_scroll = nullptr;
+    ScrollBar* m_scroll = nullptr;
     int m_sel = -1, m_hover = -1, m_top = 0;
-    bool m_queried = false;   // 是否已发起过查找（区分"待输入"与"无匹配"空态）
+    bool m_queried = false;
 
-    double DpiS() const { const wxSize d = GetDPI(); return d.y > 0 ? d.y / 96.0 : 1.0; }
+    double DpiS() const { const double d = plat::ui_scale_factor(); return d > 0.0 ? d : 1.0; }
     int RowH() const { return std::max(30, static_cast<int>(40 * DpiS())); }
-    int VisRows() const { return std::max(1, GetClientSize().GetHeight() / RowH()); }
+    int VisRows() const { return std::max(1, client_size().y / RowH()); }
 
     void SyncScroll()
     {
@@ -239,46 +271,27 @@ private:
         if (m_scroll)
             m_scroll->SetScrollbar(m_top, VisRows(), static_cast<int>(m_hits.size()), VisRows());
     }
-    int HitTest(const wxPoint& p) const
+    int HitTest(const widgets::Point& p) const
     {
         const int row = m_top + p.y / RowH();
         return row >= 0 && row < static_cast<int>(m_hits.size()) ? row : -1;
     }
-    void OnPaint(wxPaintEvent&);
-    void OnMotion(wxMouseEvent& e) { m_hover = HitTest(e.GetPosition()); Refresh(false); e.Skip(); }
-    void OnLeave(wxMouseEvent&) { m_hover = -1; Refresh(false); }
-    void OnDown(wxMouseEvent& e)
-    {
-        const int r = HitTest(e.GetPosition());
-        if (r >= 0) { SetSelection(r); if (OnSelect) OnSelect(r); }
-    }
-    void OnWheel(wxMouseEvent& e)
-    {
-        const int d = e.GetWheelRotation() > 0 ? -1 : 1;
-        m_top = std::clamp(m_top + d, 0, std::max(0, static_cast<int>(m_hits.size()) - VisRows()));
-        SyncScroll(); Refresh(false);
-    }
-    void OnScroll(wxScrollEvent&)
+    void OnScroll()
     {
         if (m_scroll) m_top = m_scroll->GetThumbPosition();
-        SyncScroll(); Refresh(false);
+        SyncScroll();
+        invalidate();
     }
 };
 
-class PaletteList : public wxPanel
+class PaletteList : public widgets::Widget
 {
 public:
     std::function<void(int)> OnActivate;
 
-    explicit PaletteList(wxWindow* parent)
-        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE)
+    explicit PaletteList(widgets::Widget* parent)
+        : widgets::Widget(parent, widgets::Rect(0, 0, 0, 0), widgets::kBorderNone)
     {
-        SetBackgroundStyle(wxBG_STYLE_PAINT);
-        Bind(wxEVT_PAINT, &PaletteList::OnPaint, this);
-        Bind(wxEVT_MOTION, &PaletteList::OnMotion, this);
-        Bind(wxEVT_LEAVE_WINDOW, &PaletteList::OnLeave, this);
-        Bind(wxEVT_LEFT_DOWN, &PaletteList::OnDown, this);
-        Bind(wxEVT_MOUSEWHEEL, &PaletteList::OnWheel, this);
     }
 
     void SetRows(std::vector<palette::Entry> rows)
@@ -286,7 +299,7 @@ public:
         m_rows = std::move(rows);
         m_sel = m_rows.empty() ? -1 : 0;
         m_hover = -1; m_top = 0;
-        Refresh(false);
+        invalidate();
     }
     int GetSelection() const { return m_sel; }
     void SetSelection(int idx)
@@ -295,7 +308,7 @@ public:
         m_sel = idx;
         if (idx < m_top) m_top = idx;
         else if (idx >= m_top + VisRows()) m_top = idx - VisRows() + 1;
-        Refresh(false);
+        invalidate();
     }
     void MoveSelection(int delta)
     {
@@ -308,32 +321,51 @@ public:
         return i >= 0 && i < static_cast<int>(m_rows.size()) ? &m_rows[i] : nullptr;
     }
 
+    void on_paint(widgets::Canvas& c) override;
+
+    bool on_event(const SDL_Event& e) override
+    {
+        switch (e.type) {
+        case SDL_EVENT_MOUSE_MOTION:
+            m_hover = HitTest(widgets::Point(static_cast<int>(e.motion.x) - rect().x,
+                                             static_cast<int>(e.motion.y) - rect().y));
+            invalidate();
+            return false;
+        case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+            m_hover = -1;
+            invalidate();
+            return false;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            if (e.button.button == SDL_BUTTON_LEFT) {
+                const int r = HitTest(widgets::Point(static_cast<int>(e.button.x) - rect().x,
+                                                     static_cast<int>(e.button.y) - rect().y));
+                if (r >= 0) { SetSelection(r); if (OnActivate) OnActivate(r); }
+                return true;
+            }
+            return false;
+        case SDL_EVENT_MOUSE_WHEEL: {
+            const int d = e.wheel.y > 0.0f ? -1 : 1;
+            m_top = std::clamp(m_top + d, 0, std::max(0, static_cast<int>(m_rows.size()) - VisRows()));
+            invalidate();
+            return true;
+        }
+        default:
+            return false;
+        }
+    }
+
 private:
     std::vector<palette::Entry> m_rows;
     int m_sel = -1, m_hover = -1, m_top = 0;
 
-    double DpiS() const { const wxSize d = GetDPI(); return d.y > 0 ? d.y / 96.0 : 1.0; }
+    double DpiS() const { const double d = plat::ui_scale_factor(); return d > 0.0 ? d : 1.0; }
     int RowH() const { return std::max(28, static_cast<int>(32 * DpiS())); }
-    int VisRows() const { return std::max(1, GetClientSize().GetHeight() / RowH()); }
+    int VisRows() const { return std::max(1, client_size().y / RowH()); }
 
-    int HitTest(const wxPoint& p) const
+    int HitTest(const widgets::Point& p) const
     {
         const int row = m_top + p.y / RowH();
         return row >= 0 && row < static_cast<int>(m_rows.size()) ? row : -1;
-    }
-    void OnPaint(wxPaintEvent&);
-    void OnMotion(wxMouseEvent& e) { m_hover = HitTest(e.GetPosition()); Refresh(false); e.Skip(); }
-    void OnLeave(wxMouseEvent&) { m_hover = -1; Refresh(false); }
-    void OnDown(wxMouseEvent& e)
-    {
-        const int r = HitTest(e.GetPosition());
-        if (r >= 0) { SetSelection(r); if (OnActivate) OnActivate(r); }
-    }
-    void OnWheel(wxMouseEvent& e)
-    {
-        const int d = e.GetWheelRotation() > 0 ? -1 : 1;
-        m_top = std::clamp(m_top + d, 0, std::max(0, static_cast<int>(m_rows.size()) - VisRows()));
-        Refresh(false);
     }
 };
 

@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// pg_math.h —— 分页模式视口/页映射的中性计算面（std-only，header-only）。
+// pg_math.height —— 分页模式视口/页映射的中性计算面（std-only，header-only）。
 //
 // 对齐 D3 坐标模型：scroll_y / doc_h 为文档 CSS 逻辑 px；zoom 为文档→视口缩放比。
 // 可见文档高 vh_doc = 物理视口红高 / zoom。页边界按文档 px 划分，避免分页模式在

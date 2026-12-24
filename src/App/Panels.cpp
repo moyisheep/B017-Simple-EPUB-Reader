@@ -14,14 +14,10 @@
 #include "AppTheme.h"                // 自定义主题：应用派生 token
 #include "SettingsWindow.h"          // 设置页：全自绘界面（PNG 取证）
 #include "StatsWindow.h"             // 统计页：全自绘界面（书目/章节拆分与排序）
-#include "UiKit.h"                   // 查找命中列表：统一字体与配色
+#include "Draw.h"                   // 查找命中列表：统一字体与配色
 #include "NoticePage.h"               // 错误页/空章页：自绘面板的数据构造
 #include "ErrorReport.h"              // 错误页：结构化失败字段（错误码/阶段/文件/细节）
 #include "../Platform/DebugLog.h"     // 排障：错误页几何链路日志（SR_ERR_TRACE=1）
-#include <wx/app.h>                  // CallAfter（litehtml 事件栈外处理动作）
-#include <wx/frame.h>                // 设置页无头导出：临时承载窗
-#include <wx/sizer.h>                // 设置页无头导出：布局
-#include <wx/colordlg.h>             // 自定义主题：原生取色对话框
 #include <initializer_list>
 #include <cstdlib>
 #include <set>
@@ -87,7 +83,7 @@ int64_t stats_day_num(int64_t us)
 // ---- moved from wx_portable_host.cpp line 859 ----
 std::string stats_fmt_duration(int64_t sec)
 {
-    // C26：与 Markdown 导出共用同一份格式化与同一张语言表（Core/DurationFormat.h）。
+    // C26：与 Markdown 导出共用同一份格式化与同一张语言表（Core/DurationFormat.height）。
     return duration_format::format(sec, duration_format::from_lang());
 }
 
@@ -640,9 +636,9 @@ std::string render_error_page(int errorKind, const std::string& bodyText,
     // 文档变高 → 画布变高」的回环（实测错误页画布被撑到视口 4 倍、内容贴顶）。
     float viewport_h = 600.0f;
     if (g_host.canvas) {
-        // wx 的 GetClientSize() 已是设备无关像素，不能再除一次内容缩放比（实测
+        // wx 的 client_size() 已是设备无关像素，不能再除一次内容缩放比（实测
         // 多除一次把 714 变成 571，留白少算 70，内容整体偏上）。
-        viewport_h = static_cast<float>(std::max(1, g_host.canvas->GetClientSize().y));
+        viewport_h = static_cast<float>(std::max(1, g_host.canvas->client_size().y));
     }
     // 组高按 design-spec §8 的版式重算（环 36 + 16 + 状态 16 + 8 + 标题 28 + 16 + 原因 20 +
     // 8 + 可能原因 20 + 12 + 文件行 16 + 24 + 主按钮 36 + 12 + Esc 提示 16 = 284），
@@ -652,7 +648,7 @@ std::string render_error_page(int errorKind, const std::string& bodyText,
     // 排障（SR_ERR_TRACE=1）：错误页几何链路第三跳——宿主算出的视口与留白。
     if (std::getenv("SR_ERR_TRACE") != nullptr) {
         char tbuf[256];
-        std::snprintf(tbuf, sizeof(tbuf), "[errgeo] compose canvas_client=%dx%d scale=%.2f viewport_h=%.1f pad_top_raw=%.1f\n", g_host.canvas ? g_host.canvas->GetClientSize().x : -1, g_host.canvas ? g_host.canvas->GetClientSize().y : -1, g_host.canvas ? g_host.canvas->GetContentScaleFactor() : 0.0, viewport_h, pad_top_raw);
+        std::snprintf(tbuf, sizeof(tbuf), "[errgeo] compose canvas_client=%dx%d scale=%.2f viewport_h=%.1f pad_top_raw=%.1f\n", g_host.canvas ? g_host.canvas->client_size().x : -1, g_host.canvas ? g_host.canvas->client_size().y : -1, g_host.canvas ? plat::ui_scale_factor() : 0.0, viewport_h, pad_top_raw);
         plat::debug_log(tbuf);
     }
     // 上限按视口四成取，任何异常尺寸下都不会把文档撑出视口量级。
@@ -727,34 +723,32 @@ std::string compose_empty_chapter_html()
 }
 
 // ---- moved from wx_portable_host.cpp line 1354 ----
-void FindHitList::OnPaint(wxPaintEvent&)
+void FindHitList::on_paint(widgets::Canvas& dc)
 {
-    wxPaintDC dc(this);
     const theme::ThemeTokens& t = theme::current();
     const int rowH = RowH();
-    const wxSize sz = GetClientSize();
-    dc.SetBackground(rgba8(t.find_popup_bg));
-    dc.Clear();
+    const widgets::Size sz = client_size();
+    dc.clear(rgba8(t.find_popup_bg));
     const bool sbVis = m_scroll && static_cast<int>(m_hits.size()) > VisRows();
     if (m_scroll) {
-        m_scroll->Show(sbVis);
-        if (sbVis) m_scroll->SetSize(sz.x - 16, 0, 16, sz.y);
+        m_scroll->show(sbVis);
+        if (sbVis) m_scroll->set_rect(widgets::Rect(sz.x - 16, 0, 16, sz.y));
     }
     const int sbW = sbVis ? 16 : 0;
     const int textW = sz.x - sbW;
     const int pad = static_cast<int>(12 * DpiS());
-    const wxFont fMeta = uikit::FontPx(design_metrics::kFontBody);
-    const wxFont fCtx = uikit::FontPx(design_metrics::kFontControl);
-    const wxFont fHit = uikit::FontPx(design_metrics::kFontControl, true);
-    dc.SetFont(fCtx);
+    const widgets::Font fMeta = draw::FontPx(design_metrics::kFontBody);
+    const widgets::Font fCtx = draw::FontPx(design_metrics::kFontControl);
+    const widgets::Font fHit = draw::FontPx(design_metrics::kFontControl, true);
+    dc.set_font(fCtx);
 
     // v2：空态提示——未输入 / 已查无匹配，两类文案区分。
     if (m_hits.empty()) {
-        dc.SetTextForeground(rgba8(t.text_secondary));
-        const wxString msg = wxString::FromUTF8(
+        dc.set_text_color(rgba8(t.text_secondary));
+        const std::wstring msg = widgets::to_wide(
             std::string(lang::tr(m_queried ? "ui.find.none" : "ui.find.empty")).c_str());
-        const wxSize ext = dc.GetTextExtent(msg);
-        dc.DrawText(msg, std::max(pad, (textW - ext.x) / 2), std::max(pad, (sz.y - ext.y) / 2));
+        const widgets::Size ext = dc.measure_text(msg);
+        dc.draw_text(msg, std::max(pad, (textW - ext.x) / 2), std::max(pad, (sz.y - ext.y) / 2));
         return;
     }
 
@@ -764,54 +758,52 @@ void FindHitList::OnPaint(wxPaintEvent&)
         const FindHit& h = m_hits[i];
         const bool sel = i == m_sel;
         const bool hot = !sel && i == m_hover;
-        wxColor bg = rgba8(t.find_popup_bg);
+        widgets::Color bg = rgba8(t.find_popup_bg);
         if (sel)      bg = blend_rgba(t.find_popup_bg, t.selection_bg, 20);
         else if (hot) bg = rgba8(t.hover_bg);
-        dc.SetBrush(bg);
-        dc.SetPen(*wxTRANSPARENT_PEN);
-        dc.DrawRectangle(0, y, textW, rowH);
+        dc.set_brush(bg);
+            dc.fill_rect(widgets::Rect(0, y, textW, rowH));
 
         if (i + 1 < static_cast<int>(m_hits.size())) {
-            dc.SetPen(rgba8(t.border));
-            dc.DrawLine(pad, y + rowH - 1, textW - pad, y + rowH - 1);
+            dc.set_pen(rgba8(t.border));
+            dc.line(pad, y + rowH - 1, textW - pad, y + rowH - 1);
         }
 
-        dc.SetClippingRegion(0, y, textW, rowH);
+        dc.set_clip(widgets::Rect(0, y, textW, rowH));
 
         // 行 1：章名（选中=主文字，否则次要文字）
-        dc.SetFont(fMeta);
-        dc.SetTextForeground(sel ? rgba8(t.text_primary) : rgba8(t.text_secondary));
-        dc.DrawText(wxString::FromUTF8(h.chapter.c_str()), pad,
+        dc.set_font(fMeta);
+        dc.set_text_color(sel ? rgba8(t.text_primary) : rgba8(t.text_secondary));
+        dc.draw_text(widgets::to_wide(h.chapter.c_str()), pad,
                     y + static_cast<int>(2 * DpiS()));
 
         // 行 2：上下文（命中段加 soft 底色 + 加粗 accent，偏移 ctx_hit_off/len 还原）
         const size_t off = std::min(h.hit_off, h.context.size());
         const size_t len = std::min(h.hit_len, h.context.size() - off);
-        const wxString pre = wxString::FromUTF8(h.context.substr(0, off).c_str());
-        const wxString hit = wxString::FromUTF8(h.context.substr(off, len).c_str());
-        const wxString post = wxString::FromUTF8(h.context.substr(off + len).c_str());
+        const std::wstring pre = widgets::to_wide(h.context.substr(0, off).c_str());
+        const std::wstring hit = widgets::to_wide(h.context.substr(off, len).c_str());
+        const std::wstring post = widgets::to_wide(h.context.substr(off + len).c_str());
         const int cy = y + static_cast<int>(20 * DpiS());
-        dc.SetFont(fCtx);
+        dc.set_font(fCtx);
         int x = pad;
-        dc.SetTextForeground(rgba8(t.text_primary));
-        dc.DrawText(pre, x, cy);
-        x += dc.GetTextExtent(pre).x;
+        dc.set_text_color(rgba8(t.text_primary));
+        dc.draw_text(pre, x, cy);
+        x += dc.measure_text(pre).x;
         if (!hit.empty()) {
-            dc.SetFont(fHit);
-            const wxSize he = dc.GetTextExtent(hit);
+            dc.set_font(fHit);
+            const widgets::Size he = dc.measure_text(hit);
             const int hp = static_cast<int>(2 * DpiS());
-            dc.SetPen(*wxTRANSPARENT_PEN);
-            dc.SetBrush(rgba8(t.accent_soft));
-            dc.DrawRectangle(x - hp, cy - hp, he.x + hp * 2, he.y + hp * 2);
-            dc.SetTextForeground(rgba8(t.accent));
-            dc.DrawText(hit, x, cy);
+                    dc.set_brush(rgba8(t.accent_soft));
+            dc.fill_rect(widgets::Rect(x - hp, cy - hp, he.x + hp * 2, he.y + hp * 2));
+            dc.set_text_color(rgba8(t.accent));
+            dc.draw_text(hit, x, cy);
             x += he.x;
-            dc.SetFont(fCtx);
+            dc.set_font(fCtx);
         }
-        dc.SetTextForeground(rgba8(t.text_primary));
-        dc.DrawText(post, x, cy);
+        dc.set_text_color(rgba8(t.text_primary));
+        dc.draw_text(post, x, cy);
 
-        dc.DestroyClippingRegion();
+        dc.clear_clip();
     }
 }
 
@@ -831,22 +823,20 @@ std::string palette_shortcut_for(const palette::Entry& e)
 }
 
 // ---- moved from wx_portable_host.cpp line 1517 ----
-void PaletteList::OnPaint(wxPaintEvent&)
+void PaletteList::on_paint(widgets::Canvas& dc)
 {
-    wxPaintDC dc(this);
     const theme::ThemeTokens& t = theme::current();
     const int rowH = RowH();
-    const wxSize sz = GetClientSize();
-    dc.SetBackground(rgba8(t.find_popup_bg));
-    dc.Clear();
+    const widgets::Size sz = client_size();
+    dc.clear(rgba8(t.find_popup_bg));
     const int pad = static_cast<int>(12 * DpiS());
-    dc.SetFont(uikit::FontPx(design_metrics::kFontBody));
+    dc.set_font(draw::FontPx(design_metrics::kFontBody));
 
     if (m_rows.empty()) {
-        dc.SetTextForeground(rgba8(t.text_secondary));
-        const wxString msg = wxString::FromUTF8(std::string(lang::tr("ui.palette.none")).c_str());
-        const wxSize ext = dc.GetTextExtent(msg);
-        dc.DrawText(msg, std::max(pad, (sz.x - ext.x) / 2), std::max(pad, (sz.y - ext.y) / 2));
+        dc.set_text_color(rgba8(t.text_secondary));
+        const std::wstring msg = widgets::to_wide(std::string(lang::tr("ui.palette.none")).c_str());
+        const widgets::Size ext = dc.measure_text(msg);
+        dc.draw_text(msg, std::max(pad, (sz.x - ext.x) / 2), std::max(pad, (sz.y - ext.y) / 2));
         return;
     }
 
@@ -856,38 +846,37 @@ void PaletteList::OnPaint(wxPaintEvent&)
         const palette::Entry& e = m_rows[i];
         const bool sel = i == m_sel;
         const bool hot = !sel && i == m_hover;
-        wxColor bg = rgba8(t.find_popup_bg);
+        widgets::Color bg = rgba8(t.find_popup_bg);
         if (sel)      bg = blend_rgba(t.find_popup_bg, t.selection_bg, 20);
         else if (hot) bg = rgba8(t.hover_bg);
-        dc.SetBrush(bg);
-        dc.SetPen(*wxTRANSPARENT_PEN);
-        dc.DrawRectangle(0, y, sz.x, rowH);
+        dc.set_brush(bg);
+            dc.fill_rect(widgets::Rect(0, y, sz.x, rowH));
 
         if (i + 1 < static_cast<int>(m_rows.size())) {
-            dc.SetPen(rgba8(t.border));
-            dc.DrawLine(pad, y + rowH - 1, sz.x - pad, y + rowH - 1);
+            dc.set_pen(rgba8(t.border));
+            dc.line(pad, y + rowH - 1, sz.x - pad, y + rowH - 1);
         }
 
-        dc.SetClippingRegion(0, y, sz.x, rowH);
-        const int cy = y + (rowH - dc.GetCharHeight()) / 2;
+        dc.set_clip(widgets::Rect(0, y, sz.x, rowH));
+        const int cy = y + (rowH - dc.measure_text(L"\u4e2d").y) / 2;
 
-        const wxString label = wxString::FromUTF8(std::string(lang::tr(e.labelKey.c_str())).c_str());
-        dc.SetTextForeground(sel ? rgba8(t.text_primary) : rgba8(t.text_primary));
-        dc.DrawText(label, pad, cy);
-        int x = pad + dc.GetTextExtent(label).x + static_cast<int>(8 * DpiS());
+        const std::wstring label = widgets::to_wide(std::string(lang::tr(e.labelKey.c_str())).c_str());
+        dc.set_text_color(sel ? rgba8(t.text_primary) : rgba8(t.text_primary));
+        dc.draw_text(label, pad, cy);
+        int x = pad + dc.measure_text(label).x + static_cast<int>(8 * DpiS());
 
-        const wxString cat = wxString::FromUTF8(std::string(lang::tr(e.categoryKey.c_str())).c_str());
-        dc.SetTextForeground(rgba8(t.text_secondary));
-        dc.DrawText(cat, x, cy);
+        const std::wstring cat = widgets::to_wide(std::string(lang::tr(e.categoryKey.c_str())).c_str());
+        dc.set_text_color(rgba8(t.text_secondary));
+        dc.draw_text(cat, x, cy);
 
         // 快捷键回显右对齐（配置覆盖后的生效手势）。
-        const wxString shortcut = wxString::FromUTF8(palette_shortcut_for(e).c_str());
+        const std::wstring shortcut = widgets::to_wide(palette_shortcut_for(e).c_str());
         if (!shortcut.empty()) {
-            const int sw = dc.GetTextExtent(shortcut).x;
-            dc.SetTextForeground(rgba8(t.text_secondary));
-            dc.DrawText(shortcut, sz.x - pad - sw, cy);
+            const int sw = dc.measure_text(shortcut).x;
+            dc.set_text_color(rgba8(t.text_secondary));
+            dc.draw_text(shortcut, sz.x - pad - sw, cy);
         }
-        dc.DestroyClippingRegion();
+        dc.clear_clip();
     }
 }
 
@@ -906,10 +895,10 @@ double stats_nice_max(double maxSec)
 // ---- moved from wx_portable_host.cpp line 3685 ----
 bool focus_inside_palette()
 {
-    wxWindow* w = wxWindow::FindFocus();
+    widgets::Widget* w = widgets::Widget::focus_widget();
     while (w) {
         if (w == g_host.palettePanel) return true;
-        w = w->GetParent();
+        w = w->parent();
     }
     return false;
 }
@@ -918,13 +907,12 @@ bool focus_inside_palette()
 void position_palette_float()
 {
     if (!g_host.palettePanel || !g_host.canvasWrap) return;
-    const wxSize wrap = g_host.canvasWrap->GetClientSize();
+    const widgets::Size wrap = g_host.canvasWrap->client_size();
     const int margin = 12;
     const int w = std::min(520, std::max(280, wrap.x - 2 * margin));
-    g_host.palettePanel->SetSize(wxSize(w, g_host.palettePanel->GetBestSize().GetHeight()));
+    g_host.palettePanel->set_size(w, g_host.palettePanel->rect().height);
     const int x = std::max(0, (wrap.x - w) / 2);
-    g_host.palettePanel->Move(wxPoint(x, margin));
-    g_host.palettePanel->Raise();  // 游离于 sizer 之外，确保浮层压在画布/滚动条之上
+    g_host.palettePanel->set_position(x, margin);
 }
 
 // ---- moved from wx_portable_host.cpp line 3709 ----
@@ -932,7 +920,7 @@ void refresh_palette_rows()
 {
     if (!g_host.paletteList) return;
     std::string q;
-    if (g_host.paletteText) q = std::string(g_host.paletteText->GetValue().utf8_str());
+    if (g_host.paletteText) q = std::string(widgets::to_utf8(g_host.paletteText->Value()));
     auto rows = palette::query(q);
     const std::string ql = to_lower(q);
     if (!ql.empty()) {
@@ -954,9 +942,9 @@ void refresh_palette_rows()
 // ---- moved from wx_portable_host.cpp line 3732 ----
 void close_palette_impl()
 {
-    if (g_host.paletteFocusTimer) g_host.paletteFocusTimer->Stop();
-    if (g_host.palettePanel) g_host.palettePanel->Hide();
-    if (g_host.canvas) g_host.canvas->SetFocus();
+    if (g_host.paletteFocusTimer) g_host.paletteFocusTimer->stop();
+    if (g_host.palettePanel) g_host.palettePanel->show(false);
+    if (g_host.canvas) g_host.canvas->set_focus();
 }
 
 // ---- moved from wx_portable_host.cpp line 3739 ----
@@ -978,7 +966,17 @@ void activate_palette_row(int idx)
 // ============================================================
 namespace {
 
-wxDialog* g_displayDlg = nullptr;
+class DisplayWindow : public widgets::Widget {
+public:
+    DisplayWindow(const std::wstring& title, int w, int h)
+        : widgets::Widget(nullptr, widgets::Rect(0, 0, w, h),
+                          widgets::kTopLevel | widgets::kBorderNone)
+    {
+        set_title(widgets::to_utf8(title));
+    }
+};
+
+DisplayWindow* g_displayDlg = nullptr;
 HtmlPanel* g_displayPanel = nullptr;
 
 // 链接文字样式：模板统一走 litehtml CSS var(--sr-*)，与主题体系同源。
@@ -996,28 +994,13 @@ void reset_display_refs()
 HtmlPanel* ensure_display_dialog(const std::string& title_utf8)
 {
     if (g_displayDlg && g_displayPanel) {
-        g_displayDlg->SetTitle(wxString::FromUTF8(title_utf8.c_str()));
+        g_displayDlg->set_title(widgets::to_utf8(widgets::to_wide(title_utf8.c_str())));
         return g_displayPanel;
     }
-    wxDialog* dlg = new wxDialog(parent_frame(), wxID_ANY,
-        wxString::FromUTF8(title_utf8.c_str()), wxDefaultPosition, wxSize(900, 640),
-        wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER | wxMAXIMIZE_BOX);
-    uikit::ApplyAppIcon(dlg);
-    dlg->SetBackgroundColour(rgba8(theme::current().window_bg));
-    auto* sizer = new wxBoxSizer(wxVERTICAL);
-    g_displayPanel = new HtmlPanel(dlg);
-    sizer->Add(g_displayPanel, 1, wxEXPAND);
-    dlg->SetSizer(sizer);
-    // 先按目标尺寸布好面板，避免 set_html 在初始小视口上白排一次再 resize 重排。
-    dlg->Layout();
-    // 关闭 / 销毁都清空静态引用，避免后续复用悬垂指针。
-    dlg->Bind(wxEVT_CLOSE_WINDOW, [](wxCloseEvent& e) { reset_display_refs(); e.Skip(); });
-    dlg->Bind(wxEVT_DESTROY, [](wxWindowDestroyEvent&) { reset_display_refs(); });
-    // modeless 对话框：主窗换肤后回到本窗时刷新主题变量（litehtml 文档重建）。
-    dlg->Bind(wxEVT_ACTIVATE, [](wxActivateEvent& e) {
-        if (e.GetActive() && g_displayPanel) g_displayPanel->refresh_theme();
-        e.Skip();
-    });
+    auto* dlg = new DisplayWindow(widgets::to_wide(title_utf8.c_str()), 900, 640);
+    draw::ApplyAppIcon(dlg);
+    g_displayPanel = new HtmlPanel(dlg, widgets::Rect(0, 0, 900, 640));
+    dlg->show(true);
     g_displayDlg = dlg;
     return g_displayPanel;
 }
@@ -1087,13 +1070,13 @@ void show_about_page()
         if (href == "sr://about/license" || href == "sr://about/notice") {
             show_about_detail(href.substr(href.rfind('/') + 1));
         } else if (href == "sr://about/back") {
-            if (g_displayDlg) g_displayDlg->SetTitle(wxString::FromUTF8(lang::tr("about.title")));
+            if (g_displayDlg) g_displayDlg->set_title(std::string(lang::tr("about.title")));
             if (g_displayPanel) g_displayPanel->set_html(about_html_with_links(), kDisplayCss);
         }
     });
     panel->refresh_theme();
-    g_displayDlg->Show();
-    g_displayDlg->Raise();
+    g_displayDlg->show(true);
+    g_displayDlg->invalidate();
 }
 
 namespace {
@@ -1141,17 +1124,14 @@ void show_book_info_page()
     panel->on_link_click([info, book_lang](const std::string& href) {
         if (href != "sr://bookinfo/copy") return;
         const std::string text = book_info_copy_text(info);
-        if (wxTheClipboard->Open()) {
-            wxTheClipboard->SetData(new wxTextDataObject(wxString::FromUTF8(text)));
-            wxTheClipboard->Close();
-        }
+        SDL_SetClipboardText(text.c_str());
         if (g_displayPanel)
             g_displayPanel->set_html(
                 bookinfopage::book_info_page_html(info, book_lang, true), kDisplayCss);
     });
     panel->refresh_theme();
-    g_displayDlg->Show();
-    g_displayDlg->Raise();
+    g_displayDlg->show(true);
+    g_displayDlg->invalidate();
 }
 
 // ============================================================
@@ -1220,8 +1200,8 @@ void show_shortcut_help_dialog()
     if (!panel) return;
     panel->set_html_with_theme(shortcut_help_html(), kDisplayCss);
     panel->on_link_click(nullptr);   // 本页无 sr:// 链接
-    g_displayDlg->Show();
-    g_displayDlg->Raise();
+    g_displayDlg->show(true);
+    g_displayDlg->invalidate();
 }
 
 // 取证钩子：按面板视口渲染快捷键帮助页并导出 PNG（冒烟/测试用，不弹窗）。
@@ -1231,8 +1211,8 @@ bool dump_shortcut_help_png(const std::string& path_utf8)
         std::string(lang::tr_or("shortcut.help.title", "快捷键帮助")));
     if (!panel) return false;
     panel->set_html_with_theme(shortcut_help_html(), kDisplayCss);
-    g_displayDlg->Layout();
-    const wxSize sz = panel->GetClientSize();
+    
+    const widgets::Size sz = panel->client_size();
     if (sz.x > 0 && sz.y > 0) panel->core().set_viewport(sz.x, sz.y);
     return panel->core().save_png(path_utf8);
 }
@@ -1243,15 +1223,117 @@ bool dump_shortcut_help_png(const std::string& path_utf8)
 // ============================================================
 namespace {
 
+// 应用内取色器（SDL3 没有系统取色对话框）：三条 RGB 滑杆 + 预览 + 确定/取消。
+class ColorPickerWindow final : public widgets::Widget {
+public:
+    ColorPickerWindow(widgets::Widget* parent, widgets::Color initial)
+        : widgets::Widget(nullptr, widgets::Rect(0, 0, 320, 200),
+                          widgets::kTopLevel | widgets::kBorderNone | widgets::kWantChars)
+        , r_(initial.r), g_(initial.g), b_(initial.b)
+    {
+        SDL_Rect bounds{};
+        const SDL_DisplayID disp = SDL_GetPrimaryDisplay();
+        if (disp != 0 && SDL_GetDisplayUsableBounds(disp, &bounds))
+            set_position(bounds.x + (bounds.w - 320) / 2, bounds.y + (bounds.h - 200) / 2);
+    }
+
+    bool run()
+    {
+        show(true);
+        set_focus();
+        while (!done_) {
+            widgets::App::instance().yield();
+            SDL_Delay(4);
+        }
+        show(false);
+        return ok_;
+    }
+
+    widgets::Color result() const { return widgets::rgb(r_, g_, b_); }
+
+    void on_paint(widgets::Canvas& c) override
+    {
+        const theme::ThemeTokens& tk = theme::current();
+        c.clear(widgets::rgb(tk.window_bg.r, tk.window_bg.g, tk.window_bg.b));
+        widgets::Font f;
+        f.px = 12;
+        c.set_font(f);
+        const int vals[3] = { r_, g_, b_ };
+        for (int i = 0; i < 3; ++i) {
+            const int y = 20 + i * 40;
+            c.set_brush(widgets::rgb(tk.border.r, tk.border.g, tk.border.b));
+            c.fill_rect(widgets::Rect(20, y + 12, 260, 6));
+            c.set_brush(widgets::rgb(tk.accent.r, tk.accent.g, tk.accent.b));
+            c.fill_rect(widgets::Rect(20, y + 12, 260 * vals[i] / 255, 6));
+            c.set_brush(widgets::rgb(tk.text_primary.r, tk.text_primary.g, tk.text_primary.b));
+            c.fill_rect(widgets::Rect(20 + 260 * vals[i] / 255 - 4, y + 8, 8, 14));
+        }
+        c.set_brush(result());
+        c.fill_rect(widgets::Rect(230, 12, 70, 24));
+        c.stroke_rect(widgets::Rect(230, 12, 70, 24));
+    }
+
+    bool on_event(const SDL_Event& e) override
+    {
+        if (e.type == SDL_EVENT_KEY_DOWN) {
+            if (e.key.key == SDLK_ESCAPE) { ok_ = false; done_ = true; return true; }
+            if (e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER) {
+                ok_ = true;
+                done_ = true;
+                return true;
+            }
+        }
+        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
+            const int x = static_cast<int>(e.button.x) - rect().x;
+            const int y = static_cast<int>(e.button.y) - rect().y;
+            for (int i = 0; i < 3; ++i) {
+                const int top = 20 + i * 40;
+                if (y >= top && y < top + 30) {
+                    const int v = std::clamp((x - 20) * 255 / 260, 0, 255);
+                    if (i == 0) r_ = v;
+                    else if (i == 1) g_ = v;
+                    else b_ = v;
+                    invalidate();
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+private:
+    int r_ = 0, g_ = 0, b_ = 0;
+    bool ok_ = false;
+    bool done_ = false;
+};
+
 std::string s_tcBg, s_tcFg, s_tcAc;
 
 // 只接受可解析的颜色并规范化为 #RRGGBB；配置里的异常串不进入 HTML/CSS。
+bool parse_hex_color(const std::string& in, widgets::Color* out = nullptr)
+{
+    const std::string s = in.size() == 7 && in[0] == '#' ? in : std::string();
+    if (s.empty()) return false;
+    unsigned v = 0;
+    for (int i = 1; i < 7; ++i) {
+        const char ch = s[i];
+        if (!std::isxdigit(static_cast<unsigned char>(ch))) return false;
+        v = v * 16 + static_cast<unsigned>((ch >= '0' && ch <= '9') ? ch - '0'
+                       : (std::tolower(static_cast<unsigned char>(ch)) - 'a' + 10));
+    }
+    if (out) *out = widgets::rgb((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF);
+    return true;
+}
+
 std::string tc_norm(const std::string& in, const char* dflt)
 {
-    wxColour c;
-    if (!in.empty()) c = wxColour(wxString::FromUTF8(in.c_str()));
-    if (!c.IsOk()) c = wxColour(dflt);
-    return std::string(c.GetAsString(wxC2S_HTML_SYNTAX).utf8_str());
+    widgets::Color c;
+    if (!parse_hex_color(in, &c)) {
+        if (!parse_hex_color(dflt, &c)) c = widgets::rgb(0, 0, 0);
+    }
+    char hex[16];
+    std::snprintf(hex, sizeof(hex), "#%02x%02x%02x", c.r, c.g, c.b);
+    return hex;
 }
 
 void tc_reset_drafts()
@@ -1291,7 +1373,7 @@ std::string custom_theme_html()
 void tc_handle_link(const std::string& href)
 {
     if (href == "sr://theme/cancel") {
-        if (g_displayDlg) g_displayDlg->Close();
+        if (g_displayDlg) g_displayDlg->close();
         return;
     }
     if (href == "sr://theme/apply") {
@@ -1307,20 +1389,22 @@ void tc_handle_link(const std::string& href)
             commit_theme_change();
             set_status_text(std::string(lang::tr_or("theme.custom.saved", "自定义主题已应用")));
         }
-        if (g_displayDlg) g_displayDlg->Close();
+        if (g_displayDlg) g_displayDlg->close();
         return;
     }
     const std::string prefix = "sr://theme/pick/";
     if (href.rfind(prefix, 0) != 0) return;
     const std::string which = href.substr(prefix.size());
     std::string* slot = which == "bg" ? &s_tcBg : which == "fg" ? &s_tcFg : &s_tcAc;
-    wxColourData cd;
-    const wxColour cur(wxString::FromUTF8(slot->c_str()));
-    if (cur.IsOk()) cd.SetColour(cur);
-    wxColourDialog picker(g_displayDlg, &cd);
-    if (picker.ShowModal() != wxID_OK) return;
-    *slot = std::string(picker.GetColourData().GetColour()
-                            .GetAsString(wxC2S_HTML_SYNTAX).utf8_str());
+    widgets::Color cur{250, 250, 250, 255};
+    widgets::Color parsed;
+    if (parse_hex_color(*slot, &parsed)) cur = parsed;
+    ColorPickerWindow picker(g_displayDlg, cur);
+    if (!picker.run()) return;
+    const widgets::Color picked = picker.result();
+    char hex[16];
+    std::snprintf(hex, sizeof(hex), "#%02x%02x%02x", picked.r, picked.g, picked.b);
+    *slot = hex;
     if (g_displayPanel)
         g_displayPanel->set_html_with_theme(custom_theme_html(), kDisplayCss, true);
 }
@@ -1336,10 +1420,10 @@ void show_custom_theme_dialog()
     panel->set_html_with_theme(custom_theme_html(), kDisplayCss);
     panel->on_link_click([](const std::string& href) {
         // 点击发生在 litehtml 事件栈内：开模态取色/关闭对话框延后到事件循环。
-        if (wxTheApp) wxTheApp->CallAfter([href] { tc_handle_link(href); });
+        widgets::App::instance().post([href] { tc_handle_link(href); });
     });
-    g_displayDlg->Show();
-    g_displayDlg->Raise();
+    g_displayDlg->show(true);
+    g_displayDlg->invalidate();
 }
 
 bool dump_custom_theme_png(const std::string& path_utf8)
@@ -1349,8 +1433,8 @@ bool dump_custom_theme_png(const std::string& path_utf8)
     if (!panel) return false;
     tc_reset_drafts();
     panel->set_html_with_theme(custom_theme_html(), kDisplayCss);
-    g_displayDlg->Layout();
-    const wxSize sz = panel->GetClientSize();
+    
+    const widgets::Size sz = panel->client_size();
     if (sz.x > 0 && sz.y > 0) panel->core().set_viewport(sz.x, sz.y);
     return panel->core().save_png(path_utf8);
 }
@@ -1384,10 +1468,10 @@ bool dump_about_page_png(const std::string& path_utf8, int w, int h)
 {
     if (!g_displayPanel) show_about_page();
     if (!g_displayDlg || !g_displayPanel) return false;
-    if (w > 0 && h > 0) g_displayDlg->SetSize(w, h);
-    g_displayDlg->Layout();
+    if (w > 0 && h > 0) g_displayDlg->set_size(w, h);
+    
     g_displayPanel->refresh_theme();
-    g_displayDlg->Show();
+    g_displayDlg->show(true);
     return g_displayPanel->core().save_png(path_utf8);
 }
 
@@ -1395,10 +1479,10 @@ bool dump_book_info_page_png(const std::string& path_utf8, int w, int h)
 {
     show_book_info_page();
     if (!g_displayDlg || !g_displayPanel) return false;
-    if (w > 0 && h > 0) g_displayDlg->SetSize(w, h);
-    g_displayDlg->Layout();
+    if (w > 0 && h > 0) g_displayDlg->set_size(w, h);
+    
     g_displayPanel->refresh_theme();
-    g_displayDlg->Show();
+    g_displayDlg->show(true);
     return g_displayPanel->core().save_png(path_utf8);
 }
 

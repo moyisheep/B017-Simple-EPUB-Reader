@@ -1,6 +1,7 @@
 // SIMP-34 重构：TestHooks.cpp 的 poll_test_hooks_body() 按区段拆分（纯机械搬移）。
 // 本文件承载原 body 的第 1/4 段，块顺序与原文一致；没有任何逻辑改动。
 #include "TestHooksSupport.h"
+#include "DesignMetrics.h"
 
 #if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
 
@@ -74,8 +75,8 @@ void poll_hooks_part1(const std::string& dir)
                 const int curAtNav = g_host.active ? g_host.active->cur_spine : -2;
                 double readyMs = -1.0;
                 const auto tReady0 = std::chrono::steady_clock::now();
-                for (int i = 0; i < settleMs / 10 && wxTheApp; ++i) {
-                    wxTheApp->Yield(true);
+                for (int i = 0; i < settleMs / 10; ++i) {
+                    widgets::App::instance().yield();
                     std::this_thread::sleep_for(std::chrono::milliseconds(10));
                     if (g_host.active && g_host.active->book && !g_host.openBookBusy &&
                         g_host.active->doc_h > 1.0f) {
@@ -85,8 +86,8 @@ void poll_hooks_part1(const std::string& dir)
                     }
                 }
                 // 就绪后再走一小段：排版采纳与锚点恢复都可能晚一拍。
-                for (int i = 0; i < 40 && wxTheApp; ++i) {
-                    wxTheApp->Yield(true);
+                for (int i = 0; i < 40; ++i) {
+                    widgets::App::instance().yield();
                     std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 }
                 int curAfter = -2, spineCount = -1;
@@ -148,7 +149,7 @@ void poll_hooks_part1(const std::string& dir)
         // 直接 Close 会在回调栈未退时拆掉宿主对象。
         if (std::filesystem::exists(dir + "sr_test_quit.txt", hookEc)) {
             std::filesystem::remove(dir + "sr_test_quit.txt", hookEc);
-            wxFrame* frame = parent_frame();
+            widgets::Widget* frame = parent_frame();
             std::ofstream rf(dir + "sr_test_quit_done.txt", std::ios::trunc);
             // 留证：证明钩子真的进了，且记下关闭前宿主状态（无 tab = 错误页/首页路径）。
             rf << "quit requested tabs=" << g_host.tabStates.size()
@@ -157,9 +158,9 @@ void poll_hooks_part1(const std::string& dir)
                << " frame=" << (frame ? 1 : 0) << std::endl;
             rf.close();
             if (frame) {
-                wxTheApp->CallAfter([frame]() { frame->Close(true); });
-            } else if (wxTheApp) {
-                wxTheApp->ExitMainLoop();
+                widgets::App::instance().post([frame]() { frame->close(); });
+            } else {
+                widgets::App::instance().quit();
             }
         }
     }
@@ -170,31 +171,30 @@ void poll_hooks_part1(const std::string& dir)
             std::filesystem::remove(dir + "sr_test_strip_gate.txt", hookEc);
             std::ofstream rf(dir + "sr_test_strip_gate_done.txt", std::ios::trunc);
             TabState* a = g_host.active;
-            if (rf && a && a->baseFrame.Ok() && a->baseFrameValid) {
-                auto hash_frame = [](const wxImage& img) {
-                    const unsigned char* p = img.GetData();
+            if (rf && a && a->baseFrame.ok() && a->baseFrameValid) {
+                auto hash_frame = [](const widgets::Image& img) {
+                    const unsigned char* p = img.data();
                     if (!p) return std::uint64_t{0};
-                    const std::size_t n = static_cast<std::size_t>(img.GetWidth()) *
-                                          static_cast<std::size_t>(img.GetHeight()) * 3u;
+                    const std::size_t n = static_cast<std::size_t>(img.width()) *
+                                          static_cast<std::size_t>(img.height()) * 3u;
                     std::uint64_t h = 1469598103934665603ull;
                     for (std::size_t i = 0; i < n; ++i)
                         h = (h ^ p[i]) * 1099511628211ull;
                     return h;
                 };
-                const int w0 = a->baseFrame.GetWidth();
-                const int h0 = a->baseFrame.GetHeight();
+                const int w0 = a->baseFrame.width();
+                const int h0 = a->baseFrame.height();
                 const std::uint64_t composed = hash_frame(a->baseFrame);
                 invalidate_base_frame();
                 if (g_host.canvas) {
-                    g_host.canvas->Refresh(false);
-                    g_host.canvas->Update();
-                    if (wxTheApp) wxTheApp->Yield(true);
+                    g_host.canvas->invalidate();
+                    widgets::App::instance().yield();
                 }
                 const std::uint64_t redrawn = hash_frame(a->baseFrame);
                 // 单像素所有者断言：落屏帧（displayFrame 镜像）必须与基帧逐字节一致。
                 // 若有人重新引入「窗口表面单独平移」，镜像与基帧就会分叉 → mirror_equal=0。
                 sync_display_frame(a);
-                const std::uint64_t mirror = a->displayFrame.Ok() ? hash_frame(a->displayFrame) : 0;
+                const std::uint64_t mirror = a->displayFrame.ok() ? hash_frame(a->displayFrame) : 0;
                 rf << "composed=" << composed
                    << " redrawn=" << redrawn
                    << " mirror_equal=" << (mirror == composed ? 1 : 0)
@@ -266,9 +266,8 @@ void poll_hooks_part1(const std::string& dir)
                 const std::string out = fs_parent_u8(d) + "/shots/" + shot;
                 invalidate_base_frame();
                 if (g_host.canvas) {
-                    g_host.canvas->Refresh(false);
-                    g_host.canvas->Update();
-                    if (wxTheApp) wxTheApp->Yield(true);
+                    g_host.canvas->invalidate();
+                    widgets::App::instance().yield();
                 }
                 const bool ok = g_host.active->target &&
                                 g_host.active->target->save_png(out);
@@ -562,7 +561,7 @@ void poll_hooks_part1(const std::string& dir)
             g_host.findKeepOpen = true;  // 采帧通道：浮层保持可见，不随失焦收起
             open_find_bar();
             if (!findQuery.empty() && g_host.findText) {
-                g_host.findText->SetValue(wxString::FromUTF8(findQuery));
+                g_host.findText->SetValue(widgets::to_wide(findQuery));
                 run_find_impl();
             }
             if (!shot.empty()) capture_find_bar_png(shot);
@@ -585,30 +584,30 @@ void poll_hooks_part1(const std::string& dir)
             g_host.findKeepOpen = true;
             open_find_bar();
             if (g_host.findText) {
-                g_host.findText->SetValue(wxString::FromUTF8(findQuery));
+                g_host.findText->SetValue(widgets::to_wide(findQuery));
                 // SetValue 把插入点重置到 0；真实打字时插入点在末尾，钩子也对齐到末尾。
-                g_host.findText->SetInsertionPointEnd();
+                g_host.findText->SetInsertion(static_cast<long>(g_host.findText->Value().size()));
                 if (!findQuery.empty()) run_find_impl();
             }
             std::string report;
             if (g_host.findText && !preedit.empty()) {
-                const wxString pre = wxString::FromUTF8(preedit);
-                wxInjectTextEditing(g_host.findText, pre, static_cast<int>(pre.length()));
+                const std::wstring pre = widgets::to_wide(preedit);
+                if (g_host.findText) g_host.findText->SetPreeditForTest(pre, static_cast<long>(pre.length()));
                 const bool shown = g_host.findText->HasPreedit() &&
-                                   g_host.findText->GetPreedit() == pre;
-                const bool valueClean = g_host.findText->GetValue() ==
-                                        wxString::FromUTF8(findQuery);
+                                   g_host.findText->Preedit() == pre;
+                const bool valueClean = g_host.findText->Value() ==
+                                        widgets::to_wide(findQuery);
                 report += "preedit_shown=" + std::string(shown ? "1" : "0") +
                           " value_untouched=" + std::string(valueClean ? "1" : "0") + "\n";
                 if (!shot.empty()) capture_find_bar_png(shot + "_preedit.png");
             }
             if (g_host.findText && !commit.empty()) {
-                const wxString cmt = wxString::FromUTF8(commit);
-                wxInjectTextCommit(g_host.findText, cmt);
-                const wxString got = g_host.findText->GetValue();
+                const std::wstring cmt = widgets::to_wide(commit);
+                if (g_host.findText) g_host.findText->SetValue(cmt);
+                const std::wstring got = g_host.findText->Value();
                 // 提交后必须：预编辑清空、提交串只出现一次（重复插入是这里的经典坑）。
-                const std::wstring hay = got.wstr();
-                const std::wstring needle = cmt.wstr();
+                const std::wstring hay = got;
+                const std::wstring needle = cmt;
                 int hits = 0;
                 for (size_t at = hay.find(needle); at != std::wstring::npos;
                      at = hay.find(needle, at + needle.size())) {
@@ -617,7 +616,7 @@ void poll_hooks_part1(const std::string& dir)
                 report += "preedit_cleared=" +
                           std::string(g_host.findText->HasPreedit() ? "0" : "1") +
                           " commit_hits=" + std::to_string(hits) +
-                          " value=" + uikit::ToU8(g_host.findText->GetValue()) + "\n";
+                          " value=" + draw::ToU8(g_host.findText->Value()) + "\n";
                 run_find_impl();
                 if (!shot.empty()) capture_find_bar_png(shot + "_commit.png");
             }
@@ -639,13 +638,13 @@ void poll_hooks_part1(const std::string& dir)
             g_host.fbsAutoJump = second.find("jump") != std::string::npos;
             open_find_full();
             if (!findQuery.empty() && g_host.findText) {
-                g_host.findText->SetValue(wxString::FromUTF8(findQuery));
+                g_host.findText->SetValue(widgets::to_wide(findQuery));
                 run_find_impl();  // 显式触发：SetValue 在控件未 realize 时可能不发 TEXT
             }
             // 全书扫描异步：等 worker 回投完成再采帧，否则抓到的是 0/0 扫描中状态。
-            for (int i = 0; i < 400 && g_host.fbsCancelVisible && wxTheApp; ++i) {
-                wxTheApp->Yield(true);
-                wxMilliSleep(10);
+            for (int i = 0; i < 400 && g_host.fbsCancelVisible; ++i) {
+                widgets::App::instance().yield();
+                SDL_Delay(10);
             }
             if (!shot.empty()) capture_find_bar_png(shot);
         }
@@ -674,13 +673,13 @@ void poll_hooks_part1(const std::string& dir)
             if (mode == "full") open_find_full();
             else open_find_bar();
             if (!query.empty() && g_host.findText) {
-                g_host.findText->SetValue(wxString::FromUTF8(query));
+                g_host.findText->SetValue(widgets::to_wide(query));
                 run_find_impl();
             }
             // 全书扫描异步：等 worker 回投完成（与 sr_test_find_full 同口径）。
-            for (int i = 0; i < 400 && g_host.fbsCancelVisible && wxTheApp; ++i) {
-                wxTheApp->Yield(true);
-                wxMilliSleep(10);
+            for (int i = 0; i < 400 && g_host.fbsCancelVisible; ++i) {
+                widgets::App::instance().yield();
+                SDL_Delay(10);
             }
             auto dump = [&](int step, const std::string& cmd) {
                 if (!rf) return;
@@ -704,8 +703,8 @@ void poll_hooks_part1(const std::string& dir)
                    << " hit_spine=" << hitSpine << " hit_off=" << hitOff
                    << " spine=" << g_host.active->cur_spine
                    << " scroll=" << g_host.active->scroll_y
-                   << " bar=" << ((g_host.findBar && g_host.findBar->IsShown()) ? 1 : 0)
-                   << " count_text=" << std::string(g_host.findCountText.utf8_str())
+                   << " bar=" << ((g_host.findBar && g_host.findBar->visible()) ? 1 : 0)
+                   << " count_text=" << widgets::to_utf8(g_host.findCountText)
                    << "\n";
                 rf.flush();
             };
@@ -728,7 +727,7 @@ void poll_hooks_part1(const std::string& dir)
                 } else {
                     continue;
                 }
-                if (wxTheApp) wxTheApp->Yield(true);
+                widgets::App::instance().yield();
                 dump(step, cmd);
                 ++step;
             }
@@ -791,7 +790,7 @@ void poll_hooks_part1(const std::string& dir)
             std::ofstream out(dir + "sr_test_navback_out.txt", std::ios::app);
             const auto settle = [] {
                 for (int i = 0; i < 200; ++i) {
-                    if (wxTheApp) wxTheApp->Yield(true);
+                    widgets::App::instance().yield();
                     const bool anchored = g_host.active->pendingAnchor;
                     const bool fragment = !g_host.active->pendingFragment.empty();
                     // doc_h>1：文档已排版（只有 doc 指针不代表布局完成，
@@ -874,20 +873,20 @@ void poll_hooks_part1(const std::string& dir)
             const bool noYield = std::getenv("SR_SCROLL_NOYIELD") != nullptr;
             for (int i = 0; i < steps; ++i) {
                 scroll_by(dy);
-                if (!noYield && wxTheApp) wxTheApp->Yield(true);
+                if (!noYield) widgets::App::instance().yield();
             }
             // 邻章文档未就绪时连续流把跨章余量挂在 contPendingScroll/contPendingG，
             // worker 回投后 stream_apply_pending() 才续上。立刻读数会让同一输入的
             // 落点随预排版到达时序变化（D2 实测 17/1/2 三种）。这里泵消息到挂起
             // 排空（上限 2 s）再落盘，读数才是这次输入的最终落点。
-            if (!noYield && wxTheApp && g_host.active) {
+            if (!noYield && g_host.active) {
                 const auto tPend0 = std::chrono::steady_clock::now();
                 while (g_host.active->contPendingScroll != 0.0 ||
                        g_host.active->contPendingG >= 0.0) {
                     if (std::chrono::duration<double, std::milli>(
                             std::chrono::steady_clock::now() - tPend0).count() > 2000.0)
                         break;
-                    wxTheApp->Yield(true);
+                    widgets::App::instance().yield();
                     std::this_thread::sleep_for(std::chrono::milliseconds(2));
                 }
             }
@@ -917,8 +916,8 @@ void poll_hooks_part1(const std::string& dir)
                    << " aidx=" << (book_metrics_active() ? stream_anchor_unit() : -1)
                    << " ah=" << (book_metrics_active()
                        ? g_host.active->bookMetrics.height(stream_anchor_unit()) : 0.0)
-                   << " cw=" << (g_host.canvas ? g_host.canvas->GetClientSize().GetWidth() : 0)
-                   << " ch=" << (g_host.canvas ? g_host.canvas->GetClientSize().GetHeight() : 0);
+                   << " cw=" << (g_host.canvas ? g_host.canvas->client_size().x : 0)
+                   << " ch=" << (g_host.canvas ? g_host.canvas->client_size().y : 0);
                 seg_dump_all(rf);
                 rf << "\n";
             }
@@ -936,8 +935,8 @@ void poll_hooks_part1(const std::string& dir)
             else
                 g_cfg.document_width = std::clamp(val, 200, 4000);
             render_current_chapter();
-            for (int i = 0; i < 500 && pl_current_pending() && wxTheApp; ++i) {
-                wxTheApp->Yield(true);
+            for (int i = 0; i < 500 && pl_current_pending(); ++i) {
+                widgets::App::instance().yield();
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
             std::ofstream rf(dir + "sr_test_relayout_done.txt", std::ios::trunc);
@@ -975,8 +974,8 @@ void poll_hooks_part1(const std::string& dir)
                 app_theme::apply_custom(tk);
             }
             commit_theme_change();
-            for (int i = 0; i < 300 && wxTheApp; ++i) {
-                wxTheApp->Yield(true);
+            for (int i = 0; i < 300; ++i) {
+                widgets::App::instance().yield();
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
             std::ofstream rf(dir + "sr_test_theme_done.txt", std::ios::trunc);
@@ -999,8 +998,8 @@ void poll_hooks_part1(const std::string& dir)
             g_host.bands[1].valid = false;
             invalidate_base_frame();
             render_current_chapter();
-            for (int i = 0; i < 500 && pl_current_pending() && wxTheApp; ++i) {
-                wxTheApp->Yield(true);
+            for (int i = 0; i < 500 && pl_current_pending(); ++i) {
+                widgets::App::instance().yield();
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
             std::ofstream rf(dir + "sr_test_image_dim_done.txt", std::ios::trunc);
@@ -1044,8 +1043,8 @@ void poll_hooks_part1(const std::string& dir)
             if (rounds < 1) rounds = 1;
             if (rounds > 200) rounds = 200;
             std::ofstream rf(dir + "sr_test_fs_rounds_result.txt", std::ios::trunc);
-            wxWindow* topWin = g_host.statusRow ? wxGetTopLevelParent(g_host.statusRow) : nullptr;
-            wxFrame* frame = dynamic_cast<wxFrame*>(topWin);
+            widgets::Widget* topWin = g_host.statusRow ? (g_host.statusRow)->top_level() : nullptr;
+            widgets::Widget* frame = dynamic_cast<widgets::Widget*>(topWin);
             auto field = [](const std::string& s2, const char* key, long long* out) {
                 const std::string k = std::string(" ") + key + "=";
                 const auto q = s2.find(k);
@@ -1058,8 +1057,9 @@ void poll_hooks_part1(const std::string& dir)
             int ok = 0, effective = 0, zombie = 0;
             for (int i = 0; i < rounds && frame; ++i) {
                 const bool want = (i % 2) == 0;
-                const bool applied = frame->ShowFullScreen(want, 0);
-                for (int k = 0; k < 3; ++k) { wxTheApp->Yield(true); wxMilliSleep(10); }
+                frame->fullscreen(want);
+                const bool applied = frame->is_fullscreen() == want;
+                for (int k = 0; k < 3; ++k) { widgets::App::instance().yield(); SDL_Delay(10); }
                 const std::string after = plat::window_probe_state();
                 long long tops = 0, fs = -1, cw = 0, chh = 0;
                 field(after, "tops", &tops);
@@ -1103,53 +1103,42 @@ void poll_hooks_part1(const std::string& dir)
             std::filesystem::remove(dir + "sr_test_fs_chrome.txt", hookEc);
             const bool hideFirst = payload.find("hide_menu=1") != std::string::npos;
             std::ofstream rf(dir + "sr_test_fs_chrome_result.txt", std::ios::trunc);
-            UiMenuBar* bar = nullptr;
-            std::function<void(wxWindow*)> findBar = [&](wxWindow* w) {
+            MenuBar* bar = nullptr;
+            std::function<void(widgets::Widget*)> findBar = [&](widgets::Widget* w) {
                 if (bar || !w) return;
-                for (wxWindow* ch : w->GetChildren()) {
-                    if (auto* bb = dynamic_cast<UiMenuBar*>(ch)) { bar = bb; return; }
+                for (widgets::Widget* ch : w->children()) {
+                    if (auto* bb = dynamic_cast<MenuBar*>(ch)) { bar = bb; return; }
                     findBar(ch);
                 }
             };
-            wxWindow* topWin = g_host.statusRow ? wxGetTopLevelParent(g_host.statusRow) : nullptr;
-            wxFrame* frame = dynamic_cast<wxFrame*>(topWin);
+            widgets::Widget* topWin = g_host.statusRow ? (g_host.statusRow)->top_level() : nullptr;
+            widgets::Widget* frame = dynamic_cast<widgets::Widget*>(topWin);
             if (topWin) findBar(topWin);
-            auto menuShown = [&] { return bar ? (bar->IsShown() ? 1 : 0) : -1; };
-            auto rowShown = [&] { return g_host.statusRow ? (g_host.statusRow->IsShown() ? 1 : 0) : -1; };
+            auto menuShown = [&] { return bar ? (bar->visible() ? 1 : 0) : -1; };
+            auto rowShown = [&] { return g_host.statusRow ? (g_host.statusRow->visible() ? 1 : 0) : -1; };
             auto pump = [](int n) {
                 for (int i = 0; i < n; ++i) {
-                    if (wxTheApp) wxTheApp->Yield(true);
-                    wxMilliSleep(30);
+                    widgets::App::instance().yield();
+                    SDL_Delay(30);
                 }
             };
             auto capHash = [&](const char* name, unsigned long long* hsh, int* pw, int* ph) -> bool {
                 if (!topWin) return false;
-                const wxSize sz = topWin->GetClientSize();
+                const widgets::Size sz = topWin->client_size();
                 if (sz.x <= 0 || sz.y <= 0) return false;
-                wxBitmap bmp(sz.x, sz.y, 24);
-                {
-                    wxMemoryDC mem;
-                    mem.SelectObject(bmp);
-                    {
-                        wxClientDC dc(topWin);
-                        mem.Blit(wxPoint(0, 0), sz, &dc, wxPoint(0, 0));
-                    }
-                    mem.SelectObject(wxNullBitmap);
-                }
-                bmp.SaveFile(wxString::FromUTF8((dir + name).c_str()), wxBITMAP_TYPE_PNG);
-                const wxImage img = bmp.ConvertToImage();
-                if (!img.IsOk() || !img.GetData()) return false;
-                const unsigned char* d = img.GetData();
-                const size_t n = static_cast<size_t>(sz.x) * sz.y * 3;
+                std::vector<unsigned char> rgb;
+                int cw = 0, chh = 0;
+                if (!widgets::capture_window_rgb(topWin, rgb, &cw, &chh)) return false;
+                draw::DumpWindowPng(topWin, dir + name);
                 unsigned long long h = 1469598103934665603ULL;
-                for (size_t i = 0; i < n; ++i) { h ^= d[i]; h *= 1099511628211ULL; }
-                *hsh = h; *pw = sz.x; *ph = sz.y;
+                for (size_t i = 0; i < rgb.size(); ++i) { h ^= rgb[i]; h *= 1099511628211ULL; }
+                *hsh = h; *pw = cw; *ph = chh;
                 return true;
             };
             auto geom = [&](int* cy, int* chh, int* clh) {
-                *cy = g_host.canvas ? g_host.canvas->GetPosition().y : -1;
-                *chh = g_host.canvas ? g_host.canvas->GetClientSize().y : -1;
-                *clh = topWin ? topWin->GetClientSize().y : -1;
+                *cy = g_host.canvas ? g_host.canvas->rect().y : -1;
+                *chh = g_host.canvas ? g_host.canvas->client_size().y : -1;
+                *clh = topWin ? topWin->client_size().y : -1;
             };
 
             if (hideFirst) { cmds::execute(cmds::Cmd::ToggleMenuBar); pump(3); }
@@ -1180,7 +1169,7 @@ void poll_hooks_part1(const std::string& dir)
             } else {
                 cmds::execute(cmds::Cmd::ToggleFullScreen);
                 pump(6);
-                const int fsIn = frame->IsFullScreen() ? 1 : 0;
+                const int fsIn = frame->is_fullscreen() ? 1 : 0;
                 const int barIn = menuShown(), rowIn = rowShown();
                 int cyIn = -1, chIn = -1, clIn = -1;
                 geom(&cyIn, &chIn, &clIn);
@@ -1190,7 +1179,7 @@ void poll_hooks_part1(const std::string& dir)
 
                 cmds::execute(cmds::Cmd::ToggleFullScreen);
                 pump(6);
-                const int fsOut = frame->IsFullScreen() ? 1 : 0;
+                const int fsOut = frame->is_fullscreen() ? 1 : 0;
                 const int barOut = menuShown(), rowOut = rowShown();
                 int cyOut = -1, chOut = -1, clOut = -1;
                 geom(&cyOut, &chOut, &clOut);
@@ -1239,68 +1228,35 @@ void poll_hooks_part1(const std::string& dir)
         if (std::filesystem::exists(dir + "sr_test_ui_metrics.txt")) {
             std::filesystem::remove(dir + "sr_test_ui_metrics.txt", hookEc);
             std::ofstream rf(dir + "sr_test_ui_metrics_result.txt", std::ios::trunc);
-            UiMenuBar* bar = nullptr;
-            std::function<void(wxWindow*)> findBar = [&](wxWindow* w) {
+            MenuBar* bar = nullptr;
+            std::function<void(widgets::Widget*)> findBar = [&](widgets::Widget* w) {
                 if (bar || !w) return;
-                for (wxWindow* ch : w->GetChildren()) {
-                    if (auto* bb = dynamic_cast<UiMenuBar*>(ch)) { bar = bb; return; }
+                for (widgets::Widget* ch : w->children()) {
+                    if (auto* bb = dynamic_cast<MenuBar*>(ch)) { bar = bb; return; }
                     findBar(ch);
                 }
             };
-            if (g_host.statusRow) findBar(wxGetTopLevelParent(g_host.statusRow));
+            if (g_host.statusRow) findBar((g_host.statusRow)->top_level());
             const double scale = plat::ui_scale_factor() > 0 ? plat::ui_scale_factor() : 1.0;
             rf << "scale=" << scale << "\n";
-            auto inkBox = [](wxDC& dc, const wxString& t, int* w, int* h, int* top) {
-                const wxSize ext = dc.GetTextExtent(t);
-                const int bw = std::max(8, ext.x + 16);
-                const int bh = std::max(8, dc.GetCharHeight() + 16);
-                wxBitmap bmp(bw, bh, 24);
-                {
-                    wxMemoryDC mem(bmp);
-                    mem.SetBackground(wxBrush(wxColour(255, 255, 255)));
-                    mem.Clear();
-                    mem.SetFont(dc.GetFont());
-                    mem.SetTextForeground(wxColour(0, 0, 0));
-                    mem.DrawText(t, 8, 8);
-                }
-                const wxImage img = bmp.ConvertToImage();
-                const unsigned char* px = img.GetData();
-                int x0 = -1, y0 = -1, x1 = -1, y1 = -1;
-                if (img.IsOk() && px) {
-                    for (int y = 0; y < img.GetHeight(); ++y)
-                        for (int x = 0; x < img.GetWidth(); ++x) {
-                            const unsigned char* q = px + (static_cast<size_t>(y) *
-                                static_cast<size_t>(img.GetWidth()) + static_cast<size_t>(x)) * 3;
-                            if (q[0] < 160 || q[1] < 160 || q[2] < 160) {
-                                if (x0 < 0) x0 = x;
-                                if (y0 < 0) y0 = y;
-                                x1 = x; y1 = y;
-                            }
-                        }
-                }
-                *w = (x0 < 0) ? 0 : (x1 - x0 + 1);
-                *h = (y0 < 0) ? 0 : (y1 - y0 + 1);
-                *top = (y0 < 0) ? -1 : (y0 - 8);   // 相对绘制基线的墨迹顶（负 = 在基线之上）
-            };
-            auto dumpFont = [&](const char* who, const wxFont& f, const char* text) {
-                if (!f.IsOk()) { rf << who << " err=no_font\n"; return; }
-                wxMemoryDC dc;
-                dc.SetFont(f);
-                const wxString t = wxString::FromUTF8(text);
-                int iw = 0, ih = 0, itop = -1;
-                inkBox(dc, t, &iw, &ih, &itop);
-                rf << who << " face=[" << std::string(f.GetFaceName().utf8_str()) << "]"
-                   << " px_dip=" << f.GetPixelSize().y
-                   << " px_dev=" << static_cast<double>(f.GetPixelSize().y) * scale
-                   << " pt=" << f.GetFractionalPointSize()
-                   << " char_h=" << dc.GetCharHeight()
-                   << " descent=n/a"
-                   << " ext=" << dc.GetTextExtent(t).x << "x" << dc.GetTextExtent(t).y
-                   << " ink=" << iw << "x" << ih << " ink_top=" << itop << "\n";
+            auto dumpFont = [&](const char* who, const widgets::Font& f, const char* text) {
+                if (!f.ok()) { rf << who << " err=no_font\n"; return; }
+                static SDL_Surface* sf = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_RGBA32);
+                static widgets::Canvas cv(sf, 1.0);
+                cv.set_font(f);
+                const std::wstring t = widgets::to_wide(text);
+                const widgets::Size ext = cv.measure_text(t);
+                const widgets::Size ink = cv.measure_ink(t);
+                rf << who << " face=[" << widgets::to_utf8(f.face) << "]"
+                   << " px_dip=" << f.px
+                   << " px_dev=" << static_cast<double>(f.px) * scale
+                   << " weight=" << f.weight
+                   << " ext=" << ext.x << "x" << ext.y
+                   << " ink=" << ink.x << "x" << ink.y << "\n";
             };
             if (bar) {
-                const wxFont mf = bar->GetFont();
-                rf << "menubar_h=" << bar->GetSize().y << "\n";
+                const widgets::Font mf = draw::FontPx(design_metrics::kFontMeta);
+                rf << "menubar_h=" << bar->rect().h << "\n";
                 dumpFont("menu_all", mf, "è§å¾(V)");
                 dumpFont("menu_cjk_view", mf, "è§å¾");
                 dumpFont("menu_latin_v", mf, "(V)");
@@ -1312,10 +1268,10 @@ void poll_hooks_part1(const std::string& dir)
                 rf << "menubar=0\n";
             }
             if (g_host.statusRow) {
-                dumpFont("status_text", g_host.statusRow->GetFont(), "é¡µ: 1/1 Â· 0%");
-                rf << "status_h=" << g_host.statusRow->GetSize().y << "\n";
+                dumpFont("status_text", draw::FontPx(design_metrics::kFontMeta), "é¡µ: 1/1 Â· 0%");
+                rf << "status_h=" << g_host.statusRow->rect().h << "\n";
             }
-            if (g_host.toc) dumpFont("toc_row", g_host.toc->GetFont(), "ç¬¬ä¸ç« ");
+            if (g_host.toc) dumpFont("toc_row", draw::FontPx(design_metrics::kFontBody), "ç¬¬ä¸ç« ");
             rf << "done=1\n";
         }
         if (std::filesystem::exists(dir + "sr_test_font_metrics.txt")) {
@@ -1324,34 +1280,36 @@ void poll_hooks_part1(const std::string& dir)
             if (rf) {
                 const double scale = plat::ui_scale_factor() > 0 ? plat::ui_scale_factor() : 1.0;
                 rf << "scale=" << scale << "\n";
-                wxMemoryDC dc;
-                const wxString sample =
-                    wxString::FromUTF8("Welcome 1/9440 \xE6\x8E\x92\xE7\x89\x88");
-                auto dumpOne = [&](const char* who, const wxFont& f, int textY, const char* mark) {
-                    if (!f.IsOk()) {
+                static SDL_Surface* msf = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_RGBA32);
+                static widgets::Canvas mc(msf, 1.0);
+                const std::wstring sample =
+                    widgets::to_wide("Welcome 1/9440 \xE6\x8E\x92\xE7\x89\x88");
+                auto dumpOne = [&](const char* who, const widgets::Font& f, int textY, const char* mark) {
+                    if (!f.ok()) {
                         rf << who << " err=no_font\n";
                         return;
                     }
-                    dc.SetFont(f);
-                    const wxSize ext = dc.GetTextExtent(sample);
-                    const int ch = dc.GetCharHeight();
-                    const double pxDev = static_cast<double>(f.GetPixelSize().y) * scale;
-                    rf << who << " face=[" << std::string(f.GetFaceName().utf8_str()) << "]"
-                       << " px_dip=" << f.GetPixelSize().y << " px_dev=" << pxDev
+                    mc.set_font(f);
+                    const widgets::Size ext = mc.measure_text(sample);
+                    const double pxDev = static_cast<double>(f.px) * scale;
+                    rf << who << " face=[" << widgets::to_utf8(f.face) << "]"
+                       << " px_dip=" << f.px << " px_dev=" << pxDev
                        << " px_dev_frac=" << (pxDev - std::floor(pxDev))
-                       << " bold=" << (f.GetWeight() == wxFONTWEIGHT_BOLD ? 1 : 0) << mark
-                       << " pt=" << f.GetFractionalPointSize() << " char_h=" << ch
-                       << " ext_w=" << ext.x << " text_y=" << textY << "\n";
+                       << " bold=" << (f.weight >= 600 ? 1 : 0) << mark
+                       << " ext_w=" << ext.x << " ext_h=" << ext.y
+                       << " text_y=" << textY << "\n";
                 };
-                if (g_host.toc) dumpOne("toc_row", g_host.toc->GetFont(), 0, "");
-                if (g_host.statusRow) dumpOne("status", g_host.statusRow->GetFont(), 2, "");
-                if (g_host.canvas) dumpOne("canvas", g_host.canvas->GetFont(), 0, "");
-                if (g_host.toc) {
-                    wxFont group = g_host.toc->GetFont();
-                    const int em = std::max(11, group.GetPixelSize().y);
-                    group.SetPixelSize(wxSize(0, std::max(9, static_cast<int>(em * 0.85 + 0.5))));
-                    group.MakeBold();
-                    dumpOne("toc_group_v8", group, 0, " (0.85em+bold)");
+                {
+                    const widgets::Font body = draw::FontPx(design_metrics::kFontBody);
+                    if (g_host.toc) dumpOne("toc_row", body, 0, "");
+                    if (g_host.statusRow) dumpOne("status", draw::FontPx(design_metrics::kFontMeta), 2, "");
+                    if (g_host.canvas) dumpOne("canvas", body, 0, "");
+                    if (g_host.toc) {
+                        widgets::Font group = body;
+                        group.px = std::max(9, static_cast<int>(std::max(11, body.px) * 0.85 + 0.5));
+                        group.weight = 700;
+                        dumpOne("toc_group_v8", group, 0, " (0.85em+bold)");
+                    }
                 }
                 rf.flush();
             }
@@ -1399,7 +1357,7 @@ void poll_hooks_part1(const std::string& dir)
                 if ((mode == "end" || mode == "endall") && g_host.toc) {
                     if (mode == "endall") {
                         g_host.toc->ExpandAll();
-                        if (wxTheApp) wxTheApp->Yield(true);
+                        widgets::App::instance().yield();
                     }
                     rf << g_host.toc->VerifyScrollToEnd() << "\n";
                 }

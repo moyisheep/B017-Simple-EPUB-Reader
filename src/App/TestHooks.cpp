@@ -4,7 +4,7 @@
 #include "KeyMap.h"   // SIMP-34：键位表取证钩子按同一张表解析
 #include "FlowPlan.h"
 #include "HostImageUtil.h"
-#include "UiKit.h"          // uikit::ToU8（IME 钩子回写文本值）
+#include "Draw.h"          // draw::ToU8（IME 钩子回写文本值）
 #include "../Book/TextUtil.h"
 #include <atomic>   // 状态 dump 的采样序号（只增，让读端能判断是否读到旧文件）
 #include "../Platform/Platform.h"   // plat::ui_scale_factor：子窗口采帧按设备像素分配位图
@@ -14,13 +14,14 @@
 #include "GotoCommands.h"   // Ctrl+G 跳转条：真实输入/回车路径 + 状态断言
 #include "SettingsWindow.h"
 #include "StatsWindow.h"
-#include "UiMenuBar.h"
+#include "MenuBar.h"
 #include "../Engine/FootnoteNotes.h"
 #include "../Render/SdlBackend.h"   // render::run_text_bench：文本单价分解探针
 #include "../Render/SdlFont.h"      // take_glyph_raster_stats：首绘长帧的栅格化分段
 #include "PrelayoutTypes.h"        // g_prelaidRequested：在途预排版请求数（首绘归因）
 #include "DiagChannel.h"    // SIMP-31：命名空间化诊断通道（与文件钩子并行）
 #include "DiagCommands.h"
+#include "../Widgets/Widgets.h"
 
 #include <array>
 #include <chrono>
@@ -32,17 +33,103 @@
 #include <sstream>
 #include <functional>
 #include <thread>
-#include <wx/app.h>
-#include <wx/dcclient.h>
-#include <wx/dcmemory.h>
-#include <wx/dcscreen.h>
-#include <wx/image.h>
 
 #if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
 
-// UiMenuBar.cpp 提供：当前弹层链根/最深层窗口（MSW wxPopupWindow 不进
+// MenuBar.cpp 提供：当前弹层链根/最深层窗口（MSW wxPopupWindow 不进
 // wxTopLevelWindows，测试钩子无法枚举，只能直取）。
-wxWindow* uimenu_test_popup(bool deepest);
+widgets::Widget* uimenu_test_popup(bool deepest);
+
+
+namespace {
+
+void post_mouse(widgets::Widget* target, Uint32 type, int x, int y)
+{
+    if (!target) return;
+    SDL_Window* win = target->sdl_window();
+    if (!win) return;
+    SDL_Event ev{};
+    ev.type = type;
+    if (type == SDL_EVENT_MOUSE_MOTION) {
+        ev.motion.windowID = SDL_GetWindowID(win);
+        ev.motion.x = static_cast<float>(x + target->rect().x);
+        ev.motion.y = static_cast<float>(y + target->rect().y);
+    } else {
+        ev.button.windowID = SDL_GetWindowID(win);
+        ev.button.button = SDL_BUTTON_LEFT;
+        ev.button.down = (type == SDL_EVENT_MOUSE_BUTTON_DOWN);
+        ev.button.clicks = 1;
+        ev.button.x = static_cast<float>(x + target->rect().x);
+        ev.button.y = static_cast<float>(y + target->rect().y);
+    }
+    SDL_PushEvent(&ev);
+    widgets::App::instance().yield();
+}
+
+void post_click(widgets::Widget* target, int x, int y)
+{
+    post_mouse(target, SDL_EVENT_MOUSE_MOTION, x, y);
+    post_mouse(target, SDL_EVENT_MOUSE_BUTTON_DOWN, x, y);
+    post_mouse(target, SDL_EVENT_MOUSE_BUTTON_UP, x, y);
+}
+
+void post_dclick(widgets::Widget* target, int x, int y)
+{
+    post_mouse(target, SDL_EVENT_MOUSE_MOTION, x, y);
+    post_mouse(target, SDL_EVENT_MOUSE_BUTTON_DOWN, x, y);
+    post_mouse(target, SDL_EVENT_MOUSE_BUTTON_UP, x, y);
+    post_mouse(target, SDL_EVENT_MOUSE_BUTTON_DOWN, x, y);
+    post_mouse(target, SDL_EVENT_MOUSE_BUTTON_UP, x, y);
+}
+
+void post_key(widgets::Widget* target, SDL_Keycode key)
+{
+    if (!target) return;
+    SDL_Event ev{};
+    ev.type = SDL_EVENT_KEY_DOWN;
+    ev.key.key = key;
+    SDL_PushEvent(&ev);
+    widgets::App::instance().yield();
+}
+
+} // namespace
+
+namespace testhooks {
+
+void send_mouse(widgets::Widget* t, Uint32 type, int x, int y, bool leftDown)
+{
+    if (!t) return;
+    SDL_Event ev{};
+    ev.type = type;
+    if (type == SDL_EVENT_MOUSE_MOTION) {
+        ev.motion.windowID = SDL_GetWindowID(t->sdl_window());
+        ev.motion.x = static_cast<float>(x + t->rect().x);
+        ev.motion.y = static_cast<float>(y + t->rect().y);
+        ev.motion.state = leftDown ? SDL_BUTTON_LMASK : 0;
+    } else {
+        ev.button.windowID = SDL_GetWindowID(t->sdl_window());
+        ev.button.button = SDL_BUTTON_LEFT;
+        ev.button.down = (type == SDL_EVENT_MOUSE_BUTTON_DOWN);
+        ev.button.clicks = 1;
+        ev.button.x = static_cast<float>(x + t->rect().x);
+        ev.button.y = static_cast<float>(y + t->rect().y);
+    }
+    SDL_PushEvent(&ev);
+    widgets::App::instance().yield();
+}
+
+void send_key(widgets::Widget* t, SDL_Keycode key, unsigned mods)
+{
+    if (!t) return;
+    SDL_Event ev{};
+    ev.type = SDL_EVENT_KEY_DOWN;
+    ev.key.key = key;
+    ev.key.mod = mods;
+    SDL_PushEvent(&ev);
+    widgets::App::instance().yield();
+}
+
+} // namespace testhooks
 
 namespace ui_portable {
 
@@ -109,69 +196,51 @@ void seg_dump_all(std::ostream& os) {
     os << " frames=" << g_paintFrames.load(std::memory_order_relaxed);
 }
 
-// 查找浮层取证：父面板自绘 + 命中列表子窗分别 Blit 后合成 PNG（跨平台）。
+// 查找浮层取证：父面板自绘 + 命中列表子窗分别画到离屏表面后合成 PNG。
 bool capture_find_bar_png(const std::string& out)
 {
     if (!g_host.findBar || out.empty()) return false;
     for (int i = 0; i < 3; ++i) {
-        g_host.findBar->Refresh(false);
-        g_host.findBar->Update();
-        wxTheApp->Yield(true);
-        wxMilliSleep(30);
+        g_host.findBar->invalidate();
+        g_host.findBar->invalidate_now();
+        widgets::App::instance().yield();
+        SDL_Delay(30);
     }
-    const wxSize sz = g_host.findBar->GetClientSize();
+    const widgets::Size sz = g_host.findBar->client_size();
     if (sz.x <= 0 || sz.y <= 0) return false;
-    // 位图必须按**设备像素**分配（DIP × ui_scale）：面板内容是按 scale 绘制的，
-    // 早先按 DIP 分配只会截到左侧 1/scale，看起来像「面板被裁」，其实是捕获口径错。
-    // 24 位位图：窗口 DC 的 Blit 不提供有效 alpha，32 位捕获存 PNG 后文字会被
-    // 半透明通道吞掉（深色字在白底上几乎不可见）。
-    const double scale = std::max(0.01, g_host.findBar->GetContentScaleFactor());
+    const double scale = std::max(0.01, plat::ui_scale_factor());
     const int pw = static_cast<int>(std::ceil(sz.x * scale));
     const int ph = static_cast<int>(std::ceil(sz.y * scale));
-    wxBitmap bmp(pw, ph, 24);
-    {
-        wxMemoryDC mem(bmp);
-        {
-            wxClientDC dc(g_host.findBar);
-            // Blit 的 w/h 是**源 DIP**，内部按源 DC 的 scale 换算成设备像素。
-            mem.Blit(wxPoint(0, 0), sz, &dc, wxPoint(0, 0));
-        }
-        if (g_host.findHits && g_host.findHits->IsShown()) {
-            g_host.findHits->Refresh(false);
-            g_host.findHits->Update();
-            const wxSize ls = g_host.findHits->GetClientSize();
-            if (ls.x > 0 && ls.y > 0) {
-                wxBitmap lb(static_cast<int>(std::ceil(ls.x * scale)),
-                            static_cast<int>(std::ceil(ls.y * scale)), 24);
-                wxMemoryDC lm(lb);
-                { wxClientDC ldc(g_host.findHits); lm.Blit(wxPoint(0, 0), ls, &ldc, wxPoint(0, 0)); }
-                lm.SelectObject(wxNullBitmap);
-                const wxPoint pos = g_host.findHits->GetPosition();
-                // 目标 DC 是 1:1 设备像素位图，落点同样要乘 scale。
-                mem.DrawBitmap(lb, wxPoint(static_cast<int>(std::lround(pos.x * scale)),
-                                           static_cast<int>(std::lround(pos.y * scale))));
-            }
+    SDL_Surface* surf = SDL_CreateSurface(pw, ph, SDL_PIXELFORMAT_RGBA32);
+    if (!surf) return false;
+    widgets::Canvas c(surf, scale);
+    c.clear(SDL_Color{0, 0, 0, 255});
+    g_host.findBar->on_paint(c);
+    if (g_host.findHits && g_host.findHits->visible()) {
+        const widgets::Size ls = g_host.findHits->client_size();
+        if (ls.x > 0 && ls.y > 0) {
+            const widgets::Rect pos = g_host.findHits->rect();
+            c.translate(pos.x, pos.y);
+            g_host.findHits->on_paint(c);
+            c.translate(-pos.x, -pos.y);
         }
     }
-    // 取证三件套：分配尺寸 / 绘制范围（面板 DIP × scale）/ 墨迹包围盒。
-    // 判据：bbox 右缘贴近 pw 且内容缺失 = 真裁；pw < sz*scale = 捕获裁；
-    //       bbox 远小于 (pw,ph) 且集中在左上 = 缩放没应用。
+    c.present(surf);
+
     {
         int bx0 = pw, by0 = ph, bx1 = -1, by1 = -1;
-        {
-            wxImage img = bmp.ConvertToImage();
-            if (img.IsOk()) {
-                const unsigned char* data = img.GetData();
-                for (int y = 0; y < ph; ++y) {
-                    for (int x = 0; x < pw; ++x) {
-                        const int o = (y * pw + x) * 3;
-                        if (data[o] < 200 || data[o + 1] < 200 || data[o + 2] < 200) {
-                            if (x < bx0) bx0 = x;
-                            if (y < by0) by0 = y;
-                            if (x > bx1) bx1 = x;
-                            if (y > by1) by1 = y;
-                        }
-                    }
+        std::vector<unsigned char> rgb(static_cast<size_t>(pw) * static_cast<size_t>(ph) * 3);
+        SDL_ConvertPixels(pw, ph, surf->format, surf->pixels, surf->pitch,
+                          SDL_PIXELFORMAT_RGB24, rgb.data(), pw * 3);
+        const unsigned char* data = rgb.data();
+        for (int y = 0; y < ph; ++y) {
+            for (int x = 0; x < pw; ++x) {
+                const int o = (y * pw + x) * 3;
+                if (data[o] < 200 || data[o + 1] < 200 || data[o + 2] < 200) {
+                    if (x < bx0) bx0 = x;
+                    if (y < by0) by0 = y;
+                    if (x > bx1) bx1 = x;
+                    if (y > by1) by1 = y;
                 }
             }
         }
@@ -179,9 +248,13 @@ bool capture_find_bar_png(const std::string& out)
                      sz.x, sz.y, scale, pw, ph, bx0, by0, bx1, by1);
         std::fflush(stderr);
     }
-    return bmp.SaveFile(wxString::FromUTF8(out.c_str()), wxBITMAP_TYPE_PNG);
+    widgets::Image img(pw, ph);
+    bool ok = img.ok() && SDL_ConvertPixels(pw, ph, surf->format, surf->pixels, surf->pitch,
+                                           SDL_PIXELFORMAT_RGB24, img.data(), pw * 3);
+    SDL_DestroySurface(surf);
+    if (ok) ok = img.save_png(out);
+    return ok;
 }
-
 
 // ---- moved from wx_portable_host.cpp line 5766 ----
 static void poll_test_hooks_body();
@@ -315,16 +388,10 @@ bool footnote_click_anchor(const litehtml::element::ptr& hit, int* out_x = nullp
     const sel::ViewMapping vm = current_view_mapping();
     const sel::Point cp = sel::doc_to_client(pos.x + pos.width / 2,
                                              pos.y + pos.height / 2, vm);
-    const wxPoint at(static_cast<int>(cp.x), static_cast<int>(cp.y));
+    const widgets::Point at(static_cast<int>(cp.x), static_cast<int>(cp.y));
     if (out_x) *out_x = at.x;
     if (out_y) *out_y = at.y;
-    auto* h = g_host.canvas->GetEventHandler();
-    wxMouseEvent mv(wxEVT_MOTION); mv.SetPosition(at);
-    h->ProcessEvent(mv);
-    wxMouseEvent down(wxEVT_LEFT_DOWN); down.SetPosition(at);
-    h->ProcessEvent(down);
-    wxMouseEvent up(wxEVT_LEFT_UP); up.SetPosition(at);
-    h->ProcessEvent(up);
+    post_click(g_host.canvas, at.x, at.y);
     return true;
 }
 
@@ -341,7 +408,7 @@ void footnote_log(std::ostream& os, const std::string& label, const char* extra 
     const bool has_popup = footnoteui::popup_metrics(pw, ph, px, py);
     if (has_popup) os << " popupRect=" << px << "," << py << "," << pw << "," << ph;
     if (g_host.canvas) {
-        const wxPoint origin = g_host.canvas->GetScreenPosition();
+        const widgets::Point origin(g_host.canvas->rect().x, g_host.canvas->rect().y);
         os << " canvasOrig=" << origin.x << "," << origin.y;
         if (has_popup) {
             // 合成截图用：浮层相对画布左上的 DIP 偏移（画布 PNG 按 DIP 分配）。
@@ -350,7 +417,7 @@ void footnote_log(std::ostream& os, const std::string& label, const char* extra 
                << "," << static_cast<int>((py - origin.y) / scale);
         }
     }
-    wxWindow* focus = wxWindow::FindFocus();
+    widgets::Widget* focus = widgets::Widget::focus_widget();
     os << " focus=" << (focus == g_host.canvas ? "canvas" : (focus ? "other" : "none"));
     if (extra) os << " " << extra;
     os << "\n";
@@ -475,12 +542,10 @@ void footnote_script_step(const std::string& dir) {
     if (cmd == "esc") {
         std::string label;
         iss >> label;
-        wxWindow* focus = wxWindow::FindFocus();
+        widgets::Widget* focus = widgets::Widget::focus_widget();
         bool sent = false;
         if (focus) {
-            wxKeyEvent ev(wxEVT_CHAR_HOOK, WXK_ESCAPE);
-            ev.SetEventObject(focus);
-            focus->GetEventHandler()->ProcessEvent(ev);
+            post_key(focus, SDLK_ESCAPE);
             sent = true;
         }
         footnote_log(os, "esc " + label + (sent ? " sent" : " nobody"));
@@ -492,11 +557,7 @@ void footnote_script_step(const std::string& dir) {
         iss >> x >> y >> label;
         bool sent = false;
         if (g_host.canvas) {
-            auto* h = g_host.canvas->GetEventHandler();
-            wxMouseEvent down(wxEVT_LEFT_DOWN); down.SetPosition(wxPoint(x, y));
-            h->ProcessEvent(down);
-            wxMouseEvent up(wxEVT_LEFT_UP); up.SetPosition(wxPoint(x, y));
-            h->ProcessEvent(up);
+            post_click(g_host.canvas, x, y);
             sent = true;
         }
         footnote_log(os, "outside " + label + (sent ? " ok" : " miss"));
@@ -564,7 +625,7 @@ std::vector<std::uint8_t> imgview_synth(int w, int h) {
 }
 
 std::string imgview_state_line() {
-    wxWindow* focus = wxWindow::FindFocus();
+    widgets::Widget* focus = widgets::Widget::focus_widget();
     const char* focusName = imgview::has_focus() ? "viewer"
                             : (focus == g_host.canvas ? "canvas" : (focus ? "other" : "none"));
     imgview::State st;
@@ -661,15 +722,12 @@ void imgview_script_step(const std::string& dir) {
         return;
     }
     if (cmd == "page_next") {
-        // 走真实键盘翻页（WXK_PAGEDOWN → 画布 KEY_DOWN handler）。
+        // 走真实键盘翻页（SDLK_PAGEDOWN → 画布 KEY_DOWN handler）。
         int n = 1;
         iss >> n;
         for (int i = 0; i < n; ++i) {
             if (!g_host.canvas) break;
-            wxKeyEvent ev(wxEVT_KEY_DOWN, WXK_PAGEDOWN);
-            ev.SetEventObject(g_host.canvas);
-            g_host.canvas->ProcessEvent(ev);
-            if (wxTheApp) wxTheApp->Yield(true);
+            post_key(g_host.canvas, SDLK_PAGEDOWN);
         }
         log_state("page_next " + std::to_string(n), true);
         return;
@@ -683,12 +741,12 @@ void imgview_script_step(const std::string& dir) {
             if (std::sscanf(what.c_str() + 6, "%dx%d", &w, &h) == 2 && w > 0 && h > 0 &&
                 g_host.canvas) {
                 ok = imgview::open(imgview_synth(w, h), w, h, g_host.canvas, [] {
-                    if (g_host.canvas) g_host.canvas->SetFocus();
+                    if (g_host.canvas) g_host.canvas->set_focus();
                 });
             }
         } else {
             ok = imgview::open_from_cache(what, [] {
-                if (g_host.canvas) g_host.canvas->SetFocus();
+                if (g_host.canvas) g_host.canvas->set_focus();
             });
         }
         log_state("open " + what, ok);
@@ -720,20 +778,19 @@ void imgview_script_step(const std::string& dir) {
         std::string k;
         iss >> k;
         int code = 0;
-        if (k == "esc") code = WXK_ESCAPE;
+        if (k == "esc") code = SDLK_ESCAPE;
         else if (k == "plus") code = '+';
         else if (k == "minus") code = '-';
-        else if (k == "left") code = WXK_LEFT;
-        else if (k == "right") code = WXK_RIGHT;
-        else if (k == "up") code = WXK_UP;
-        else if (k == "down") code = WXK_DOWN;
+        else if (k == "left") code = SDLK_LEFT;
+        else if (k == "right") code = SDLK_RIGHT;
+        else if (k == "up") code = SDLK_UP;
+        else if (k == "down") code = SDLK_DOWN;
         bool sent = false;
         if (code) {
-            wxWindow* focus = wxWindow::FindFocus();
+            widgets::Widget* focus = widgets::Widget::focus_widget();
             if (focus) {
-                wxKeyEvent ev(wxEVT_CHAR_HOOK, code);   // 走真实 char-hook 链路
-                ev.SetEventObject(focus);
-                sent = focus->GetEventHandler()->ProcessEvent(ev);
+                post_key(focus, code);
+                sent = true;
             }
         }
         log_state("key " + k, sent);
@@ -763,10 +820,7 @@ void imgview_script_step(const std::string& dir) {
                                                      current_view_mapping());
             atX = static_cast<int>(cp.x);
             atY = static_cast<int>(cp.y);
-            auto* h = g_host.canvas->GetEventHandler();
-            wxMouseEvent mv(wxEVT_MOTION); mv.SetPosition(wxPoint(atX, atY)); h->ProcessEvent(mv);
-            wxMouseEvent down(wxEVT_LEFT_DOWN); down.SetPosition(wxPoint(atX, atY)); h->ProcessEvent(down);
-            wxMouseEvent up(wxEVT_LEFT_UP); up.SetPosition(wxPoint(atX, atY)); h->ProcessEvent(up);
+            post_click(g_host.canvas, atX, atY);
             sent = true;
         }
         os << "click_img " << needle << (sent ? " ok" : " miss") << " at=" << atX << "," << atY
@@ -820,19 +874,11 @@ void imgview_script_step(const std::string& dir) {
             std::snprintf(rect, sizeof(rect), "%d,%d-%d,%d", static_cast<int>(a.x),
                           static_cast<int>(a.y), static_cast<int>(b.x), static_cast<int>(b.y));
             if (via == "canvas") {
-                auto* h = g_host.canvas->GetEventHandler();
-                wxMouseEvent down(wxEVT_LEFT_DOWN);
-                down.SetPosition(wxPoint(cx, cy));
-                down.SetEventObject(g_host.canvas);
-                h->ProcessEvent(down);
-                wxMouseEvent up(wxEVT_LEFT_UP);
-                up.SetPosition(wxPoint(cx, cy));
-                up.SetEventObject(g_host.canvas);
-                h->ProcessEvent(up);
+                post_click(g_host.canvas, cx, cy);
             } else if (via == "double") {
-                plat::probe_dclick_at(g_host.canvas, cx, cy);
+                post_dclick(g_host.canvas, cx, cy);
             } else {
-                plat::probe_click_at(g_host.canvas, cx, cy);
+                post_click(g_host.canvas, cx, cy);
             }
             sent = true;
         }
@@ -846,26 +892,18 @@ void imgview_script_step(const std::string& dir) {
         // 走平台真实命中测试派发（SIMP-38）：与真实鼠标只差 SDL 事件解析。
         int x = 0, y = 0;
         iss >> x >> y;
-        plat::probe_click_at(g_host.canvas, x, y);
+        post_click(g_host.canvas, x, y);
         log_state("platform_click " + std::to_string(x) + "," + std::to_string(y), true);
         return;
     }
     if (cmd == "click" || cmd == "click_view") {
         int x = 0, y = 0;
         iss >> x >> y;
-        wxWindow* target = g_host.canvas;
-        if (cmd == "click_view") target = imgview::has_focus() ? wxWindow::FindFocus() : nullptr;
+        widgets::Widget* target = g_host.canvas;
+        if (cmd == "click_view") target = imgview::has_focus() ? widgets::Widget::focus_widget() : nullptr;
         bool sent = false;
         if (target) {
-            auto* h = target->GetEventHandler();
-            wxMouseEvent down(wxEVT_LEFT_DOWN);
-            down.SetPosition(wxPoint(x, y));
-            down.SetEventObject(target);
-            h->ProcessEvent(down);
-            wxMouseEvent up(wxEVT_LEFT_UP);
-            up.SetPosition(wxPoint(x, y));
-            up.SetEventObject(target);
-            h->ProcessEvent(up);
+            post_click(target, x, y);
             sent = true;
         }
         log_state(cmd, sent);
@@ -898,11 +936,11 @@ void imgview_script_step(const std::string& dir) {
             ok = imgview::save_surface_png(out);
         } else if (dirReady && g_host.canvas) {
             for (int i = 0; i < 2; ++i) {
-                g_host.canvas->Refresh(false);
-                g_host.canvas->Update();
-                if (wxTheApp) wxTheApp->Yield(true);
+                g_host.canvas->invalidate();
+                g_host.canvas->invalidate_now();
+                widgets::App::instance().yield();
             }
-            ok = plat::dump_window_png(g_host.canvas, out);
+            ok = draw::DumpWindowPng(g_host.canvas, out);
         }
         os << "winpng " << name << (ok ? " ok" : " miss") << " dir=" << (dirReady ? 1 : 0)
            << " err=" << (dirReady ? std::string("-") : shotErr) << " out=" << out << " "

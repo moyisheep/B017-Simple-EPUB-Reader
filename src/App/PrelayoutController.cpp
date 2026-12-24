@@ -15,7 +15,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
-#include <wx/app.h>
+#include "../Widgets/Widgets.h"
 
 namespace ui_portable {
 
@@ -291,9 +291,7 @@ private:
             }
             g_workerLayoutCount.fetch_add(1, std::memory_order_relaxed);
             if (token.cancelled()) return;   // 宿主关停：结果不再回投
-            if (wxTheApp) {
-                wxTheApp->CallAfter([res] { prelayout_on_ready(res); });
-            }
+            widgets::App::instance().post([res] { prelayout_on_ready(res); });
     }
 };
 
@@ -515,7 +513,7 @@ void prelayout_refresh_context() {
     const uint64_t key = metrics_typography_hash(layoutW) ^ modeKey;
     if (g_plCtx && g_plCtx->book == g_host.active->book && g_plCtx->key == key) return;
 
-    const wxSize sz = g_host.canvas->GetClientSize();
+    const widgets::Size sz = g_host.canvas->client_size();
     // worker 模板要在 UI 线程建一份（字体上下文 + 容器），冷开时这是一笔真实开销。
     const bool traceCtx = open_trace_on();
     auto tCtx = std::chrono::steady_clock::now();
@@ -533,7 +531,7 @@ void prelayout_refresh_context() {
     ctx->target = std::make_shared<NullRenderTarget>();
     ctx->templ = std::make_shared<PortableContainer>(
         ctx->metrics.get(), ctx->target.get(),
-        std::max(1, sz.GetWidth()), std::max(1, sz.GetHeight()));
+        std::max(1, sz.width), std::max(1, sz.height));
     ctx->templ->set_book(g_host.active->book);
     ctx->templ->mirror_context_from(*g_host.active->container);
     ctx->font_size = g_cfg.font_size;
@@ -551,8 +549,8 @@ void prelayout_refresh_context() {
         open_trace_line("[open] pl_ctx metrics=" + ms(ctxMetricsMs) +
                         " container=" + ms(ctxContainerMs));
     }
-    ctx->vw = std::max(1, sz.GetWidth());
-    ctx->vh = std::max(1, sz.GetHeight());
+    ctx->vw = std::max(1, sz.width);
+    ctx->vh = std::max(1, sz.height);
     ctx->layout_w = layoutW;
     ctx->key = key;
     g_plCtx = std::move(ctx);
@@ -605,9 +603,9 @@ bool prelayout_submit_spine(int spine, bool jump) {
 // user CSS；预处理 + createFromString + render 全部后台完成，回投后采纳。
 void request_current_chapter_worker() {
     if (!g_host.active->book || !g_host.canvas) return;
-    const wxSize sz = g_host.canvas->GetClientSize();
-    const int w = std::max(1, sz.GetWidth());
-    const int h = std::max(1, sz.GetHeight());
+    const widgets::Size sz = g_host.canvas->client_size();
+    const int w = std::max(1, sz.width);
+    const int h = std::max(1, sz.height);
     // 首章派发的各步耗时（冷开时 ensure_render_objects 与 pl_ctx 都在 UI 线程上）。
     const bool traceCur = open_trace_on();
     auto tCur = std::chrono::steady_clock::now();
@@ -700,7 +698,7 @@ void request_current_chapter_worker() {
     // 带待应用片段（目录/跨章锚点）时先保持旧帧，采纳时一次性落到锚点；
     // 此处若刷新会先显示 scroll 位置（常见为章首），形成“先跳章首再跳锚点”。
     if (g_host.active->pendingFragment.empty() && g_host.canvas)
-        g_host.canvas->Refresh(false);
+        g_host.canvas->invalidate();
 }
 
 // 采纳 worker 当前章：恢复锚点/命中/片段后只刷新绘制，不做任何 UI 排版。
@@ -783,7 +781,7 @@ bool prelayout_adopt_current(std::shared_ptr<PrelaidDoc> res) {
     // 必须在 Refresh 之前闭合，否则本次出图会被判成「旧内容」而丢掉首帧。
     open_trace_layout_done();
     open_first_frame_content_ready();
-    if (g_host.canvas) g_host.canvas->Refresh(false);
+    if (g_host.canvas) g_host.canvas->invalidate();
     // 首帧优先：状态栏/阅读特性同步会把首帧往后推（实测 124-143 ms）。
     // 它们只影响状态栏与饰并，不影响正文；开书等首帧期间改成首帧画完再补。
     // 取证开关（默认关，风格同 SR_TEST_NO_CSS_CACHE）：SR_NO_F1=1 退回「首帧前同步
@@ -805,8 +803,8 @@ bool prelayout_adopt_current(std::shared_ptr<PrelaidDoc> res) {
             }
         };
         const bool noF1 = std::getenv("SR_NO_F1") != nullptr;
-        if (!noF1 && open_first_frame_pending() && wxTheApp) {
-            wxTheApp->CallAfter([runStatus] { runStatus("after-paint"); });
+        if (!noF1 && open_first_frame_pending()) {
+            widgets::App::instance().post([runStatus] { runStatus("after-paint"); });
         } else {
             runStatus("before-paint");
         }
@@ -841,7 +839,7 @@ void prelayout_install_neighbor(int spine) {
         g_prelaidAlive.push_back(std::move(res));
         prelayout_trim_caches();
         // 邻章就绪后必须重绘：否则屏上仍是旧帧（空白带）。
-        if (g_host.canvas) g_host.canvas->Refresh(false);
+        if (g_host.canvas) g_host.canvas->invalidate();
         // 之前因邻章未就绪而挂起的全局目标可以继续推进。
         stream_apply_pending();
         return;
@@ -869,7 +867,7 @@ void prelayout_install_neighbor(int spine) {
     prelayout_trim_caches();
     // 邻章就绪后必须重绘：带缓存会按邻章快照失配，但没有事件会主动触发下一次
     // 绘制；不刷新则“邻章 pending 时烘出的空白带”会一直贴在屏上。
-    if (g_host.canvas) g_host.canvas->Refresh(false);
+    if (g_host.canvas) g_host.canvas->invalidate();
 }
 
 // 采纳 worker 文档为当前章：零 createFromString/render；只替换指针与状态。
@@ -910,7 +908,7 @@ bool prelayout_adopt_main(std::shared_ptr<PrelaidDoc> res, float local) {
     stream_request_window();
     prelayout_trim_caches();
     sync_nav();
-    if (g_host.canvas) g_host.canvas->Refresh(false);
+    if (g_host.canvas) g_host.canvas->invalidate();
     // 远跳实测回投后按全局目标二次校正（误差收敛；最多 3 次）。
     jump_maybe_refine();
     return true;
@@ -950,7 +948,7 @@ bool prelayout_try_adopt_paged(int spine) {
     prelayout_submit_spine(spine + 1, false);
     prelayout_submit_spine(spine - 1, false);
     sync_nav();
-    if (g_host.canvas) g_host.canvas->Refresh(false);
+    if (g_host.canvas) g_host.canvas->invalidate();
     reading_features_sync();
     update_status_context();
     return true;
@@ -1029,7 +1027,7 @@ void prelayout_on_ready(std::shared_ptr<PrelaidDoc> res) {
         g_prelaidDocs[spine] = std::move(res);
         prelayout_install_neighbor(spine);
         sync_nav();
-        if (g_host.canvas) g_host.canvas->Refresh(false);
+        if (g_host.canvas) g_host.canvas->invalidate();
         return;
     }
     // 分页文本书：只入缓存等翻章采纳；其余离位章节同样缓存后裁剪。

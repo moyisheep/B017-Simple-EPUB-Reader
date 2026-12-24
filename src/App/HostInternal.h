@@ -1,5 +1,5 @@
 #pragma once
-// A1：HostInternal.h 瘦身为「胶水聚合头」——类型定义已拆入 5 个子头文件，
+// A1：HostInternal.height 瘦身为「胶水聚合头」——类型定义已拆入 5 个子头文件，
 // 本文件仅保留 #include 聚合 + 跨模块自由函数声明。
 // 子头文件可独立 include（各自带 namespace ui_portable 包裹），
 // 需要完整旧接口的 TU 仍可只 include 本文件。
@@ -37,8 +37,10 @@
 #include "StatusBarView.h"             // 状态栏 v3 自绘行（HostState.statusRow）
 #include "TocListView.h"
 #include "HomePanel.h"                 // 主页自绘面板（v5 版式）
+#include "../Widgets/Widgets.h"
+#include "Draw.h"                  // draw::TextSink / FocusRing / Format
 #include "TabStripView.h"          // 自绘标签条（HostState.tabStrip）
-#include "UiScrollBar.h"           // 自绘滚动条（细轨圆角，不抢焦点）
+#include "ScrollBar.h"           // 自绘滚动条（细轨圆角，不抢焦点）
 #include "../Render/ReadingLayout.h"   // E1：F8/F6/F18/F5 中性布局/状态模块（零 wx 依赖）
 #include "BookSessionState.h"          // B-3：单本书会话状态聚合快照（零 wx 依赖）
 #include "ScrollMetrics.h"             // 方案 C 阶段 2：全书章节高度索引/虚拟滚动条
@@ -56,41 +58,7 @@
 #include <mutex>
 #include <thread>
 
-#include <wx/splitter.h>
-#include <wx/dcclient.h>
-#include <wx/dcmemory.h>
-#include <wx/image.h>
-#include <wx/bitmap.h>
-#include <wx/dnd.h>       // batch17：wxFileDropTarget（拖放打开）
-#include <wx/frame.h>     // batch17：open_book 成功后沿父链更新窗口标题
-#include <wx/simplebook.h>  // 自绘标签条：无原生页签的内容页容器
-#include <wx/panel.h>
-#include <wx/sizer.h>
-#include <wx/filename.h>
 // B5：Linux 宿主主体交互 UI 件
-#include <wx/button.h>
-#include <wx/checkbox.h>
-#include <wx/choice.h>
-#include <wx/clipbrd.h>
-#include <wx/dataobj.h>
-#include <wx/dialog.h>
-#include <wx/filepicker.h>
-#include <wx/filedlg.h>
-#include <wx/font.h>
-#include <wx/fontenum.h>
-#include <wx/listbox.h>
-#include <wx/msgdlg.h>
-#include <wx/popupwin.h>
-#include <wx/settings.h>
-#include <wx/slider.h>
-#include <wx/spinctrl.h>
-#include <wx/statbmp.h>
-#include <wx/statbox.h>
-#include <wx/stattext.h>
-#include <wx/textctrl.h>
-#include <wx/timer.h>
-#include <wx/menu.h>
-#include <wx/scrolbar.h>
 
 #include <algorithm>
 #include <array>
@@ -152,8 +120,8 @@ using lang::tr;
 // ---- internal free-function declarations (shared across modules) ----
 bool night_remap_on();
 std::string css_escape(const std::string& s);
-wxString tr_label(const char* key);
-wxColor rgba8(const ColorRGBA8& c);
+std::wstring tr_label(const char* key);
+widgets::Color rgba8(const ColorRGBA8& c);
 std::string settings_dir();
 bool looks_like_font(const std::string& href);
 void cleanup_legacy_font_cache();
@@ -164,7 +132,7 @@ std::string escape_html(const std::string& s);
 std::string url_encode(const std::string& s);
 int hex_nibble(char c);
 std::string url_decode(const std::string& s);
-wxColor blend_rgba(const ColorRGBA8& a, const ColorRGBA8& b, int pct);
+widgets::Color blend_rgba(const ColorRGBA8& a, const ColorRGBA8& b, int pct);
 bool localtime_port(time_t t, struct tm& out);
 int64_t stats_now_us();
 int64_t stats_day_num(int64_t us);
@@ -187,7 +155,7 @@ std::string compose_error_html(int errorKind, const std::string& msg);   // B6�
 // 结构化版：错误码/失败阶段/涉及文件/技术细节进错误页；无结构化字段时内部退回上面那个重载。
 std::string compose_error_html(const notify::LoadFailureInfo& failure);
 std::string compose_empty_chapter_html();   // P2-a：本章无内容显式提示（旧 HTML 模板，仅测试钩子对照用）
-// 自绘提示页（错误页=1 / 空章页=2，见 NoticePage.h）：设置整页状态并量版式。
+// 自绘提示页（错误页=1 / 空章页=2，见 NoticePage.height）：设置整页状态并量版式。
 void show_notice_page(int kind, const notify::LoadFailureInfo& failure);
 // HtmlWindow 展示页（方案 C）：面板内复用 HtmlPanelWx，sr:// 链接在面板内处理。
 void show_about_page();       // 关于页（菜单 IDM_PORT_ABOUT）
@@ -275,7 +243,7 @@ void run_timer_guarded(const char* timer_name, F&& fn)
 }
 void on_record_tick();
 void on_flush_tick();
-sel::Point doc_point_from_client(const wxMouseEvent& e);
+sel::Point doc_point_from_client(const SDL_Event& e);
 // F6 流式双栏连续：线性映射无法表达两列错位切片，这两个入口按行/列换算；
 // 其他模式与 client_to_doc/doc_to_client 等价。
 sel::Point doc_point_at_client(float cx, float cy);
@@ -288,7 +256,7 @@ sel::Point doc_point_to_client(float dx, float dy);
 void clear_selection();
 void esc_clear_selection();
 // SIMP-34：wx 键码 → 中性码（键位表的边界翻译；测试钩子与键位处理器同源）。
-int keymap_neutral_key(int wxKey);
+int keymap_neutral_key(SDL_Keycode key);
 std::string basename_of(const std::string& p);
 bool scroll_to_fragment(const std::string& fragment);
 bool fragment_y(const std::string& fragment, float& y_out);              // S5：片段锚点 → 章内 y
@@ -320,14 +288,14 @@ const std::vector<sel::Rect>& selection_hit_rects();
 // 像素，字墨保持正文色）。绘制与取证钩子共用这一份，别各写一套。
 ColorRGBA8 selection_fill_color();
 // P1：把基帧（无高亮）按当前选区缓存矩形叠加高亮到 wxImage（物理像素，alpha 混合）。
-void blend_selection_highlight(wxImage& frame, float dsf);
+void blend_selection_highlight(widgets::Image& frame, float dsf);
 // 只混合落在 clipPhys（物理像素，画布客户区坐标）内的部分；nullptr = 全帧（语义同上一行）。
-void blend_selection_highlight_clip(wxImage& frame, float dsf, const wxRect* clipPhys);
+void blend_selection_highlight_clip(widgets::Image& frame, float dsf, const widgets::Rect* clipPhys);
 // v7：搜索命中的正文高亮。走与选区同一条混合通道，只换颜色与区间来源：
 // find_hit_highlight_active() 判断当前是否有可画的命中（同章、文本索引就绪），
 // blend_find_hit_highlight() 把 accent_soft 叠到基帧上（不改排版、只改像素）。
 bool find_hit_highlight_active();
-void blend_find_hit_highlight(wxImage& frame, float dsf);
+void blend_find_hit_highlight(widgets::Image& frame, float dsf);
 // litehtml 自带 word 级选区（document::allow_selection）。阅读器的选区是自研的字符级模型，
 // 每个文档建档后一律关掉：① 不让两套状态机同时跑（上游每次按下都会 walk 词表建一份选区）；
 // ② 若书的 CSS 里出现 ::selection，上游会把高亮画进正文栅格，与本应用的叠加式高亮叠成两层。
@@ -434,7 +402,7 @@ bool paint_flow_spread(int w, int h);
 bool paint_vertical_reading(int w, int h);
 void advance_spine_forward();        // F8 边界安全衔接下一章
 void render_current_chapter();
-void on_paint(wxPaintEvent&);
+void on_paint(widgets::Canvas& c);
 // 滚动取证环（SR_TRACE_RING=1，纯旁路）：type 0=动画帧 1=整帧绘制 2=条带绘制 3=注入点击。
 void scroll_trace_record(int type, float scroll, int a1 = 0, int a2 = 0);
 // 落点取证（SR_ARRIVE_DBG=1，只读）：末段每帧的落点/吸附/carry/帧后位置。
@@ -444,17 +412,19 @@ void scroll_trace_dump(const std::string& dir);
 void register_portable_contract();
 std::string tip_normalize_ws(const std::string& in);
 void hide_tooltip();
+// 提示浮层（NavSelection.cpp 的 TooltipWindow）。
+widgets::Widget* make_tooltip_window();
 // 取证：浮层真正从隐藏变显示的累计次数（已显示时的重复 Show 不计）。
 int tooltip_show_count();
 void tooltip_show_count_reset();
 void show_tooltip_now();
-void schedule_tooltip(const std::string& text, const wxPoint& pos, int delayMs = -1);
+void schedule_tooltip(const std::string& text, const widgets::Point& pos, int delayMs = -1);
 // 锚点就地预览的缓存计数器（进状态 dump，用来证明 DOM 查询被压掉了）。
 int hover_text_cache_hit();
 int hover_text_cache_miss();
 int hover_text_select_one_calls();
-void hover_anchor_el(const litehtml::element::ptr& el, const wxPoint& pos);
-void hover_image_el(const litehtml::element::ptr& el, const wxPoint& pos);
+void hover_anchor_el(const litehtml::element::ptr& el, const widgets::Point& pos);
+void hover_image_el(const litehtml::element::ptr& el, const widgets::Point& pos);
 void hover_leave();
 litehtml::element::ptr ri_find_target(const std::shared_ptr<litehtml::render_item>& ri, int x, int y);
 std::uint64_t ri_find_target_call_count();   // P2-4：全树命中遍历计数（诊断）
@@ -497,7 +467,7 @@ void update_status_context();
 // 帧率采样监控启停（壳层 framerate_timer 钩子 / 启动按配置恢复）。
 void set_frame_rate_monitoring(bool enabled);
 void sync_vscroll();
-wxFrame* parent_frame();
+widgets::Widget* parent_frame();
 void write_test_snapshot();
 // C1：test_hooks 模块所需内部助手（原 HostContract.cpp 文件级 static）。
 std::string fs_parent_u8(const std::string& p);
@@ -519,7 +489,7 @@ float cont_prev_height();
 litehtml::document* ensure_cont_prev_doc(int spine, float& out_height);
 litehtml::document* ensure_cont_next_doc(int spine, float& out_height);
 litehtml::document* stream_unit_doc(int spine, float& out_height);
-bool unit_cache_try_present(wxDC& dc, int w, int h, int w_phys, int h_phys, float dsf);
+bool unit_cache_try_present(widgets::Canvas& dc, int w, int h, int w_phys, int h_phys, float dsf);
 void unit_raster_invalidate();
 // P3 跨页连续（SpreadStack）：单元 = 行。
 bool spread_units_active();
@@ -726,7 +696,7 @@ void text_prefetch_neighbors();
 // SIMP-39 阶段四 D 块：绘制/落屏层（HostPaint.cpp）与 HostContract.cpp 共用。
 // flush_selection_pending 原在匿名命名空间内（倦选区与绘制都调用），定义已移到 ui_portable 作用域。
 void flush_selection_pending(bool force);
-// 跨页帧分段计时：SegStat 定义在 PrelayoutTypes.h，实例定义在 HostContract.cpp。
+// 跨页帧分段计时：SegStat 定义在 PrelayoutTypes.height，实例定义在 HostContract.cpp。
 extern SegStat g_segStrip;
 
 // SIMP-39 阶段四 D 块：绘制层计数器（定义在 HostContract.cpp，绘制与统计两边读写）。

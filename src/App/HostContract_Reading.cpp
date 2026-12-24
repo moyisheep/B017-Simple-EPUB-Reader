@@ -138,14 +138,14 @@ void autoscroll_sync() {
     const bool want = g_cfg.autoscroll_px > 0 && g_host.active->book && !g_host.active->homeActive;
     g_host.active->autoScroll.set_speed_px_per_sec(static_cast<float>(g_cfg.autoscroll_px));
     g_host.active->autoScroll.set_enabled(want);
-    if (want && !g_host.autoScrollTimer->IsRunning()) g_host.autoScrollTimer->Start(16);
-    if (!want && g_host.autoScrollTimer->IsRunning()) g_host.autoScrollTimer->Stop();
+    if (want && !g_host.autoScrollTimer->running()) g_host.autoScrollTimer->start(16);
+    if (!want && g_host.autoScrollTimer->running()) g_host.autoScrollTimer->stop();
 }
 
 void autoscroll_note_interaction() {
     if (g_host.active->autoScroll.enabled())
         g_host.active->autoScroll.note_interaction(
-            static_cast<int64_t>(wxGetLocalTimeMillis().GetValue()));
+            static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()));
 }
 
 void advance_spine_forward() {
@@ -159,7 +159,7 @@ void advance_spine_forward() {
     } else {
         // 末章到底：停止定时器（不回写 g_cfg，用户再次开启仍可）。
         g_host.active->autoScroll.set_enabled(false);
-        if (g_host.autoScrollTimer) g_host.autoScrollTimer->Stop();
+        if (g_host.autoScrollTimer) g_host.autoScrollTimer->stop();
     }
 }
 
@@ -171,10 +171,10 @@ void autoscroll_on_timer() {
     }
     static int64_t s_lastMs = 0;
     static int64_t s_lastPageMs = 0;
-    const int64_t now = static_cast<int64_t>(wxGetLocalTimeMillis().GetValue());
+    const int64_t now = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
     const double dt = s_lastMs > 0 ? (now - s_lastMs) / 1000.0 : 0.016;
     s_lastMs = now;
-    const int vhPx = std::max(1, g_host.canvas->GetClientSize().GetHeight());
+    const int vhPx = std::max(1, g_host.canvas->client_size().y);
     // 漫画/图像序列书按物理 px；分页文本书与连续模式同口径 vh_doc=h/zoom。
     const bool vhPhysical = reading_comic_spread_active();
     const double vh = vhPhysical ? static_cast<double>(vhPx)
@@ -240,7 +240,7 @@ void spread_nav(int delta) {
         g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;
         g_recorder->m_book_record.lastOffset = 0;
     }
-    g_host.canvas->Refresh(false);
+    g_host.canvas->invalidate();
     sync_nav();
 }
 
@@ -706,11 +706,11 @@ static bool paint_doc_row_stream(int w, int h) {
         const float top = static_cast<float>(a->bookMetrics.prefix(row) - g);
         for (int i = 0; i < cnt; ++i) {
             const auto& sl = lay.slots[i];
-            if (!docs[i] || sl.w <= 0.0f || sl.h <= 0.0f) continue;
-            const float scale = std::min(sl.w / dw[i], sl.h / dh[i]);
+            if (!docs[i] || sl.width <= 0.0f || sl.height <= 0.0f) continue;
+            const float scale = std::min(sl.width / dw[i], sl.height / dh[i]);
             if (scale <= 0.0f) continue;
-            const float dx = sl.x + (sl.w - dw[i] * scale) * 0.5f;
-            const float dy = top + sl.y + (sl.h - dh[i] * scale) * 0.5f;
+            const float dx = sl.x + (sl.width - dw[i] * scale) * 0.5f;
+            const float dy = top + sl.y + (sl.height - dh[i] * scale) * 0.5f;
             a->target->set_transform_scale(scale, scale, 0.0f, 0.0f);
             // clip 与 draw 的 x/y 同处平移后坐标：litehtml 用 bounds+(x,y) 与 clip 相交裁剔除，
             // 传文档本地 {0,0,dw,dh} 会把右槽（x 偏移 > 文档宽）整页裁掉。
@@ -830,7 +830,7 @@ bool paint_comic_spread(int w, int h) {
         ensure_slot(static_cast<int>(i), s.page);
         if (g_host.active->spreadCacheRgba[i].empty()) continue;
         g_host.active->target->draw_image_rgba(
-            s.x, s.y, s.w, s.h, g_host.active->spreadCacheRgba[i].data(),
+            s.x, s.y, s.width, s.height, g_host.active->spreadCacheRgba[i].data(),
             static_cast<std::size_t>(g_host.active->spreadCacheW[i]) * 4,
             g_host.active->spreadCacheH[i], render::ScaleContext::SpreadSlot);
     }
@@ -993,11 +993,11 @@ bool paint_fxl_spread(int w, int h) {
         if (s.page < 0) continue;
         litehtml::document* d = (s.page == cur) ? g_host.active->doc.get() : ensure_other(s.page);
         if (!d) continue;
-        const float scale = std::min(s.w / pw, s.h / ph);
+        const float scale = std::min(s.width / pw, s.height / ph);
         if (scale <= 0.0f) continue;
         const float dw = pw * scale, dh = ph * scale;
-        const float dx = s.x + (s.w - dw) * 0.5f;
-        const float dy = s.y + (s.h - dh) * 0.5f;
+        const float dx = s.x + (s.width - dw) * 0.5f;
+        const float dy = s.y + (s.height - dh) * 0.5f;
         // 变换以原点为中心缩放；draw 的 x/y 为文档坐标，除以 scale 换算到槽位偏移。
         g_host.active->target->set_transform_scale(scale, scale, 0.0f, 0.0f);
         // clip 需与 draw 平移同坐标系（litehtml 以 bounds+(x,y) 相交剔除），
@@ -1016,8 +1016,8 @@ bool spread_selection_segs(std::vector<SpreadSelSeg>& out)
 {
     out.clear();
     if (!g_host.canvas || !g_host.active->book || g_host.active->homeActive || !g_host.active->doc) return false;
-    const int w = std::max(1, g_host.canvas->GetClientSize().GetWidth());
-    const int h = std::max(1, g_host.canvas->GetClientSize().GetHeight());
+    const int w = std::max(1, g_host.canvas->client_size().x);
+    const int h = std::max(1, g_host.canvas->client_size().y);
 
     if (reading_flow_spread_active()) {
         const bool rtl = g_host.active->book->is_rtl_spine();
@@ -1051,10 +1051,10 @@ bool spread_selection_segs(std::vector<SpreadSelSeg>& out)
             litehtml::document* d = (s.page == cur)
                 ? g_host.active->doc.get() : g_host.active->fxlDocOther.get();
             if (!d) continue;
-            const float scale = std::min(s.w / pw, s.h / ph);
+            const float scale = std::min(s.width / pw, s.height / ph);
             if (scale <= 0.0f) continue;
-            const float dx = s.x + (s.w - pw * scale) * 0.5f;
-            const float dy = s.y + (s.h - ph * scale) * 0.5f;
+            const float dx = s.x + (s.width - pw * scale) * 0.5f;
+            const float dy = s.y + (s.height - ph * scale) * 0.5f;
             out.push_back(SpreadSelSeg{ d, dx, dy, scale, s.page });
         }
         return !out.empty();
@@ -1135,7 +1135,7 @@ void vertical_pan_by(float phys_px) {
     g_host.active->verticalScrollX = std::min(static_cast<float>(pages) * page_w, max_x);
     g_host.active->verticalPanX = next - g_host.active->verticalScrollX;
     invalidate_base_frame();
-    g_host.canvas->Refresh(false);
+    g_host.canvas->invalidate();
 }
 
 // 竖排总页数：一页 = pageCols 个整列，总页数 = 列数 / 页列数 向上取整。
@@ -1183,7 +1183,7 @@ void vertical_page_turn(int delta) {
     g_host.active->verticalLayoutValid = false;       // 旧章几何作废，等本帧重排
     render_current_chapter();
     invalidate_base_frame();
-    if (g_host.canvas) g_host.canvas->Refresh(false);
+    if (g_host.canvas) g_host.canvas->invalidate();
     sync_nav();
 }
 
@@ -1206,7 +1206,7 @@ void vertical_scroll_by(float dx) {
     if (next == before) return;   // 边界：不重绘、不留无效失效
     g_host.active->verticalScrollX = next;
     g_host.active->verticalPanX = 0.0f;
-    g_host.canvas->Refresh(false);
+    g_host.canvas->invalidate();
 }
 
 // G10①：FreeType bounds 竖排度量提供者（宿主侧接线；布局层纯函数不依赖渲染后端）。

@@ -1,4 +1,4 @@
-// ImageViewer.cpp — 见 ImageViewer.h。
+// ImageViewer.cpp — 见 ImageViewer.height。
 #include "ImageViewer.h"
 
 #include "HostImageUtil.h"
@@ -10,11 +10,7 @@
 #include "../Render/ImageScaler.h"
 #include "../Render/SdlFont.h"   // 夜间图片调暗增益（与阅读页同一条）
 
-#include <wx/app.h>
-#include <wx/dcbuffer.h>
-#include <wx/dcclient.h>
-#include <wx/frame.h>
-#include <wx/window.h>
+#include "../Widgets/Widgets.h"
 
 #include <algorithm>
 #include <cmath>
@@ -26,11 +22,14 @@
 namespace imgview {
 namespace {
 
+class ViewerWindow;
+
 struct Viewer {
-    wxFrame* frame = nullptr;          // 独立顶层弹出窗口
-    wxWindow* panel = nullptr;         // 弹窗内的绘制/输入面板
+    widgets::Widget* frame = nullptr;   // 独立顶层弹出窗口
+    widgets::Widget* panel = nullptr;   // 弹窗内的绘制/输入面板（= frame 本身）
     std::vector<std::uint8_t> rgba;   // 源图（straight alpha）
-    int w = 0, h = 0;
+    union { int w = 0; int width; };
+    union { int h = 0; int height; };
     Mode mode = Mode::Fit;
     double dpr = 1.0;
     int client_w = 0, client_h = 0;    // 弹窗客户区（DIP）
@@ -41,7 +40,7 @@ struct Viewer {
     double free_scale = 0.0;
     int dst_x = 0, dst_y = 0, dst_w = 0, dst_h = 0;
     std::vector<std::uint8_t> frame_buf;   // 合成帧 RGBA（物理 px）
-    wxBitmap bmp;                      // frame_buf 的上屏缓存
+    widgets::Bitmap bmp;                // frame_buf 的上屏缓存
     bool frame_dirty = true;
     bool dragging = false;
     bool dragged = false;
@@ -60,7 +59,7 @@ double mode_scale(const Viewer& v, Mode m) {
     const double vh = std::max(1, v.view_h);
     switch (m) {
     case Mode::Fit: {
-        const double fit = std::min(vw / std::max(1, v.w), vh / std::max(1, v.h));
+        const double fit = std::min(vw / std::max(1, v.width), vh / std::max(1, v.height));
         return std::min(1.0, fit);   // 小图不放大：交给居中即可
     }
     case Mode::Actual: return 1.0;
@@ -76,18 +75,18 @@ int clamp_off(int off, int img, int view) {
 
 // 以物理点 (keep_x, keep_y) 为锚重排：该点下的源图像素在换档前后保持不动。
 void relayout(Viewer& v, int keep_x, int keep_y) {
-    const double src_x = v.scale > 0.0 ? (keep_x - v.dst_x) / v.scale : v.w * 0.5;
-    const double src_y = v.scale > 0.0 ? (keep_y - v.dst_y) / v.scale : v.h * 0.5;
+    const double src_x = v.scale > 0.0 ? (keep_x - v.dst_x) / v.scale : v.width * 0.5;
+    const double src_y = v.scale > 0.0 ? (keep_y - v.dst_y) / v.scale : v.height * 0.5;
     v.scale = std::max(0.01, v.free_scale > 0.0 ? v.free_scale : mode_scale(v, v.mode));
-    v.dst_w = std::max(1, static_cast<int>(std::lround(v.w * v.scale)));
-    v.dst_h = std::max(1, static_cast<int>(std::lround(v.h * v.scale)));
+    v.dst_w = std::max(1, static_cast<int>(std::lround(v.width * v.scale)));
+    v.dst_h = std::max(1, static_cast<int>(std::lround(v.height * v.scale)));
     v.dst_x = clamp_off(static_cast<int>(std::lround(keep_x - src_x * v.scale)), v.dst_w, v.view_w);
     v.dst_y = clamp_off(static_cast<int>(std::lround(keep_y - src_y * v.scale)), v.dst_h, v.view_h);
     v.frame_dirty = true;
 }
 
 void compose(Viewer& v) {
-    if (v.view_w <= 0 || v.view_h <= 0 || v.w <= 0 || v.h <= 0) return;
+    if (v.view_w <= 0 || v.view_h <= 0 || v.width <= 0 || v.height <= 0) return;
     const long long t0 = imgprobe::on() ? imgprobe::now_us() : 0;
     const std::size_t px = static_cast<std::size_t>(v.view_w) * static_cast<std::size_t>(v.view_h);
     v.frame_buf.assign(px * 4, 0);
@@ -101,11 +100,11 @@ void compose(Viewer& v) {
     }
     render::Surface dst{v.frame_buf.data(), v.view_w, v.view_h,
                         static_cast<std::size_t>(v.view_w) * 4};
-    render::Surface src{v.rgba.data(), v.w, v.h, static_cast<std::size_t>(v.w) * 4};
+    render::Surface src{v.rgba.data(), v.width, v.height, static_cast<std::size_t>(v.width) * 4};
     const render::RectI dst_rect{v.dst_x, v.dst_y, v.dst_w, v.dst_h};
-    const render::RectF src_rect{0.0f, 0.0f, static_cast<float>(v.w), static_cast<float>(v.h)};
+    const render::RectF src_rect{0.0f, 0.0f, static_cast<float>(v.width), static_cast<float>(v.height)};
     // 1:1 档必须逐像素一一对应：Nearest + 整数目标矩形 = 纯拷贝，不引入任何插值。
-    const float ratio = static_cast<float>(v.w) / static_cast<float>(std::max(1, v.dst_w));
+    const float ratio = static_cast<float>(v.width) / static_cast<float>(std::max(1, v.dst_w));
     const render::Sampler sampler =
         std::fabs(v.scale - 1.0) < 1.0e-6
             ? render::Sampler::Nearest
@@ -118,44 +117,43 @@ void compose(Viewer& v) {
         imgprobe::log("compose", imgprobe::fmt("ms=%.3f view=%dx%d img=%dx%d scale=%.4f "
                                                "dst=%d,%d,%d,%d sampler=%d",
                                                static_cast<double>(imgprobe::now_us() - t0) / 1000.0,
-                                               v.view_w, v.view_h, v.w, v.h, v.scale, v.dst_x,
+                                               v.view_w, v.view_h, v.width, v.height, v.scale, v.dst_x,
                                                v.dst_y, v.dst_w, v.dst_h,
                                                static_cast<int>(sampler)));
     }
 }
 
-void viewer_paint(Viewer& v) {
+void viewer_paint(Viewer& v, widgets::Canvas& c) {
     if (!v.panel) return;
     long long tb = 0;
     if (imgprobe::on()) tb = imgprobe::now_us();
-    wxPaintDC dc(v.panel);
-    if (!v.frame_buf.empty() && (v.frame_dirty || !v.bmp.IsOk())) {
-        wxImage img = host_image::rgba_to_wx_image(v.frame_buf.data(), v.view_w, v.view_h);
-        if (img.Ok()) {
-            v.bmp = wxBitmap(img);
+    if (!v.frame_buf.empty() && (v.frame_dirty || !v.bmp.ok())) {
+        widgets::Image img = host_image::rgba_to_image(v.frame_buf.data(), v.view_w, v.view_h);
+        if (img.ok()) {
+            v.bmp = widgets::Bitmap(img);
             v.frame_dirty = false;
         }
     }
-    if (v.bmp.IsOk()) dc.DrawBitmap(v.bmp, 0, 0, false);
+    if (v.bmp.ok()) c.draw_bitmap(v.bmp, 0, 0);
     if (tb && !v.first_paint_logged) {
         v.first_paint_logged = true;
         const long long now = imgprobe::now_us();
-        const wxSize cs = v.panel->GetClientSize();
+        const widgets::Size cs = v.panel->client_size();
         imgprobe::log("first_paint", imgprobe::fmt("d_open_us=%lld bmp_ms=%.3f client=%dx%d "
                                                    "shown=%d",
                                                    now - v.t_open_us,
                                                    static_cast<double>(now - tb) / 1000.0,
-                                                   cs.GetWidth(), cs.GetHeight(),
-                                                   static_cast<int>(v.panel->IsShown())));
+                                                   cs.x, cs.y,
+                                                   static_cast<int>(v.panel->visible())));
     }
 }
 
 void sync_view_metrics(Viewer& v) {
     if (!v.panel) return;
-    const wxSize sz = v.panel->GetClientSize();
-    v.client_w = std::max(1, sz.GetWidth());
-    v.client_h = std::max(1, sz.GetHeight());
-    const double dpr = v.panel->GetContentScaleFactor();
+    const widgets::Size sz = v.panel->client_size();
+    v.client_w = std::max(1, sz.x);
+    v.client_h = std::max(1, sz.y);
+    const double dpr = plat::ui_scale_factor();
     v.dpr = dpr > 0.05 ? dpr : 1.0;
     v.view_w = std::max(1, static_cast<int>(std::lround(v.client_w * v.dpr)));
     v.view_h = std::max(1, static_cast<int>(std::lround(v.client_h * v.dpr)));
@@ -164,7 +162,7 @@ void sync_view_metrics(Viewer& v) {
 void redraw(Viewer& v) {
     if (!v.panel) return;
     compose(v);
-    v.panel->Refresh(false);
+    v.panel->invalidate();
 }
 
 // 滚轮缩放：以光标（客户区 DIP）为锚连续缩放，比例 = fit x 1.15^tick。
@@ -187,72 +185,72 @@ bool zoom_wheel_at(int client_x, int client_y, int ticks) {
     return true;
 }
 
-class ViewerPanel final : public wxWindow {
+class ViewerPanel final : public widgets::Widget {
 public:
-    explicit ViewerPanel(wxWindow* parent)
-        : wxWindow(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, 0) {
-        Bind(wxEVT_PAINT, [this](wxPaintEvent&) {
-            if (g_viewer && g_viewer->panel == this) viewer_paint(*g_viewer);
-        });
-        Bind(wxEVT_ERASE_BACKGROUND, [](wxEraseEvent&) {});
-        Bind(wxEVT_SIZE, [this](wxSizeEvent& ev) {
-            ev.Skip();
-            if (!g_viewer || g_viewer->panel != this) return;
-            Viewer& v = *g_viewer;
+    ViewerPanel(int px, int py, int cw, int ch)
+        : widgets::Widget(nullptr, widgets::Rect(px, py, cw, ch),
+                          widgets::kTopLevel | widgets::kWantChars)
+    {
+    }
+
+    void on_paint(widgets::Canvas& c) override
+    {
+        if (g_viewer && g_viewer->panel == this) viewer_paint(*g_viewer, c);
+    }
+
+    bool on_event(const SDL_Event& e) override
+    {
+        if (!g_viewer || g_viewer->panel != this) return false;
+        Viewer& v = *g_viewer;
+        switch (e.type) {
+        case SDL_EVENT_WINDOW_RESIZED:
             sync_view_metrics(v);
-            relayout(v, v.view_w / 2, v.view_h / 2);   // 改尺寸以视图中心为锚
+            relayout(v, v.view_w / 2, v.view_h / 2);
             redraw(v);
-        });
-        Bind(wxEVT_CHAR_HOOK, [this](wxKeyEvent& ev) {
-            if (g_viewer && g_viewer->panel == this && handle_key(ev.GetKeyCode())) return;
-            ev.Skip();
-        });
-        Bind(wxEVT_LEFT_DOWN, [this](wxMouseEvent& ev) {
-            if (!g_viewer || g_viewer->panel != this) return;
-            g_viewer->dragging = true;
-            g_viewer->dragged = false;
-            g_viewer->last_x = ev.GetX();
-            g_viewer->last_y = ev.GetY();
-        });
-        Bind(wxEVT_LEFT_UP, [this](wxMouseEvent& ev) {
-            if (!g_viewer || g_viewer->panel != this) return;
-            g_viewer->dragging = false;
-            g_viewer->dragged = false;
-            // 单击**不关闭**（SIMP-38 裁定）：单击若关闭，双击的第一下就把窗口关掉，
-            // 「双击切适应/100%」永远到不了。关闭只留 Esc 与窗口关闭按钮。
-        });
-        Bind(wxEVT_LEFT_DCLICK, [this](wxMouseEvent& ev) {
-            if (!g_viewer || g_viewer->panel != this) return;
-            Viewer& v = *g_viewer;
-            // 双击在「适应」与「100%」之间切换，以指针为锚；三次以上继续交替。
-            const Mode next = v.mode == Mode::Fit ? Mode::Actual : Mode::Fit;
-            set_mode_at(next, ev.GetX(), ev.GetY());
-            imgprobe::log("dclick_toggle", imgprobe::fmt("x=%d y=%d mode=%d scale=%.4f",
-                                                         ev.GetX(), ev.GetY(), (int)next,
-                                                         v.scale));
-        });
-        Bind(wxEVT_MOTION, [this](wxMouseEvent& ev) {
-            if (!g_viewer || g_viewer->panel != this || !g_viewer->dragging || !ev.LeftIsDown())
-                return;
-            const int dx = ev.GetX() - g_viewer->last_x;
-            const int dy = ev.GetY() - g_viewer->last_y;
-            if (dx == 0 && dy == 0) return;
-            g_viewer->last_x = ev.GetX();
-            g_viewer->last_y = ev.GetY();
-            g_viewer->dragged = true;
-            pan_by(dx, dy);
-        });
-        Bind(wxEVT_MOUSEWHEEL, [this](wxMouseEvent& ev) {
-            if (!g_viewer || g_viewer->panel != this) {
-                ev.Skip();
-                return;
+            return false;
+        case SDL_EVENT_KEY_DOWN:
+            return handle_key(e.key.key);
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            if (e.button.button == SDL_BUTTON_LEFT) {
+                v.dragging = true;
+                v.dragged = false;
+                v.last_x = static_cast<int>(e.button.x);
+                v.last_y = static_cast<int>(e.button.y);
+                return true;
             }
-            const int delta = ev.GetWheelDelta();
-            if (delta <= 0) return;
-            const int ticks = ev.GetWheelRotation() / delta;
-            if (ticks == 0) return;   // 亚刻度（触控板）：等攒够一格再动
-            if (!zoom_wheel_at(ev.GetX(), ev.GetY(), ticks)) ev.Skip();
-        });
+            return false;
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            if (e.button.button == SDL_BUTTON_LEFT) {
+                v.dragging = false;
+                v.dragged = false;
+            }
+            return false;
+        case SDL_EVENT_MOUSE_MOTION: {
+            if (!v.dragging) return false;
+            if ((e.motion.state & SDL_BUTTON_LMASK) == 0) return false;
+            const int mx = static_cast<int>(e.motion.x);
+            const int my = static_cast<int>(e.motion.y);
+            const int dx = mx - v.last_x;
+            const int dy = my - v.last_y;
+            if (dx == 0 && dy == 0) return false;
+            v.last_x = mx;
+            v.last_y = my;
+            v.dragged = true;
+            pan_by(dx, dy);
+            return true;
+        }
+        case SDL_EVENT_MOUSE_WHEEL: {
+            const float dy = e.wheel.y;
+            if (dy == 0.0f) return false;
+            const int ticks = static_cast<int>(std::lround(dy));
+            if (ticks == 0) return false;
+            zoom_wheel_at(static_cast<int>(e.wheel.mouse_x) - rect().x,
+                          static_cast<int>(e.wheel.mouse_y) - rect().y, ticks);
+            return true;
+        }
+        default:
+            return false;
+        }
     }
 };
 
@@ -272,7 +270,7 @@ void release_viewer() {
     v->rgba.shrink_to_fit();
     v->frame_buf.clear();
     v->frame_buf.shrink_to_fit();
-    v->bmp = wxBitmap();
+    v->bmp = widgets::Bitmap();
     auto cb = std::move(v->on_close);
     const bool notify = v->notify_on_close;
     delete v;
@@ -280,8 +278,6 @@ void release_viewer() {
 }
 
 void refresh_theme(Viewer& v) {
-    const theme::ThemeTokens tok = theme::current();
-    if (v.frame) v.frame->SetBackgroundColour(wxColor(tok.window_bg.r, tok.window_bg.g, tok.window_bg.b));
     if (v.panel) redraw(v);
 }
 
@@ -321,32 +317,32 @@ bool handle_key(int keycode) {
     Viewer* v = g_viewer;
     if (!v) return false;
     switch (keycode) {
-    case WXK_ESCAPE:
+    case SDLK_ESCAPE:
         close();
         return true;
-    case '+':
-    case '=':
+    case SDLK_PLUS:
+    case SDLK_EQUALS:
     {
         const Mode next = v->mode == Mode::Fit ? Mode::Actual
                           : v->mode == Mode::Actual ? Mode::Double : Mode::Double;
         set_mode(next);
         return true;
     }
-    case '-':
-    case '_': {
+    case SDLK_MINUS:
+    case SDLK_UNDERSCORE: {
         const Mode next = v->mode == Mode::Double ? Mode::Actual
                           : v->mode == Mode::Actual ? Mode::Fit : Mode::Fit;
         set_mode(next);
         return true;
     }
-    case WXK_LEFT:
-    case WXK_NUMPAD_LEFT: pan_by(60, 0); return true;
-    case WXK_RIGHT:
-    case WXK_NUMPAD_RIGHT: pan_by(-60, 0); return true;
-    case WXK_UP:
-    case WXK_NUMPAD_UP: pan_by(0, 60); return true;
-    case WXK_DOWN:
-    case WXK_NUMPAD_DOWN: pan_by(0, -60); return true;
+    case SDLK_LEFT:
+    case SDLK_KP_4: pan_by(60, 0); return true;
+    case SDLK_RIGHT:
+    case SDLK_KP_6: pan_by(-60, 0); return true;
+    case SDLK_UP:
+    case SDLK_KP_8: pan_by(0, 60); return true;
+    case SDLK_DOWN:
+    case SDLK_KP_2: pan_by(0, -60); return true;
     default: return false;
     }
 }
@@ -357,30 +353,24 @@ bool open(std::vector<std::uint8_t> rgba, int w, int h, void* parent,
         rgba.size() < static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4)
         return false;
     close(false);
-    wxWindow* anchorWin = static_cast<wxWindow*>(parent);
-    wxFrame* main_frame = nullptr;
-    for (wxWindow* q = anchorWin; q; q = q->GetParent()) {
-        if (auto* f = dynamic_cast<wxFrame*>(q)) {
-            main_frame = f;
-            break;
-        }
-    }
+    widgets::Widget* anchorWin = static_cast<widgets::Widget*>(parent);
+    widgets::Widget* main_frame = anchorWin ? anchorWin->top_level() : nullptr;
 
     // 初始尺寸：按图像宽高比拟合，不超过主窗口客户区（上限 768×576）；
-    // 小图不放大，但窗口不小于 200×150（保持比例），保证标题栏与查看可用。
+    // 小图不放大，但窗口不小于 200×150（保持比例）。
     const int kMaxW = 768, kMaxH = 576;
     int main_w = kMaxW, main_h = kMaxH;
-    wxPoint anchor(0, 0);
+    widgets::Point anchor(0, 0);
     if (main_frame) {
-        const wxSize mcs = main_frame->GetClientSize();
-        if (mcs.GetWidth() > 0) main_w = mcs.GetWidth();
-        if (mcs.GetHeight() > 0) main_h = mcs.GetHeight();
-        anchor = main_frame->GetScreenPosition();
+        const widgets::Size mcs = main_frame->client_size();
+        if (mcs.x > 0) main_w = mcs.x;
+        if (mcs.y > 0) main_h = mcs.y;
+        anchor = main_frame->rect().top_left();
     } else {
-        const wxSize asz = anchorWin->GetClientSize();
-        if (asz.GetWidth() > 0) main_w = asz.GetWidth();
-        if (asz.GetHeight() > 0) main_h = asz.GetHeight();
-        anchor = anchorWin->ClientToScreen(wxPoint(0, 0));
+        const widgets::Size asz = anchorWin->client_size();
+        if (asz.x > 0) main_w = asz.x;
+        if (asz.y > 0) main_h = asz.y;
+        anchor = anchorWin->rect().top_left();
     }
     const int avail_w = std::max(160, std::min(kMaxW, main_w));
     const int avail_h = std::max(120, std::min(kMaxH, main_h));
@@ -405,44 +395,19 @@ bool open(std::vector<std::uint8_t> rgba, int w, int h, void* parent,
     v->on_close = std::move(on_close);
 
     const std::string title = lang::tr_or("imgview.title", "查看图片");
-    auto* frame = new wxFrame(main_frame, wxID_ANY, wxString::FromUTF8(title.c_str()),
-                              wxPoint(px, py), wxSize(cw, ch), wxDEFAULT_FRAME_STYLE);
-    const theme::ThemeTokens tok = theme::current();
-    frame->SetBackgroundColour(wxColor(tok.window_bg.r, tok.window_bg.g, tok.window_bg.b));
-    v->frame = frame;
+    auto* panel = new ViewerPanel(px, py, cw, ch);
+    panel->set_title(title);
+    v->frame = panel;
+    v->panel = panel;
     g_viewer = v;
 
-    auto* panel = new ViewerPanel(frame);
-    v->panel = panel;
-    auto* sizer = new wxBoxSizer(wxVERTICAL);
-    sizer->Add(panel, 1, wxEXPAND);
-    frame->SetSizer(sizer);
-    frame->Layout();
-
-    frame->Bind(wxEVT_CLOSE_WINDOW, [](wxCloseEvent& e) {
-        release_viewer();
-        e.Skip();
-    });
-    // 顶层窗拿回激活时平台可能把焦点落在 frame 自身：把键盘交回画面面板，
-    // 否则 Esc/±/方向键的 CHAR_HOOK 收不到（焦点在 frame 上时 has_focus 也为假）。
-    frame->Bind(wxEVT_ACTIVATE, [](wxActivateEvent& ev) {
-        if (ev.GetActive() && g_viewer && g_viewer->panel) g_viewer->panel->SetFocus();
-        ev.Skip();
-    });
-    // 兜底：即使焦点停在 frame 上，Esc/±/方向键仍由弹窗吃掉。
-    frame->Bind(wxEVT_CHAR_HOOK, [](wxKeyEvent& ev) {
-        if (g_viewer && handle_key(ev.GetKeyCode())) return;
-        ev.Skip();
-    });
     v->theme_sub = theme_mgr::subscribe([] {
         if (g_viewer) refresh_theme(*g_viewer);
     });
 
     v->frame_dirty = true;
     v->t_open_us = imgprobe::on() ? imgprobe::now_us() : 0;
-    // 先 Show 再取度量：顶层窗口到 Show 才创建 SDL 窗，倍率 dpr 此时才真实。
-    frame->Show(true);
-    frame->Raise();
+    panel->show(true);
     sync_view_metrics(*v);
     // 初始定点：视图中心对应源图中心。
     v->scale = mode_scale(*v, v->mode);
@@ -450,14 +415,14 @@ bool open(std::vector<std::uint8_t> rgba, int w, int h, void* parent,
     v->dst_h = std::max(1, static_cast<int>(std::lround(v->h * v->scale)));
     v->dst_x = clamp_off((v->view_w - v->dst_w) / 2, v->dst_w, v->view_w);
     v->dst_y = clamp_off((v->view_h - v->dst_h) / 2, v->dst_h, v->view_h);
-    panel->SetFocus();
+    panel->set_focus();
     if (v->t_open_us) {
-        const wxSize cs = panel->GetClientSize();
+        const widgets::Size cs = panel->client_size();
         imgprobe::log("create", imgprobe::fmt("frame=%p panel=%p at=%d,%d req=%dx%d "
                                               "client=%dx%d view=%dx%d scale=%.4f",
-                                              static_cast<void*>(frame),
+                                              static_cast<void*>(panel),
                                               static_cast<void*>(panel), px, py, cw, ch,
-                                              cs.GetWidth(), cs.GetHeight(),
+                                              cs.x, cs.y,
                                               v->view_w, v->view_h, v->scale));
     }
     redraw(*v);
@@ -468,13 +433,13 @@ void close(bool notify) {
     Viewer* v = g_viewer;
     if (!v) return;
     v->notify_on_close = notify;
-    wxFrame* frame = v->frame;
+    widgets::Widget* frame = v->frame;
     if (!frame) {
         release_viewer();
         return;
     }
-    // 经真实关闭链：wxEVT_CLOSE_WINDOW 处理器释放状态，Close() 再 Destroy 窗口。
-    frame->Close(true);
+    release_viewer();
+    delete frame;
 }
 
 bool visible() { return g_viewer != nullptr && g_viewer->frame != nullptr; }
@@ -504,21 +469,21 @@ bool state(State& out) {
 bool save_png(const std::string& utf8_path) {
     Viewer* v = g_viewer;
     if (!v || v->frame_buf.empty()) return false;
-    wxImage img = host_image::rgba_to_wx_image(v->frame_buf.data(), v->view_w, v->view_h);
-    if (!img.Ok()) return false;
-    return img.SaveFile(wxString::FromUTF8(utf8_path.c_str()));
+    widgets::Image img = host_image::rgba_to_image(v->frame_buf.data(), v->view_w, v->view_h);
+    if (!img.ok()) return false;
+    return img.save_png(utf8_path);
 }
 
 bool save_surface_png(const std::string& utf8_path) {
     Viewer* v = g_viewer;
     if (!v || !v->panel) return false;
-    return plat::dump_window_png(v->panel, utf8_path);
+    return draw::DumpWindowPng(v->panel, utf8_path);
 }
 
 bool has_focus() {
     Viewer* v = g_viewer;
     if (!v || !v->panel) return false;
-    return wxWindow::FindFocus() == v->panel;
+    return widgets::Widget::focus_widget() == v->panel;
 }
 
 // ---- 宿主接线：从正文图片缓存取像素并打开（点击与测试钩子共用）----
@@ -564,18 +529,18 @@ bool open_from_cache(const std::string& src_key_or_src, std::function<void()> on
     }
     const long long t_dec1 = imgprobe::on() ? imgprobe::now_us() : 0;
     const auto& im = it->second;
-    if (im.w <= 0 || im.h <= 0 || im.rgba.empty()) {
+    if (im.width <= 0 || im.height <= 0 || im.rgba.empty()) {
         imgprobe::log("cache", imgprobe::fmt("reason=no-pixels src=%.120s w=%d h=%d bytes=%zu",
-                                             it->first.c_str(), im.w, im.h, im.rgba.size()));
+                                             it->first.c_str(), im.width, im.height, im.rgba.size()));
         return false;
     }
     std::vector<std::uint8_t> pixels = im.rgba;            // 拷贝：查看器要独立持有像素
-    wxWindow* parent = ui_portable::g_host.canvas;
-    const bool ok = open(std::move(pixels), im.w, im.h, parent, std::move(on_close));
+    widgets::Widget* parent = ui_portable::g_host.canvas;
+    const bool ok = open(std::move(pixels), im.width, im.height, parent, std::move(on_close));
     if (t0) {
         imgprobe::log("cache", imgprobe::fmt("reason=ok key=%.120s img=%dx%d decode_ms=%.3f "
                                              "total_ms=%.3f ok=%d",
-                                             it->first.c_str(), im.w, im.h,
+                                             it->first.c_str(), im.width, im.height,
                                              static_cast<double>(t_dec1 - t_dec0) / 1000.0,
                                              static_cast<double>(imgprobe::now_us() - t0) / 1000.0,
                                              ok ? 1 : 0));

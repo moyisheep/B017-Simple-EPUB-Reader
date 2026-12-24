@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// ScrollMetrics.h —— 方案 C 连续滚动的章节高度索引（std-only，零 wx / 零 litehtml）。
+// ScrollMetrics.height —— 方案 C 连续滚动的章节高度索引（std-only，零 wx / 零 litehtml）。
 //
 // 对应 docs/continuous-scroll-plan-c-2026-12-03.md §2 数据结构 / §4 估算 /
 // §5 锚定 / §7 失效：

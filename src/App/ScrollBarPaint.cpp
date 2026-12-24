@@ -1,4 +1,4 @@
-// ScrollBarPaint.cpp —— 见 ScrollBarPaint.h（spec §16 的共用实现）。
+// ScrollBarPaint.cpp —— 见 ScrollBarPaint.height（spec §16 的共用实现）。
 #include "ScrollBarPaint.h"
 
 #include <algorithm>
@@ -15,7 +15,7 @@ constexpr float kAlphaHover = 0.52f;
 constexpr float kAlphaDrag = 0.68f;
 constexpr float kAlphaTick = 0.30f;
 
-wxRect to_wx(const Rect& r) { return wxRect(r.x, r.y, r.w, r.h); }
+widgets::Rect to_wx(const Rect& r) { return widgets::Rect(r.x, r.y, r.width, r.height); }
 
 } // namespace
 
@@ -34,10 +34,10 @@ Geometry layout(const Rect& area, const Range& r, const Metrics& m)
 {
     Geometry g;
     g.radius = m.radius;
-    const int trackH = area.h - m.topInset - m.bottomInset;
+    const int trackH = area.height - m.topInset - m.bottomInset;
     const int maxPos = r.range - std::max(1, r.thumb);
     // 不可滚动（内容 ≤ 视口）/ 放不下：整条隐藏，不画轨也不画滑块。
-    if (area.w <= 0 || trackH <= 0 || r.range <= 0 || maxPos <= 0) return g;
+    if (area.width <= 0 || trackH <= 0 || r.range <= 0 || maxPos <= 0) return g;
     const int trackX = area.right() - m.rightInset - m.trackW;
     if (trackX < area.x) return g;
     g.track = Rect{trackX, area.y + m.topInset, m.trackW, trackH};
@@ -56,9 +56,9 @@ Geometry layout(const Rect& area, const Range& r, const Metrics& m)
 
 int mark_y(const Geometry& g, double norm)
 {
-    if (!g.visible || g.track.h <= 0) return -1;
+    if (!g.visible || g.track.height <= 0) return -1;
     const int rel =
-        std::clamp(static_cast<int>(std::lround(norm * g.track.h)), 0, g.track.h - 1);
+        std::clamp(static_cast<int>(std::lround(norm * g.track.height)), 0, g.track.height - 1);
     return g.track.y + rel;
 }
 
@@ -66,7 +66,7 @@ int pos_from_y(const Geometry& g, const Range& r, int y, int grab)
 {
     const int maxPos = r.range - std::max(1, r.thumb);
     if (!g.visible || maxPos <= 0) return 0;
-    const int travel = g.track.h - g.thumb.h;
+    const int travel = g.track.height - g.thumb.height;
     if (travel <= 0) return 0;
     const int top = std::clamp(y - grab - g.track.y, 0, travel);
     return std::clamp(static_cast<int>(std::lround(static_cast<double>(maxPos) *
@@ -88,22 +88,22 @@ Palette palette(const theme::ThemeTokens& t)
     return p;
 }
 
-void draw(uikit::Canvas& cv, const Geometry& g, const State& s, const Palette& p,
+void draw(draw::Canvas& cv, const Geometry& g, const State& s, const Palette& p,
           const std::vector<scrollmarks::Mark>& marks, bool showTicks)
 {
     if (!g.visible || g.track.empty()) return;
-    cv.Round(to_wx(g.track), g.radius, uikit::Col(p.track));
+    cv.Round(to_wx(g.track), g.radius, draw::Col(p.track));
     // 刻度：与轨道同宽（绝不越出轨道横向范围），只靠深一档表示章边界；画在滑块之下。
     if (showTicks && !marks.empty()) {
         for (const scrollmarks::Mark& m : marks) {
             const int y = mark_y(g, m.norm);
             if (y < 0) continue;
-            cv.Line(g.track.x, y, g.track.x + g.track.w - 1, y, uikit::Col(p.tick), 1.0);
+            cv.Line(g.track.x, y, g.track.x + g.track.width - 1, y, draw::Col(p.tick), 1.0);
         }
     }
     if (g.thumb.empty()) return;
     cv.Round(to_wx(g.thumb), g.radius,
-             uikit::Col(s.drag ? p.drag : (s.hover ? p.hover : p.thumb)));
+             draw::Col(s.drag ? p.drag : (s.hover ? p.hover : p.thumb)));
 }
 
 Rect hit_rect(const Rect& area, const Metrics& m, int textRight)
@@ -114,7 +114,7 @@ Rect hit_rect(const Rect& area, const Metrics& m, int textRight)
     const int gap = trackX - textRight;
     const int expand = std::clamp(std::min(m.hitExpand, gap - m.textGuard), 0, m.hitExpand);
     const int left = trackX - expand;
-    return Rect{left, area.y, area.right() - left, area.h};
+    return Rect{left, area.y, area.right() - left, area.height};
 }
 
 bool hit_test(const Geometry& g, const Rect& area, const Metrics& m, int textRight, int x, int y)

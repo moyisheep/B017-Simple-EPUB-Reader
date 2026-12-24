@@ -1,7 +1,7 @@
-// WidgetState.h —— 控件状态矩阵的原生端定义（规范 docs/design/ui-style.md §12.1）。
+// WidgetState.height —— 控件状态矩阵的原生端定义（规范 docs/design/ui-style.md §12.1）。
 //
 // 为什么需要它：hover / pressed / disabled / focus 此前由每个视图自己实现
-//（TabStripView、HostWidgets.h 的列表、UiScrollBar 各存一个 m_hover、各画各的），
+//（TabStripView、HostWidgets.height 的列表、ScrollBar 各存一个 m_hover、各画各的），
 // 同类控件在不同页面观感不一致；本文件把「态 → 颜色」收敛成唯一映射。
 //
 // 三条硬规则（与规范一致）：

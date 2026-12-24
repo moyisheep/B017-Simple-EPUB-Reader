@@ -1,4 +1,4 @@
-// WidgetState.cpp —— 控件状态 → 颜色映射实现（见 WidgetState.h 与规范 §12.1）。
+// WidgetState.cpp —— 控件状态 → 颜色映射实现（见 WidgetState.height 与规范 §12.1）。
 #include "WidgetState.h"
 
 #include "../Core/Theme.h"   // theme::mix_rgb：派生色唯一来源

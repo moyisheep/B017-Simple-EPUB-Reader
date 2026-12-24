@@ -6,16 +6,6 @@
 // ui_portable::on_settings_* 通道，语义与旧 HTML 设置页一致。
 #include "SettingsWindow.h"
 
-#include <wx/app.h>
-#include <wx/frame.h>
-#include <wx/sizer.h>
-#include <wx/timer.h>
-#include <wx/filedlg.h>
-#include <wx/dirdlg.h>
-#include <wx/dcmemory.h>
-#include <wx/dcbuffer.h>
-#include <wx/dcscreen.h>
-#include <wx/image.h>
 
 #include <algorithm>
 #include <cmath>   // std::ceil：导出的设备像素尺寸
@@ -28,7 +18,7 @@
 #include "AccelDefs.h"
 #include "Commands.h"        // 语言切换命令 + extern g_cfg
 #include "ThemeManager.h"
-#include "UiKit.h"
+#include "Draw.h"
 #include "WxPortableHost.h"
 #include "../Core/Lang.h"
 #include "../Core/Theme.h"
@@ -39,9 +29,9 @@ namespace settings_win {
 
 namespace {
 
-using uikit::U8;
-using uikit::ToU8;
-using uikit::Col;
+using draw::U8;
+using draw::ToU8;
+using draw::Col;
 
 constexpr int  kPages = 6;
 constexpr int  kApplyDelayMs = 150;
@@ -52,7 +42,7 @@ std::string Tr(const char* key, const char* fallback)
 }
 
 // 行尾避头标点：中文句读/闭括号不单独落到下一行行首。
-bool IsClosingPunct(wxUniChar ch)
+bool IsClosingPunct(wchar_t ch)
 {
     static const wchar_t kPunct[] = {
         0x3001, 0x3002, 0xFF0C, 0xFF1B, 0xFF1A, 0xFF01, 0xFF1F, 0xFF09,
@@ -64,74 +54,71 @@ bool IsClosingPunct(wxUniChar ch)
 }
 
 // 按像素宽度折行：拉丁词按空格断行，CJK 可逐字断行；不依赖布局器。
-std::vector<wxString> WrapText(uikit::Canvas& cv, const wxString& text,
-                               const wxFont& f, int maxW)
+std::vector<std::wstring> WrapText(draw::Canvas& cv, const std::wstring& text,
+                                   const widgets::Font& f, int maxW)
 {
-    std::vector<wxString> lines;
+    std::vector<std::wstring> lines;
     if (text.empty()) return lines;
     if (maxW <= 0) { lines.push_back(text); return lines; }
 
-    // 分词：连续 ASCII 非空白字符为一个词；空白单独成词；CJK 逐字，
-    // 闭标点并入前一词（避免行首孤立标点）。
-    std::vector<wxString> tokens;
+    std::vector<std::wstring> tokens;
     for (size_t i = 0; i < text.length(); ++i) {
-        const wxUniChar ch = text[i];
-        if (ch == wxT('\n')) {
-            tokens.push_back(wxString(wxT('\n')));
+        const wchar_t ch = text[i];
+        if (ch == L'\n') {
+            tokens.push_back(std::wstring(L"\n"));
             continue;
         }
-        const bool space = ch == wxT(' ') || ch == wxT('\t');
+        const bool space = ch == L' ' || ch == L'\t';
         const bool word = ch < 0x80 && !space;
         if (word) {
-            wxString tok;
+            std::wstring tok;
             while (i < text.length()) {
-                const wxUniChar c = text[i];
-                if (c >= 0x80 || c == wxT(' ') || c == wxT('\t') || c == wxT('\n')) break;
+                const wchar_t c = text[i];
+                if (c >= 0x80 || c == L' ' || c == L'\t' || c == L'\n') break;
                 tok += c;
                 ++i;
             }
             --i;
             tokens.push_back(tok);
         } else if (space) {
-            wxString tok;
+            std::wstring tok;
             while (i < text.length()) {
-                const wxUniChar c = text[i];
-                if (c != wxT(' ') && c != wxT('\t')) break;
+                const wchar_t c = text[i];
+                if (c != L' ' && c != L'\t') break;
                 tok += c;
                 ++i;
             }
             --i;
             tokens.push_back(tok);
         } else {
-            const wxString one(ch);
-            if (IsClosingPunct(ch) && !tokens.empty() &&
-                tokens.back() != wxT("\n") &&
-                !(tokens.back().length() > 0 && (tokens.back()[0] == wxT(' ') || tokens.back()[0] == wxT('\t')))) {
+            const std::wstring one(1, ch);
+            const bool prevSpace = !tokens.empty() &&
+                (tokens.back() == std::wstring(L" ") || tokens.back() == std::wstring(L"\t"));
+            if (IsClosingPunct(ch) && !tokens.empty() && tokens.back() != std::wstring(L"\n") && !prevSpace)
                 tokens.back() += one;
-            } else {
+            else
                 tokens.push_back(one);
-            }
         }
     }
 
-    wxString line;
-    auto trimRight = [](wxString& v) {
-        while (!v.empty() && (v.Last() == wxT(' ') || v.Last() == wxT('\t')))
-            v.RemoveLast();
+    std::wstring line;
+    auto trimRight = [](std::wstring& v) {
+        while (!v.empty() && (v.back() == L' ' || v.back() == L'\t'))
+            v.pop_back();
     };
-    for (const wxString& tok : tokens) {
-        if (tok == wxT("\n")) {
+    for (const std::wstring& tok : tokens) {
+        if (tok == std::wstring(L"\n")) {
             trimRight(line);
             lines.push_back(line);
             line.clear();
             continue;
         }
-        const bool isSpace = tok.length() > 0 && (tok[0] == wxT(' ') || tok[0] == wxT('\t'));
+        const bool isSpace = !tok.empty() && (tok[0] == L' ' || tok[0] == L'\t');
         if (isSpace) {
             if (!line.empty()) line += tok;
             continue;
         }
-        const wxString cand = line + tok;
+        const std::wstring cand = line + tok;
         if (!line.empty() && cv.Measure(cand, f).x > maxW) {
             trimRight(line);
             if (!line.empty()) lines.push_back(line);
@@ -139,16 +126,16 @@ std::vector<wxString> WrapText(uikit::Canvas& cv, const wxString& text,
         } else {
             line = cand;
         }
-        // 超长单词兜底：按字符硬切。
+        // 单个词超宽：按字符强行切分。
         if (cv.Measure(line, f).x > maxW && line.length() > 1) {
-            wxString rest = line;
+            std::wstring rest = line;
             line.clear();
             for (size_t k = 0; k < rest.length(); ++k) {
-                wxString nx = line;
+                std::wstring nx = line;
                 nx += rest[k];
                 if (!line.empty() && cv.Measure(nx, f).x > maxW) {
                     lines.push_back(line);
-                    line = wxString(rest[k]);
+                    line = std::wstring(1, rest[k]);
                 } else {
                     line = nx;
                 }
@@ -163,49 +150,98 @@ std::vector<wxString> WrapText(uikit::Canvas& cv, const wxString& text,
 
 // 自绘下拉菜单：设置页内的轻量浮层子窗（不用原生菜单，跨平台观感一致）。
 // 弹出时截获自身区域内的点击；外部点击由 SettingsPanel 关闭。
-class DropMenu : public wxPanel
+
+namespace {
+
+widgets::Canvas& settings_scratch_canvas()
+{
+    static SDL_Surface* surf = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA32);
+    static widgets::Canvas c(surf, 1.0);
+    return c;
+}
+
+// SDL3 原生文件选择（同步等回调）：返回空串表示取消。
+std::string pick_file_sync(widgets::Widget* parent, const std::string& title,
+                           const std::vector<SDL_DialogFileFilter>& filters)
+{
+    struct Sync {
+        SDL_Mutex* mutex = nullptr;
+        SDL_Condition* cond = nullptr;
+        std::string path;
+        bool done = false;
+    } sync;
+    sync.mutex = SDL_CreateMutex();
+    sync.cond = SDL_CreateCondition();
+    if (!sync.mutex || !sync.cond) {
+        if (sync.mutex) SDL_DestroyMutex(sync.mutex);
+        if (sync.cond) SDL_DestroyCondition(sync.cond);
+        return std::string();
+    }
+    void (SDLCALL *cb)(void*, const char* const*, int) = [](void* ud, const char* const* filelist, int) {
+        auto* d = static_cast<Sync*>(ud);
+        SDL_LockMutex(d->mutex);
+        if (filelist && filelist[0]) d->path = filelist[0];
+        d->done = true;
+        SDL_SignalCondition(d->cond);
+        SDL_UnlockMutex(d->mutex);
+    };
+    SDL_Window* win = parent ? parent->sdl_window() : nullptr;
+    SDL_ShowOpenFileDialog(cb, &sync, win,
+                           filters.empty() ? nullptr : filters.data(),
+                           static_cast<int>(filters.size()), nullptr, false);
+    SDL_LockMutex(sync.mutex);
+    while (!sync.done) SDL_WaitCondition(sync.cond, sync.mutex);
+    SDL_UnlockMutex(sync.mutex);
+    SDL_DestroyMutex(sync.mutex);
+    SDL_DestroyCondition(sync.cond);
+    return sync.path;
+}
+
+std::string pick_dir_sync(widgets::Widget* parent)
+{
+    struct Sync {
+        SDL_Mutex* mutex = nullptr;
+        SDL_Condition* cond = nullptr;
+        std::string path;
+        bool done = false;
+    } sync;
+    sync.mutex = SDL_CreateMutex();
+    sync.cond = SDL_CreateCondition();
+    if (!sync.mutex || !sync.cond) {
+        if (sync.mutex) SDL_DestroyMutex(sync.mutex);
+        if (sync.cond) SDL_DestroyCondition(sync.cond);
+        return std::string();
+    }
+    void (SDLCALL *cb)(void*, const char* const*, int) = [](void* ud, const char* const* filelist, int) {
+        auto* d = static_cast<Sync*>(ud);
+        SDL_LockMutex(d->mutex);
+        if (filelist && filelist[0]) d->path = filelist[0];
+        d->done = true;
+        SDL_SignalCondition(d->cond);
+        SDL_UnlockMutex(d->mutex);
+    };
+    SDL_Window* win = parent ? parent->sdl_window() : nullptr;
+    SDL_ShowOpenFolderDialog(cb, &sync, win, nullptr, false);
+    SDL_LockMutex(sync.mutex);
+    while (!sync.done) SDL_WaitCondition(sync.cond, sync.mutex);
+    SDL_UnlockMutex(sync.mutex);
+    SDL_DestroyMutex(sync.mutex);
+    SDL_DestroyCondition(sync.cond);
+    return sync.path;
+}
+
+} // namespace
+
+class DropMenu : public widgets::Widget
 {
 public:
     std::function<void(int)> onPick;
     std::function<void()> onCancel;
 
-    DropMenu(wxWindow* parent, std::vector<wxString> labels, int current)
-        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE)
+    DropMenu(widgets::Widget* parent, std::vector<std::wstring> labels, int current)
+        : widgets::Widget(parent, widgets::Rect(0, 0, 10, 10), widgets::kBorderNone)
         , labels_(std::move(labels)), cur_(current), hover_(current)
     {
-        SetBackgroundStyle(wxBG_STYLE_PAINT);
-        SetCursor(wxCursor(wxCURSOR_ARROW));
-        Bind(wxEVT_PAINT, [this](wxPaintEvent&) { Paint(); });
-        Bind(wxEVT_MOTION, [this](wxMouseEvent& e) {
-            const int h = Hit(e.GetPosition());
-            if (h != hover_) { hover_ = h; Refresh(false); }
-            e.Skip();
-        });
-        Bind(wxEVT_LEAVE_WINDOW, [this](wxMouseEvent&) { hover_ = -1; Refresh(false); });
-        Bind(wxEVT_LEFT_UP, [this](wxMouseEvent& e) {
-            const int h = Hit(e.GetPosition());
-            if (h >= 0 && onPick) onPick(h);
-        });
-        Bind(wxEVT_KEY_DOWN, [this](wxKeyEvent& e) {
-            const int n = Count();
-            if (n <= 0) { e.Skip(); return; }
-            const int key = e.GetKeyCode();
-            if (key == WXK_UP || key == WXK_DOWN) {
-                const int base = hover_ < 0 ? cur_ : hover_;
-                const int h = ((base + (key == WXK_DOWN ? 1 : -1)) % n + n) % n;
-                SetHover(h);
-            } else if (key == WXK_HOME) {
-                SetHover(0);
-            } else if (key == WXK_END) {
-                SetHover(n - 1);
-            } else if (key == WXK_RETURN || key == WXK_NUMPAD_ENTER || key == WXK_SPACE) {
-                Pick(hover_ >= 0 ? hover_ : cur_);
-            } else if (key == WXK_ESCAPE) {
-                if (onCancel) onCancel();
-            } else {
-                e.Skip();
-            }
-        });
     }
 
     int PadY() const { return S(6); }
@@ -216,16 +252,64 @@ public:
     int Hover() const { return hover_; }
     void SetHover(int h)
     {
-        if (h != hover_) { hover_ = h; Refresh(false); }
+        if (h != hover_) { hover_ = h; invalidate(); }
     }
     void Pick(int h)
     {
         if (h >= 0 && h < Count() && onPick) onPick(h);
     }
 
+    void on_paint(widgets::Canvas& dc) override { PaintTo(dc, widgets::Point(0, 0)); }
+
+    bool on_event(const SDL_Event& e) override
+    {
+        switch (e.type) {
+        case SDL_EVENT_MOUSE_MOTION: {
+            const int h = Hit(widgets::Point(static_cast<int>(e.motion.x) - rect().x,
+                                             static_cast<int>(e.motion.y) - rect().y));
+            if (h != hover_) { hover_ = h; invalidate(); }
+            return false;
+        }
+        case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+            hover_ = -1;
+            invalidate();
+            return false;
+        case SDL_EVENT_MOUSE_BUTTON_UP: {
+            if (e.button.button != SDL_BUTTON_LEFT) return false;
+            const int h = Hit(widgets::Point(static_cast<int>(e.button.x) - rect().x,
+                                             static_cast<int>(e.button.y) - rect().y));
+            if (h >= 0 && onPick) onPick(h);
+            return true;
+        }
+        case SDL_EVENT_KEY_DOWN: {
+            const int n = Count();
+            if (n <= 0) return false;
+            const SDL_Keycode key = e.key.key;
+            if (key == SDLK_UP || key == SDLK_DOWN) {
+                const int base = hover_ < 0 ? cur_ : hover_;
+                const int h = ((base + (key == SDLK_DOWN ? 1 : -1)) % n + n) % n;
+                SetHover(h);
+            } else if (key == SDLK_HOME) {
+                SetHover(0);
+            } else if (key == SDLK_END) {
+                SetHover(n - 1);
+            } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE) {
+                Pick(hover_ >= 0 ? hover_ : cur_);
+            } else if (key == SDLK_ESCAPE) {
+                if (onCancel) onCancel();
+            } else {
+                return false;
+            }
+            return true;
+        }
+        default:
+            return false;
+        }
+    }
+
 private:
-    int S(int v) const { return static_cast<int>(v * (GetDPI().y > 0 ? GetDPI().y / 96.0 : 1.0) + 0.5); }
-    int Hit(const wxPoint& p) const
+    int S(int v) const { return static_cast<int>(v * plat::ui_scale_factor() + 0.5); }
+    int Hit(const widgets::Point& p) const
     {
         if (p.y < PadY()) return -1;
         const int r = (p.y - PadY()) / RowH();
@@ -233,23 +317,24 @@ private:
     }
 public:
     // org：绘制原点（窗口自身为 0,0；取证合成到父页面时传面板内坐标）。
-    void PaintTo(wxDC& dc, const wxPoint& org)
+    void PaintTo(widgets::Canvas& dc, const widgets::Point& org)
     {
         const theme::ThemeTokens& t = theme::current();
-        uikit::Canvas cv(dc);
-        const wxSize sz = GetClientSize();
-        // 纸面卡片：圆角 + 1px 边，白底（与设置页同 token，不用大色块）。
-        cv.Round(wxRect(org.x, org.y, sz.x, sz.y), S(design_metrics::kRadius8), Col(t.find_popup_bg));
-        cv.RoundStroke(wxRect(org.x, org.y, sz.x, sz.y), S(design_metrics::kRadius8), Col(t.border), 1.0);
-        const wxFont f = uikit::FontPx(design_metrics::kFontControl);
+        draw::Canvas cv(dc);
+        const widgets::Size sz = client_size();
+        cv.Round(widgets::Rect(org.x, org.y, sz.x, sz.y), S(design_metrics::kRadius8),
+                 Col(t.find_popup_bg));
+        cv.RoundStroke(widgets::Rect(org.x, org.y, sz.x, sz.y), S(design_metrics::kRadius8),
+                       Col(t.border), 1.0);
+        const widgets::Font f = draw::FontPx(design_metrics::kFontControl);
         for (std::size_t i = 0; i < labels_.size(); ++i) {
-            const wxRect r(org.x + S(5), org.y + PadY() + static_cast<int>(i) * RowH(),
+            const widgets::Rect r(org.x + S(5), org.y + PadY() + static_cast<int>(i) * RowH(),
                            sz.x - S(10), RowH() - S(2));
             const bool sel = static_cast<int>(i) == cur_;
             const bool hot = static_cast<int>(i) == hover_;
             if (sel) cv.Round(r, S(design_metrics::kRadius6), Col(t.accent_soft));
             else if (hot) cv.Round(r, S(design_metrics::kRadius6), Col(t.hover_bg));
-            const wxSize ext = cv.Measure(labels_[i], f);
+            const widgets::Size ext = cv.Measure(labels_[i], f);
             cv.Text(labels_[i], r.x + S(10), r.y + (r.height - ext.y) / 2, f,
                     Col(sel ? t.text_primary : t.text_secondary));
             if (sel) {
@@ -260,14 +345,8 @@ public:
         }
     }
 
-    void Paint()
-    {
-        wxAutoBufferedPaintDC dc(this);
-        PaintTo(dc, wxPoint(0, 0));
-    }
-
 private:
-    std::vector<wxString> labels_;
+    std::vector<std::wstring> labels_;
     int cur_ = 0;
     int hover_ = -1;
 };
@@ -286,54 +365,82 @@ struct Item {
     int selected = 0;                   // Radio 选中项
     std::vector<std::pair<std::string, std::string>> opts;  // Radio / Actions
     // 布局结果（内容坐标，未含滚动）
-    wxRect rect;
-    wxRect ctrl;
-    std::vector<wxRect> optRects;
-    std::vector<wxRect> actRects;
-    std::vector<wxString> lines;   // 折行后的提示文案
+    widgets::Rect rect;
+    widgets::Rect ctrl;
+    std::vector<widgets::Rect> optRects;
+    std::vector<widgets::Rect> actRects;
+    std::vector<std::wstring> lines;   // 折行后的提示文案
     bool divider = false;          // 行顶发丝线（同区块内后续控件行）
 };
 
-class SettingsPanel : public wxPanel {
+class SettingsPanel : public widgets::Widget {
 public:
-    SettingsPanel(wxWindow* parent, int page)
-        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxWANTS_CHARS)
+    SettingsPanel(widgets::Widget* parent, int page)
+        : widgets::Widget(parent, widgets::Rect(0, 0, 10, 10),
+                          widgets::kBorderNone | widgets::kWantChars)
         , page_(std::clamp(page, 0, kPages - 1))
-        , caret_([this] { Refresh(false); })
+        , caret_([this] { invalidate(); })
     {
-        SetBackgroundStyle(wxBG_STYLE_PAINT);
         sink_.Bind(this);
         sink_.on_change = [this] { OnSinkChanged(); };
-        sink_.on_key = [this](wxKeyEvent& e) { return OnSinkKey(e); };
-        timer_ = new wxTimer(this, wxID_ANY);
-        Bind(wxEVT_TIMER, [this](wxTimerEvent&) { FlushPending(); });
-        Bind(wxEVT_PAINT, [this](wxPaintEvent&) {
-            const bool tr = std::getenv("SR_PAINT_TRACE") != nullptr;
-            const auto t0 = std::chrono::steady_clock::now();
-            wxAutoBufferedPaintDC dc(this);
-            const auto t1 = std::chrono::steady_clock::now();
-            RenderTo(dc);
-            if (tr) {
-                const auto t2 = std::chrono::steady_clock::now();
-                auto ms = [](auto a, auto b) {
-                    return std::chrono::duration<double, std::milli>(b - a).count();
-                };
-                std::fprintf(stderr, "[set] dc=%.1f render=%.1f\n", ms(t0, t1), ms(t1, t2));
-            }
-        });
-        Bind(wxEVT_SIZE, [this](wxSizeEvent& e) {
-            e.Skip();
+        sink_.on_key = [this](const SDL_Event& e) { return OnSinkKey(e); };
+        timer_ = new widgets::Timer(this, 0);
+        timer_->on_tick = [this](int) { FlushPending(); };
+        Rebuild();
+    }
+
+    void on_paint(widgets::Canvas& dc) override
+    {
+        const bool tr = std::getenv("SR_PAINT_TRACE") != nullptr;
+        const auto t0 = std::chrono::steady_clock::now();
+        RenderTo(dc);
+        if (tr) {
+            const auto t2 = std::chrono::steady_clock::now();
+            auto ms = [](auto a, auto b) {
+                return std::chrono::duration<double, std::milli>(b - a).count();
+            };
+            std::fprintf(stderr, "[set] render=%.1f\n", ms(t0, t2));
+        }
+    }
+
+    bool on_event(const SDL_Event& e) override
+    {
+        switch (e.type) {
+        case SDL_EVENT_WINDOW_RESIZED:
             CloseDrop();
             LayoutItems();
-            Refresh(false);
-        });
-        Bind(wxEVT_MOTION, &SettingsPanel::OnMotion, this);
-        Bind(wxEVT_LEAVE_WINDOW, [this](wxMouseEvent&) { SetHover(-1, -1); });
-        Bind(wxEVT_LEFT_DOWN, &SettingsPanel::OnLeftDown, this);
-        Bind(wxEVT_LEFT_UP, &SettingsPanel::OnLeftUp, this);
-        Bind(wxEVT_MOUSEWHEEL, &SettingsPanel::OnWheel, this);
-        Bind(wxEVT_KEY_DOWN, &SettingsPanel::OnKey, this);
-        Rebuild();
+            invalidate();
+            return false;
+        case SDL_EVENT_MOUSE_MOTION:
+            OnMotion(widgets::Point(static_cast<int>(e.motion.x) - rect().x,
+                                    static_cast<int>(e.motion.y) - rect().y));
+            return false;
+        case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+            SetHover(-1, -1);
+            return false;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            if (e.button.button == SDL_BUTTON_LEFT) {
+                OnLeftDown(widgets::Point(static_cast<int>(e.button.x) - rect().x,
+                                          static_cast<int>(e.button.y) - rect().y));
+                return true;
+            }
+            return false;
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            if (e.button.button == SDL_BUTTON_LEFT) {
+                OnLeftUp(widgets::Point(static_cast<int>(e.button.x) - rect().x,
+                                        static_cast<int>(e.button.y) - rect().y));
+                return true;
+            }
+            return false;
+        case SDL_EVENT_MOUSE_WHEEL:
+            OnWheel(e.wheel.y);
+            return true;
+        case SDL_EVENT_KEY_DOWN:
+            OnKey(e);
+            return true;
+        default:
+            return false;
+        }
     }
 
     int Page() const { return page_; }
@@ -348,7 +455,7 @@ public:
         focusIdx_ = -1;
         focusAct_ = -1;
         Rebuild();
-        Refresh(false);
+        invalidate();
     }
 
     void Rebuild()
@@ -359,14 +466,14 @@ public:
                 ? items_[static_cast<std::size_t>(focusIdx_)].id : std::string();
         const int keepIdx = focusIdx_;
         items_.clear();
-        navRects_.assign(kPages, wxRect());
+        navRects_.assign(kPages, widgets::Rect());
         BuildPage();
         LayoutItems();
         if (!keepId.empty()) focusIdx_ = FindItem(keepId);
         else focusIdx_ = keepIdx;
         if (!IsFocusable(focusIdx_)) focusIdx_ = FirstFocusable();
         SyncFocusOpt();
-        Refresh(false);
+        invalidate();
     }
 
     // 主题重绘推迟到设置窗关闭：主题切换若逐次提交，会引发主窗口整书重排，
@@ -397,7 +504,7 @@ public:
     }
 
     // 供取证导出：不交互、不折叠焦点。
-    void RenderForDump(wxDC& dc, int scroll)
+    void RenderForDump(widgets::Canvas& dc, int scroll)
     {
         scroll_ = std::max(0, scroll);
         LayoutItems();
@@ -405,10 +512,10 @@ public:
         hoverIdx_ = hoverOpt_ = hoverAct_ = -1;
         RenderTo(dc);
         // 下拉子窗不参与父面板绘制；取证时把它合成到同一张位图上。
-        if (drop_ && drop_->IsShown()) drop_->PaintTo(dc, drop_->GetPosition());
+        if (drop_ && drop_->visible()) drop_->PaintTo(dc, drop_->rect().top_left());
     }
 
-    wxSize PreferredSize() const { return wxSize(860, 680); }
+    widgets::Size PreferredSize() const { return widgets::Size(860, 680); }
 
     // 冒烟取证专用：按 id 展开枚举项下拉（见 render_page_png 的 drop_id）。
     void OpenDropForTest(const std::string& id)
@@ -473,9 +580,9 @@ private:
     static std::string CjkFontLabel()
     {
         const int i = ui_portable::cjk_font_index(g_cfg.cjk_font_name);
-        if (i == 1) return uikit::ToU8(Tr("dlg.prefs.cjk_font_song", "思源宋体"));
-        if (i == 2) return uikit::ToU8(Tr("dlg.prefs.cjk_font_system", "系统衬线"));
-        return uikit::ToU8(Tr("dlg.prefs.cjk_font_yahei", "雅黑"));
+        if (i == 1) return Tr("dlg.prefs.cjk_font_song", "思源宋体");
+        if (i == 2) return Tr("dlg.prefs.cjk_font_system", "系统衬线");
+        return Tr("dlg.prefs.cjk_font_yahei", "雅黑");
     }
 
     static std::string F2(double v)
@@ -734,7 +841,7 @@ private:
     }
 
     // ---------------- 布局 ----------------
-    int S(int v) const { return static_cast<int>(v * (GetDPI().y > 0 ? GetDPI().y / 96.0 : 1.0) + 0.5); }
+    int S(int v) const { return static_cast<int>(v * plat::ui_scale_factor() + 0.5); }
 
     int HeaderH() const { return S(84); }
     // 左栏硬边界 168 DIP（SIMP-100：最宽译文 ru「Сочетания клавиш」120.3，文本起点
@@ -750,18 +857,18 @@ private:
     int ContentX() const { return SidebarW() + S(40); }
     int ContentW() const
     {
-        return std::max(S(320), GetClientSize().x - ContentX() - S(34) - S(6));
+        return std::max(S(320), client_size().x - ContentX() - S(34) - S(6));
     }
 
     void LayoutItems()
     {
-        const wxSize sz = GetClientSize();
+        const widgets::Size sz = client_size();
         if (sz.x <= 0 || sz.y <= 0) return;
-        navRects_.assign(kPages, wxRect());
+        navRects_.assign(kPages, widgets::Rect());
         for (int i = 0; i < kPages; ++i)
-            navRects_[i] = wxRect(S(16), NavTop() + i * NavH(), SidebarW() - S(32), NavH() - S(4));
+            navRects_[i] = widgets::Rect(S(16), NavTop() + i * NavH(), SidebarW() - S(32), NavH() - S(4));
 
-        doneRect_ = wxRect(sz.x - S(40) - S(82), S(26), S(82), S(36));
+        doneRect_ = widgets::Rect(sz.x - S(40) - S(82), S(26), S(82), S(36));
 
         const int count = static_cast<int>(items_.size());
         int y = HeaderH() + S(4);
@@ -771,7 +878,7 @@ private:
         bool firstRow = true;
         auto closeCard = [&](int bottom) {
             if (sectionAt >= 0) {
-                cards_.push_back(wxRect(ContentX(), cardTop, ContentW(),
+                cards_.push_back(widgets::Rect(ContentX(), cardTop, ContentW(),
                                         std::max(S(8), bottom - cardTop)));
                 sectionAt = -1;
                 hasCard = true;
@@ -786,7 +893,7 @@ private:
             if (it.kind == Item::Kind::Section) {
                 closeCard(y);
                 if (hasCard) y += S(18);
-                it.rect = wxRect(ContentX(), y, ContentW(), S(34));
+                it.rect = widgets::Rect(ContentX(), y, ContentW(), S(34));
                 y += S(34);
                 sectionAt = i;
                 cardTop = y;
@@ -802,63 +909,63 @@ private:
             const int innerW = ContentW() - InnerPadX() * 2;
             switch (it.kind) {
             case Item::Kind::Hint: {
-                wxScreenDC mdc;
-                uikit::Canvas cv(mdc);
-                const wxFont f = uikit::FontPx(design_metrics::kFontMeta);
+                widgets::Canvas& mdc = settings_scratch_canvas();
+                draw::Canvas cv(mdc);
+                const widgets::Font f = draw::FontPx(design_metrics::kFontMeta);
                 it.lines = WrapText(cv, U8(it.label), f, innerW - S(4));
                 const int lineH = S(20);
                 const int h = std::max(HintH(), S(4) + std::max<int>(1, static_cast<int>(it.lines.size())) * lineH);
-                it.rect = wxRect(innerX, y, innerW, h);
+                it.rect = widgets::Rect(innerX, y, innerW, h);
                 y += h;
                 break;
             }
             case Item::Kind::Radio: {
                 const int optRows = (static_cast<int>(it.opts.size()) + 1) / 2;
-                it.rect = wxRect(innerX, y, innerW, S(30) + optRows * S(32) + S(8));
+                it.rect = widgets::Rect(innerX, y, innerW, S(30) + optRows * S(32) + S(8));
                 it.optRects.clear();
                 const int colW = innerW / 2;
                 const int baseY = y + S(30);
                 for (std::size_t k = 0; k < it.opts.size(); ++k) {
                     const int col = static_cast<int>(k) % 2;
                     const int row = static_cast<int>(k) / 2;
-                    it.optRects.push_back(wxRect(innerX + col * colW, baseY + row * S(32),
+                    it.optRects.push_back(widgets::Rect(innerX + col * colW, baseY + row * S(32),
                                                  colW - S(10), S(28)));
                 }
-                y = it.rect.GetBottom();
+                y = (it.rect.y + it.rect.height);
                 break;
             }
             case Item::Kind::Cycle: {
                 // ctrl 必须在布局期就位：点击/取证先于绘制，DrawItem 再算一次会晚一拍。
-                it.rect = wxRect(innerX, y, innerW, RowH());
-                wxScreenDC mdc;
-                uikit::Canvas cv(mdc);
-                const wxFont f = uikit::FontPx(design_metrics::kFontControl);
+                it.rect = widgets::Rect(innerX, y, innerW, RowH());
+                widgets::Canvas& mdc = settings_scratch_canvas();
+                draw::Canvas cv(mdc);
+                const widgets::Font f = draw::FontPx(design_metrics::kFontControl);
                 const int cw = cv.Measure(U8(it.value), f).x + S(58);
                 const int ch = S(32);
-                it.ctrl = wxRect(innerX + innerW - cw, y + (RowH() - ch) / 2, cw, ch);
+                it.ctrl = widgets::Rect(innerX + innerW - cw, y + (RowH() - ch) / 2, cw, ch);
                 y += RowH();
                 break;
             }
             case Item::Kind::Actions:
-                it.rect = wxRect(innerX, y, innerW, S(54));
+                it.rect = widgets::Rect(innerX, y, innerW, S(54));
                 it.actRects.clear();
                 {
                     int ax = innerX + innerW;
-                    wxScreenDC mdc;
-                    uikit::Canvas cv(mdc);
-                    const wxFont f = uikit::FontPx(design_metrics::kFontControl);
+                    widgets::Canvas& mdc = settings_scratch_canvas();
+                    draw::Canvas cv(mdc);
+                    const widgets::Font f = draw::FontPx(design_metrics::kFontControl);
                     for (auto rit = it.opts.rbegin(); rit != it.opts.rend(); ++rit) {
                         const int w = cv.Measure(U8(rit->second), f).x + S(28);
                         ax -= w;
                         it.actRects.insert(it.actRects.begin(),
-                                           wxRect(ax, y + S(9), w, S(34)));
+                                           widgets::Rect(ax, y + S(9), w, S(34)));
                         ax -= S(10);
                     }
                 }
-                y = it.rect.GetBottom();
+                y = (it.rect.y + it.rect.height);
                 break;
             default:
-                it.rect = wxRect(innerX, y, innerW, RowH());
+                it.rect = widgets::Rect(innerX, y, innerW, RowH());
                 y += RowH();
                 break;
             }
@@ -868,24 +975,24 @@ private:
         scroll_ = std::clamp(scroll_, 0, MaxScroll());
     }
 
-    int ViewH() const { return std::max(1, GetClientSize().y - HeaderH()); }
+    int ViewH() const { return std::max(1, client_size().y - HeaderH()); }
     int MaxScroll() const { return std::max(0, contentH_ - ViewH()); }
 
-    int RowAt(const wxPoint& p, int* opt = nullptr, int* act = nullptr) const
+    int RowAt(const widgets::Point& p, int* opt = nullptr, int* act = nullptr) const
     {
         if (opt) *opt = -1;
         if (act) *act = -1;
         const int cy = p.y + scroll_;
         for (std::size_t i = 0; i < items_.size(); ++i) {
             const Item& it = items_[i];
-            if (!it.rect.Contains(wxPoint(p.x, cy))) continue;
+            if (!it.rect.contains(widgets::Point(p.x, cy))) continue;
             if (opt) {
                 for (std::size_t k = 0; k < it.optRects.size(); ++k)
-                    if (it.optRects[k].Contains(wxPoint(p.x, cy))) { *opt = static_cast<int>(k); break; }
+                    if (it.optRects[k].contains(widgets::Point(p.x, cy))) { *opt = static_cast<int>(k); break; }
             }
             if (act) {
                 for (std::size_t k = 0; k < it.actRects.size(); ++k)
-                    if (it.actRects[k].Contains(wxPoint(p.x, cy))) { *act = static_cast<int>(k); break; }
+                    if (it.actRects[k].contains(widgets::Point(p.x, cy))) { *act = static_cast<int>(k); break; }
             }
             return static_cast<int>(i);
         }
@@ -896,17 +1003,17 @@ private:
     {
         if (idx < 0) return -1;
         const Item& it = items_[static_cast<size_t>(idx)];
-        const wxPoint pt = ScreenToClient(wxGetMousePosition());
+        const widgets::Point pt(static_cast<int>(SDL_GetMouseState(nullptr, nullptr)) - 0, 0);
         const int cy = pt.y + scroll_;
         if ((it.kind == Item::Kind::Field || it.kind == Item::Kind::Cycle ||
              it.kind == Item::Kind::Kv) &&
-            it.ctrl.Contains(wxPoint(pt.x, cy)))
+            it.ctrl.contains(widgets::Point(pt.x, cy)))
             return idx;
         return -1;
     }
 
     // ---------------- 绘制 ----------------
-    void RenderTo(wxDC& dc)
+    void RenderTo(widgets::Canvas& dc)
     {
         const bool tr = std::getenv("SR_PAINT_TRACE") != nullptr;
         const auto r0 = std::chrono::steady_clock::now();
@@ -917,12 +1024,11 @@ private:
                          std::chrono::duration<double, std::milli>(now - since).count());
             std::fflush(stderr);
         };
-        const wxSize sz = GetClientSize();
+        const widgets::Size sz = client_size();
         const theme::ThemeTokens& t = theme::current();
-        uikit::Canvas cv(dc);
+        draw::Canvas cv(dc);
 
-        dc.SetBackground(wxBrush(Col(t.window_bg)));
-        dc.Clear();
+        dc.clear(Col(t.window_bg));
 
         const auto r1 = std::chrono::steady_clock::now();
         DrawSidebar(cv, sz, t);
@@ -933,91 +1039,91 @@ private:
 
         // 内容滚动区：扁平排版——区块之间只用留白与 1px 发丝线区隔，
         // 不再铺整块卡片底色（"不要用大背景"）。
-        dc.SetClippingRegion(0, HeaderH(), sz.x, std::max(0, sz.y - HeaderH()));
-        for (const wxRect& card : cards_) {
-            wxRect r = card; r.y -= scroll_;
-            if (r.GetBottom() < HeaderH() || r.y > sz.y) continue;
-            cv.Line(r.x, r.GetBottom(), r.GetRight(), r.GetBottom(),
+        dc.set_clip(widgets::Rect(0, HeaderH(), sz.x, std::max(0, sz.y - HeaderH())));
+        for (const widgets::Rect& card : cards_) {
+            widgets::Rect r = card; r.y -= scroll_;
+            if ((r.y + r.height) < HeaderH() || r.y > sz.y) continue;
+            cv.Line(r.x, (r.y + r.height), (r.x + r.width), (r.y + r.height),
                     Col(t.border), 1.0);
         }
         for (std::size_t i = 0; i < items_.size(); ++i)
             DrawItem(cv, static_cast<int>(i), t, sz);
         stage("items", r2);
         DrawFieldCaret(cv, t);
-        dc.DestroyClippingRegion();
+        dc.clear_clip();
 
         DrawScrollbar(cv, sz, t);
         UpdateSinkCaret();
         stage("total", r0);
     }
 
-    void DrawSidebar(uikit::Canvas& cv, const wxSize& sz, const theme::ThemeTokens& t)
+    void DrawSidebar(draw::Canvas& cv, const widgets::Size& sz, const theme::ThemeTokens& t)
     {
         const int w = SidebarW();
-        cv.Rect(wxRect(0, 0, w, sz.y), Col(t.window_bg));
+        cv.Rect(widgets::Rect(0, 0, w, sz.y), Col(t.window_bg));
         cv.Line(w - 1, 0, w - 1, sz.y, Col(t.border), 1.0);
 
         // 品牌字标：accent 书脊条 + 文字（应用图标只保留在标题栏，不在侧栏重复）。
-        cv.Round(wxRect(S(24), S(26), S(4), S(34)), S(4) / 2.0, Col(t.accent));
+        cv.Round(widgets::Rect(S(24), S(26), S(4), S(34)), S(4) / 2.0, Col(t.accent));
         cv.Text(U8(Tr("dlg.prefs.title", "偏好设置")), S(38), S(23),
-                uikit::FontPx(design_metrics::kFontTitle, true), Col(t.text_primary));
+                draw::FontPx(design_metrics::kFontTitle, true), Col(t.text_primary));
         const std::string app = g_cfg.appName.empty() ? "Simple Reader" : g_cfg.appName;
-        cv.Text(U8(app), S(38), S(52), uikit::FontPx(design_metrics::kFontMeta), Col(t.text_secondary));
+        cv.Text(U8(app), S(38), S(52), draw::FontPx(design_metrics::kFontMeta), Col(t.text_secondary));
 
         const char* navKeys[kPages] = { "dlg.nav.general", "dlg.nav.reading",
             "dlg.nav.appearance", "dlg.nav.interface", "dlg.nav.content", "dlg.nav.keys" };
         const char* navDefs[kPages] = { "常规", "阅读", "外观", "界面", "内容与数据", "快捷键" };
         for (int i = 0; i < kPages; ++i) {
-            const wxRect& r = navRects_[static_cast<size_t>(i)];
+            const widgets::Rect& r = navRects_[static_cast<size_t>(i)];
             const bool sel = i == page_;
             const bool hot = i == hoverNav_ && !sel;
             if (sel) {
                 cv.Round(r, S(design_metrics::kRadius8), Col(t.accent_soft));
-                cv.Round(wxRect(r.x + S(3), r.y + S(9), S(3), r.height - S(18)), S(3) / 2.0, Col(t.accent));
+                cv.Round(widgets::Rect(r.x + S(3), r.y + S(9), S(3), r.height - S(18)), S(3) / 2.0, Col(t.accent));
             } else if (hot) {
                 cv.Round(r, S(design_metrics::kRadius8), Col(t.hover_bg));
             }
             cv.Text(U8(Tr(navKeys[i], navDefs[i])),
-                    r.x + S(18), r.y + (r.height - cv.Measure(wxT("X"), uikit::FontPx(design_metrics::kFontControl)).y) / 2,
-                    uikit::FontPx(design_metrics::kFontControl, sel), Col(sel ? t.text_primary : t.text_secondary));
+                    r.x + S(18), r.y + (r.height - cv.Measure(L"X", draw::FontPx(design_metrics::kFontControl)).y) / 2,
+                    draw::FontPx(design_metrics::kFontControl, sel), Col(sel ? t.text_primary : t.text_secondary));
         }
     }
 
-    void DrawHeader(uikit::Canvas& cv, const theme::ThemeTokens& t)
+    void DrawHeader(draw::Canvas& cv, const theme::ThemeTokens& t)
     {
         const char* navKeys[kPages] = { "dlg.nav.general", "dlg.nav.reading",
             "dlg.nav.appearance", "dlg.nav.interface", "dlg.nav.content", "dlg.nav.keys" };
         const char* navDefs[kPages] = { "常规", "阅读", "外观", "界面", "内容与数据", "快捷键" };
         cv.Text(U8(Tr(navKeys[page_], navDefs[page_])), ContentX(), S(24),
-                uikit::FontPx(design_metrics::kFontDisplay, true), Col(t.text_primary));
+                draw::FontPx(design_metrics::kFontDisplay, true), Col(t.text_primary));
         cv.Text(U8(Tr("dlg.prefs.subtitle", "更改会立即生效并保存")),
-                ContentX(), S(55), uikit::FontPx(design_metrics::kFontMeta), Col(t.text_secondary));
+                ContentX(), S(55), draw::FontPx(design_metrics::kFontMeta), Col(t.text_secondary));
 
         const bool hot = doneHover_;
-        wxColour fill = Col(t.accent);
+        widgets::Color fill = Col(t.accent);
         if (hot) {
             const ColorRGBA8 black{ 255, 0, 0, 0 };
-            fill = uikit::Mix(t.accent, black, 12);
+            fill = draw::Mix(t.accent, black, 12);
         }
         cv.Line(ContentX(), S(79), ContentX() + ContentW(), S(79), Col(t.border), 1.0);
         cv.Round(doneRect_, doneRect_.height / 2.0, fill);
-        const wxFont f = uikit::FontPx(design_metrics::kFontControl, true);
-        const wxSize ext = cv.Measure(U8(Tr("dlg.prefs.close", "完成")), f);
+        const widgets::Font f = draw::FontPx(design_metrics::kFontControl, true);
+        const widgets::Size ext = cv.Measure(U8(Tr("dlg.prefs.close", "完成")), f);
         cv.Text(U8(Tr("dlg.prefs.close", "完成")),
                 doneRect_.x + (doneRect_.width - ext.x) / 2,
-                doneRect_.y + (doneRect_.height - ext.y) / 2, f, uikit::OnAccent(t));
+                doneRect_.y + (doneRect_.height - ext.y) / 2, f, draw::OnAccent(t));
     }
 
-    void DrawItem(uikit::Canvas& cv, int idx, const theme::ThemeTokens& t, const wxSize& sz)
+    void DrawItem(draw::Canvas& cv, int idx, const theme::ThemeTokens& t, const widgets::Size& sz)
     {
         Item& it = items_[static_cast<size_t>(idx)];
-        wxRect r = it.rect;
+        widgets::Rect r = it.rect;
         r.y -= scroll_;
-        if (r.GetBottom() < HeaderH() || r.y > sz.y) return;
+        if ((r.y + r.height) < HeaderH() || r.y > sz.y) return;
 
-        const wxFont fBody = uikit::FontPx(design_metrics::kFontControl);
-        const wxFont fSmall = uikit::FontPx(design_metrics::kFontMeta);
-        const wxColour textC = Col(it.enabled ? t.text_primary : t.text_secondary);
+        const widgets::Font fBody = draw::FontPx(design_metrics::kFontControl);
+        const widgets::Font fSmall = draw::FontPx(design_metrics::kFontMeta);
+        const widgets::Color textC = Col(it.enabled ? t.text_primary : t.text_secondary);
 
         if (it.divider) {
             const int x1 = ContentX() + InnerPadX();
@@ -1029,8 +1135,8 @@ private:
         case Item::Kind::Section: {
             cv.Circle(r.x + S(3), r.y + r.height / 2, S(2.5), Col(t.accent));
             cv.Text(U8(it.label), r.x + S(13),
-                    r.y + (r.height - cv.Measure(U8(it.label), uikit::FontPx(design_metrics::kFontBody, true)).y) / 2,
-                    uikit::FontPx(design_metrics::kFontBody, true), Col(t.text_secondary));
+                    r.y + (r.height - cv.Measure(U8(it.label), draw::FontPx(design_metrics::kFontBody, true)).y) / 2,
+                    draw::FontPx(design_metrics::kFontBody, true), Col(t.text_secondary));
             break;
         }
         case Item::Kind::Hint: {
@@ -1043,19 +1149,19 @@ private:
         case Item::Kind::Check: {
             const bool hot = hoverIdx_ == idx;
             if (hot) {
-                wxRect h = r; h.Deflate(S(8), S(5));
+                widgets::Rect h = r.inset(S(8), S(5));
                 cv.Round(h, S(design_metrics::kRadius8), Col(t.hover_bg));
             }
             const int bs = S(20);
             const int bx = r.x + S(2);
             const int by = r.y + (r.height - bs) / 2;
-            it.ctrl = wxRect(bx, it.rect.y + (r.height - bs) / 2, bs, bs);
+            it.ctrl = widgets::Rect(bx, it.rect.y + (r.height - bs) / 2, bs, bs);
             if (it.on) {
-                cv.Round(wxRect(bx, by, bs, bs), S(design_metrics::kRadius6), Col(t.accent));
-                cv.Checkmark(bx, by, bs, bs, uikit::OnAccent(t), S(2));
+                cv.Round(widgets::Rect(bx, by, bs, bs), S(design_metrics::kRadius6), Col(t.accent));
+                cv.Checkmark(bx, by, bs, bs, draw::OnAccent(t), S(2));
             } else {
-                cv.Round(wxRect(bx, by, bs, bs), S(design_metrics::kRadius6), Col(t.window_bg));
-                cv.RoundStroke(wxRect(bx, by, bs, bs), S(design_metrics::kRadius6), Col(it.enabled ? t.border_control : t.track_bg), 1.2);
+                cv.Round(widgets::Rect(bx, by, bs, bs), S(design_metrics::kRadius6), Col(t.window_bg));
+                cv.RoundStroke(widgets::Rect(bx, by, bs, bs), S(design_metrics::kRadius6), Col(it.enabled ? t.border_control : t.track_bg), 1.2);
             }
             cv.Text(U8(it.label), bx + bs + S(14),
                     r.y + (r.height - cv.Measure(U8(it.label), fBody).y) / 2, fBody, textC);
@@ -1066,44 +1172,44 @@ private:
             const int fh = S(34);
             const int fx = r.x + r.width - fw;
             const int fy = r.y + (r.height - fh) / 2;
-            it.ctrl = wxRect(fx, it.rect.y + (r.height - fh) / 2, fw, fh);
+            it.ctrl = widgets::Rect(fx, it.rect.y + (r.height - fh) / 2, fw, fh);
             const bool active = it.id == activeId_;
-            wxColour bg = Col(t.window_bg);
+            widgets::Color bg = Col(t.window_bg);
             if (!it.enabled) bg = Col(t.status_bg);
-            cv.Round(wxRect(fx, fy, fw, fh), S(design_metrics::kRadius8), bg);
-            cv.RoundStroke(wxRect(fx, fy, fw, fh), S(design_metrics::kRadius8), Col(active ? t.accent : (it.enabled ? t.border_control : t.track_bg)), active ? 1.8 : 1.1);
+            cv.Round(widgets::Rect(fx, fy, fw, fh), S(design_metrics::kRadius8), bg);
+            cv.RoundStroke(widgets::Rect(fx, fy, fw, fh), S(design_metrics::kRadius8), Col(active ? t.accent : (it.enabled ? t.border_control : t.track_bg)), active ? 1.8 : 1.1);
 
             cv.Text(U8(it.label), r.x,
                     r.y + (r.height - cv.Measure(U8(it.label), fBody).y) / 2, fBody, textC);
 
             const int padX = S(10);
             const int tx = fx + padX;
-            const int ty = fy + (fh - cv.Measure(wxT("X"), fBody).y) / 2;
+            const int ty = fy + (fh - cv.Measure(L"X", fBody).y) / 2;
             // 选区（仅活动字段）。
-            if (active && sink_.ctrl()) {
-                const wxString val = U8(it.value);
+            if (active && sink_.SelFrom() != sink_.SelTo()) {
+                const std::wstring val = U8(it.value);
                 const long a = sink_.SelFrom(), b = sink_.SelTo();
                 if (a != b) {
-                    const int sx = tx + cv.Measure(val.Left(std::min<long>(a, b)), fBody).x;
-                    const int ex = tx + cv.Measure(val.Left(std::max<long>(a, b)), fBody).x;
-                    cv.Round(wxRect(sx, fy + S(5), std::max(1, ex - sx), fh - S(10)), S(design_metrics::kRadius3), Col(t.accent_soft));
+                    const int sx = tx + cv.Measure(val.substr(0, static_cast<size_t>(std::min<long>(a, b))), fBody).x;
+                    const int ex = tx + cv.Measure(val.substr(0, static_cast<size_t>(std::max<long>(a, b))), fBody).x;
+                    cv.Round(widgets::Rect(sx, fy + S(5), std::max(1, ex - sx), fh - S(10)), S(design_metrics::kRadius3), Col(t.accent_soft));
                 }
             }
-            cv.Text(uikit::Ellipsize(cv, U8(it.value), fBody, fw - padX * 2),
+            cv.Text(draw::Ellipsize(cv, U8(it.value), fBody, fw - padX * 2),
                     tx, ty, fBody, Col(it.enabled ? t.text_primary : t.text_secondary));
             break;
         }
         case Item::Kind::Cycle: {
-            const wxFont f = uikit::FontPx(design_metrics::kFontControl);
+            const widgets::Font f = draw::FontPx(design_metrics::kFontControl);
             const int textW = cv.Measure(U8(it.value), f).x;
             const int cw = textW + S(58);
             const int ch = S(32);
             const int cx = r.x + r.width - cw;
             const int cy = r.y + (r.height - ch) / 2;
-            it.ctrl = wxRect(cx, it.rect.y + (r.height - ch) / 2, cw, ch);
+            it.ctrl = widgets::Rect(cx, it.rect.y + (r.height - ch) / 2, cw, ch);
             const bool hot = hoverIdx_ == idx;
-            cv.Round(wxRect(cx, cy, cw, ch), S(design_metrics::kRadius8), Col(it.enabled ? t.window_bg : t.status_bg));
-            cv.RoundStroke(wxRect(cx, cy, cw, ch), S(design_metrics::kRadius8), Col(hot && it.enabled ? t.accent : (it.enabled ? t.border_control : t.track_bg)), hot && it.enabled ? 1.6 : 1.1);
+            cv.Round(widgets::Rect(cx, cy, cw, ch), S(design_metrics::kRadius8), Col(it.enabled ? t.window_bg : t.status_bg));
+            cv.RoundStroke(widgets::Rect(cx, cy, cw, ch), S(design_metrics::kRadius8), Col(hot && it.enabled ? t.accent : (it.enabled ? t.border_control : t.track_bg)), hot && it.enabled ? 1.6 : 1.1);
             cv.Text(U8(it.value), cx + S(13), cy + (ch - cv.Measure(U8(it.value), f).y) / 2,
                     f, textC);
             cv.Chevron(cx + cw - S(17), cy + ch / 2, S(9), true,
@@ -1114,14 +1220,14 @@ private:
         }
         case Item::Kind::Radio: {
             cv.Text(U8(it.label), r.x, r.y + S(4), fBody, Col(t.text_primary));
-            const wxFont f = uikit::FontPx(design_metrics::kFontControl);
+            const widgets::Font f = draw::FontPx(design_metrics::kFontControl);
             for (std::size_t k = 0; k < it.opts.size() && k < it.optRects.size(); ++k) {
-                wxRect o = it.optRects[k]; o.y -= scroll_;
+                widgets::Rect o = it.optRects[k]; o.y -= scroll_;
                 const int rr = S(9);
                 const int ox = o.x + S(2);
                 const int oy = o.y + o.height / 2;
                 if (hoverIdx_ == idx && hoverOpt_ == static_cast<int>(k)) {
-                    wxRect hb = o; hb.x -= S(6); hb.width += S(10);
+                    widgets::Rect hb = o; hb.x -= S(6); hb.width += S(10);
                     cv.Round(hb, S(design_metrics::kRadius6), Col(t.hover_bg));
                 }
                 if (k == static_cast<std::size_t>(it.selected)) {
@@ -1138,7 +1244,7 @@ private:
             break;
         }
         case Item::Kind::Kv: {
-            const wxFont f = uikit::FontPx(design_metrics::kFontControl);
+            const widgets::Font f = draw::FontPx(design_metrics::kFontControl);
             cv.Text(U8(it.label), r.x,
                     r.y + (r.height - cv.Measure(U8(it.label), f).y) / 2, f, Col(t.text_primary));
 
@@ -1148,7 +1254,7 @@ private:
                 const int w = cv.Measure(U8(rit->second), f).x + S(6);
                 ax -= w;
                 it.actRects.insert(it.actRects.begin(),
-                                   wxRect(ax, it.rect.y, w, it.rect.height));
+                                   widgets::Rect(ax, it.rect.y, w, it.rect.height));
                 ax -= S(18);
             }
             // 右侧说明：在链接左侧，从右往左排好后占用剩余宽度。
@@ -1156,17 +1262,17 @@ private:
             const int labelRight = r.x + cv.Measure(U8(it.label), f).x + S(18);
             const int valueW = std::max(0, valueRight - labelRight);
             if (!it.value.empty()) {
-                const wxString val = uikit::Ellipsize(cv, U8(it.value), f, valueW);
+                const std::wstring val = draw::Ellipsize(cv, U8(it.value), f, valueW);
                 const int vw = cv.Measure(val, f).x;
                 cv.Text(val, valueRight - vw,
                         r.y + (r.height - cv.Measure(val, f).y) / 2, f, Col(t.text_secondary));
             }
             // 链接。
             for (std::size_t k = 0; k < it.actRects.size(); ++k) {
-                wxRect a = it.actRects[k]; a.y -= scroll_;
-                const wxString label = U8(it.opts[k].second);
-                const wxColour c = hoverActIdx_ == idx && hoverAct_ == static_cast<int>(k)
-                    ? uikit::Mix(t.accent, t.text_primary, 25) : Col(t.accent);
+                widgets::Rect a = it.actRects[k]; a.y -= scroll_;
+                const std::wstring label = U8(it.opts[k].second);
+                const widgets::Color c = hoverActIdx_ == idx && hoverAct_ == static_cast<int>(k)
+                    ? draw::Mix(t.accent, t.text_primary, 25) : Col(t.accent);
                 const int ty = a.y + (a.height - cv.Measure(label, f).y) / 2;
                 cv.Text(label, a.x, ty, f, c);
                 if (hoverActIdx_ == idx && hoverAct_ == static_cast<int>(k))
@@ -1176,13 +1282,13 @@ private:
             break;
         }
         case Item::Kind::Actions: {
-            const wxFont f = uikit::FontPx(design_metrics::kFontControl, true);
+            const widgets::Font f = draw::FontPx(design_metrics::kFontControl, true);
             for (std::size_t k = 0; k < it.opts.size() && k < it.actRects.size(); ++k) {
-                wxRect a = it.actRects[k]; a.y -= scroll_;
+                widgets::Rect a = it.actRects[k]; a.y -= scroll_;
                 const bool hot = hoverActIdx_ == idx && hoverAct_ == static_cast<int>(k);
                 cv.Round(a, S(design_metrics::kRadius8), Col(hot ? t.accent_soft : t.window_bg));
                 cv.RoundStroke(a, S(design_metrics::kRadius8), Col(hot ? t.accent : t.border_control), hot ? 1.5 : 1.0);
-                const wxString label = U8(it.opts[k].second);
+                const std::wstring label = U8(it.opts[k].second);
                 cv.Text(label, a.x + (a.width - cv.Measure(label, f).x) / 2,
                         a.y + (a.height - cv.Measure(label, f).y) / 2, f,
                         Col(t.text_primary));
@@ -1193,12 +1299,12 @@ private:
         if (keyFocus_ && idx == focusIdx_) DrawFocusRing(cv, it, r, t);
     }
 
-    void DrawFocusRing(uikit::Canvas& cv, const Item& it, const wxRect& r,
+    void DrawFocusRing(draw::Canvas& cv, const Item& it, const widgets::Rect& r,
                        const theme::ThemeTokens& t)
     {
         // C26：环色统一 focus_ring（Captain 裁决），形状差异走参数。
         auto ring_for = [&](int insetX, int insetY, int radius) {
-            uikit::FocusRing ring;
+            draw::FocusRing ring;
             ring.color = Col(t.focus_ring);
             ring.width = 1.6;
             ring.insetLeft = ring.insetRight = -insetX;
@@ -1208,29 +1314,29 @@ private:
         };
         switch (it.kind) {
         case Item::Kind::Check:
-            uikit::DrawFocusRing(cv, r, ring_for(S(6), S(4), S(8)));
+            draw::DrawFocusRing(cv.canvas(), r, ring_for(S(6), S(4), S(8)));
             break;
         case Item::Kind::Field:
         case Item::Kind::Cycle: {
-            wxRect ctrl = it.ctrl; ctrl.y -= scroll_;
-            uikit::DrawFocusRing(cv, ctrl, ring_for(S(2), S(2), S(10)));
+            widgets::Rect ctrl = it.ctrl; ctrl.y -= scroll_;
+            draw::DrawFocusRing(cv.canvas(), ctrl, ring_for(S(2), S(2), S(10)));
             break;
         }
         case Item::Kind::Radio: {
             if (it.optRects.empty()) break;
             const int k = std::clamp(it.selected, 0, static_cast<int>(it.optRects.size()) - 1);
-            wxRect o = it.optRects[static_cast<std::size_t>(k)];
+            widgets::Rect o = it.optRects[static_cast<std::size_t>(k)];
             o.y -= scroll_;
-            uikit::DrawFocusRing(cv, o, ring_for(S(4), S(2), S(6)));
+            draw::DrawFocusRing(cv.canvas(), o, ring_for(S(4), S(2), S(6)));
             break;
         }
         case Item::Kind::Kv:
         case Item::Kind::Actions: {
             if (it.actRects.empty()) break;
             const int k = std::clamp(focusAct_, 0, static_cast<int>(it.actRects.size()) - 1);
-            wxRect a = it.actRects[static_cast<std::size_t>(k)];
+            widgets::Rect a = it.actRects[static_cast<std::size_t>(k)];
             a.y -= scroll_;
-            uikit::DrawFocusRing(cv, a, ring_for(S(1), S(1), S(7)));
+            draw::DrawFocusRing(cv.canvas(), a, ring_for(S(1), S(1), S(7)));
             break;
         }
         default:
@@ -1240,7 +1346,7 @@ private:
 
     // 活动字段的自绘光标：系统 caret 在 1px 承接器 + 高 DPI 下不可见，
     // 因此由面板按插入点画竖线并按系统节奏闪烁；值/插入点变化时重置为可见。
-    void DrawFieldCaret(uikit::Canvas& cv, const theme::ThemeTokens& t)
+    void DrawFieldCaret(draw::Canvas& cv, const theme::ThemeTokens& t)
     {
         const bool editing = !activeId_.empty();
         const bool focused = editing && sink_.IsFocused();
@@ -1249,32 +1355,32 @@ private:
         const int idx = FindItem(activeId_);
         if (idx < 0) return;
         const Item& it = items_[static_cast<std::size_t>(idx)];
-        const wxString val = U8(it.value);
+        const std::wstring val = U8(it.value);
         const long caret = std::clamp<long>(sink_.InsertionPoint(), 0, val.length());
-        const wxString key = U8(activeId_) + wxT("\n") + val + wxT("\n") +
-                             wxString::Format(wxT("%ld"), caret);
+        const std::wstring key = U8(activeId_) + L"\n" + val + L"\n" +
+                             draw::Format(L"%ld", caret);
         if (key != caretKey_) { caretKey_ = key; caret_.Kick(); }
-        const wxString preedit = sink_.Preedit();
+        const std::wstring preedit = sink_.Preedit();
         const bool composing = !preedit.empty();
         if (!focused || (!caret_.Visible() && !composing)) return;
-        wxRect c = it.ctrl;
+        widgets::Rect c = it.ctrl;
         c.y -= scroll_;
-        if (c.GetBottom() < HeaderH() || c.y > GetClientSize().y) return;
-        const wxFont f = uikit::FontPx(design_metrics::kFontControl);
-        const int prefix = cv.Measure(val.Left(static_cast<size_t>(caret)), f).x;
+        if ((c.y + c.height) < HeaderH() || c.y > client_size().y) return;
+        const widgets::Font f = draw::FontPx(design_metrics::kFontControl);
+        const int prefix = cv.Measure(val.substr(0, static_cast<size_t>(caret)), f).x;
         const int pad = S(10);
         int x = c.x + pad + prefix;
         x = std::clamp(x, c.x + pad, c.x + c.width - S(6));
-        const int h = std::max(S(16), cv.Measure(wxT("X"), f).y);
+        const int h = std::max(S(16), cv.Measure(L"X", f).y);
         const int y = c.y + (c.height - h) / 2;
         if (composing) {
-            uikit::DrawPreedit(cv, x, y, preedit, f, Col(t.text_primary), Col(t.accent));
-            x += uikit::PreeditCaretOffset(cv, preedit, sink_.PreeditCaret(), f);
+            draw::DrawPreedit(cv.canvas(), x, y, preedit, f, Col(t.text_primary), Col(t.accent));
+            x += draw::PreeditCaretOffset(cv.canvas(), preedit, sink_.PreeditCaret(), f);
         }
         cv.Line(x, y, x, y + h, Col(t.text_primary), 1.6);
     }
 
-    void DrawScrollbar(uikit::Canvas& cv, const wxSize& sz, const theme::ThemeTokens& t)
+    void DrawScrollbar(draw::Canvas& cv, const widgets::Size& sz, const theme::ThemeTokens& t)
     {
         if (MaxScroll() <= 0) return;
         const int x = sz.x - S(10);
@@ -1283,14 +1389,14 @@ private:
         const int thumbH = std::max(S(36), h * ViewH() / std::max(1, contentH_));
         const int span = std::max(1, h - thumbH);
         const int ty = y + span * scroll_ / std::max(1, MaxScroll());
-        cv.Round(wxRect(x, y, S(5), h), S(5) / 2.0, Col(t.track_bg));
-        cv.Round(wxRect(x, ty, S(5), thumbH), S(5) / 2.0, Col(t.border));
+        cv.Round(widgets::Rect(x, y, S(5), h), S(5) / 2.0, Col(t.track_bg));
+        cv.Round(widgets::Rect(x, ty, S(5), thumbH), S(5) / 2.0, Col(t.border));
     }
 
     // ---------------- 下拉菜单 ----------------
-    std::vector<wxString> CycleLabels(const std::string& id) const
+    std::vector<std::wstring> CycleLabels(const std::string& id) const
     {
-        std::vector<wxString> out;
+        std::vector<std::wstring> out;
         if (id == "themeMode") {
             out = { U8(Tr("theme.mode.manual", "手动预设")),
                     U8(Tr("theme.mode.system", "跟随系统深浅色")),
@@ -1339,29 +1445,29 @@ private:
         DropMenu* d = drop_;
         drop_ = nullptr;
         dropId_.clear();
-        d->Hide();
+        d->show(false);
         // CloseDrop 可能正在 DropMenu 自己的 onPick/onCancel 里执行：兼容层的 Destroy()
         // 是同步 delete，直接销毁会把正在运行的闭包（含 id 捕获）一起释放。推迟一轮。
-        wxTheApp->CallAfter([d] { d->Destroy(); });
-        Refresh(false);
+        widgets::App::instance().post([d] { delete d; });
+        invalidate();
     }
 
     void OpenDrop(int idx)
     {
         if (idx < 0 || idx >= static_cast<int>(items_.size())) return;
         const Item& it = items_[static_cast<size_t>(idx)];
-        std::vector<wxString> labels = CycleLabels(it.id);
+        std::vector<std::wstring> labels = CycleLabels(it.id);
         if (labels.empty()) return;
         CloseDrop();
 
-        wxRect c = it.ctrl;
+        widgets::Rect c = it.ctrl;
         c.y -= scroll_;
-        const wxSize sz = GetClientSize();
-        wxClientDC dc(this);
-        uikit::Canvas cv(dc);
-        const wxFont f = uikit::FontPx(design_metrics::kFontControl);
+        const widgets::Size sz = client_size();
+        widgets::Canvas& dc = settings_scratch_canvas();
+        draw::Canvas cv(dc);
+        const widgets::Font f = draw::FontPx(design_metrics::kFontControl);
         int w = std::max(c.width, S(180));
-        for (const wxString& l : labels)
+        for (const std::wstring& l : labels)
             w = std::max(w, cv.Measure(l, f).x + S(54));
         drop_ = new DropMenu(this, std::move(labels), CycleCurrentIndex(it.id));
         dropId_ = it.id;
@@ -1371,22 +1477,22 @@ private:
         int y = c.y + c.height + S(4);
         if (y + h > sz.y - S(8))
             y = std::max(HeaderH() + S(4), c.y - h - S(4));  // 底部空间不足时向上翻
-        drop_->SetSize(x, y, w, h);
+        drop_->set_rect(widgets::Rect(x, y, w, h));
         drop_->onPick = [this, id = it.id](int pick) {
             ScheduleApply(ui_portable::on_settings_cycle_set(id, pick));
             Rebuild();   // 内含 CloseDrop
-            SetFocus();
+            set_focus();
         };
         drop_->onCancel = [this] {
             CloseDrop();
-            SetFocus();
+            set_focus();
             keyFocus_ = true;
-            Refresh(false);
+            invalidate();
         };
-        drop_->Show();
-        drop_->Raise();
-        drop_->Refresh(false);
-        drop_->SetFocus();
+        drop_->show(true);
+        drop_->raise();
+        drop_->invalidate();
+        drop_->set_focus();
     }
 
     // ---------------- 输入 ----------------
@@ -1394,21 +1500,20 @@ private:
     {
         if (hoverIdx_ == idx && hoverOpt_ == opt && hoverAct_ == act) return;
         hoverIdx_ = idx; hoverOpt_ = opt; hoverAct_ = act;
-        Refresh(false);
+        invalidate();
     }
 
-    void OnMotion(wxMouseEvent& e)
+    void OnMotion(const widgets::Point& p)
     {
-        const wxPoint p = e.GetPosition();
         int nav = -1;
         for (int i = 0; i < kPages; ++i)
-            if (navRects_[static_cast<size_t>(i)].Contains(p)) { nav = i; break; }
-        if (nav != hoverNav_) { hoverNav_ = nav; Refresh(false); }
+            if (navRects_[static_cast<size_t>(i)].contains(p)) { nav = i; break; }
+        if (nav != hoverNav_) { hoverNav_ = nav; invalidate(); }
 
-        bool done = doneRect_.Contains(p);
-        if (done != doneHover_) { doneHover_ = done; Refresh(false); }
+        bool done = doneRect_.contains(p);
+        if (done != doneHover_) { doneHover_ = done; invalidate(); }
 
-        if (p.y < HeaderH()) { SetHover(-1, -1); e.Skip(); return; }
+        if (p.y < HeaderH()) { SetHover(-1, -1); return; }
         int opt = -1, act = -1;
         const int idx = RowAt(p, &opt, &act);
         const int actIdx = act >= 0 ? idx : -1;
@@ -1420,32 +1525,31 @@ private:
         // act 一起传入：SetHover 默认 act=-1 会把上面刚设好的链接行动作清掉，
         // 导致首帧没有悬停下划线（要再动一次鼠标才出现）。
         if (idx != hoverIdx_ || opt != hoverOpt_) SetHover(idx, opt, act);
-        else if (actIdx >= 0) Refresh(false);
-        e.Skip();
+        else if (actIdx >= 0) invalidate();
+       
     }
 
-    void OnLeftDown(wxMouseEvent& e) { /* 统一在 Up 处理，避免与输入承接器抢焦点 */ }
+    void OnLeftDown(const widgets::Point&) { /* 统一在 Up 处理，避免与输入承接器抢焦点 */ }
 
-    void OnLeftUp(wxMouseEvent& e)
+    void OnLeftUp(const widgets::Point& p)
     {
-        const wxPoint p = e.GetPosition();
         // 点面板任意处先收起下拉；再点同一项视为切换收起（不重开）。
         const std::string openId = dropId_;
         if (drop_) CloseDrop();
 
         for (int i = 0; i < kPages; ++i) {
-            if (navRects_[static_cast<size_t>(i)].Contains(p)) {
+            if (navRects_[static_cast<size_t>(i)].contains(p)) {
                 SetPage(i);
-                SetFocus();
+                set_focus();
                 return;
             }
         }
-        if (doneRect_.Contains(p)) { CloseWindow(); return; }
+        if (doneRect_.contains(p)) { CloseWindow(); return; }
 
-        if (p.y >= HeaderH() && MaxScroll() > 0 && p.x >= GetClientSize().x - S(14)) {
+        if (p.y >= HeaderH() && MaxScroll() > 0 && p.x >= client_size().x - S(14)) {
             scroll_ = std::clamp(scroll_ + (p.y < HeaderH() + ViewH() / 2 ? -ViewH() : ViewH()),
                                  0, MaxScroll());
-            Refresh(false);
+            invalidate();
             return;
         }
 
@@ -1453,7 +1557,7 @@ private:
 
         int opt = -1, act = -1;
         const int idx = RowAt(p, &opt, &act);
-        if (idx < 0) { SetFocus(); return; }
+        if (idx < 0) { set_focus(); return; }
         Item& it = items_[static_cast<size_t>(idx)];
         focusIdx_ = idx;
         keyFocus_ = false;
@@ -1465,7 +1569,7 @@ private:
             const int eff = ui_portable::on_settings_control_change(it.id, on);
             ScheduleApply(eff);
             Rebuild();
-            SetFocus();
+            set_focus();
             return;
         }
         if (it.kind == Item::Kind::Radio && opt >= 0) {
@@ -1475,13 +1579,13 @@ private:
             const int eff = ui_portable::on_settings_control_change(id, true);
             ScheduleApply(eff);
             Rebuild();
-            SetFocus();
+            set_focus();
             return;
         }
         if (it.kind == Item::Kind::Cycle && it.enabled) {
             // 弹出选项列表直选，替代盲目"点一下切下一个"。
             if (openId != it.id) OpenDrop(idx);
-            SetFocus();
+            set_focus();
             return;
         }
         if (it.kind == Item::Kind::Actions && act >= 0) {
@@ -1493,87 +1597,89 @@ private:
             return;
         }
         if (it.kind == Item::Kind::Field && it.enabled) {
-            wxRect c = it.ctrl; c.y -= scroll_;
-            if (c.Contains(p)) BeginEdit(idx, p.x - c.x);
+            widgets::Rect c = it.ctrl; c.y -= scroll_;
+            if (c.contains(p)) BeginEdit(idx, p.x - c.x);
             else BeginEdit(idx, -1);
             return;
         }
         if (it.kind == Item::Kind::Kv) return;
-        SetFocus();
+        set_focus();
     }
 
-    void OnWheel(wxMouseEvent& e)
+    void OnWheel(float dy)
     {
         CloseDrop();
         if (MaxScroll() <= 0) return;
-        const int delta = e.GetWheelRotation();
-        const int unit = std::max(1, e.GetWheelDelta());
-        const int step = (delta > 0 ? -1 : 1) * S(64) * std::max(1, std::abs(delta / unit));
+        const int ticks = std::max(1, static_cast<int>(std::lround(std::abs(dy) / 120.0)));
+        const int step = (dy > 0.0f ? -1 : 1) * S(64) * ticks;
         const int next = std::clamp(scroll_ + step, 0, MaxScroll());
         if (next != scroll_) {
             scroll_ = next;
             if (!activeId_.empty()) UpdateSinkCaret(true);
-            Refresh(false);
+            invalidate();
         }
     }
 
-    void OnKey(wxKeyEvent& e)
+    void OnKey(const SDL_Event& e)
     {
-        const int key = e.GetKeyCode();
-        if (e.ControlDown() && (key == WXK_TAB || key == WXK_PAGEUP || key == WXK_PAGEDOWN)) {
-            const int delta = (key == WXK_PAGEUP || (key == WXK_TAB && e.ShiftDown())) ? -1 : 1;
+        if (e.type != SDL_EVENT_KEY_DOWN) return;
+        const int key = e.key.key;
+        const bool ctrl = (e.key.mod & SDL_KMOD_CTRL) != 0;
+        const bool shift = (e.key.mod & SDL_KMOD_SHIFT) != 0;
+        if (ctrl && (key == SDLK_TAB || key == SDLK_PAGEUP || key == SDLK_PAGEDOWN)) {
+            const int delta = (key == SDLK_PAGEUP || (key == SDLK_TAB && shift)) ? -1 : 1;
             SwitchPage(delta);
             return;
         }
         switch (key) {
-        case WXK_ESCAPE:
+        case SDLK_ESCAPE:
             if (drop_) CloseDrop();
             else CloseWindow();
             return;
-        case WXK_PAGEUP: scroll_ = std::clamp(scroll_ - ViewH(), 0, MaxScroll()); Refresh(false); return;
-        case WXK_PAGEDOWN: scroll_ = std::clamp(scroll_ + ViewH(), 0, MaxScroll()); Refresh(false); return;
-        case WXK_TAB:
+        case SDLK_PAGEUP: scroll_ = std::clamp(scroll_ - ViewH(), 0, MaxScroll()); invalidate(); return;
+        case SDLK_PAGEDOWN: scroll_ = std::clamp(scroll_ + ViewH(), 0, MaxScroll()); invalidate(); return;
+        case SDLK_TAB:
             if (!activeId_.empty()) {
                 focusIdx_ = FindItem(activeId_);
                 EndEdit(false);
                 keyFocus_ = true;
             }
-            MoveFocus(e.ShiftDown() ? -1 : 1);
+            MoveFocus(shift ? -1 : 1);
             return;
-        case WXK_UP:
-        case WXK_DOWN:
-            if (!activeId_.empty()) { e.Skip(); return; }
-            MoveFocus(key == WXK_DOWN ? 1 : -1);
+        case SDLK_UP:
+        case SDLK_DOWN:
+            if (!activeId_.empty()) { return; }
+            MoveFocus(key == SDLK_DOWN ? 1 : -1);
             return;
-        case WXK_LEFT:
-        case WXK_RIGHT:
-            if (!activeId_.empty()) { e.Skip(); return; }
-            HandleHorizontal(key == WXK_LEFT ? -1 : 1);
+        case SDLK_LEFT:
+        case SDLK_RIGHT:
+            if (!activeId_.empty()) { return; }
+            HandleHorizontal(key == SDLK_LEFT ? -1 : 1);
             return;
-        case WXK_HOME:
-            if (!activeId_.empty()) { e.Skip(); return; }
+        case SDLK_HOME:
+            if (!activeId_.empty()) { return; }
             FocusEdge(false);
             return;
-        case WXK_END:
-            if (!activeId_.empty()) { e.Skip(); return; }
+        case SDLK_END:
+            if (!activeId_.empty()) { return; }
             FocusEdge(true);
             return;
-        case WXK_SPACE:
-        case WXK_RETURN:
-        case WXK_NUMPAD_ENTER:
-            if (!activeId_.empty()) { e.Skip(); return; }
+        case SDLK_SPACE:
+        case SDLK_RETURN:
+        case SDLK_KP_ENTER:
+            if (!activeId_.empty()) { return; }
             if (!keyFocus_ || !IsFocusable(focusIdx_)) {
                 keyFocus_ = true;
                 if (!IsFocusable(focusIdx_)) focusIdx_ = FirstFocusable();
                 SyncFocusOpt();
                 if (focusIdx_ >= 0) EnsureVisible(focusIdx_);
-                Refresh(false);
+                invalidate();
             } else {
                 ActivateFocus(focusIdx_);
             }
             return;
         default:
-            e.Skip();
+            break;
         }
     }
 
@@ -1595,23 +1701,23 @@ private:
         const theme::ThemeTokens& t = theme::current();
         // 前景=背景：承接器只保留 1px 的字符切片，自身字形与系统 caret 一并隐藏，
         // 编辑位置由父面板自绘光标表达。
-        sink_.Style(Col(t.window_bg), Col(t.window_bg), uikit::FontPx(design_metrics::kFontControl));
+        sink_.Style(Col(t.window_bg), Col(t.window_bg), draw::FontPx(design_metrics::kFontControl));
         EnsureVisible(idx);
-        Refresh(false);
+        invalidate();
         UpdateSinkCaret(true);
         sink_.Focus();
     }
 
-    long CaretFromX(const wxString& val, int clickX) const
+    long CaretFromX(const std::wstring& val, int clickX) const
     {
-        wxClientDC dc(const_cast<SettingsPanel*>(this));
-        uikit::Canvas cv(dc);
-        const wxFont f = uikit::FontPx(design_metrics::kFontControl);
+        widgets::Canvas& dc = settings_scratch_canvas();
+        draw::Canvas cv(dc);
+        const widgets::Font f = draw::FontPx(design_metrics::kFontControl);
         const int x = std::max(0, clickX - S(10));
         long best = 0;
         int bestD = 1 << 30;
         for (long i = 0; i <= static_cast<long>(val.length()); ++i) {
-            const int w = cv.Measure(val.Left(static_cast<size_t>(i)), f).x;
+            const int w = cv.Measure(val.substr(0, static_cast<size_t>(i)), f).x;
             const int d = std::abs(w - x);
             if (d < bestD) { bestD = d; best = i; }
         }
@@ -1628,27 +1734,31 @@ private:
         const int eff = ui_portable::on_settings_text_change(it.id, it.value);
         if (eff >= 0) ScheduleApply(eff);
         UpdateSinkCaret(true);
-        Refresh(false);
+        invalidate();
     }
 
-    bool OnSinkKey(wxKeyEvent& e)
+    bool OnSinkKey(const SDL_Event& e)
     {
-        const int key = e.GetKeyCode();
-        if (key == WXK_TAB && !e.ControlDown() && !e.AltDown()) {
+        if (e.type != SDL_EVENT_KEY_DOWN) return false;
+        const int key = e.key.key;
+        const bool shift = (e.key.mod & SDL_KMOD_SHIFT) != 0;
+        const bool ctrl = (e.key.mod & SDL_KMOD_CTRL) != 0;
+        const bool alt = (e.key.mod & SDL_KMOD_ALT) != 0;
+        if (key == SDLK_TAB && !ctrl && !alt) {
             focusIdx_ = FindItem(activeId_);
             EndEdit(false);
             keyFocus_ = true;
             SyncFocusOpt();
-            MoveFocus(e.ShiftDown() ? -1 : 1);
+            MoveFocus(shift ? -1 : 1);
             return true;
         }
-        if (key == WXK_RETURN || key == WXK_NUMPAD_ENTER || key == WXK_ESCAPE) {
+        if (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_ESCAPE) {
             focusIdx_ = FindItem(activeId_);
             EndEdit(false);
-            SetFocus();
+            set_focus();
             keyFocus_ = true;
             SyncFocusOpt();
-            Refresh(false);
+            invalidate();
             return true;
         }
         return false;
@@ -1667,17 +1777,17 @@ private:
             Rebuild();
         }
         (void)id;
-        SetFocus();
+        set_focus();
     }
 
-    void EndEditIfOutside(const wxPoint& p)
+    void EndEditIfOutside(const widgets::Point& p)
     {
         if (activeId_.empty()) return;
         const int idx = FindItem(activeId_);
         if (idx < 0) { EndEdit(false); return; }
         Item& it = items_[static_cast<size_t>(idx)];
-        wxRect c = it.ctrl; c.y -= scroll_;
-        if (!c.Contains(p)) EndEdit(false);
+        widgets::Rect c = it.ctrl; c.y -= scroll_;
+        if (!c.contains(p)) EndEdit(false);
     }
 
     int FindItem(const std::string& id) const
@@ -1753,7 +1863,7 @@ private:
             if (!IsFocusable(focusIdx_)) focusIdx_ = FirstFocusable();
             SyncFocusOpt();
             if (focusIdx_ >= 0) EnsureVisible(focusIdx_);
-            Refresh(false);
+            invalidate();
             return;
         }
         const int nxt = NextFocusable(focusIdx_, dir);
@@ -1761,7 +1871,7 @@ private:
         focusIdx_ = nxt;
         SyncFocusOpt();
         EnsureVisible(focusIdx_);
-        Refresh(false);
+        invalidate();
     }
 
     void FocusEdge(bool end)
@@ -1772,7 +1882,7 @@ private:
         focusIdx_ = idx;
         SyncFocusOpt();
         EnsureVisible(focusIdx_);
-        Refresh(false);
+        invalidate();
     }
 
     void SwitchPage(int delta)
@@ -1784,7 +1894,7 @@ private:
             focusIdx_ = FirstFocusable();
             SyncFocusOpt();
             if (focusIdx_ >= 0) EnsureVisible(focusIdx_);
-            Refresh(false);
+            invalidate();
         }
     }
 
@@ -1803,7 +1913,7 @@ private:
         if (!IsFocusable(focusIdx_)) focusIdx_ = FirstFocusable();
         SyncFocusOpt();
         if (focusIdx_ >= 0) EnsureVisible(focusIdx_);
-        Refresh(false);
+        invalidate();
     }
 
     void HandleHorizontal(int dir)
@@ -1819,7 +1929,7 @@ private:
             const int n = static_cast<int>(it.opts.size());
             const int cur = std::clamp(focusAct_ < 0 ? 0 : focusAct_, 0, n - 1);
             focusAct_ = ((cur + dir) % n + n) % n;
-            Refresh(false);
+            invalidate();
             return;
         }
         if (it.kind == Item::Kind::Radio && !it.opts.empty()) {
@@ -1845,7 +1955,7 @@ private:
             if (!IsFocusable(focusIdx_)) focusIdx_ = FirstFocusable();
             SyncFocusOpt();
             if (focusIdx_ >= 0) EnsureVisible(focusIdx_);
-            Refresh(false);
+            invalidate();
             return;
         }
         if (it.kind == Item::Kind::Radio) {
@@ -1861,7 +1971,7 @@ private:
                                      static_cast<int>(it.opts.size()) - 1);
             RunAction(it.opts[static_cast<size_t>(k)].first);
             keyFocus_ = true;
-            Refresh(false);
+            invalidate();
         }
     }
 
@@ -1871,39 +1981,39 @@ private:
         const int idx = FindItem(activeId_);
         if (idx < 0) return;
         Item& it = items_[static_cast<size_t>(idx)];
-        wxRect c = it.ctrl; c.y -= scroll_;
-        const wxSize sz = GetClientSize();
-        if (c.GetBottom() < HeaderH() || c.y > sz.y) { sink_.Hide(); return; }
+        widgets::Rect c = it.ctrl; c.y -= scroll_;
+        const widgets::Size sz = client_size();
+        if ((c.y + c.height) < HeaderH() || c.y > sz.y) { sink_.Hide(); return; }
 
-        wxClientDC dc(this);
-        uikit::Canvas cv(dc);
-        const wxFont f = uikit::FontPx(design_metrics::kFontControl);
-        const wxString val = U8(it.value);
+        widgets::Canvas& dc = settings_scratch_canvas();
+        draw::Canvas cv(dc);
+        const widgets::Font f = draw::FontPx(design_metrics::kFontControl);
+        const std::wstring val = U8(it.value);
         const long caret = std::clamp<long>(sink_.InsertionPoint(), 0, val.length());
-        const int prefix = cv.Measure(val.Left(static_cast<size_t>(caret)), f).x;
+        const int prefix = cv.Measure(val.substr(0, static_cast<size_t>(caret)), f).x;
         const int pad = S(10);
         int x = c.x + pad + prefix;
         x = std::clamp(x, c.x + pad, c.x + c.width - S(6));
-        const int h = std::max(S(16), cv.Measure(wxT("X"), f).y);
+        const int h = std::max(S(16), cv.Measure(L"X", f).y);
         const int y = c.y + (c.height - h) / 2;
-        if (force || sink_.ctrl() == nullptr) {
+        if (force || !sink_.IsFocused()) {
             const theme::ThemeTokens& t = theme::current();
             sink_.Style(Col(t.window_bg), Col(t.window_bg), f);
         }
         // 承接器落在光标列左侧 1px：自绘光标（x 处）不被这个 1px 子窗盖住。
-        sink_.ShowAt(wxRect(std::max(c.x + S(4), x - 1), y, 1, h));
+        sink_.ShowAt(widgets::Rect(std::max(c.x + S(4), x - 1), y, 1, h));
     }
 
     void EnsureVisible(int idx)
     {
         const Item& it = items_[static_cast<size_t>(idx)];
         const int top = it.rect.y;
-        const int bottom = it.rect.GetBottom();
+        const int bottom = (it.rect.y + it.rect.height);
         if (top - scroll_ < HeaderH() + S(8))
             scroll_ = std::max(0, top - HeaderH() - S(16));
-        else if (bottom - scroll_ > GetClientSize().y - S(12))
-            scroll_ = std::min(MaxScroll(), bottom - GetClientSize().y + S(16));
-        Refresh(false);
+        else if (bottom - scroll_ > client_size().y - S(12))
+            scroll_ = std::min(MaxScroll(), bottom - client_size().y + S(16));
+        invalidate();
     }
 
     // ---------------- 动作 ----------------
@@ -1911,7 +2021,7 @@ private:
     {
         pending_ = true;
         pendingEffect_ |= effect;
-        if (timer_) timer_->StartOnce(kApplyDelayMs);
+        if (timer_) timer_->start(kApplyDelayMs, true);
     }
 
     void CloseWindow() { settings_win::close(); }
@@ -1924,7 +2034,7 @@ private:
 
     void RunAction(const std::string& action)
     {
-        wxWindow* parent = wxGetTopLevelParent(this);
+        widgets::Widget* parent = top_level();
         if (action == "font") {
             ui_portable::show_font_dialog();
             Rebuild();
@@ -1932,13 +2042,13 @@ private:
             ui_portable::show_custom_theme_dialog();
             Rebuild();
         } else if (action == "bgimage") {
-            wxFileDialog dlg(parent,
-                U8(Tr("dlg.prefs.bg_image", "背景图片")), wxEmptyString, wxEmptyString,
-                U8(Tr("dlg.filter.image",
-                      "图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.gif|所有文件 (*.*)|*.*")),
-                wxFD_OPEN | wxFD_FILE_MUST_EXIST);
-            if (dlg.ShowModal() != wxID_OK) return;
-            ui_portable::on_settings_bg_image(std::string(dlg.GetPath().utf8_str()));
+            const std::vector<SDL_DialogFileFilter> filters = {
+                { "图片", "png;jpg;jpeg;bmp;gif" },
+                { "所有文件", "*" },
+            };
+            const std::string picked = pick_file_sync(parent, "背景图片", filters);
+            if (picked.empty()) return;
+            ui_portable::on_settings_bg_image(picked);
             ScheduleApply(0);
             Rebuild();
         } else if (action == "bgclear") {
@@ -1946,10 +2056,9 @@ private:
             ScheduleApply(0);
             Rebuild();
         } else if (action == "datadir") {
-            wxDirDialog dlg(parent, U8(Tr("dlg.prefs.data_dir", "自定义数据位置")),
-                            wxEmptyString, wxDD_DEFAULT_STYLE | wxDD_DIR_MUST_EXIST);
-            if (dlg.ShowModal() != wxID_OK) return;
-            ui_portable::on_settings_data_dir(std::string(dlg.GetPath().utf8_str()));
+            const std::string picked = pick_dir_sync(parent);
+            if (picked.empty()) return;
+            ui_portable::on_settings_data_dir(picked);
             ScheduleApply(0);
             Rebuild();
         } else if (action == "opendata") {
@@ -1967,17 +2076,17 @@ private:
     // ---------------- 状态 ----------------
     int page_ = 0;
     std::vector<Item> items_;
-    std::vector<wxRect> cards_;
-    std::vector<wxRect> navRects_;
-    wxRect doneRect_;
+    std::vector<widgets::Rect> cards_;
+    std::vector<widgets::Rect> navRects_;
+    widgets::Rect doneRect_;
     int contentH_ = 0;
     int scroll_ = 0;
 
     std::string activeId_;
     int activeIdx_ = -1;
-    uikit::TextSink sink_;
-    uikit::CaretBlink caret_;   // 活动字段自绘光标闪烁
-    wxString caretKey_;         // 活动字段/值/插入点快照
+    draw::TextSink sink_;
+    draw::CaretBlink caret_;   // 活动字段自绘光标闪烁
+    std::wstring caretKey_;         // 活动字段/值/插入点快照
 
     int hoverIdx_ = -1, hoverOpt_ = -1;
     int hoverActIdx_ = -1, hoverAct_ = -1;
@@ -1991,13 +2100,13 @@ private:
     bool pending_ = false;
     int pendingEffect_ = 0;   // ui_portable::kSetEffect* 位掩码
     bool deferredTheme_ = false;   // 主题提交推迟到设置窗关闭
-    wxTimer* timer_ = nullptr;
+    widgets::Timer* timer_ = nullptr;
 
 public:
     ~SettingsPanel() override
     {
         if (timer_) {
-            timer_->Stop();
+            timer_->stop();
             delete timer_;
             timer_ = nullptr;
         }
@@ -2009,7 +2118,7 @@ private:
     std::string dropId_;
 };
 
-wxFrame*   g_win   = nullptr;
+widgets::Widget* g_win = nullptr;
 SettingsPanel* g_panel = nullptr;
 int        g_theme_sub = 0;
 
@@ -2023,10 +2132,10 @@ void do_close()
     if (!g_win) return;
     unsubscribe_theme();
     if (g_panel) g_panel->FlushPending(true);
-    wxFrame* w = g_win;
+    widgets::Widget* w = g_win;
     g_win = nullptr;
     g_panel = nullptr;
-    w->Destroy();
+    delete w;
 }
 
 } // namespace
@@ -2035,35 +2144,27 @@ void open(int page)
 {
     if (g_win) {
         if (g_panel) g_panel->SetPage(page);
-        g_win->Raise();
+        g_win->invalidate();
         return;
     }
 
-    wxWindow* parent = wxTheApp ? wxTheApp->GetTopWindow() : nullptr;
     const std::string title = Tr("dlg.prefs.title", "偏好设置");
-    g_win = new wxFrame(parent, wxID_ANY, U8(title), wxDefaultPosition,
-                        wxDefaultSize, wxDEFAULT_FRAME_STYLE);
-    uikit::ApplyAppIcon(g_win);
-    g_win->SetSize(g_win->FromDIP(wxSize(880, 700)));
+    g_win = new widgets::Widget(nullptr, widgets::Rect(0, 0, 880, 700),
+                                widgets::kTopLevel | widgets::kBorderNone);
+    g_win->set_title(title);
+    draw::ApplyAppIcon(g_win);
+    SDL_Rect bounds{};
+    const SDL_DisplayID disp = SDL_GetPrimaryDisplay();
+    if (disp != 0 && SDL_GetDisplayUsableBounds(disp, &bounds))
+        g_win->set_position(bounds.x + (bounds.w - 880) / 2, bounds.y + (bounds.h - 700) / 2);
     g_panel = new SettingsPanel(g_win, page);
-    auto* sizer = new wxBoxSizer(wxVERTICAL);
-    sizer->Add(g_panel, 1, wxEXPAND);
-    g_win->SetSizer(sizer);
-    g_win->Layout();
+    g_panel->set_rect(widgets::Rect(0, 0, 880, 700));
 
     g_theme_sub = theme_mgr::subscribe([] {
         if (g_panel) g_panel->Rebuild();
     });
-    g_win->Bind(wxEVT_CLOSE_WINDOW, [](wxCloseEvent& e) {
-        unsubscribe_theme();
-        if (g_panel) g_panel->FlushPending(true);
-        g_panel = nullptr;
-        g_win = nullptr;
-        e.Skip();
-    });
-    g_win->Centre();
-    g_win->Show();
-    g_panel->SetFocus();
+    g_win->show(true);
+    g_panel->set_focus();
 }
 
 void close() { do_close(); }
@@ -2073,11 +2174,12 @@ bool is_open() { return g_win != nullptr; }
 bool render_page_png(const std::string& path_utf8, int scroll_y, int page,
                      const std::string& drop_id)
 {
-    const wxSize sz(880, 700);
-    wxFrame frame(nullptr, wxID_ANY, wxT("dump"), wxDefaultPosition, sz);
-    frame.Hide();
+    const widgets::Size sz(880, 700);
+    widgets::Widget frame(nullptr, widgets::Rect(0, 0, sz.x, sz.y),
+                          widgets::kTopLevel | widgets::kBorderNone);
+    frame.show(false);
     SettingsPanel panel(&frame, page);
-    panel.SetSize(sz);
+    panel.set_rect(widgets::Rect(0, 0, sz.x, sz.y));
     panel.Rebuild();
 
     // 位图按**设备像素**分配（DIP × 界面倍率）并让 DC 按同一倍率绘制：面板内容是按
@@ -2087,15 +2189,20 @@ bool render_page_png(const std::string& path_utf8, int scroll_y, int page,
     const double scale = plat::ui_scale_factor();
     const int pw = static_cast<int>(std::ceil(sz.x * scale));
     const int ph = static_cast<int>(std::ceil(sz.y * scale));
-    wxBitmap bmp(pw, ph, 24);
+    SDL_Surface* surf = SDL_CreateSurface(pw, ph, SDL_PIXELFORMAT_RGBA32);
+    if (!surf) return false;
     if (!drop_id.empty()) panel.OpenDropForTest(drop_id);
     {
-        wxMemoryDC mdc(bmp);
-        mdc.SetContentScale(scale);
-        panel.RenderForDump(mdc, scroll_y);
+        widgets::Canvas mc(surf, scale);
+        panel.RenderForDump(mc, scroll_y);
+        mc.present(surf);
     }
-    wxImage img = bmp.ConvertToImage();
-    return img.IsOk() && img.SaveFile(U8(path_utf8), wxBITMAP_TYPE_PNG);
+    widgets::Image img(pw, ph);
+    bool ok = img.ok() && SDL_ConvertPixels(pw, ph, surf->format, surf->pixels, surf->pitch,
+                                            SDL_PIXELFORMAT_RGB24, img.data(), pw * 3);
+    SDL_DestroySurface(surf);
+    if (ok) ok = img.save_png(path_utf8);
+    return ok;
 }
 
 } // namespace settings_win

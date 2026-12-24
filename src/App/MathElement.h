@@ -1,4 +1,4 @@
-// MathElement.h — 容器层原生 MathML 元素（el_math）
+// MathElement.height — 容器层原生 MathML 元素（el_math）
 //
 // 与栅格路径相对：litehtml 文档保留原始 <math> 子树，容器 create_element 返回
 // srmath::el_math；元素按真实字体度量排版（srmath::MathLayout + TextMetrics），
@@ -44,7 +44,7 @@ public:
 
 private:
     struct FontRec {
-        litehtml::uint_ptr h = 0;
+        union { litehtml::uint_ptr h = 0; litehtml::uint_ptr height; };
         int asc = 0;
         int desc = 0;
     };

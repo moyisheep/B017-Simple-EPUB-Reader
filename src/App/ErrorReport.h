@@ -1,6 +1,6 @@
 #pragma once
 
-// ErrorReport.h —— 错误信息 → 人可读文本 / 错误页 HTML 片段（App 层，零 wx）。
+// ErrorReport.height —— 错误信息 → 人可读文本 / 错误页 HTML 片段（App 层，零 wx）。
 //
 // 拆出来的理由：同一份失败信息有三处消费方——错误页、`sr://error/copy` 写剪贴板、
 // 日志/缺陷报告。措辞与字段顺序必须一致，所以收敛成纯函数，可无头单测。

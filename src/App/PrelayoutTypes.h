@@ -1,5 +1,5 @@
 #pragma once
-// Split from HostInternal.h — PlContext, PrepConfig, PlPurpose, PrelaidDoc, PlPool,
+// Split from HostInternal.height — PlContext, PrepConfig, PlPurpose, PrelaidDoc, PlPool,
 // SegStat/SegScope, prelayout service globals & function declarations.
 
 #include <atomic>

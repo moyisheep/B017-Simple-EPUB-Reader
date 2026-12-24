@@ -9,7 +9,6 @@
 #include "PgMath.h"
 #include "../Book/TextUtil.h"   // bookutil::item_separator（隐藏文字层分隔符推断）
 
-#include <wx/utils.h>   // wxGetKeyState：悬浮提示 Ctrl 门控（tooltip_ctrl_hover）
 #include <ctime>            // 复制报告的时间戳
 
 #include "ErrorReport.h"    // 错误报告文本（与错误页共用同一份格式化）
@@ -23,7 +22,7 @@
 
 namespace ui_portable {
 
-// P2-4：ri_find_target 全树命中遍历计数状态见中性头 nav_selection_count.h
+// P2-4：ri_find_target 全树命中遍历计数状态见中性头 nav_selection_count.height
 // （诊断/可复现验证；MOTION 公共路径已改为优先复用 on_mouse_over 的
 // over_element，仅在兜底路径调用本函数）。
 
@@ -103,10 +102,12 @@ void invalidate_hover_cache()
 }
 
 // ---- moved from wx_portable_host.cpp line 2477 ----
-sel::Point doc_point_from_client(const wxMouseEvent& e)
+sel::Point doc_point_from_client(const SDL_Event& e)
 {
-    return doc_point_at_client(static_cast<float>(e.GetX()),
-                               static_cast<float>(e.GetY()));
+    const float x = (e.type == SDL_EVENT_MOUSE_MOTION) ? e.motion.x : e.button.x;
+    const float y = (e.type == SDL_EVENT_MOUSE_MOTION) ? e.motion.y : e.button.y;
+    return doc_point_at_client(x - static_cast<float>(g_host.canvas ? g_host.canvas->rect().x : 0),
+                               y - static_cast<float>(g_host.canvas ? g_host.canvas->rect().y : 0));
 }
 
 // ---- moved from wx_portable_host.cpp line 2483 ----
@@ -117,7 +118,7 @@ void clear_selection()
     g_host.active->selection.clear();
     g_host.active->textSel.clear();
     g_host.active->copiedText.clear();
-    g_host.active->lastSelRefreshRect = wxRect();   // P1：局部失效区域复位
+    g_host.active->lastSelRefreshRect = widgets::Rect();   // P1：局部失效区域复位
     g_host.active->selHitValid = false;
     g_host.active->selHitTextValid = false;
 }
@@ -127,7 +128,7 @@ void esc_clear_selection()
 {
     if (g_host.active->selection.empty() && g_host.active->textSel.empty()) return;
     clear_selection();
-    if (g_host.canvas) g_host.canvas->Refresh(false);
+    if (g_host.canvas) g_host.canvas->invalidate();
 }
 
 // ---- moved from wx_portable_host.cpp line 2497 ----
@@ -203,10 +204,7 @@ static void copy_error_report()
     if (const std::tm* tm = std::localtime(&now))
         std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", tm);
     const std::string text = errorreport::report_text(failure, stamp);
-    if (wxTheClipboard->Open()) {
-        wxTheClipboard->SetData(new wxTextDataObject(wxString::FromUTF8(text)));
-        wxTheClipboard->Close();
-    }
+    SDL_SetClipboardText(text.c_str());
     set_status_text(std::string(lang::tr_or("msg.err.copied", "已复制到剪贴板")));
 }
 
@@ -254,7 +252,7 @@ bool nav_history_back()
     navhist::Point point;
     if (!g_host.active->navHistory.pop(point)) {
         // 空栈是正常状态（还没跳过链接），给一句提示而不是静默无动作。
-        set_status_text(std::string(tr_label("ui.nav.no_back").utf8_str()));
+        set_status_text(widgets::to_utf8(tr_label("ui.nav.no_back")));
         return false;
     }
     const auto& spine = g_host.active->book->get_spine();
@@ -267,7 +265,7 @@ bool nav_history_back()
         const float vh = viewport_h_doc();
         g_host.active->scroll_y = std::clamp(static_cast<float>(point.pixelOffset), 0.0f,
                                              std::max(0.0f, g_host.active->doc_h - vh));
-        if (g_host.canvas) g_host.canvas->Refresh(false);
+        if (g_host.canvas) g_host.canvas->invalidate();
         sync_nav();
         return true;
     }
@@ -353,7 +351,7 @@ void navigate_link(const std::string& href)
 
     if (t.kind == sel::LinkKind::External) {
         // 选型（见报告 §2.2）：默认不在阅读器内拉起外部浏览器 / shell，仅状态栏提示原链。
-        set_status_text(std::string(tr_label("ui.link.external").utf8_str()) + "：" + t.raw);
+        set_status_text(widgets::to_utf8(tr_label("ui.link.external")) + "：" + t.raw);
         return;
     }
     if (!g_host.active->book) return;
@@ -402,7 +400,7 @@ void navigate_link(const std::string& href)
         render_current_chapter();  // 排版完成后在挂接点应用 pendingFragment
     } else {
         if (!t.fragment.empty()) scroll_to_fragment(t.fragment);
-        if (g_host.canvas) g_host.canvas->Refresh(false);
+        if (g_host.canvas) g_host.canvas->invalidate();
         sync_nav();
     }
 }
@@ -415,7 +413,11 @@ void apply_cursor(const std::string& cursor)
     for (char& ch : c) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     const bool hand = (c == "pointer" || c == "hand" || c == "move" ||
                        c == "grab" || c == "grabbing");
-    g_host.canvas->SetCursor(wxCursor(hand ? wxCURSOR_HAND : wxCURSOR_ARROW));
+    if (SDL_Window* w = g_host.canvas->sdl_window()) {
+        SDL_Cursor* cur = SDL_CreateSystemCursor(hand ? SDL_SYSTEM_CURSOR_POINTER
+                                                      : SDL_SYSTEM_CURSOR_DEFAULT);
+        if (cur) SDL_SetCursor(cur);
+    }
 }
 
 // ---- moved from wx_portable_host.cpp line 2596 ----
@@ -490,7 +492,7 @@ bool selection_cache_key_current()
         return false;
     const float zoom = g_host.active->zoom > 0.05f ? g_host.active->zoom : 1.0f;
     const int client_h = g_host.canvas
-        ? std::max(1, g_host.canvas->GetClientSize().GetHeight()) : 1;
+        ? std::max(1, g_host.canvas->client_size().height) : 1;
     const float layout_w = static_cast<float>(
         g_host.active->container ? g_host.active->container->layout_width() : client_h);
     return g_host.active->selHitValid &&
@@ -560,7 +562,7 @@ const std::vector<sel::Rect>& selection_hit_rects()
         return g_host.active->selHitRects;
     const float zoom = g_host.active->zoom > 0.05f ? g_host.active->zoom : 1.0f;
     const int client_h = g_host.canvas
-        ? std::max(1, g_host.canvas->GetClientSize().GetHeight()) : 1;
+        ? std::max(1, g_host.canvas->client_size().height) : 1;
     const float layout_w = static_cast<float>(
         g_host.active->container ? g_host.active->container->layout_width() : client_h);
     // 视口可见文档矩形（与 on_paint clip 同口径）。
@@ -570,10 +572,10 @@ const std::vector<sel::Rect>& selection_hit_rects()
         sel::Rect out;
         const float ix1 = std::max(r.x, viewport.x);
         const float iy1 = std::max(r.y, viewport.y);
-        const float ix2 = std::min(r.x + r.w, viewport.x + viewport.w);
-        const float iy2 = std::min(r.y + r.h, viewport.y + viewport.h);
+        const float ix2 = std::min(r.x + r.width, viewport.x + viewport.width);
+        const float iy2 = std::min(r.y + r.height, viewport.y + viewport.height);
         if (ix2 > ix1 && iy2 > iy1) {
-            out.x = ix1; out.y = iy1; out.w = ix2 - ix1; out.h = iy2 - iy1; out.valid = true;
+            out.x = ix1; out.y = iy1; out.width = ix2 - ix1; out.height = iy2 - iy1; out.valid = true;
         }
         return out;
     };
@@ -595,8 +597,8 @@ const std::vector<sel::Rect>& selection_hit_rects()
                     // 段局部 → 统一坐标（正映射），与 shift_range 严格互逆。
                     hit.x = hit.x * seg.scale + seg.dx;
                     hit.y = hit.y * seg.scale + seg.dy;
-                    hit.w *= seg.scale;
-                    hit.h *= seg.scale;
+                    hit.width *= seg.scale;
+                    hit.height *= seg.scale;
                     hit = clip_view(hit);
                 }
                 if (hit.valid) g_host.active->selHitRects.push_back(hit);
@@ -651,10 +653,10 @@ ColorRGBA8 selection_fill_color()
                        mixc(page.g, tk.accent.g), mixc(page.b, tk.accent.b) };
 }
 
-void blend_selection_highlight_clip(wxImage& frame, float dsf, const wxRect* clipPhys)
+void blend_selection_highlight_clip(widgets::Image& frame, float dsf, const widgets::Rect* clipPhys)
 {
     // P1 拖拽快速路径：把缓存命中矩形以 alpha 混合到基帧副本（物理像素）。
-    if (!frame.Ok() || !frame.GetData()) return;
+    if (!frame.ok() || !frame.data()) return;
     const auto& rects = selection_hit_rects();
     if (rects.empty()) return;
     // SR_SEL_OLD_FILL=1 是取证开关（反向臂）：恢复「selection_bg + 固定 alpha 96」的旧算法，
@@ -674,8 +676,8 @@ void blend_selection_highlight_clip(wxImage& frame, float dsf, const wxRect* cli
                           ch8(tkNow.content_bg.b) };
     const float page_luma = theme::luma(page);
     const sel::ViewMapping vm = current_view_mapping();
-    unsigned char* data = frame.GetData();
-    const int iw = frame.GetWidth(), ih = frame.GetHeight();
+    unsigned char* data = frame.data();
+    const int iw = frame.width(), ih = frame.height();
 
     for (const sel::Rect& hit : rects) {
         sel::Point tl;
@@ -688,15 +690,15 @@ void blend_selection_highlight_clip(wxImage& frame, float dsf, const wxRect* cli
         }
         int x0 = static_cast<int>(std::llround(tl.x * dsf));
         int y0 = static_cast<int>(std::llround(tl.y * dsf));
-        int x1 = static_cast<int>(std::llround((tl.x + hit.w * s) * dsf));
-        int y1 = static_cast<int>(std::llround((tl.y + hit.h * s) * dsf));
+        int x1 = static_cast<int>(std::llround((tl.x + hit.width * s) * dsf));
+        int y1 = static_cast<int>(std::llround((tl.y + hit.height * s) * dsf));
         x0 = std::max(0, std::min(iw, x0)); x1 = std::max(0, std::min(iw, x1));
         y0 = std::max(0, std::min(ih, y0)); y1 = std::max(0, std::min(ih, y1));
         if (clipPhys) {
-            x0 = std::max(x0, clipPhys->GetLeft());
-            x1 = std::min(x1, clipPhys->GetRight());
-            y0 = std::max(y0, clipPhys->GetTop());
-            y1 = std::min(y1, clipPhys->GetBottom());
+            x0 = std::max(x0, clipPhys->x);
+            x1 = std::min(x1, (clipPhys->x + clipPhys->w));
+            y0 = std::max(y0, clipPhys->y);
+            y1 = std::min(y1, (clipPhys->y + clipPhys->h));
             if (x1 <= x0 || y1 <= y0) continue;
         }
         for (int y = y0; y < y1; ++y) {
@@ -724,7 +726,7 @@ void blend_selection_highlight_clip(wxImage& frame, float dsf, const wxRect* cli
 }
 
 // 全帧版本：P0 之前的所有调用点语义不变。
-void blend_selection_highlight(wxImage& frame, float dsf)
+void blend_selection_highlight(widgets::Image& frame, float dsf)
 {
     blend_selection_highlight_clip(frame, dsf, nullptr);
 }
@@ -1184,8 +1186,8 @@ void build_vertical_rects(std::vector<sel::Rect>& out)
             sel::Rect r;
             r.x = left;
             r.y = g.y + g.dy + margin;
-            r.w = layout.column_width;
-            r.h = adv;
+            r.width = layout.column_width;
+            r.height = adv;
             out.push_back(r);
         }
     }
@@ -1269,7 +1271,7 @@ bool find_hit_range(std::uint32_t& begin, std::uint32_t& end)
     const int sel = g_host.active->findSel;
     if (sel < 0 || sel >= static_cast<int>(g_host.active->hitOffsets.size())) return false;
     if (!g_host.findText) return false;
-    const std::string query = std::string(g_host.findText->GetValue().utf8_str());
+    const std::string query = widgets::to_utf8(g_host.findText->Value());
     if (query.empty()) return false;
     begin = static_cast<std::uint32_t>(g_host.active->hitOffsets[static_cast<size_t>(sel)]);
     end = begin + static_cast<std::uint32_t>(query.size());
@@ -1285,9 +1287,9 @@ bool find_hit_highlight_active()
     return ix.ready && ix.item_count() > 0 && ix.doc == g_host.active->doc.get();
 }
 
-void blend_find_hit_highlight(wxImage& frame, float dsf)
+void blend_find_hit_highlight(widgets::Image& frame, float dsf)
 {
-    if (!frame.Ok() || !frame.GetData()) return;
+    if (!frame.ok() || !frame.data()) return;
     std::uint32_t b = 0, e = 0;
     if (!find_hit_range(b, e)) return;
     ensure_text_index();
@@ -1307,14 +1309,14 @@ void blend_find_hit_highlight(wxImage& frame, float dsf)
     const ColorRGBA8 page{ 255, ch8(tk.content_bg.r), ch8(tk.content_bg.g), ch8(tk.content_bg.b) };
     const float page_luma = theme::luma(page);
     const sel::ViewMapping vm = current_view_mapping();
-    unsigned char* data = frame.GetData();
-    const int iw = frame.GetWidth(), ih = frame.GetHeight();
+    unsigned char* data = frame.data();
+    const int iw = frame.width(), ih = frame.height();
     for (const sel::Rect& hit : rects) {
         const sel::Point tl = sel::doc_to_client(hit.x, hit.y, vm);
         int x0 = static_cast<int>(std::llround(tl.x * dsf));
         int y0 = static_cast<int>(std::llround(tl.y * dsf));
-        int x1 = static_cast<int>(std::llround((tl.x + hit.w * vm.zoom) * dsf));
-        int y1 = static_cast<int>(std::llround((tl.y + hit.h * vm.zoom) * dsf));
+        int x1 = static_cast<int>(std::llround((tl.x + hit.width * vm.zoom) * dsf));
+        int y1 = static_cast<int>(std::llround((tl.y + hit.height * vm.zoom) * dsf));
         x0 = std::max(0, std::min(iw, x0)); x1 = std::max(0, std::min(iw, x1));
         y0 = std::max(0, std::min(ih, y0)); y1 = std::max(0, std::min(ih, y1));
         for (int y = y0; y < y1; ++y) {
@@ -1391,11 +1393,11 @@ static std::string djvu_zone_selection_text_in(litehtml::document* doc,
     // 选区 ∩ 页图文档盒 → 归一化页面矩形。
     const sel::Rect img_box{ p.x.value(), p.y.value(), p.width.value(), p.height.value() };
     const sel::Rect hit = sel::intersect_box(img_box, range);
-    if (!hit.valid || hit.w <= 0.0f || hit.h <= 0.0f) return {};
-    const float nx = (hit.x - img_box.x) / img_box.w;
-    const float ny = (hit.y - img_box.y) / img_box.h;
-    const float nw = hit.w / img_box.w;
-    const float nh = hit.h / img_box.h;
+    if (!hit.valid || hit.width <= 0.0f || hit.height <= 0.0f) return {};
+    const float nx = (hit.x - img_box.x) / img_box.width;
+    const float ny = (hit.y - img_box.y) / img_box.height;
+    const float nw = hit.width / img_box.width;
+    const float nh = hit.height / img_box.height;
     return sel::extract_zone_text(lines, nx, ny, nw, nh);
 }
 
@@ -1442,13 +1444,10 @@ void copy_selection_impl()
     const std::string text = extract_selection_text();
     if (text.empty()) return;
     g_host.active->copiedText = text;
-    if (wxTheClipboard->Open()) {
-        wxTheClipboard->SetData(new wxTextDataObject(wxString::FromUTF8(text)));
-        wxTheClipboard->Close();
-    }
-    const wxString msg = wxString::Format(tr_label("ui.link.copied"),
+    SDL_SetClipboardText(text.c_str());
+    const std::wstring msg = draw::Format(tr_label("ui.link.copied").c_str(),
                                           static_cast<int>(text.size()));
-    set_status_text(std::string(msg.utf8_str()));
+    set_status_text(widgets::to_utf8(msg));
 }
 
 // ---- moved from wx_portable_host.cpp line 2723 ----
@@ -1456,7 +1455,7 @@ bool pg_is_paged() { return g_cfg.page_mode == 1; }
 
 // ---- moved from wx_portable_host.cpp line 2724 ----
 int pg_viewport_h() {
-    return g_host.canvas ? std::max(1, g_host.canvas->GetClientSize().GetHeight()) : 1;
+    return g_host.canvas ? std::max(1, g_host.canvas->client_size().height) : 1;
 }
 
 // D3/§5.6：分页可见文档高（文档 px）= 物理视口红高 / zoom，与连续模式 vh_doc 同口径。
@@ -1487,7 +1486,7 @@ void pg_goto_page(int n) {
         g_recorder->m_book_record.lastSpineId = g_host.active->cur_spine;
         g_recorder->m_book_record.lastOffset = static_cast<int>(g_host.active->scroll_y);
     }
-    g_host.canvas->Refresh(false);
+    g_host.canvas->invalidate();
     sync_nav();
 }
 
@@ -1560,6 +1559,116 @@ bool hover_text_lookup(const void* doc, const std::string& id, std::string& out)
     return true;
 }
 
+
+// 悬浮提示浮层（SDL3 原生）：一块圆角底 + 单色描边，文字按宽度折行，或显示缩略图。
+class TooltipWindow final : public widgets::Widget {
+public:
+    TooltipWindow()
+        : widgets::Widget(nullptr, widgets::Rect(0, 0, 10, 10),
+                          widgets::kBorderNone | widgets::kPopup | widgets::kTopLevel)
+    {
+        show(false);
+    }
+
+    void set_text(const std::string& text)
+    {
+        is_image_ = false;
+        text_ = widgets::to_wide(text);
+        relayout();
+    }
+
+    void set_image(const widgets::Image& img)
+    {
+        is_image_ = true;
+        image_ = img;
+        relayout();
+    }
+
+    bool has_image() const { return is_image_; }
+    widgets::Size content_size() const { return widgets::Size(w_, h_); }
+
+    void place_at(const widgets::Point& p) { set_position(p.x + 12, p.y + 16); }
+
+    void on_paint(widgets::Canvas& c) override
+    {
+        const theme::ThemeTokens& tk = theme::current();
+        c.clear(widgets::rgb(tk.window_bg.r, tk.window_bg.g, tk.window_bg.b));
+        c.set_pen(widgets::rgb(tk.border.r, tk.border.g, tk.border.b), 1);
+        c.stroke_round(widgets::Rect(0, 0, w_, h_), 4);
+        if (is_image_) {
+            if (image_.ok()) c.draw_bitmap(widgets::Bitmap(image_), pad_, pad_);
+            return;
+        }
+        widgets::Font f;
+        f.px = 12;
+        c.set_font(f);
+        c.set_text_color(widgets::rgb(tk.text_primary.r, tk.text_primary.g, tk.text_primary.b));
+        int y = pad_;
+        for (const std::wstring& line : lines_) {
+            c.draw_text(line, pad_, y);
+            y += line_h();
+        }
+    }
+
+private:
+    int line_h() const { return 18; }
+    int pad_ = 8;
+
+    void relayout()
+    {
+        const int maxW = std::clamp(g_cfg.tooltip_width, 200, 900);
+        const int maxH = 240;
+        lines_.clear();
+        w_ = 0; h_ = 0;
+        if (is_image_) {
+            w_ = image_.width() + pad_ * 2;
+            h_ = image_.height() + pad_ * 2;
+            set_size(w_, h_);
+            return;
+        }
+        SDL_Surface* scratch = SDL_CreateSurface(1, 1, SDL_PIXELFORMAT_RGBA32);
+        widgets::Canvas mc(scratch, 1.0);
+        widgets::Font f;
+        f.px = 12;
+        mc.set_font(f);
+        std::wstring cur;
+        for (wchar_t ch : text_) {
+            if (ch == L'\n') {
+                lines_.push_back(cur);
+                w_ = std::max(w_, mc.measure_text(cur).x);
+                cur.clear();
+                continue;
+            }
+            const std::wstring next = cur + ch;
+            if (!cur.empty() && mc.measure_text(next).x > maxW - pad_ * 2) {
+                lines_.push_back(cur);
+                w_ = std::max(w_, mc.measure_text(cur).x);
+                cur = std::wstring(1, ch);
+            } else {
+                cur = next;
+            }
+        }
+        if (!cur.empty()) {
+            lines_.push_back(cur);
+            w_ = std::max(w_, mc.measure_text(cur).x);
+        }
+        if (scratch) SDL_DestroySurface(scratch);
+        while (static_cast<int>(lines_.size()) * line_h() + pad_ * 2 > maxH && lines_.size() > 1)
+            lines_.pop_back();
+        w_ += pad_ * 2;
+        h_ = static_cast<int>(lines_.size()) * line_h() + pad_ * 2;
+        set_size(w_, h_);
+    }
+
+    bool is_image_ = false;
+    std::wstring text_;
+    std::vector<std::wstring> lines_;
+    widgets::Image image_;
+    int w_ = 0, h_ = 0;
+};
+
+widgets::Widget* make_tooltip_window() { return new TooltipWindow(); }
+
 // 浮层显示次数：只给取证用（判「鼠标横扫状态栏不得触发 Show/Hide 循环」）。
 static std::atomic<int> g_tooltipShows{ 0 };
 int tooltip_show_count() { return g_tooltipShows.load(std::memory_order_relaxed); }
@@ -1568,57 +1677,33 @@ void tooltip_show_count_reset() { g_tooltipShows.store(0, std::memory_order_rela
 // ---- moved from wx_portable_host.cpp line 3287 ----
 void hide_tooltip()
 {
-    if (g_host.tooltip && g_host.tooltip->IsShown()) g_host.tooltip->Hide();
-    if (g_host.tooltipTimer) g_host.tooltipTimer->Stop();
+    if (g_host.tooltip && g_host.tooltip->visible()) g_host.tooltip->show(false);
+    if (g_host.tooltipTimer) g_host.tooltipTimer->stop();
 }
 
 // ---- moved from wx_portable_host.cpp line 3293 ----
 void show_tooltip_now()
 {
     if (!g_host.tooltip) return;
+    auto* tip = static_cast<TooltipWindow*>(g_host.tooltip);
     if (g_host.tooltipIsImage) {
-        if (!g_host.tooltipImage.IsOk()) return;
-        g_host.tooltipLabel->Hide();
-        if (g_host.tooltipBitmap) {
-            g_host.tooltipBitmap->Show();
-            g_host.tooltipBitmap->SetBitmap(wxBitmap(g_host.tooltipImage));
-        }
+        if (!g_host.tooltipImage.ok()) return;
+        tip->set_image(g_host.tooltipImage);
     } else {
         if (g_host.tooltipPending.empty()) return;
-        if (g_host.tooltipBitmap) g_host.tooltipBitmap->Hide();
-        g_host.tooltipLabel->Show();
-        // 锚点预览按「最多 8 行 / 240 DIP」截断：先按宽 Wrap，再按实测高度回收字数，
-        // 直到塞进上限（量出来裁，比按字符数估行数可靠）。
-        const int tipW = std::clamp(g_cfg.tooltip_width, 200, 900);
-        constexpr int kMaxTipHeight = 240;
-        std::string text = g_host.tooltipPending;
-        for (int guard = 0; guard < 8; ++guard) {
-            g_host.tooltipLabel->SetLabel(wxString::FromUTF8(text.c_str()));
-            g_host.tooltipLabel->SetMaxSize(wxSize(tipW, -1));
-            g_host.tooltipLabel->Wrap(tipW);
-            if (g_host.tooltipLabel->GetSize().y <= kMaxTipHeight) break;
-            if (text.size() <= 16) break;
-            text.resize(text.size() * 4 / 5);
-            const std::size_t cut = text.find_last_of(" \n");
-            if (cut != std::string::npos && cut > 8) text.resize(cut);
-            text += "…";
-        }
+        tip->set_text(g_host.tooltipPending);
     }
-    g_host.tooltip->Fit();
-    g_host.tooltip->SetPosition(g_host.tooltipPos + wxPoint(12, 16));
-    if (!g_host.tooltip->IsShown()) g_tooltipShows.fetch_add(1, std::memory_order_relaxed);
-    g_host.tooltip->Show();
+    tip->place_at(g_host.tooltipPos);
+    if (!tip->visible()) g_tooltipShows.fetch_add(1, std::memory_order_relaxed);
+    tip->show(true);
+    tip->invalidate();
 }
 
 // ---- moved from wx_portable_host.cpp line 3314 ----
-void schedule_tooltip(const std::string& text, const wxPoint& pos, int delayMs)
+void schedule_tooltip(const std::string& text, const widgets::Point& pos, int delayMs)
 {
-    // delayMs < 0：老语义——受 Ctrl 门控（tooltip_ctrl_hover，默认开），未按 Ctrl 时
-    // 收起并拒绝新调度；链接摘要/图片缩略/状态栏完整字段仍走这条。
-    // delayMs >= 0：调用方自定延迟（锚点预览的 dwell 400 ms 与 Ctrl 立即弹=0），
-    // 不再二次判 Ctrl——两条路径共用同一个 tooltip 窗口，永远只有一个浮层。
     if (delayMs < 0) {
-        if (g_cfg.tooltipCtrlHover && !wxGetKeyState(WXK_CONTROL)) {
+        if (g_cfg.tooltipCtrlHover && (SDL_GetModState() & SDL_KMOD_CTRL) == 0) {
             hide_tooltip();
             return;
         }
@@ -1627,13 +1712,13 @@ void schedule_tooltip(const std::string& text, const wxPoint& pos, int delayMs)
     g_host.tooltipPending = text;
     g_host.tooltipPos = pos;
     if (g_host.tooltipTimer) {
-        g_host.tooltipTimer->Stop();
-        g_host.tooltipTimer->StartOnce(delayMs > 0 ? delayMs : 1);
+        g_host.tooltipTimer->stop();
+        g_host.tooltipTimer->start(delayMs > 0 ? delayMs : 1, true);
     }
 }
 
 // ---- moved from wx_portable_host.cpp line 3325 ----
-void hover_anchor_el(const litehtml::element::ptr& el, const wxPoint& pos)
+void hover_anchor_el(const litehtml::element::ptr& el, const widgets::Point& pos)
 {
     if (!g_cfg.enableHoverPreview || !el || !g_host.active || !g_host.active->doc) return;
     const char* hrefC = el->get_attr("href");
@@ -1652,12 +1737,12 @@ void hover_anchor_el(const litehtml::element::ptr& el, const wxPoint& pos)
         return;
     }
     // 两条并列路径：按住 Ctrl = 立即弹（熟练用户），否则 dwell 400 ms。
-    const bool ctrl = g_cfg.tooltipCtrlHover && wxGetKeyState(WXK_CONTROL);
+    const bool ctrl = g_cfg.tooltipCtrlHover && (SDL_GetModState() & SDL_KMOD_CTRL) != 0;
     schedule_tooltip(text, pos, ctrl ? 0 : 400);
 }
 
 // ---- moved from wx_portable_host.cpp line 3356 ----
-void hover_image_el(const litehtml::element::ptr& el, const wxPoint& pos)
+void hover_image_el(const litehtml::element::ptr& el, const widgets::Point& pos)
 {
     PortableContainer* pc = active_doc_container();
     if (!g_cfg.enableHoverPreview || !el || !pc) return;
@@ -1678,17 +1763,34 @@ void hover_image_el(const litehtml::element::ptr& el, const wxPoint& pos)
         (void)pc->ensure_image_full(it->first);   // 头信息条目按需取像素
     }
     const auto& im = it->second;
-    if (im.w <= 0 || im.h <= 0 || im.rgba.empty()) return;
+    if (im.width <= 0 || im.height <= 0 || im.rgba.empty()) return;
 
-    // P2-5/L8：单遍 RGBA→wxImage（RGB+Alpha 同一循环直接写缓冲），替代原先
+    // P2-5/L8：单遍 RGBA→widgets::Image（RGB+Alpha 同一循环直接写缓冲），替代原先
     // 「全图 SetRGB 一遍 + 有 alpha 再 SetAlpha 第二遍」的双遍全分辨率循环。
-    wxImage img = host_image::rgba_to_wx_image(im.rgba.data(), im.w, im.h);
+    const widgets::Image srcImg = host_image::rgba_to_image(im.rgba.data(), im.width, im.height);
+    if (!srcImg.ok()) return;
     const int maxSide = 160;
-    float z = std::min(static_cast<float>(maxSide) / im.w, static_cast<float>(maxSide) / im.h);
+    float z = std::min(static_cast<float>(maxSide) / im.width, static_cast<float>(maxSide) / im.height);
     if (z > 1.0f) z = 1.0f;
-    const int sw = std::max(1, static_cast<int>(im.w * z));
-    const int sh = std::max(1, static_cast<int>(im.h * z));
-    g_host.tooltipImage = img.Scale(sw, sh, wxIMAGE_QUALITY_HIGH);
+    const int sw = std::max(1, static_cast<int>(im.width * z));
+    const int sh = std::max(1, static_cast<int>(im.height * z));
+    widgets::Image scaled(sw, sh);
+    if (scaled.ok()) {
+        const unsigned char* sp = srcImg.data();
+        unsigned char* dp = scaled.data();
+        for (int y = 0; y < sh; ++y) {
+            const int sy = std::min(im.height - 1, static_cast<int>(y / z));
+            for (int x = 0; x < sw; ++x) {
+                const int sx = std::min(im.width - 1, static_cast<int>(x / z));
+                const std::size_t si = (static_cast<std::size_t>(sy) * im.width + sx) * 3;
+                const std::size_t di = (static_cast<std::size_t>(y) * sw + x) * 3;
+                dp[di] = sp[si];
+                dp[di + 1] = sp[si + 1];
+                dp[di + 2] = sp[si + 2];
+            }
+        }
+    }
+    g_host.tooltipImage = std::move(scaled);
     g_host.tooltipIsImage = true;
     g_host.tooltipPending.clear();
     schedule_tooltip("", pos);

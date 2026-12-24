@@ -1,6 +1,6 @@
 #pragma once
 
-// ReadingStateHost.h —— 阅读状态根在宿主层的入口（App 内部使用）。
+// ReadingStateHost.height —— 阅读状态根在宿主层的入口（App 内部使用）。
 //
 // 规则（SIMP-29）：
 //   * 热路径只调 reading_state() 拿不可变快照，不读 g_cfg，也不自己存设置副本；

@@ -61,12 +61,10 @@ enum class TocMode { Hidden, Split, Overlay };
 // parent_ 链现算（window_abs_logical / top_of / paint 逐子窗递归），所以直接改
 // 父子关系就是 wx Reparent 的等价物；追加到新父的 children_ 末尾 = 画在
 // canvas 与滚动条之上。add_child 会一并把事件传播的 m_parent 指向新父。
-bool toc_reparent(wxWindow* win, wxWindow* newParent) {
+bool toc_reparent(widgets::Widget* win, widgets::Widget* newParent) {
     if (!win || !newParent || win == newParent) return false;
-    if (win->GetParent() == newParent) return true;
-    if (wxWindow* oldParent = win->GetParent()) oldParent->remove_child(win);
-    win->parent_ = newParent;
-    newParent->add_child(win);
+    if (win->parent() == newParent) return true;
+    win->reparent(newParent);
     return true;
 }
 
@@ -78,13 +76,13 @@ bool g_tocSizeHookBound = false;
 // 用画布宽会在并排态把 220 自理掉，跨阈值来回切态时自激抖动。
 int toc_content_width() {
     if (!g_host.splitter) return 0;
-    return g_host.splitter->GetClientSize().GetWidth();
+    return g_host.splitter->client_size().x;
 }
 
 // 覆盖态：目录必须是 canvasWrap 的绝对定位子窗，盖住 canvas 与纵向滚动条。
 void toc_enter_overlay() {
     // ① 先退分栏：分栏还握着 win1_ 指针时会把目录按分栏几何 SetSize，必须先摘。
-    if (g_host.splitter->IsSplit() && g_host.toc->GetParent() == g_host.splitter)
+    if (g_host.splitter->IsSplit() && g_host.toc->parent() == g_host.splitter)
         g_host.splitter->Unsplit(g_host.toc);
     // ② 分栏记账也要改：Unsplit 后 win1_ 仍指着目录，splitter->Layout() 会继续按
     //    「只有一个子窗」的分支给**目录**铺满、把 canvasWrap 留在旧宽（实测 679→900
@@ -92,10 +90,10 @@ void toc_enter_overlay() {
     g_host.splitter->Initialize(g_host.canvasWrap);
     // ③ 再改父级；④ 铺满内容区并抬到最上层（Raise = 移到 children_ 末尾）。
     toc_reparent(g_host.toc, g_host.canvasWrap);
-    g_host.toc->SetPosition(wxPoint(0, 0));
-    g_host.toc->SetSize(g_host.canvasWrap->GetClientRect());
-    g_host.toc->Show();
-    g_host.toc->Raise();
+    g_host.toc->set_position(0, 0);
+    g_host.toc->set_size(g_host.canvasWrap->client_size());
+    g_host.toc->show(true);
+    g_host.toc->raise();
     g_tocMode = TocMode::Overlay;
 }
 
@@ -104,35 +102,29 @@ void toc_enter_split() {
     toc_reparent(g_host.toc, g_host.splitter);
     if (!g_host.splitter->IsSplit())
         g_host.splitter->SplitVertically(g_host.toc, g_host.canvasWrap, kTocPaneWidth);
-    g_host.toc->Show();
+    g_host.toc->show(true);
     g_tocMode = TocMode::Split;
 }
 
 void toc_enter_hidden() {
-    if (g_host.splitter->IsSplit() && g_host.toc->GetParent() == g_host.splitter) {
+    if (g_host.splitter->IsSplit() && g_host.toc->parent() == g_host.splitter) {
         g_host.splitter->Unsplit(g_host.toc);   // Unsplit 连带把窗隐藏
     } else if (!g_host.splitter->IsSplit() &&
-               g_host.toc->GetParent() == static_cast<wxWindow*>(g_host.splitter)) {
+               g_host.toc->parent() == static_cast<widgets::Widget*>(g_host.splitter)) {
         // 建界面期从未分栏：分栏没登记过任何一子窗，Layout 只排 win1_/win2_，画布不会
         // 自己铺满。让画布独占整幅，目录退回「未登记的子窗 + 隐藏」（SIMP-51）。
         g_host.splitter->Initialize(g_host.canvasWrap);
     }
     // 覆盖态不搬回去，收起只是隐藏；未分栏/失步时同样要把这条子窗压掉，
     // 否则它按陈旧矩形继续参与绘制（子窗绘制沿 parent_ 链递归）。
-    g_host.toc->Hide();
+    g_host.toc->show(false);
     g_tocMode = TocMode::Hidden;
 }
 
 // 窗口改宽：覆盖层跟随内容区、跨阈值自动切态。只绑一次（重复绑会重复消费同一条 SIZE）。
-void ensure_toc_size_hook() {
-    if (g_tocSizeHookBound || !g_host.canvasWrap) return;
-    g_tocSizeHookBound = true;
-    g_host.canvasWrap->Bind(wxEVT_SIZE, [](wxSizeEvent& e) {
-        e.Skip();   // canvasWrap 上还有它的重排/浮层定位处理器，不能吃这条事件
-        if (g_tocLayoutBusy) return;
-        apply_toc_layout(g_tocMode != TocMode::Hidden);
-    });
-}
+// 尺寸变化现在由 layout_host() 驱动（apply_toc_visibility 每次布局都会走三态机），
+// 不再需要单独挂 SIZE 钩子。
+void ensure_toc_size_hook() {}
 
 } // namespace
 
@@ -140,12 +132,9 @@ void ensure_toc_size_hook() {
 // 每帧都会经 apply_toc_visibility 走到这里。
 void toc_sync_overlay_geometry() {
     if (g_tocMode != TocMode::Overlay || !g_host.toc || !g_host.canvasWrap) return;
-    const wxRect want = g_host.canvasWrap->GetClientRect();
-    if (g_host.toc->GetPosition() == want.GetTopLeft() &&
-        g_host.toc->GetSize() == want.GetSize())
-        return;
-    g_host.toc->SetPosition(want.GetTopLeft());
-    g_host.toc->SetSize(want);
+    const widgets::Rect want = g_host.canvasWrap->rect();
+    if (g_host.toc->rect() == want) return;
+    g_host.toc->set_rect(want);
 }
 
 void apply_toc_layout(bool show) {
@@ -166,7 +155,7 @@ void apply_toc_layout(bool show) {
         // 不主动排一次，画布会停在上一态的宽（SIZE 不会再自己来一遍）。
         if (g_host.splitter) g_host.splitter->Layout();
     } else if (want == TocMode::Hidden &&
-               (g_host.toc->IsShown() || g_host.splitter->IsSplit())) {
+               (g_host.toc->visible() || g_host.splitter->IsSplit())) {
         // 模式与真实窗口失步：有入口绕过三态机直接把目录分栏/显示过（SIMP-51 的
         // 「首页仍有一条 220 DIP 空目录栏」就是历史 create_host 直调 SplitVertically
         // 留下的——模式变量停在默认 Hidden，这里便以为「已经收起」而跳过）。
@@ -185,14 +174,13 @@ void apply_toc_visibility() {
     const bool inBook = g_host.active->book != nullptr;
     apply_toc_layout(inBook && g_cfg.displayTOC);
     if (g_host.vscroll) {
-        const bool was = g_host.vscroll->IsShown();
+        const bool was = g_host.vscroll->visible();
         const bool want = inBook && g_cfg.displayScrollBar;
-        g_host.vscroll->Show(want);
+        g_host.vscroll->show(want);
         // 首启滚动条宽 0：sizer 对**隐藏项**给 0，而 Show(true) 只改 hidden，不触发重排，
         // 于是「开书这一刻才显示出来」的滚动条永远停在 0 宽（只有用户自己 resize 一次才好）。
         // 显隐状态真变了就把这一层重排一次。SR_NO_SBAR_RELAYOUT 是反证臂开关。
-        if (was != want && want && !std::getenv("SR_NO_SBAR_RELAYOUT"))
-            if (auto* par = g_host.vscroll->GetParent()) par->Layout();
+        if (was != want && want && !std::getenv("SR_NO_SBAR_RELAYOUT")) layout_host();
     }
 }
 

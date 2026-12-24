@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace plat {
 
@@ -34,6 +35,10 @@ std::string     utf16_to_utf8(const char16_t* data, size_t len);
 // 供 Book 层解析 UTF-16 BOM 载荷使用：Book 侧不接触 char16_t/wstring，码元
 // 拆装与代理项处理全部收敛在本层。孤立代理 → U+FFFD，语义对齐 utf16_to_utf8。
 std::string utf16_bytes_to_utf8(const unsigned char* data, size_t bytes, bool big_endian);
+
+// 系统已装字体族名（UTF-8，去重升序）。SDL_EnumerateDirectory 遍历字体目录 +
+// FreeType 读族名，三平台同源（FontEnum.cpp）。
+std::vector<std::string> list_font_families();
 
 // ---------- 代码页降级解码（batch14，Book 层 ACP 回退的等价物） ----------
 // ACP（Windows 系统 ANSI 代码页）→ UTF-8：
@@ -135,5 +140,15 @@ void probe_drag_at(void* canvas, int x1, int y1, int x2, int y2, int steps);
 // 一行窗口状态：flags=0x.. tops=N client=WxH dpi=.. fs=0/1。
 // 全屏切换的验收必须能区分「真的切了」和「调用被吞了」，否则 20 轮跑的是空转。
 std::string window_probe_state();
+
+// 跳转帧标记（诊断）：新主循环按脏区绘制、不分类帧，保留空实现。
+inline void mark_jump_frame() {}
+
+// 绘制管线耗时/计数插桩（诊断；新管线按脏区整帧重画，取值恒 0）。
+inline double last_direct_lock_ms = 0.0;
+inline double last_direct_conv_ms = 0.0;
+inline double last_direct_upd_ms = 0.0;
+inline double last_toplevel_ms = 0.0;
+inline int paint_count = 0;
 
 } // namespace plat
