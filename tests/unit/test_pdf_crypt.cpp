@@ -114,6 +114,16 @@ void test_aes() {
     check(pdfdoc::pdf_aes_cbc_decrypt(key16.data(), 16, iv, ct.data(), ct.size(), pt2, true),
           "cbc decrypt ok");
     check(std::string(pt2.begin(), pt2.end()) == msg, "cbc roundtrip");
+    // padding 校验：末字节为 5 但前面不是 0x05 的块必须被拒（unpad=true）。
+    const std::string badpad("ABCDEFGHIJKLMN\x05", 16);
+    std::vector<uint8_t> bct, bpt;
+    check(pdfdoc::pdf_aes_cbc_encrypt(key16.data(), 16, iv,
+                                      reinterpret_cast<const uint8_t*>(badpad.data()), 16, false, bct),
+          "badpad encrypt ok");
+    check(!pdfdoc::pdf_aes_cbc_decrypt(key16.data(), 16, iv, bct.data(), bct.size(), bpt, true),
+          "cbc rejects malformed padding");
+    check(pdfdoc::pdf_aes_cbc_decrypt(key16.data(), 16, iv, bct.data(), bct.size(), bpt, false),
+          "cbc raw decrypt (no unpad) still ok");
 }
 
 // ---------------- 加密夹具生成 ----------------

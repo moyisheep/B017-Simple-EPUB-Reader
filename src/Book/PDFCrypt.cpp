@@ -523,6 +523,13 @@ bool pdf_aes_cbc_decrypt(const uint8_t* key, std::size_t keylen, const uint8_t i
             out.clear();
             return false;
         }
+        // 完整校验：末尾 pad 个字节必须都等于 pad（只查最后一个字节会让坏密文被当成明文）。
+        for (std::size_t i = out.size() - pad; i < out.size(); ++i) {
+            if (out[i] != pad) {
+                out.clear();
+                return false;
+            }
+        }
         out.resize(out.size() - pad);
     }
     return true;
