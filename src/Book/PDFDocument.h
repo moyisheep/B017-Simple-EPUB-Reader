@@ -101,6 +101,11 @@ class PDFDocument {
   std::string page_text(int page) const;   // UTF-8 text, lines separated by LF
   bool page_text_lines(int page, std::vector<PDFTextLine>& out) const;
 
+  // 渲染：把页面（或页面上的一个横向 band）光栅化为 RGBA8（不透明，白底）。
+  // out_w/out_h 为整页像素尺寸；band_top/band_h 为要输出的行区间。
+  bool render_band(int page, int out_w, int out_h, int band_top, int band_h,
+                   std::vector<uint8_t>& rgba8) const;
+
  private:
   struct Impl;
   explicit PDFDocument(std::unique_ptr<Impl> impl);

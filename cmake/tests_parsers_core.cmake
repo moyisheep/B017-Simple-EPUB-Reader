@@ -186,3 +186,11 @@ target_include_directories(test_pdf_text PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit)
 add_test(NAME pdf_text COMMAND test_pdf_text)
+
+add_executable(test_pdf_raster tests/unit/test_pdf_raster.cpp)
+target_link_libraries(test_pdf_raster PRIVATE core)
+target_compile_features(test_pdf_raster PRIVATE cxx_std_17)
+target_include_directories(test_pdf_raster PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit)
+add_test(NAME pdf_raster COMMAND test_pdf_raster)

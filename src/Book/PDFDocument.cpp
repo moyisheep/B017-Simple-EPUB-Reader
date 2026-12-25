@@ -11,6 +11,7 @@
 #include "PDFMetadata.h"
 #include "PDFOutline.h"
 #include "PDFPages.h"
+#include "PDFRaster.h"
 #include "PDFResolver.h"
 #include "PDFText.h"
 #include "PDFXref.h"
@@ -169,6 +170,66 @@ bool PDFDocument::page_text_lines(int page, std::vector<PDFTextLine>& out) const
     const auto lines = pdf_extract_text_lines(*dl);
     if (lines.empty()) return false;
     out = pdf_normalize_text_lines(lines, *dl);
+    return true;
+}
+
+bool PDFDocument::render_band(int page, int out_w, int out_h, int band_top, int band_h,
+                              std::vector<uint8_t>& rgba8) const {
+    rgba8.clear();
+    if (out_w <= 0 || out_h <= 0 || band_h <= 0) return false;
+    if (band_top < 0 || band_top + band_h > out_h) return false;
+    auto dl = display_list(page);
+    if (!dl) return false;
+    const double W = dl->width_pt > 0 ? dl->width_pt : 612.0;
+    const double H = dl->height_pt > 0 ? dl->height_pt : 792.0;
+    const int rot = ((dl->rotate % 360) + 360) % 360;
+    const double RW = (rot == 90 || rot == 270) ? H : W;
+    const double RH = (rot == 90 || rot == 270) ? W : H;
+    const double sx = out_w / RW;
+    const double sy = out_h / RH;
+    PDFRaster raster(out_w, band_h);
+    raster.clear(PDFColor{1.f, 1.f, 1.f});
+    auto to_device = [&](float px, float py, float& dx, float& dy) {
+        double rx = px, ry = py;
+        if (rot == 90) {
+            rx = py;
+            ry = W - px;
+        } else if (rot == 180) {
+            rx = W - px;
+            ry = H - py;
+        } else if (rot == 270) {
+            rx = H - py;
+            ry = px;
+        }
+        dx = static_cast<float>(rx * sx);
+        dy = static_cast<float>((RH - ry) * sy - band_top);
+    };
+    for (const PDFDrawItem& item : dl->order) {
+        if (item.kind != PDFDrawKind::Path) continue;
+        if (item.index < 0 || item.index >= static_cast<int>(dl->paths.size())) continue;
+        const PDFPathCommand& pc = dl->paths[item.index];
+        PDFPathCommand dev = pc;
+        float minx = 1e30f, miny = 1e30f, maxx = -1e30f, maxy = -1e30f;
+        for (size_t i = 0; i + 1 < dev.pts.size(); i += 2) {
+            float dx = 0, dy = 0;
+            to_device(dev.pts[i], dev.pts[i + 1], dx, dy);
+            dev.pts[i] = dx;
+            dev.pts[i + 1] = dy;
+            minx = std::min(minx, dx);
+            miny = std::min(miny, dy);
+            maxx = std::max(maxx, dx);
+            maxy = std::max(maxy, dy);
+        }
+        const std::vector<PDFSubpath> subpaths = pdf_flatten_path(dev);
+        if (subpaths.empty()) continue;
+        if (pc.clip) raster.set_clip_box(minx, miny, maxx, maxy);
+        if (pc.fill) raster.fill_subpaths(subpaths, pc.even_odd, pc.fill_color);
+        if (pc.stroke) {
+            const float w = static_cast<float>(pc.line_width * (sx + sy) * 0.5);
+            raster.stroke_subpaths(subpaths, w, pc.stroke_color);
+        }
+    }
+    rgba8 = raster.rgba();
     return true;
 }
 

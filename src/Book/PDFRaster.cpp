@@ -1,0 +1,240 @@
+#include "PDFRaster.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace pdfdoc {
+
+namespace {
+
+constexpr int kSubSamples = 4;
+
+struct Edge {
+    float x0, y0, x1, y1;
+    int dir;
+};
+
+void add_edge(std::vector<Edge>& edges, float x0, float y0, float x1, float y1) {
+    if (y0 == y1) return;
+    if (y0 < y1) {
+        edges.push_back(Edge{x0, y0, x1, y1, +1});
+    } else {
+        edges.push_back(Edge{x1, y1, x0, y0, -1});
+    }
+}
+
+}  // namespace
+
+std::vector<PDFSubpath> pdf_flatten_path(const PDFPathCommand& pc) {
+    std::vector<PDFSubpath> out;
+    PDFSubpath cur;
+    float cx = 0, cy = 0;
+    bool has_cur = false;
+    std::size_t pi = 0;
+    auto push_pt = [&](float x, float y) {
+        cur.pts.push_back(x);
+        cur.pts.push_back(y);
+    };
+    auto flush = [&]() {
+        if (cur.pts.size() >= 4) out.push_back(cur);
+        cur = PDFSubpath{};
+        has_cur = false;
+    };
+    for (std::size_t vi = 0; vi < pc.verbs.size(); ++vi) {
+        const uint8_t verb = pc.verbs[vi];
+        if (verb == 0) {  // m
+            if (pi + 1 >= pc.pts.size()) break;
+            const float x = pc.pts[pi], y = pc.pts[pi + 1];
+            pi += 2;
+            flush();
+            push_pt(x, y);
+            cx = x;
+            cy = y;
+            has_cur = true;
+        } else if (verb == 1) {  // l
+            if (pi + 1 >= pc.pts.size() || !has_cur) break;
+            const float x = pc.pts[pi], y = pc.pts[pi + 1];
+            pi += 2;
+            push_pt(x, y);
+            cx = x;
+            cy = y;
+        } else if (verb == 2) {  // c
+            if (pi + 5 >= pc.pts.size() || !has_cur) break;
+            const float c1x = pc.pts[pi], c1y = pc.pts[pi + 1];
+            const float c2x = pc.pts[pi + 2], c2y = pc.pts[pi + 3];
+            const float ex = pc.pts[pi + 4], ey = pc.pts[pi + 5];
+            pi += 6;
+            const int n = 12;
+            for (int k = 1; k <= n; ++k) {
+                const float t = static_cast<float>(k) / n;
+                const float mt = 1.f - t;
+                const float x = mt * mt * mt * cx + 3 * mt * mt * t * c1x + 3 * mt * t * t * c2x + t * t * t * ex;
+                const float y = mt * mt * mt * cy + 3 * mt * mt * t * c1y + 3 * mt * t * t * c2y + t * t * t * ey;
+                push_pt(x, y);
+            }
+            cx = ex;
+            cy = ey;
+        } else if (verb == 3) {  // h
+            if (has_cur) cur.closed = true;
+        }
+    }
+    flush();
+    return out;
+}
+
+PDFRaster::PDFRaster(int width, int height) : w_(width), h_(height), rgba_(static_cast<size_t>(width) * height * 4, 255) {}
+
+void PDFRaster::clear(const PDFColor& c) {
+    const uint8_t r = static_cast<uint8_t>(std::clamp(c.r, 0.f, 1.f) * 255.f + 0.5f);
+    const uint8_t g = static_cast<uint8_t>(std::clamp(c.g, 0.f, 1.f) * 255.f + 0.5f);
+    const uint8_t b = static_cast<uint8_t>(std::clamp(c.b, 0.f, 1.f) * 255.f + 0.5f);
+    for (size_t i = 0; i + 3 < rgba_.size(); i += 4) {
+        rgba_[i] = r;
+        rgba_[i + 1] = g;
+        rgba_[i + 2] = b;
+        rgba_[i + 3] = 255;
+    }
+}
+
+void PDFRaster::set_clip_box(float x0, float y0, float x1, float y1) {
+    if (x1 < x0) std::swap(x0, x1);
+    if (y1 < y0) std::swap(y0, y1);
+    if (!has_clip_) {
+        clip_x0_ = x0;
+        clip_y0_ = y0;
+        clip_x1_ = x1;
+        clip_y1_ = y1;
+        has_clip_ = true;
+    } else {
+        clip_x0_ = std::max(clip_x0_, x0);
+        clip_y0_ = std::max(clip_y0_, y0);
+        clip_x1_ = std::min(clip_x1_, x1);
+        clip_y1_ = std::min(clip_y1_, y1);
+    }
+}
+
+void PDFRaster::composite(int x, int y, float cov, const PDFColor& c) {
+    if (x < 0 || y < 0 || x >= w_ || y >= h_) return;
+    if (cov <= 0.f) return;
+    if (cov > 1.f) cov = 1.f;
+    if (has_clip_) {
+        if (x + 0.5f < clip_x0_ || x + 0.5f > clip_x1_ || y + 0.5f < clip_y0_ || y + 0.5f > clip_y1_) return;
+    }
+    const size_t i = (static_cast<size_t>(y) * w_ + x) * 4;
+    const float sr = std::clamp(c.r, 0.f, 1.f) * 255.f;
+    const float sg = std::clamp(c.g, 0.f, 1.f) * 255.f;
+    const float sb = std::clamp(c.b, 0.f, 1.f) * 255.f;
+    rgba_[i + 0] = static_cast<uint8_t>(sr * cov + rgba_[i + 0] * (1.f - cov) + 0.5f);
+    rgba_[i + 1] = static_cast<uint8_t>(sg * cov + rgba_[i + 1] * (1.f - cov) + 0.5f);
+    rgba_[i + 2] = static_cast<uint8_t>(sb * cov + rgba_[i + 2] * (1.f - cov) + 0.5f);
+    rgba_[i + 3] = 255;
+}
+
+void PDFRaster::fill_subpaths(const std::vector<PDFSubpath>& subpaths, bool even_odd, const PDFColor& color) {
+    std::vector<Edge> edges;
+    float miny = 1e30f, maxy = -1e30f;
+    float minx = 1e30f, maxx = -1e30f;
+    for (const PDFSubpath& sp : subpaths) {
+        if (sp.pts.size() < 4) continue;
+        const std::size_t n = sp.pts.size() / 2;
+        for (std::size_t i = 0; i < n; ++i) {
+            const float x0 = sp.pts[i * 2], y0 = sp.pts[i * 2 + 1];
+            miny = std::min(miny, y0);
+            maxy = std::max(maxy, y0);
+            minx = std::min(minx, x0);
+            maxx = std::max(maxx, x0);
+            const std::size_t j = (i + 1) % n;  // 填充时子路径隐式闭合
+            const float x1 = sp.pts[j * 2], y1 = sp.pts[j * 2 + 1];
+            add_edge(edges, x0, y0, x1, y1);
+        }
+    }
+    if (edges.empty()) return;
+    const int y_lo = std::max(0, static_cast<int>(std::floor(miny)));
+    const int y_hi = std::min(h_ - 1, static_cast<int>(std::ceil(maxy)));
+    std::vector<float> row(static_cast<size_t>(w_), 0.f);
+    std::vector<std::pair<float, int>> xs;
+    for (int y = y_lo; y <= y_hi; ++y) {
+        std::fill(row.begin(), row.end(), 0.f);
+        for (int s = 0; s < kSubSamples; ++s) {
+            const float sy = static_cast<float>(y) + (static_cast<float>(s) + 0.5f) / kSubSamples;
+            xs.clear();
+            for (const Edge& e : edges) {
+                if (sy >= e.y0 && sy < e.y1) {
+                    const float t = (sy - e.y0) / (e.y1 - e.y0);
+                    xs.emplace_back(e.x0 + t * (e.x1 - e.x0), e.dir);
+                }
+            }
+            if (xs.size() < 2) continue;
+            std::sort(xs.begin(), xs.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            float span_start = 0.f;
+            int winding = 0;
+            bool inside = false;
+            for (const auto& p : xs) {
+                if (even_odd) {
+                    if (!inside) {
+                        span_start = p.first;
+                        inside = true;
+                    } else {
+                        inside = false;
+                        const float w = 1.f / kSubSamples;
+                        int px0 = std::max(0, static_cast<int>(std::floor(span_start)));
+                        int px1 = std::min(w_ - 1, static_cast<int>(std::floor(p.first)));
+                        for (int px = px0; px <= px1; ++px) {
+                            const float a = std::min(p.first, static_cast<float>(px + 1)) -
+                                            std::max(span_start, static_cast<float>(px));
+                            if (a > 0.f) row[static_cast<size_t>(px)] += a * w;
+                        }
+                    }
+                } else {
+                    const bool was_inside = winding != 0;
+                    winding += p.second;
+                    const bool now_inside = winding != 0;
+                    if (!was_inside && now_inside) {
+                        span_start = p.first;
+                    } else if (was_inside && !now_inside) {
+                        const float w = 1.f / kSubSamples;
+                        int px0 = std::max(0, static_cast<int>(std::floor(span_start)));
+                        int px1 = std::min(w_ - 1, static_cast<int>(std::floor(p.first)));
+                        for (int px = px0; px <= px1; ++px) {
+                            const float a = std::min(p.first, static_cast<float>(px + 1)) -
+                                            std::max(span_start, static_cast<float>(px));
+                            if (a > 0.f) row[static_cast<size_t>(px)] += a * w;
+                        }
+                    }
+                }
+            }
+        }
+        for (int x = 0; x < w_; ++x) {
+            if (row[static_cast<size_t>(x)] > 0.f) composite(x, y, row[static_cast<size_t>(x)], color);
+        }
+    }
+    (void)minx;
+    (void)maxx;
+}
+
+void PDFRaster::stroke_subpaths(const std::vector<PDFSubpath>& subpaths, float width, const PDFColor& color) {
+    if (width <= 0.f) width = 1.f;
+    const float half = width * 0.5f;
+    for (const PDFSubpath& sp : subpaths) {
+        const std::size_t n = sp.pts.size() / 2;
+        if (n < 2) continue;
+        const std::size_t segs = sp.closed ? n : n - 1;
+        for (std::size_t i = 0; i < segs; ++i) {
+            const std::size_t j = (i + 1) % n;
+            const float ax = sp.pts[i * 2], ay = sp.pts[i * 2 + 1];
+            const float bx = sp.pts[j * 2], by = sp.pts[j * 2 + 1];
+            float dx = bx - ax, dy = by - ay;
+            const float len = std::sqrt(dx * dx + dy * dy);
+            if (len < 1e-6f) continue;
+            dx /= len;
+            dy /= len;
+            const float nx = -dy * half, ny = dx * half;
+            PDFSubpath quad;
+            quad.closed = true;
+            quad.pts = {ax + nx, ay + ny, bx + nx, by + ny, bx - nx, by - ny, ax - nx, ay - ny};
+            fill_subpaths({quad}, false, color);
+        }
+    }
+}
+
+}  // namespace pdfdoc
