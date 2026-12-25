@@ -180,6 +180,9 @@ private:
     void parse_encryption();
 
     // 章节名查询缓存（href -> 最近的目录标签）
+    // P2-a（审阅第 1 轮）：Book.h 线程契约允许 get_chapter_name_by_id 并发调用，
+    // 这里必须同步——不能复用 m_zipMtx（get_string_locked 已持锁会重入死锁）。
+    mutable std::mutex m_nameMtx;
     mutable std::unordered_map<std::string, std::string> m_chapter_name_cache;
     mutable bool m_chapter_cache_built = false;
     void build_chapter_name_cache() const;

@@ -2,6 +2,7 @@
 // 三平台可编译：仅标准库 + litehtml/gumbo/blake3；Win32 平台件见 tools_win.cpp。
 #include "Tools.h"
 #include "TextUtil.h"
+#include "../Book/TextUtil.h"   // P3-j：ascii_find_ci（大小写不敏感原地查找）
 
 #include <algorithm>
 #include <chrono>
@@ -123,18 +124,12 @@ HtmlFeatureFlags detect_html_features(const std::string& html) noexcept {
     HtmlFeatureFlags f;
     if (html.empty()) return f;
 
-    // 统一转换为小写（仅需一次）
-    std::string lower_html;
-    lower_html.reserve(html.size());
-    for (char c : html) {
-        lower_html.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-    }
-
-    // 直接搜索子字符串（不关心标签完整性）
-    f.has_svg = (lower_html.find("<svg") != std::string::npos);
-    f.has_math = (lower_html.find("<math") != std::string::npos) ||
-        (lower_html.find("<m:math") != std::string::npos);
-    f.has_script = (lower_html.find("<script") != std::string::npos);
+    // P3-j（审阅第 13 轮）：用 bookutil::ascii_find_ci 原地大小写不敏感查找，
+    // 避免每次调用都拷贝整份 HTML（21 MB 文档上要 20 MB 冷分配 + 全量遍历）。
+    f.has_svg = (bookutil::ascii_find_ci(html, "<svg") != std::string::npos);
+    f.has_math = (bookutil::ascii_find_ci(html, "<math") != std::string::npos) ||
+        (bookutil::ascii_find_ci(html, "<m:math") != std::string::npos);
+    f.has_script = (bookutil::ascii_find_ci(html, "<script") != std::string::npos);
 
     return f;
 }
@@ -143,7 +138,7 @@ HtmlFeatureFlags detect_html_features(const std::string& html) noexcept {
 {
     if (node->type == GUMBO_NODE_TEXT)
     {
-        out.append(node->v.text.text);
+        out.append(_escape_html(node->v.text.text));   // P3-i：与 generate_html 同口径
         return;
     }
     if (node->type != GUMBO_NODE_ELEMENT) return;
@@ -157,7 +152,7 @@ HtmlFeatureFlags detect_html_features(const std::string& html) noexcept {
     {
         auto* attr = static_cast<GumboAttribute*>(elem.attributes.data[i]);
         out.append(" ").append(attr->name).append("=\"")
-            .append(attr->value).append("\"");
+            .append(_escape_html(attr->value)).append("\"");   // P3-i：值也要转义
     }
 
     if (elem.tag == GUMBO_TAG_IMG || elem.tag == GUMBO_TAG_BR)
@@ -209,7 +204,7 @@ std::string generate_html(litehtml::element::ptr elem) {
 
         // 处理自闭合标签
         std::string tag_str = to_lower(tag_name);
-        bool is_void = (void_tags.find(tag_str) != void_tags.end());
+        bool is_void = void_tags_contains(tag_str);   // P4-k：constexpr 数组替代 std::set
 
         if (is_void) {
             oss << "/>";

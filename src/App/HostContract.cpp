@@ -916,8 +916,11 @@ void apply_paged_layout_snap() {
     apply_single_page_fit();
     if (pg_is_paged()) {
         const float vh = pg_viewport_h_doc();
-        const int pg = std::clamp(static_cast<int>(std::floor(g_host.active->scroll_y / vh)),
-                                  0, pg_page_count() - 1);
+        // P1-c（审阅第 4 轮）：floor(scroll/vh) 在末页会把已钳制的页顶判回上一页
+        // （实测 doc_h=1267.47/vh=720：page_top(1)=547.47 → floor 判 0 → 弹回第一页）。
+        // 统一走 pgmath::page_for（与 page_top 严格互逆）。
+        const int pg = pgmath::page_for(g_host.active->scroll_y, vh,
+                                        g_host.active->doc_h, pg_page_count());
         g_host.active->scroll_y = std::min(static_cast<float>(pg) * vh,
                                    std::max(0.0f, g_host.active->doc_h - vh));
     }
@@ -1798,7 +1801,8 @@ public:
                 else if (on_left_down_cb) on_left_down_cb(e);
                 return true;
             }
-            if (e.button.button == SDL_BUTTON_RIGHT)  { return true; }
+            // 右键 DOWN：不再吞掉——让其他控件（选区/划词）也有机会看到
+            if (e.button.button == SDL_BUTTON_RIGHT)  { return false; }
             return false;
         case SDL_EVENT_MOUSE_BUTTON_UP:
             if (e.button.button == SDL_BUTTON_RIGHT)  { if (on_right_down_cb) on_right_down_cb(e); return true; }

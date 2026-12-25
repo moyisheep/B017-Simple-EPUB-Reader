@@ -214,6 +214,7 @@ namespace {
         t.insert_or_assign("document_width", v.document_width);
         t.insert_or_assign("width_mode", v.width_mode);
         t.insert_or_assign("font_name", v.font_family);
+        t.insert_or_assign("cjk_font_name", v.cjk_font);   // P2-d：书内覆盖也要持久化中文字体
         t.insert_or_assign("body_font_override", v.size_override ? 1 : 0);
         t.insert_or_assign("body_font_family_override", v.family_override ? 1 : 0);
         t.insert_or_assign("para_spacing_px", v.para_spacing_px);
@@ -262,6 +263,7 @@ namespace {
         v.document_width = std::clamp(bt::read_int(t, "document_width", def.document_width), 300, 2000);
         v.width_mode = bt::read_int(t, "width_mode", def.width_mode) ? 1 : 0;
         v.font_family = bt::read_str(t, "font_name", def.font_family);
+        v.cjk_font = bt::read_str(t, "cjk_font_name", def.cjk_font);   // P2-d
         v.size_override = bt::read_bool(t, "body_font_override", def.size_override);
         v.family_override = bt::read_bool(t, "body_font_family_override", def.family_override);
         v.para_spacing_px = bt::read_int(t, "para_spacing_px", def.para_spacing_px);
@@ -490,13 +492,13 @@ namespace {
         // 缺键 = 16px（旧硬编码值）：老 setting.toml 没有这个键，版式必须与改前一致。
         s.body_margin_px = std::clamp(typ["body_margin_px"].value_or<int>(16), 0, 64);
         s.document_width = std::clamp(typ["document_width"].value_or<int>(600), 300, 2000);
-        s.tooltip_width  = typ["tooltip_width"].value_or<int>(500);
+        s.tooltip_width  = std::clamp(typ["tooltip_width"].value_or<int>(500), 200, 2000);   // P3-g：钳制与 UI 侧同口径
         s.font_name      = typ["font_name"].value_or<std::string>("Georgia");
         s.cjk_font_name  = typ["cjk_font_name"].value_or<std::string>("Microsoft YaHei");
         apply_background(s, typ["background"].value_or<std::string>(""));
-        s.paragraph_spacing_px  = typ["para_spacing_px"].value_or<int>(0);
-        s.first_line_indent_em  = typ["indent_em_x100"].value_or<int>(200) / 100.0f;
-        s.cjk_latin_spacing_em  = typ["cjk_latin_x100"].value_or<int>(0) / 100.0f;
+        s.paragraph_spacing_px  = std::clamp(typ["para_spacing_px"].value_or<int>(0), 0, 40);   // P3-g：同 UI 侧 HostSettings.cpp:361
+        s.first_line_indent_em  = std::clamp(typ["indent_em_x100"].value_or<int>(200) / 100.0f, 0.0f, 4.0f);   // P3-g：同 UI 侧 :348
+        s.cjk_latin_spacing_em  = std::clamp(typ["cjk_latin_x100"].value_or<int>(0) / 100.0f, 0.0f, 0.5f);   // P3-g：同 UI 侧 :354
         // 缺键 = 默认开（旧 setting.toml 没有这个键，观感必须与挤压上线后一致）。
         s.punct_compress        = typ["punct_compress"].value_or<int>(1) != 0;
         s.text_align_justify    = typ["justify"].value_or<int>(0) != 0;
@@ -950,6 +952,7 @@ void AppSettings::write_values(const reading::ReadingValues& v)
     document_width = std::clamp(v.document_width, 300, 2000);
     width_mode = v.width_mode ? 1 : 0;
     font_name = v.font_family;
+    cjk_font_name = v.cjk_font;   // P2-d（审阅第 2 轮）：reading_values() 读它，反向也要写——
     body_font_override = v.size_override;
     body_font_family_override = v.family_override;
     paragraph_spacing_px = std::max(0, v.para_spacing_px);

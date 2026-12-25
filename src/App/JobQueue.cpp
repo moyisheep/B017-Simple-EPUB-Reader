@@ -35,7 +35,9 @@ std::shared_ptr<JobToken> JobQueue::submit(JobPriority prio,
     auto pos = q_.end();
     while (pos != q_.begin()) {
         auto prev = pos - 1;
-        if (prev->prio > prio || (prev->prio == prio && prev->seq < item.seq)) break;
+        // P1-a（审阅第 1 轮）：保持队列按 (prio, seq) 升序——
+        // prev 应排在新任务之前 ⇔ prev 优先级更高（数值更小）或同优先级但更早入队。
+        if (prev->prio < prio || (prev->prio == prio && prev->seq < item.seq)) break;
         --pos;
     }
     q_.insert(pos, std::move(item));

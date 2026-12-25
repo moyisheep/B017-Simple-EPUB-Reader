@@ -199,8 +199,9 @@ namespace chmlzx {
                     }
                 }
 
-                // 输入耗尽检查（参考实现允许末尾 16 位以内的悬空读取）
-                if (in_ > in_end_ && (in_ > in_end_ + 2 || bitsleft_ < 16))
+                // P3-c（审阅第 1 轮）：不用 in_end_ + 2 形成越界指针（UB），
+                // 改用差值比较，语义等价。
+                if (in_ > in_end_ && (in_ - in_end_ > 2 || bitsleft_ < 16))
                     return false;
 
                 while (block_remaining_ > 0 && togo > 0) {

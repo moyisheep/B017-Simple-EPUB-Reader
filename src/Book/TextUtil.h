@@ -227,11 +227,26 @@ inline std::size_t ascii_find_ci(const std::string& hay, const char* needle, std
     if (nlen == 0) return from <= n ? from : std::string::npos;
     if (n < nlen || from > n - nlen) return std::string::npos;
     const char* d = hay.data();
+    // P4-h（审阅第 12 轮）：memchr 首字节精确匹配 → 改成两次 memchr（大小写各一次），
+    // 剩余字节不变（仍走 ASCII 折叠循环）。
+    const char first = needle[0];
+    const char first_folded = (first >= 'A' && first <= 'Z') ? static_cast<char>(first - 'A' + 'a') : first;
     std::size_t pos = from;
     while (pos + nlen <= n) {
-        const void* hit = std::memchr(d + pos, needle[0], n - nlen + 1 - pos);
-        if (!hit) return std::string::npos;
-        const std::size_t at = static_cast<std::size_t>(static_cast<const char*>(hit) - d);
+        const void* hit = std::memchr(d + pos, first, n - nlen + 1 - pos);
+        const void* hit2 = std::memchr(d + pos, first_folded, n - nlen + 1 - pos);
+        std::size_t at;
+        if (hit && hit2) {
+            const auto a = static_cast<std::size_t>(static_cast<const char*>(hit) - d);
+            const auto b = static_cast<std::size_t>(static_cast<const char*>(hit2) - d);
+            at = a < b ? a : b;
+        } else if (hit) {
+            at = static_cast<std::size_t>(static_cast<const char*>(hit) - d);
+        } else if (hit2) {
+            at = static_cast<std::size_t>(static_cast<const char*>(hit2) - d);
+        } else {
+            return std::string::npos;
+        }
         bool same = true;
         for (std::size_t k = 1; k < nlen; ++k) {
             char a = d[at + k];
@@ -333,10 +348,19 @@ inline bool is_unsafe_local_resource(const std::string& url) {
     // 编码形态绕过 ".." / 盘符 / 协议 / 绝对路径匹配。解码仅用于安全判定，
     // 不改变调用方实际使用的原始 url（内存归档条目查找，不落盘）。
     const std::string decoded = url_decode(url);
+    if (decoded.empty()) return true;   // P4-j：url_decode 保证非空（url 非空 ⇒ ≥1 字符），但显式守卫防将来变更
     if (decoded.find("://") != std::string::npos) return true;
     if (decoded[0] == '/' || decoded[0] == '\\') return true;
     if (decoded.size() >= 2 && decoded[1] == ':') return true;
-    if (decoded.find("..") != std::string::npos) return true;
+    // P4-j：按路径段判定 ".."，避免 a..b.png 这类正常名误伤
+    // （与 ArchiveGuard.h:is_unsafe_archive_entry 同口径）。
+    size_t i = 0;
+    while (i < decoded.size()) {
+        size_t j = decoded.find_first_of("/\\", i);
+        if (j == std::string::npos) j = decoded.size();
+        if (j - i == 2 && decoded[i] == '.' && decoded[i + 1] == '.') return true;
+        i = j + 1;
+    }
     return false;
 }
 

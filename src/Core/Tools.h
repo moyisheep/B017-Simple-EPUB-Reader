@@ -22,12 +22,18 @@
 
 namespace fs = std::filesystem;
 
-// 自闭合标签集合
-static const std::set<std::string> void_tags = {
+// 自闭合标签集合（P4-k：constexpr 数组替代 std::set——无堆分配、无静态构造器）
+inline constexpr const char* void_tags_arr[] = {
     "area", "base", "br", "col", "embed", "hr", "img",
     "input", "keygen", "link", "meta", "param", "source",
     "track", "wbr"
 };
+
+// 兼容包装：按 set 语义查找
+inline bool void_tags_contains(const std::string& tag) {
+    for (const auto* v : void_tags_arr) if (tag == v) return true;
+    return false;
+}
 
 
 struct HtmlFeatureFlags {

@@ -59,10 +59,14 @@ struct ImageHeader {
     std::string reason;      // 拒绝原因，供日志与测试引用
 };
 
+// P3-d（审阅第 1 轮）：热路径上不再每次 getenv——函数内 static 只取一次。
 inline bool image_budget_off()
 {
-    const char* v = std::getenv("SR_IMAGE_BUDGET_OFF");
-    return v && *v && std::string(v) != "0";
+    static const bool off = [] {
+        const char* v = std::getenv("SR_IMAGE_BUDGET_OFF");
+        return v && *v && std::string(v) != "0";
+    }();
+    return off;
 }
 
 // 只读图像头，不分配像素内存。

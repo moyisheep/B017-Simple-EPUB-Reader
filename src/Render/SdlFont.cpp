@@ -1519,11 +1519,15 @@ float advance_sum_css(FT_Face face, const char* text, std::size_t n, float px,
 struct WidthCache {
     std::unordered_map<std::string, float> map;
     std::mutex mtx;
-    const float* find(const std::string& k)
+    // P2-g（审阅第 7 轮）：不把容器内指针交给锁外消费方——put() 的分片淘汰
+    // 会 erase 节点，另一个线程锁外解引用 const float* 就是 UAF 读。
+    bool find(const std::string& k, float& out)
     {
         std::lock_guard<std::mutex> lk(mtx);
         auto it = map.find(k);
-        return it == map.end() ? nullptr : &it->second;
+        if (it == map.end()) return false;
+        out = it->second;
+        return true;
     }
     void put(const std::string& k, float v)
     {
@@ -1571,7 +1575,8 @@ float SdlFontRec::advance_css(const char* text, std::size_t n) const
 {
     if (!text || n == 0) return 0.0f;
     const std::string key = width_key(*this, text, n);
-    if (const float* hit = width_cache().find(key)) return *hit;
+    float cached = 0.0f;
+    if (width_cache().find(key, cached)) return cached;
 
     float w = 0.0f;
     std::uint32_t prev_cp = 0;

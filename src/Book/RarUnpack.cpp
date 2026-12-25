@@ -106,7 +106,9 @@ public:
     // 用 lengths[0..n) 构建表；码长 0 表示该符号不参与。
     // 空表（全 0）合法：有效流不会查询它（unrar/libarchive 同样接受）；
     // 超额分配（Kraft 和 > 1）返回 false。
+    // P3-b（审阅第 1 轮）：n 超出 syms_[512] 容量时拒绝，防未来调用方越界写。
     bool build(const uint8_t* lengths, int n) {
+        if (n <= 0 || n > static_cast<int>(sizeof(syms_) / sizeof(syms_[0]))) return false;
         counts_.fill(0);
         n_syms_ = 0;
         for (int i = 0; i < n; i++) {

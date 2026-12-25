@@ -26,6 +26,7 @@ struct Hit {
     std::size_t hit_len = 0;          // 命中段字节长度
     std::size_t chapter_offset = 0;   // 命中段在本章纯文本内字节偏移（章内定位用）
     int         chapter_hits = 0;     // 本章命中总数（分组计数展示）
+    bool        chapter_truncated = false;   // P4-n：达到单章/全书上限，chapter_hits 是截断值而非真实数
 };
 
 // 大书保护 / 摘录参数（默认值可被宿主覆盖）。

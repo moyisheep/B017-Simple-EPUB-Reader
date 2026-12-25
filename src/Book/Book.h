@@ -363,4 +363,7 @@ struct BookFormatInfoCache {
         }
         return info;
     }
+    // P2-b（审阅第 2 轮）：指针身份缓存——堆会复用地址，换书前必须显式失效，
+    // 否则新 Book 落在旧地址时会显示上一本的格式信息。
+    void invalidate() { book = nullptr; }
 };

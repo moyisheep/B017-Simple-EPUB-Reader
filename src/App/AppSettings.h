@@ -105,7 +105,11 @@ struct AppSettings {
     // 下笔画只有 1px 宽，墨覆盖率仅 ~8.3%，比雅黑 ~14.9% 少四成，正文会显灰发虚。
     std::string cjk_font_name = "Microsoft YaHei";
 
-    std::string default_font_name = "Microsoft YaHei";
+    // P2-e（审阅第 2 轮）：重置默认值必须与 font_name 初始值同源（Georgia），
+    // 否则「恢复默认」会把正文字体跳到雅黑——同文件 default_document_width 的
+    // 注释（:101）已明确要求这一条。字体对话框的中文回退候选走 cjk_font_name，
+    // 两者职责已分开。
+    std::string default_font_name = "Georgia";
 
     // 字体查找目录（setting.toml [fonts]）：默认系统字体目录。取值为 fontconfig
     // 认识的字面路径或占位符（WINDOWSFONTDIR / LOCAL_APPDATA_FONTCONFIG_CACHE）。

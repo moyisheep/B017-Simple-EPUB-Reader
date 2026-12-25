@@ -252,7 +252,7 @@ bool execute_impl(Cmd c)
         g_cfg.enableFontRealtimePreview = true;
         g_cfg.enableGlobalCSS = true;
         g_cfg.enableHoverPreview = true;
-        g_cfg.enableScrollAnimation = false;
+        g_cfg.enableScrollAnimation = true;   // P1-b（审阅第 2 轮）：与结构体默认/AppSettings.cpp:466 缺键兜底同源
         if (s_ui.sync_menu_state) s_ui.sync_menu_state();
         if (s_ui.layout_host) s_ui.layout_host();
         if (s_ui.doc_reload) s_ui.doc_reload();

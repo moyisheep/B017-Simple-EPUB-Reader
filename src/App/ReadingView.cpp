@@ -235,7 +235,7 @@ public:
             const bool atBottom = g_host.active->scroll_y >= maxY - 0.5f;
             if (step_px > 0 && atBottom) { page_delta(+1); return; }
             if (step_px < 0 && atTop) { page_delta(-1); return; }
-            smooth_scroll_wheel(step_px);
+            smooth_scroll_wheel(wheel_scroll_delta(step_px));   // P4-c：与 Flow/Paged 同口径，滚轮加速生效
             return;
         }
         if (pg_is_paged()) { page_delta(step_px > 0 ? 1 : -1); return; }

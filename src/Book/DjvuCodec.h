@@ -53,10 +53,16 @@ struct Bits {
     std::vector<uint8_t> px;   // (h+2*border) 行 × (w+2*border) 列
 
     void init(int rows, int cols, int aborder) {
+        // P3-e（审阅第 3 轮）：守卫必须按真实分配量（含 border）算，否则
+        // ensure_border(need) 传大 border 时可触发 GB 级分配（need≈16k 时）。
+        const size_t alloc_bytes =
+            static_cast<size_t>(rows + 2 * static_cast<size_t>(aborder)) *
+            static_cast<size_t>(cols + 2 * static_cast<size_t>(aborder));
         if (rows < 0 || cols < 0 || aborder < 0 ||
             rows > DJVU_CODEC_MAX_DIM || cols > DJVU_CODEC_MAX_DIM ||
-            size_t(rows + 2) * size_t(cols + 2) > 64ull * 1024 * 1024)
-            throw DjVuCodecError{ "JB2 bad mark size" };
+            aborder > DJVU_CODEC_MAX_DIM ||
+            alloc_bytes > 64ull * 1024 * 1024)
+            throw DjVuCodecError{ "djvu: bitmap size out of range" };
         w = cols; h = rows; border = aborder;
         px.assign(size_t(h + 2 * border) * size_t(w + 2 * border), 0);
     }
@@ -77,15 +83,20 @@ struct Bits {
     // r 允许越界至 [-border, h+border)，越界列由边框零值承担；
     // 行越界超出边框时回退到零行（防御畸形交叉编码坐标）。
     uint8_t* row(int r) {
-        if (r < -border || r >= h + border) return zerorow();
+        if (r < -border || r >= h + border) return zerorow_mid();
         return px.data() + size_t(r + border) * size_t(w + 2 * border) + border;
     }
     const uint8_t* row(int r) const {
-        if (r < -border || r >= h + border) return const_zerorow();
+        if (r < -border || r >= h + border) return zerorow_mid();
         return px.data() + size_t(r + border) * size_t(w + 2 * border) + border;
     }
-    static uint8_t* zerorow() { static uint8_t z[256] = { 0 }; return z; }
-    static const uint8_t* const_zerorow() { static const uint8_t z[256] = { 0 }; return z; }
+    // P3-f（审阅第 3 轮）：列索引可到 DJVU_CODEC_MAX_DIM(32768)，256 字节的兜底
+    // 会被 [col+2] 越过。用与 DjvuCodec.cpp:zero_row_mid() 同规格的中置大缓冲。
+    static uint8_t* zerorow_mid() {
+        static uint8_t z[256 * 1024] = { 0 };
+        return z + 128 * 1024;
+    }
+    static uint8_t* zerorow() { return zerorow_mid(); }
 };
 
 // ---------------- JB2 数据结构 ----------------

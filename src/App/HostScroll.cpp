@@ -55,12 +55,9 @@ void d5_scroll_trace(const char* tag, double dy)
 float scroll_limit_doc() {
     const ScrollMode mode = resolve_scroll_mode();
     const float vh = pg_is_paged() ? pg_viewport_h_doc() : viewport_h_doc();
-    if (reading::cont::mode_continuous(mode)) {
-        if (!book_metrics_active()) return std::max(0.0f, g_host.active->doc_h - vh);
-        return static_cast<float>(std::max(
-            0.0, g_host.active->bookMetrics.total() - static_cast<double>(vh)));
-    }
-    const float next = mode_continuous(mode) ? cont_next_height() : 0.0f;
+    // P3-k（审阅第 14 轮）：连续模式统一走 cont::scroll_limit，
+    // 让「有下一段时上限 ≥ 晋升阈值」的实测规则真正生效（Dramatic Portrait）。
+    const float next = reading::cont::mode_continuous(mode) ? cont_next_height() : 0.0f;
     return reading::cont::scroll_limit(g_host.active->doc_h, next, vh, mode);
 }
 

@@ -421,8 +421,11 @@ void EPUBBook::clear()
         m_words_computed = false;
         m_current_html_path = "";
     }
-    m_chapter_name_cache.clear();
-    m_chapter_cache_built = false;
+    {
+        std::lock_guard<std::mutex> lk(m_nameMtx);   // P2-a：clear 也要持锁
+        m_chapter_name_cache.clear();
+        m_chapter_cache_built = false;
+    }
 
     m_ocf_pkg = {};
     m_fxlW = 0.0f;
@@ -436,6 +439,7 @@ void EPUBBook::clear()
 
 std::string EPUBBook::get_chapter_name_by_id(int spine_id)
 {
+    std::lock_guard<std::mutex> lk(m_nameMtx);   // P2-a：建表与查表同临界区
     build_chapter_name_cache();
 
     // 从给定 spine_id 开始，依次递减查找最近的目录标签

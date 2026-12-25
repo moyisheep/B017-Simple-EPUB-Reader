@@ -965,7 +965,7 @@ namespace mobi {
             dbg("huff:idx");
             return false;
         }
-        if (uint64_t(huff_idx) + cdic_count >= m_record_info_list.size()) {
+        if (uint64_t(huff_idx) + cdic_count > m_record_info_list.size()) {
             dbg("huff:range");
             return false;
         }

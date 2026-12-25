@@ -20,7 +20,8 @@ std::string fold_lower(const std::string& s)
 
 // 大小写不敏感子串查找：q 已为折叠后的查询；直接在 plain 原串上逐字符
 // 比对（非 ASCII 字节原样保留），避免为每章整章做一次小写拷贝。
-std::size_t ci_find(const std::string& plain, const std::string& q, std::size_t start)
+std::size_t ci_find(const std::string& plain, const std::string& q, std::size_t start,
+                    std::vector<std::size_t>& lps)
 {
     if (q.empty() || start > plain.size()) return std::string::npos;
     const std::size_t n = plain.size(), m = q.size();
@@ -28,12 +29,7 @@ std::size_t ci_find(const std::string& plain, const std::string& q, std::size_t 
 
     // KMP：q 已折叠为小写，仅在扫描 plain 时逐字节 tolower，保持大小写不敏感
     // 语义；O(n+m) 替代朴素 O(n·m)，返回首个 >= start 的匹配下标。
-    std::vector<std::size_t> lps(m, 0);
-    for (std::size_t i = 1, len = 0; i < m; ) {
-        if (q[i] == q[len]) lps[i++] = ++len;
-        else if (len) len = lps[len - 1];
-        else lps[i++] = 0;
-    }
+    // P4-o：lps 由调用方持有并传入，避免每次命中重建 O(m) 向量。
     std::size_t j = 0;
     for (std::size_t i = start; i < n; ++i) {
         const unsigned char c = static_cast<unsigned char>(
@@ -107,9 +103,17 @@ bool Searcher::step(int budget_ms)
         const std::string& q = query_lower_;
         if (q.empty()) break;
 
+        // P4-o：lps 只建一次，跨命中复用
+        std::vector<std::size_t> lps(q.size(), 0);
+        for (std::size_t i = 1, len = 0; i < q.size(); ) {
+            if (q[i] == q[len]) lps[i++] = ++len;
+            else if (len) len = lps[len - 1];
+            else lps[i++] = 0;
+        }
+
         std::vector<Hit> chapterHits;
         std::size_t pos = 0;
-        while ((pos = ci_find(plain, q, pos)) != std::string::npos) {
+        while ((pos = ci_find(plain, q, pos, lps)) != std::string::npos) {
             if (static_cast<int>(chapterHits.size()) >= limits_.max_hits_per_chapter) break;
             if (hits_.size() + chapterHits.size() >= limits_.max_hits_total) break;
 
@@ -132,8 +136,11 @@ bool Searcher::step(int budget_ms)
         }
 
         const int chapCount = static_cast<int>(chapterHits.size());
+        const bool truncated = chapterHits.size() >= static_cast<std::size_t>(limits_.max_hits_per_chapter)
+                            || hits_.size() + chapterHits.size() >= limits_.max_hits_total;   // P4-n
         for (auto& h : chapterHits) {
             h.chapter_hits = chapCount;
+            h.chapter_truncated = truncated;
             hits_.push_back(std::move(h));
         }
     }

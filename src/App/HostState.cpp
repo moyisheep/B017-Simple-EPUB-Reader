@@ -454,8 +454,10 @@ ReadingAnchor capture_reading_anchor()
 {
     ReadingAnchor anchor;
     if (!g_host.active) return anchor;
-    const int vh = std::max(1, g_host.canvas ? g_host.canvas->client_size().y : 1);
-    const float avail = std::max(0.0f, g_host.active->doc_h - static_cast<float>(vh));
+    // P2-f（审阅第 6 轮）：avail 必须用文档系视口高（÷zoom），不能用物理像素高。
+    // 否则 zoom>1 时 scroll_y 可超过 doc_h−vh_phys，ratio 被夹成 1.0，
+    // 重开书直接跳到本章末尾。捕获与应用两侧必须一起改。
+    const float avail = std::max(0.0f, g_host.active->doc_h - viewport_h_doc());
     float ratio = avail > 1.0f ? g_host.active->scroll_y / avail : 0.0f;
     anchor.ratio = std::clamp(ratio, 0.0f, 1.0f);
 
@@ -584,8 +586,7 @@ void apply_pending_anchor()
     // 栈本身（depth/spine）却是对的。标记改为"有真排版才消费"。
     if (!g_host.active->doc || g_host.active->doc_h <= 1.0f) return;
     g_host.active->pendingAnchor = false;
-    const int vh = std::max(1, g_host.canvas ? g_host.canvas->client_size().y : 1);
-    const float avail = std::max(0.0f, g_host.active->doc_h - static_cast<float>(vh));
+    const float avail = std::max(0.0f, g_host.active->doc_h - viewport_h_doc());
     if (avail <= 1.0f) {          // 章高不足一屏：没有可滚的余量，落章首
         g_host.active->scroll_y = 0.0f;
         return;

@@ -30,10 +30,14 @@ enum class ArchiveReject {
     RatioBomb,        // 累计解压字节或累计压缩比超上限（zip 炸弹）
 };
 
+// P3-d（审阅第 1 轮）：热路径上不再每次 getenv——函数内 static 只取一次。
 inline bool archive_guard_off()
 {
-    const char* v = std::getenv("SR_ARCHIVE_GUARD_OFF");
-    return v && *v && std::string(v) != "0";
+    static const bool off = [] {
+        const char* v = std::getenv("SR_ARCHIVE_GUARD_OFF");
+        return v && *v && std::string(v) != "0";
+    }();
+    return off;
 }
 
 inline std::atomic<int>& archive_reject_slot()

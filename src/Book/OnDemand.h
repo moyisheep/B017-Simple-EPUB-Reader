@@ -50,7 +50,7 @@ public:
         if (plat::fseek64(f_, 0, SEEK_END) != 0) { close(); return false; }
         const long long sz = plat::ftell64(f_);
         if (sz < 0) { close(); return false; }
-        size_ = static_cast<uint64_t>(sz);
+        size_.store(static_cast<uint64_t>(sz), std::memory_order_release);
         plat::fseek64(f_, 0, SEEK_SET);
         return true;
     }
@@ -61,7 +61,7 @@ public:
         if (!bytes) return false;
         std::lock_guard<std::mutex> lk(mtx_);
         mem_ = std::move(bytes);
-        size_ = static_cast<uint64_t>(mem_->size());
+        size_.store(static_cast<uint64_t>(mem_->size()), std::memory_order_release);
         return true;
     }
 
@@ -69,14 +69,16 @@ public:
         std::lock_guard<std::mutex> lk(mtx_);
         if (f_) { std::fclose(f_); f_ = nullptr; }
         mem_.reset();
-        size_ = 0;
+        size_.store(0, std::memory_order_release);
     }
 
     bool open() const { std::lock_guard<std::mutex> lk(mtx_); return f_ != nullptr || mem_ != nullptr; }
-    uint64_t size() const { return size_; }
+    // P2-c（审阅第 1 轮）：size_ 用原子量——无锁读不构成数据竞争。
+    uint64_t size() const { return size_.load(std::memory_order_acquire); }
 
     bool range_ok(uint64_t off, uint64_t len) const {
-        return off <= size_ && len <= size_ - off;
+        const uint64_t sz = size();
+        return off <= sz && len <= sz - off;
     }
 
     // 按偏移读满 len 字节；越界 / 短读返回 false。
@@ -107,7 +109,7 @@ private:
     mutable std::mutex mtx_;
     FILE* f_ = nullptr;
     std::shared_ptr<const std::vector<uint8_t>> mem_;   // 内存背衬（与 f_ 互斥）
-    uint64_t size_ = 0;
+    std::atomic<uint64_t> size_{0};   // P2-c：允许无锁读
 };
 
 

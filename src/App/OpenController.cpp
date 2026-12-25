@@ -833,6 +833,7 @@ static void apply_open_book(std::shared_ptr<OpenBookJob> job) {
     // SIMP-81：换书窗口内先解绑阅读会话，防旧会话把新书的章名写进旧 id。
     reading_session_clear();
     g_host.active->book = b;
+    g_host.active->formatInfoCache.invalidate();   // P2-b：地址复用防串书
     book_metrics_reset_for_book(b.get(), job->chapterChars);
     if (g_host.active->container) g_host.active->container->clear_svg_cache();   // 换书释放 SVG 文档/位图
     cancel_fullbook_impl();  // A1-1：换书终止旧书在扫的全书扫描，防悬空回调
