@@ -321,6 +321,14 @@ bool Widget::show(bool visible)
             im->scale = sc;
             const int dw = rect_.w > 0 ? rect_.w : 960;
             const int dh = rect_.h > 0 ? rect_.h : 640;
+            // SDL3 Windows 的 borderless 默认用 STYLE_BORDERLESS_WINDOWED（WS_POPUP +
+            // WS_CAPTION + WS_SYSMENU）；窗口逻辑上是无边框（WM_NCCALCSIZE 归零），
+            // 但系统标题栏样式还在：WM_NCACTIVATE（激活切换）或标题改动时
+            // DefWindowProc 会把系统标题栏画到内容上，表现为弹层偶发一瞬蓝标题栏
+            // （SDL 3.2.22 已知问题，上游后由 #15275 修）。关掉该 hint 让 SDL 用
+            // 纯 WS_POPUP 的 STYLE_BORDERLESS，样式里没有 caption 可画。
+            // 本应用的 kBorderNone 顶层都是自绘弹层/提示窗，不需要系统 caption。
+            if ((flags_ & kBorderNone) != 0) SDL_SetHint("SDL_BORDERLESS_WINDOWED_STYLE", "0");
             SDL_PropertiesID props = SDL_CreateProperties();
             SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, true);
             SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING,
