@@ -32,6 +32,8 @@ class PDFRaster {
 
   void fill_subpaths(const std::vector<PDFSubpath>& subpaths, bool even_odd, const PDFColor& color);
   void stroke_subpaths(const std::vector<PDFSubpath>& subpaths, float width, const PDFColor& color);
+  // 图像合成：按 src 的 alpha（再乘 alpha）SrcOver 混合到 (x,y)。
+  void blend_pixel(int x, int y, const uint8_t* src, float alpha);
 
   const std::vector<uint8_t>& rgba() const { return rgba_; }
   std::vector<uint8_t>& rgba() { return rgba_; }

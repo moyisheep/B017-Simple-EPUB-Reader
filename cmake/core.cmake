@@ -37,6 +37,8 @@ list(APPEND CORE_BOOK_SOURCES
     src/Book/PDFContent.cpp
     src/Book/PDFText.cpp
     src/Book/PDFRaster.cpp
+    src/Book/PDFFontFile.cpp
+    src/Book/PDFImage.cpp
     src/Book/CHMBook.cpp
     src/Book/CssCompat.cpp
     src/Book/DjvuBook.cpp

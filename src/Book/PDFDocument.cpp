@@ -2,12 +2,16 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 #include <unordered_map>
 
 #include "PDFContent.h"
 #include "PDFDisplayList.h"
+#include "PDFFont.h"
+#include "PDFFontFile.h"
+#include "PDFImage.h"
 #include "PDFMetadata.h"
 #include "PDFOutline.h"
 #include "PDFPages.h"
@@ -17,6 +21,11 @@
 #include "PDFXref.h"
 
 namespace pdfdoc {
+
+struct PDFFontSlot {
+  std::shared_ptr<PDFFont> font;
+  std::shared_ptr<PDFFontFile> file;
+};
 
 struct PDFDocument::Impl {
   PDFOptions opt;
@@ -36,7 +45,57 @@ struct PDFDocument::Impl {
   mutable std::unordered_map<int, std::shared_ptr<const PDFDisplayList>> dl_cache;
   mutable std::atomic<uint64_t> content_interprets{0};
   mutable std::atomic<uint64_t> page_errors{0};
+
+  mutable std::mutex res_mtx;
+  mutable std::unordered_map<int, std::shared_ptr<PDFFontSlot>> font_slots;
+  mutable std::unordered_map<int, std::shared_ptr<PDFImageData>> img_cache;
+  mutable std::atomic<uint64_t> image_decodes{0};
+
+  std::shared_ptr<PDFFontSlot> get_font(int objnum) const;
+  std::shared_ptr<PDFImageData> get_image(int objnum) const;
 };
+
+std::shared_ptr<PDFFontSlot> PDFDocument::Impl::get_font(int objnum) const {
+    {
+        std::lock_guard<std::mutex> lock(res_mtx);
+        auto it = font_slots.find(objnum);
+        if (it != font_slots.end()) return it->second;
+    }
+    std::shared_ptr<PDFFontSlot> slot;
+    auto dict = resolver ? resolver->get(objnum) : nullptr;
+    if (dict && dict->is_dict()) {
+        slot = std::make_shared<PDFFontSlot>();
+        slot->font = std::make_shared<PDFFont>();
+        if (slot->font->init(*resolver, objnum, dict)) {
+            slot->file = PDFFontFile::load(*resolver, *slot->font);
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(res_mtx);
+        font_slots[objnum] = slot;
+    }
+    return slot;
+}
+
+std::shared_ptr<PDFImageData> PDFDocument::Impl::get_image(int objnum) const {
+    {
+        std::lock_guard<std::mutex> lock(res_mtx);
+        auto it = img_cache.find(objnum);
+        if (it != img_cache.end()) return it->second;
+    }
+    auto out = std::make_shared<PDFImageData>();
+    auto st = resolver ? resolver->get(objnum) : nullptr;
+    if (st && st->is_stream()) {
+        std::string err;
+        if (!pdf_decode_image(*resolver, *st, opt, *out, &err)) out->rgba.clear();
+        image_decodes.fetch_add(1);
+    }
+    {
+        std::lock_guard<std::mutex> lock(res_mtx);
+        img_cache[objnum] = out;
+    }
+    return out;
+}
 
 PDFDocument::PDFDocument(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 PDFDocument::~PDFDocument() = default;
@@ -134,6 +193,7 @@ PDFStats PDFDocument::stats() const {
     }
     s.content_interprets = impl_->content_interprets.load();
     s.page_errors = impl_->page_errors.load();
+    s.image_decodes = impl_->image_decodes.load();
     return s;
 }
 
@@ -205,6 +265,88 @@ bool PDFDocument::render_band(int page, int out_w, int out_h, int band_top, int 
         dy = static_cast<float>((RH - ry) * sy - band_top);
     };
     for (const PDFDrawItem& item : dl->order) {
+        if (item.kind == PDFDrawKind::Text) {
+            if (item.index < 0 || item.index >= static_cast<int>(dl->runs.size())) continue;
+            const PDFTextRun& run = dl->runs[item.index];
+            if (run.render_mode == 3 || run.render_mode == 7) continue;
+            auto slot = impl_->get_font(run.font_id);
+            if (!slot || !slot->font || !slot->file || !slot->file->valid()) continue;
+            const bool do_fill = run.render_mode == 0 || run.render_mode == 2 || run.render_mode == 4 ||
+                                 run.render_mode == 6;
+            const bool do_stroke = run.render_mode == 1 || run.render_mode == 2 || run.render_mode == 5 ||
+                                   run.render_mode == 6;
+            for (const PDFDisplayGlyph& gl : run.glyphs) {
+                PDFPathCommand gly;
+                if (!slot->file->outline(*slot->font, gl.code, gly)) continue;
+                for (size_t i = 0; i + 1 < gly.pts.size(); i += 2) {
+                    const float ex = gly.pts[i], ey = gly.pts[i + 1];
+                    const float px = gl.x + gl.size * (ex * gl.dir_x - ey * gl.dir_y);
+                    const float py = gl.y + gl.size * (ex * gl.dir_y + ey * gl.dir_x);
+                    float dx = 0, dy = 0;
+                    to_device(px, py, dx, dy);
+                    gly.pts[i] = dx;
+                    gly.pts[i + 1] = dy;
+                }
+                const std::vector<PDFSubpath> subpaths = pdf_flatten_path(gly);
+                if (subpaths.empty()) continue;
+                if (do_fill) raster.fill_subpaths(subpaths, false, run.fill_color);
+                if (do_stroke) raster.stroke_subpaths(subpaths, 1.f, run.stroke_color);
+            }
+            continue;
+        }
+        if (item.kind == PDFDrawKind::Image) {
+            if (item.index < 0 || item.index >= static_cast<int>(dl->images.size())) continue;
+            const PDFImageDraw& idraw = dl->images[item.index];
+            if (idraw.xobject <= 0) continue;
+            auto img = impl_->get_image(idraw.xobject);
+            if (!img || img->rgba.empty() || img->width <= 0 || img->height <= 0) continue;
+            const float a = idraw.ctm[0], b = idraw.ctm[1], c = idraw.ctm[2], d = idraw.ctm[3];
+            const float e = idraw.ctm[4], f = idraw.ctm[5];
+            const float det = a * d - b * c;
+            if (std::fabs(det) < 1e-12f) continue;
+            const float us[4] = {0, 1, 1, 0}, vs[4] = {0, 0, 1, 1};
+            float minx = 1e30f, miny = 1e30f, maxx = -1e30f, maxy = -1e30f;
+            for (int k = 0; k < 4; ++k) {
+                const float ppx = a * us[k] + c * vs[k] + e;
+                const float ppy = b * us[k] + d * vs[k] + f;
+                float dx = 0, dy = 0;
+                to_device(ppx, ppy, dx, dy);
+                minx = std::min(minx, dx);
+                miny = std::min(miny, dy);
+                maxx = std::max(maxx, dx);
+                maxy = std::max(maxy, dy);
+            }
+            const int x0 = std::max(0, static_cast<int>(std::floor(minx)));
+            const int x1 = std::min(out_w - 1, static_cast<int>(std::ceil(maxx)));
+            const int y0 = std::max(0, static_cast<int>(std::floor(miny)));
+            const int y1 = std::min(band_h - 1, static_cast<int>(std::ceil(maxy)));
+            for (int y = y0; y <= y1; ++y) {
+                for (int x = x0; x <= x1; ++x) {
+                    const double rx = (x + 0.5) / sx;
+                    const double ry = RH - (y + 0.5 + band_top) / sy;
+                    double px = rx, py = ry;
+                    if (rot == 90) {
+                        px = W - ry;
+                        py = rx;
+                    } else if (rot == 180) {
+                        px = W - rx;
+                        py = H - ry;
+                    } else if (rot == 270) {
+                        px = ry;
+                        py = H - rx;
+                    }
+                    const double ux = (d * (px - e) - c * (py - f)) / det;
+                    const double uy = (-b * (px - e) + a * (py - f)) / det;
+                    if (ux < 0.0 || ux >= 1.0 || uy < 0.0 || uy >= 1.0) continue;
+                    int ix = static_cast<int>(ux * img->width);
+                    int iy = static_cast<int>((1.0 - uy) * img->height);
+                    ix = std::clamp(ix, 0, img->width - 1);
+                    iy = std::clamp(iy, 0, img->height - 1);
+                    raster.blend_pixel(x, y, &img->rgba[(static_cast<size_t>(iy) * img->width + ix) * 4], 1.f);
+                }
+            }
+            continue;
+        }
         if (item.kind != PDFDrawKind::Path) continue;
         if (item.index < 0 || item.index >= static_cast<int>(dl->paths.size())) continue;
         const PDFPathCommand& pc = dl->paths[item.index];

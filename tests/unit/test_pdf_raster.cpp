@@ -136,6 +136,149 @@ void test_bands() {
     check(again == full, "bands: repeat deterministic");
 }
 
+std::string read_ttf() {
+    const char* candidates[] = {"C:/Windows/Fonts/arial.ttf",
+                                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                                "/System/Library/Fonts/Supplemental/Arial.ttf",
+                                "/Library/Fonts/Arial.ttf"};
+    for (const char* path : candidates) {
+        FILE* f = std::fopen(path, "rb");
+        if (!f) continue;
+        std::string out;
+        char buf[1 << 16];
+        size_t n = 0;
+        while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) out.append(buf, n);
+        std::fclose(f);
+        if (!out.empty()) return out;
+    }
+    return std::string();
+}
+
+std::string widths_600_26() {
+    std::string s = "[";
+    for (int i = 0; i < 26; ++i) {
+        if (i) s += ' ';
+        s += "600";
+    }
+    s += "]";
+    return s;
+}
+
+// 嵌入 TrueType（系统 arial.ttf）的简单字体页；ttf 为空时得到未嵌入字体（走系统回退）。
+std::string build_text_doc(const std::string& content, const std::string& ttf) {
+    pdf_fixture::Writer w;
+    const int catalog = w.add("<< /Type /Catalog /Pages 2 0 R >>");                                // 1
+    w.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>");                   // 2
+    w.add("<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>");  // 3
+    w.add("<< /Type /Font /Subtype /TrueType /BaseFont /Arial /FirstChar 65 /LastChar 90 /Widths " +
+          widths_600_26() + " /FontDescriptor 7 0 R /ToUnicode 6 0 R >>");                         // 4
+    w.add_stream("", content);                                                                     // 5
+    const std::string tu =
+        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
+        "1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+        "7 beginbfchar\n<44> <0044>\n<45> <0045>\n<48> <0048>\n<4C> <004C>\n"
+        "<4F> <004F>\n<52> <0052>\n<57> <0057>\nendbfchar\n"
+        "endcmap\nend\nend\n";
+    w.add_stream("", tu);                                                                          // 6
+    w.add("<< /Type /FontDescriptor /FontName /Arial /Flags 32 /FontBBox [0 -200 1000 900] "
+          "/ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 8 0 R >>");  // 7
+    w.add_stream("", ttf);                                                                          // 8
+    w.set_root(catalog);
+    return w.build();
+}
+
+std::string build_image_doc(const std::string& img_dict, const std::string& img_data) {
+    pdf_fixture::Writer w;
+    const int catalog = w.add("<< /Type /Catalog /Pages 2 0 R >>");                                    // 1
+    w.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>");                       // 2
+    w.add("<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>");  // 3
+    w.add_stream("", "q 100 0 0 100 0 0 cm /Im1 Do Q");                                                // 4
+    w.add_stream(img_dict, img_data);                                                                  // 5
+    w.set_root(catalog);
+    return w.build();
+}
+
+int ink_count(const Img& img, int x0, int y0, int x1, int y1) {
+    int n = 0;
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x)
+            if (img.at(x, y) < 200) ++n;
+    return n;
+}
+
+void test_text() {
+    const std::string ttf = read_ttf();
+    if (ttf.empty()) {
+        std::printf("SKIP text: arial.ttf not found\n");
+        return;
+    }
+    auto doc = open_pdf(build_text_doc("BT /F1 24 Tf 10 40 Td (HELLO) Tj ET", ttf));
+    check(doc && doc->page_count() == 1, "text: opened");
+    Img img;
+    check(doc->render_band(0, 200, 100, 0, 100, img.px), "text: render ok");
+    img.w = 200;
+    img.h = 100;
+    const int ink = ink_count(img, 0, 0, 200, 100);
+    check(ink > 100 && ink < 4000, "text: ink count in range");
+    check(ink_count(img, 0, 0, 200, 20) == 0, "text: nothing above glyphs");
+    check(ink_count(img, 0, 40, 140, 75) > 50, "text: ink inside glyph band");
+    check(ink_count(img, 150, 0, 200, 100) == 0, "text: nothing right of advance");
+    // 未嵌入字体：走系统回退，仍能出墨迹。
+    auto doc2 = open_pdf(build_text_doc("BT /F1 24 Tf 10 40 Td (HELLO) Tj ET", std::string()));
+    Img img2;
+    if (doc2 && doc2->render_band(0, 200, 100, 0, 100, img2.px)) {
+        img2.w = 200;
+        img2.h = 100;
+        check(ink_count(img2, 0, 0, 200, 100) > 100, "text: fallback system font draws ink");
+    }
+}
+
+void test_image_rgb() {
+    // 2x2 未压缩 RGB：红 绿 / 蓝 白
+    const std::string data("\xFF\x00\x00\x00\xFF\x00\x00\x00\xFF\xFF\xFF\xFF", 12);
+    auto doc = open_pdf(build_image_doc("/Type /XObject /Subtype /Image /Width 2 /Height 2 "
+                                        "/BitsPerComponent 8 /ColorSpace /DeviceRGB", data));
+    check(doc && doc->page_count() == 1, "image: opened");
+    Img img;
+    check(doc->render_band(0, 100, 100, 0, 100, img.px), "image: render ok");
+    img.w = img.h = 100;
+    const size_t i_red = (25 * 100 + 25) * 4;
+    const size_t i_green = (25 * 100 + 75) * 4;
+    const size_t i_blue = (75 * 100 + 25) * 4;
+    const size_t i_white = (75 * 100 + 75) * 4;
+    check(img.px[i_red] > 200 && img.px[i_red + 1] < 50 && img.px[i_red + 2] < 50, "image: top-left red");
+    check(img.px[i_green + 1] > 200 && img.px[i_green] < 50, "image: top-right green");
+    check(img.px[i_blue + 2] > 200 && img.px[i_blue] < 50, "image: bottom-left blue");
+    check(img.px[i_white] > 200 && img.px[i_white + 1] > 200 && img.px[i_white + 2] > 200,
+          "image: bottom-right white");
+    check(doc->stats().image_decodes == 1, "image: single decode cached");
+}
+
+void test_image_decode_and_limit() {
+    // 1x2 灰度 + /Decode [1 0]（反相）：原值 0 → 白；255 → 黑。
+    const std::string g("\x00\xFF", 2);
+    auto doc = open_pdf(build_image_doc("/Type /XObject /Subtype /Image /Width 1 /Height 2 "
+                                        "/BitsPerComponent 8 /ColorSpace /DeviceGray /Decode [1 0]", g));
+    Img img;
+    check(doc->render_band(0, 100, 100, 0, 100, img.px), "decode: render ok");
+    img.w = img.h = 100;
+    check(img.at(50, 25) > 240, "decode: top row inverted to white");
+    check(img.at(50, 75) < 20, "decode: bottom row inverted to black");
+    // 超 max_image_pixels：图像被拒，页面仍渲染成功（空白）。
+    pdfdoc::PDFOptions opt;
+    opt.max_image_pixels = 2;
+    auto doc2 = pdfdoc::PDFDocument::open(
+        std::make_shared<MemSource>(build_image_doc("/Type /XObject /Subtype /Image /Width 2 /Height 2 "
+                                                    "/BitsPerComponent 8 /ColorSpace /DeviceRGB",
+                                                    std::string("\xFF\x00\x00\x00\xFF\x00\x00\x00\xFF\xFF\xFF\xFF", 12))),
+        opt);
+    Img img2;
+    check(doc2 && doc2->render_band(0, 100, 100, 0, 100, img2.px), "limit: render ok");
+    img2.w = img2.h = 100;
+    check(img2.at(25, 25) == 255, "limit: oversized image skipped");
+}
+
 void test_bad_args() {
     auto doc = open_pdf(build_doc("0 g 0 0 10 10 re f"));
     std::vector<uint8_t> v;
@@ -155,6 +298,9 @@ int main(int argc, char** argv) {
     test_clip();
     test_stroke();
     test_bands();
+    test_text();
+    test_image_rgb();
+    test_image_decode_and_limit();
     test_bad_args();
     std::printf("pdf_raster: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

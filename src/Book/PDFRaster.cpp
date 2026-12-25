@@ -130,6 +130,20 @@ void PDFRaster::composite(int x, int y, float cov, const PDFColor& c) {
     rgba_[i + 3] = 255;
 }
 
+void PDFRaster::blend_pixel(int x, int y, const uint8_t* src, float alpha) {
+    if (x < 0 || y < 0 || x >= w_ || y >= h_ || alpha <= 0.f) return;
+    if (has_clip_) {
+        if (x + 0.5f < clip_x0_ || x + 0.5f > clip_x1_ || y + 0.5f < clip_y0_ || y + 0.5f > clip_y1_) return;
+    }
+    const float a = std::clamp(alpha * (src[3] / 255.f), 0.f, 1.f);
+    if (a <= 0.f) return;
+    const size_t i = (static_cast<size_t>(y) * w_ + x) * 4;
+    rgba_[i + 0] = static_cast<uint8_t>(src[0] * a + rgba_[i + 0] * (1.f - a) + 0.5f);
+    rgba_[i + 1] = static_cast<uint8_t>(src[1] * a + rgba_[i + 1] * (1.f - a) + 0.5f);
+    rgba_[i + 2] = static_cast<uint8_t>(src[2] * a + rgba_[i + 2] * (1.f - a) + 0.5f);
+    rgba_[i + 3] = 255;
+}
+
 void PDFRaster::fill_subpaths(const std::vector<PDFSubpath>& subpaths, bool even_odd, const PDFColor& color) {
     std::vector<Edge> edges;
     float miny = 1e30f, maxy = -1e30f;
