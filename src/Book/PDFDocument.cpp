@@ -69,6 +69,7 @@ struct PDFDocument::Impl {
   mutable std::atomic<uint64_t> content_interprets{0};
   mutable std::atomic<uint64_t> page_errors{0};
   mutable std::atomic<uint64_t> image_decodes{0};
+  mutable std::atomic<uint64_t> unsupported_ops{0};
 
   // 上限全部来自 PDFOptions（字节口径）；font_slots 按条数封顶（每条记 1 字节）。
   mutable PDFCache<int, std::shared_ptr<const PDFDisplayList>> dl_cache;
@@ -253,6 +254,7 @@ PDFStats PDFDocument::stats() const {
     s.content_interprets = impl_->content_interprets.load();
     s.page_errors = impl_->page_errors.load();
     s.image_decodes = impl_->image_decodes.load();
+    s.unsupported_ops = impl_->unsupported_ops.load();
     return s;
 }
 
@@ -265,6 +267,8 @@ std::shared_ptr<const PDFDisplayList> PDFDocument::display_list(int page) const 
     std::string err;
     const bool ok = interp.interpret(page, *dl, &err);
     if (!ok) impl_->page_errors.fetch_add(1);
+    if (interp.unsupported_ops() > 0)
+        impl_->unsupported_ops.fetch_add(static_cast<uint64_t>(interp.unsupported_ops()));
     impl_->content_interprets.fetch_add(1);
     impl_->dl_cache.put(page, dl, display_list_bytes(*dl));
     return dl;

@@ -176,6 +176,12 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
     }
     if (content.empty()) return true;
 
+    // 放大保护：单页最多产生的绘制项数、以及整个解释过程中进入 Form 的总次数。
+    // 表单树深度虽有 12 上限，但每层可反复 /Fm Do，没有总量预算时可把内存/CPU 打满。
+    constexpr std::size_t kMaxDrawItems = 200000;
+    constexpr int kMaxFormRuns = 4096;
+    int form_runs = 0;
+
     // 递归解释一个内容流：页内容与 Form XObject 共用同一解释器。
     //   resources —— 当前作用域的资源字典（页或 Form 的 /Resources）；null 表示无资源
     //   gs        —— 进入时的图形状态（Form 的 /Matrix 已并入 ctm）
@@ -335,9 +341,17 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
             }
         };
 
+        if (out.order.size() >= kMaxDrawItems) {
+            ++unsupported_ops_;
+            return true;
+        }
         PDFContentLexer lex(content.data(), content.size());
         PDFContentToken tok;
         while (lex.next(tok)) {
+            if (out.order.size() >= kMaxDrawItems) {
+                ++unsupported_ops_;
+                break;
+            }
             if (tok.kind == PDFContentToken::Kind::Value) {
                 if (ops.size() < 64) ops.push_back(std::move(tok.value));
                 continue;
@@ -555,7 +569,10 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                         } else if (xo && xo->is_stream() && xo->name_of("Subtype") == "Form") {
                             std::vector<uint8_t> fc;
                             std::string fstopped, ferr;
-                            if (!resolver_.decode_stream(*xo, fc, &fstopped, &ferr) || !fstopped.empty()) {
+                            if (form_runs >= kMaxFormRuns) {
+                                ++unsupported_ops_;
+                            } else if (!resolver_.decode_stream(*xo, fc, &fstopped, &ferr) ||
+                                       !fstopped.empty()) {
                                 ++unsupported_ops_;
                             } else {
                                 GState fgs = gs;
@@ -575,6 +592,7 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                                 std::shared_ptr<const PDFValue> fres;
                                 if (const PDFValue* rv = xo->find("Resources")) fres = resolver_.deref(rv);
                                 const PDFValue* fresp = (fres && fres->is_dict()) ? fres.get() : resources;
+                                ++form_runs;
                                 run(fc, fresp, fgs, depth + 1);
                             }
                         } else {

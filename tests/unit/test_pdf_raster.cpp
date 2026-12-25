@@ -521,6 +521,23 @@ void test_extreme_coords() {
     check(img.at(50, 50) > 240, "extreme: page center stays white");
 }
 
+void test_interpret_budget() {
+    // 一页里反复 /Fm1 Do 超过 Form 总次数预算（4096）：多出的计入 unsupported，渲染仍返回。
+    std::string content;
+    for (int i = 0; i < 5000; ++i) content += "/Fm1 Do ";
+    pdf_fixture::Writer w;
+    const int catalog = w.add("<< /Type /Catalog /Pages 2 0 R >>");
+    w.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>");
+    w.add("<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Fm1 5 0 R >> >> /Contents 4 0 R >>");
+    w.add_stream("", content);
+    w.add_stream("/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << >>", "");
+    w.set_root(catalog);
+    auto doc = open_pdf(w.build());
+    Img img;
+    check(doc && doc->render_band(0, 100, 100, 0, 100, img.px), "budget: render ok");
+    check(doc->stats().unsupported_ops > 500, "budget: form runs capped");
+}
+
 void test_bad_args() {
     auto doc = open_pdf(build_doc("0 g 0 0 10 10 re f"));
     std::vector<uint8_t> v;
@@ -553,6 +570,7 @@ int main(int argc, char** argv) {
     test_image_cap_zero();
     test_image_devicen_cap();
     test_extreme_coords();
+    test_interpret_budget();
     test_bad_args();
     std::printf("pdf_raster: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

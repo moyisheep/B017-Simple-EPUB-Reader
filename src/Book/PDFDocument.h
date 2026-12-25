@@ -73,6 +73,7 @@ struct PDFStats {
   uint64_t content_interprets = 0;
   uint64_t image_decodes = 0;
   uint64_t page_errors = 0;
+  uint64_t unsupported_ops = 0;  // 解释时遇到的不支持算子/超预算项累计
 };
 
 class PDFDocument {
