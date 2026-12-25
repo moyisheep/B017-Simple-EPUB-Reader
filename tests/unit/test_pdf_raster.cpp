@@ -279,6 +279,44 @@ void test_image_decode_and_limit() {
     check(img2.at(25, 25) == 255, "limit: oversized image skipped");
 }
 
+void test_inline_image() {
+    // 未压缩 2x2 RGB 内联图像（BI 键名缩写、CS 缩写 /RGB）：红 绿 / 蓝 白。
+    const std::string raw("\xFF\x00\x00\x00\xFF\x00\x00\x00\xFF\xFF\xFF\xFF", 12);
+    std::string content = "q 100 0 0 100 0 0 cm BI /W 2 /H 2 /BPC 8 /CS /RGB ID ";
+    content += raw;
+    content += "\nEI Q";
+    auto doc = open_pdf(build_doc(content));
+    check(doc && doc->page_count() == 1, "inline: opened");
+    Img img;
+    check(doc->render_band(0, 100, 100, 0, 100, img.px), "inline: render ok");
+    img.w = img.h = 100;
+    const size_t i_red = (25 * 100 + 25) * 4;
+    const size_t i_green = (25 * 100 + 75) * 4;
+    const size_t i_blue = (75 * 100 + 25) * 4;
+    const size_t i_white = (75 * 100 + 75) * 4;
+    check(img.px[i_red] > 200 && img.px[i_red + 1] < 50 && img.px[i_red + 2] < 50, "inline: top-left red");
+    check(img.px[i_green + 1] > 200 && img.px[i_green] < 50, "inline: top-right green");
+    check(img.px[i_blue + 2] > 200 && img.px[i_blue] < 50, "inline: bottom-left blue");
+    check(img.px[i_white] > 200 && img.px[i_white + 1] > 200 && img.px[i_white + 2] > 200,
+          "inline: bottom-right white");
+    // 再渲染一次 band：内联图像走缓存，不重复解码。
+    std::vector<uint8_t> again;
+    check(doc->render_band(0, 100, 100, 0, 100, again), "inline: second render ok");
+    check(doc->stats().image_decodes == 1, "inline: single decode cached");
+
+    // 带滤镜（AHx）内联图像：长度不可预算，走 EI 扫描 + 滤镜解码。
+    const std::string content2 =
+        "q 100 0 0 100 0 0 cm BI /W 2 /H 2 /BPC 8 /CS /RGB /F /AHx ID "
+        "FF000000FF000000FFFFFFFF>\r\nEI Q";
+    auto doc2 = open_pdf(build_doc(content2));
+    Img img2;
+    check(doc2 && doc2->render_band(0, 100, 100, 0, 100, img2.px), "inline: filtered render ok");
+    img2.w = img2.h = 100;
+    check(img2.px[i_red] > 200 && img2.px[i_red + 1] < 50, "inline: filtered top-left red");
+    check(img2.px[i_white] > 200 && img2.px[i_white + 1] > 200 && img2.px[i_white + 2] > 200,
+          "inline: filtered bottom-right white");
+}
+
 void test_bad_args() {
     auto doc = open_pdf(build_doc("0 g 0 0 10 10 re f"));
     std::vector<uint8_t> v;
@@ -301,6 +339,7 @@ int main(int argc, char** argv) {
     test_text();
     test_image_rgb();
     test_image_decode_and_limit();
+    test_inline_image();
     test_bad_args();
     std::printf("pdf_raster: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

@@ -28,6 +28,10 @@ struct PDFImageData {
 bool pdf_decode_image(PDFResolver& resolver, const PDFValue& stream, const PDFOptions& opt,
                       PDFImageData& out, std::string* err);
 
+// 内联图像（BI）入口：dict 为已归一的图像字典，raw 为 ID…EI 之间的原始字节。
+bool pdf_decode_image_mem(const PDFValue& dict, const std::vector<uint8_t>& raw,
+                          const PDFOptions& opt, PDFImageData& out, std::string* err);
+
 }  // namespace pdfdoc
 
 #endif  // PDF_IMAGE_H

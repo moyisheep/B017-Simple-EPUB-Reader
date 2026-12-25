@@ -15,18 +15,28 @@ namespace pdfdoc {
 
 namespace {
 
-int dict_int(PDFResolver& resolver, const PDFValue& dict, const char* key, int def) {
+// 解析器适配：内联图像（BI）的字典/取值不经过 resolver（可能为 nullptr）。
+struct Res {
+    PDFResolver* r = nullptr;
+    std::shared_ptr<const PDFValue> deref(const PDFValue* v) const {
+        if (!v) return nullptr;
+        if (r) return r->deref(v);
+        return std::shared_ptr<const PDFValue>(v, [](const PDFValue*) {});
+    }
+};
+
+int dict_int(const Res& res, const PDFValue& dict, const char* key, int def) {
     const PDFValue* v = dict.find(key);
     if (!v) return def;
-    std::shared_ptr<const PDFValue> keep = resolver.deref(v);
+    std::shared_ptr<const PDFValue> keep = res.deref(v);
     if (!keep || !keep->is_number()) return def;
     return static_cast<int>(keep->to_int());
 }
 
-std::string dict_name(PDFResolver& resolver, const PDFValue& dict, const char* key) {
+std::string dict_name(const Res& res, const PDFValue& dict, const char* key) {
     const PDFValue* v = dict.find(key);
     if (!v) return std::string();
-    std::shared_ptr<const PDFValue> keep = resolver.deref(v);
+    std::shared_ptr<const PDFValue> keep = res.deref(v);
     if (!keep || !keep->is_name()) return std::string();
     return keep->s;
 }
@@ -48,12 +58,12 @@ struct ColorSpaceInfo {
     int base_components = 3;
 };
 
-bool parse_colorspace(PDFResolver& resolver, const PDFValue* cs, ColorSpaceInfo& info) {
+bool parse_colorspace(const Res& res, const PDFValue* cs, ColorSpaceInfo& info) {
     if (!cs) {
         info.components = 1;
         return true;
     }
-    std::shared_ptr<const PDFValue> keep = resolver.deref(cs);
+    std::shared_ptr<const PDFValue> keep = res.deref(cs);
     if (!keep) return false;
     const PDFValue* v = keep.get();
     if (v->is_name()) {
@@ -72,7 +82,7 @@ bool parse_colorspace(PDFResolver& resolver, const PDFValue* cs, ColorSpaceInfo&
             info.components = 1;
             info.base_components = 3;
             if (v->arr.size() >= 2) {
-                std::shared_ptr<const PDFValue> base = resolver.deref(&v->arr[1]);
+                std::shared_ptr<const PDFValue> base = res.deref(&v->arr[1]);
                 if (base && base->is_name()) {
                     if (base->s == "DeviceGray") info.base_components = 1;
                     else if (base->s == "DeviceCMYK") info.base_components = 4;
@@ -81,16 +91,16 @@ bool parse_colorspace(PDFResolver& resolver, const PDFValue* cs, ColorSpaceInfo&
             }
             if (v->arr.size() >= 3) info.hival = static_cast<int>(v->arr[2].to_int());
             if (v->arr.size() >= 4) {
-                std::shared_ptr<const PDFValue> lut = resolver.deref(&v->arr[3]);
+                std::shared_ptr<const PDFValue> lut = res.deref(&v->arr[3]);
                 if (lut && lut->is_string()) info.lookup.assign(lut->s.begin(), lut->s.end());
             }
             return true;
         }
         if (n == "ICCBased") {
             if (v->arr.size() >= 2) {
-                std::shared_ptr<const PDFValue> st = resolver.deref(&v->arr[1]);
+                std::shared_ptr<const PDFValue> st = res.deref(&v->arr[1]);
                 if (st && st->is_stream()) {
-                    const int nn = dict_int(resolver, *st, "N", 3);
+                    const int nn = dict_int(res, *st, "N", 3);
                     info.components = nn == 1 ? 1 : (nn == 4 ? 4 : 3);
                     return true;
                 }
@@ -199,17 +209,11 @@ bool samples_to_rgba(const std::vector<uint8_t>& data, int w, int h, int bpc, in
     return true;
 }
 
-}  // namespace
-
-bool pdf_decode_image(PDFResolver& resolver, const PDFValue& stream, const PDFOptions& opt,
-                      PDFImageData& out, std::string* err) {
-    out = PDFImageData{};
-    if (!stream.is_stream()) {
-        if (err) *err = "not a stream";
-        return false;
-    }
-    const int w = dict_int(resolver, stream, "Width", 0);
-    const int h = dict_int(resolver, stream, "Height", 0);
+bool decode_image_core(const Res& res, const PDFValue& stream, std::vector<uint8_t>& data,
+                       const std::string& stopped, const PDFOptions& opt, PDFImageData& out,
+                       std::string* err) {
+    const int w = dict_int(res, stream, "Width", 0);
+    const int h = dict_int(res, stream, "Height", 0);
     if (w <= 0 || h <= 0 || w > 65536 || h > 65536) {
         if (err) *err = "bad image dimensions";
         return false;
@@ -221,12 +225,12 @@ bool pdf_decode_image(PDFResolver& resolver, const PDFValue& stream, const PDFOp
     }
     const bool is_mask = stream.has("ImageMask") && stream.find("ImageMask")->is_bool() &&
                          stream.find("ImageMask")->b;
-    const int bpc = is_mask ? 1 : dict_int(resolver, stream, "BitsPerComponent", 8);
+    const int bpc = is_mask ? 1 : dict_int(res, stream, "BitsPerComponent", 8);
 
     ColorSpaceInfo cs;
     if (!is_mask) {
         const PDFValue* csval = stream.find("ColorSpace");
-        if (!parse_colorspace(resolver, csval, cs)) {
+        if (!parse_colorspace(res, csval, cs)) {
             if (err) *err = "bad colorspace";
             return false;
         }
@@ -237,7 +241,7 @@ bool pdf_decode_image(PDFResolver& resolver, const PDFValue& stream, const PDFOp
     std::vector<double> decode;
     const PDFValue* decval = stream.find("Decode");
     if (decval) {
-        std::shared_ptr<const PDFValue> dk = resolver.deref(decval);
+        std::shared_ptr<const PDFValue> dk = res.deref(decval);
         if (dk && dk->is_array()) {
             for (const PDFValue& e : dk->arr)
                 if (e.is_number()) decode.push_back(e.number());
@@ -245,13 +249,6 @@ bool pdf_decode_image(PDFResolver& resolver, const PDFValue& stream, const PDFOp
     }
     bool decode_invert = false;
     if (!decode.empty() && decode.size() >= 2) decode_invert = decode[0] > decode[1];
-
-    std::vector<uint8_t> data;
-    std::string stopped, derr;
-    if (!resolver.decode_stream(stream, data, &stopped, &derr)) {
-        if (err) *err = derr.empty() ? std::string("stream decode failed") : derr;
-        return false;
-    }
 
     if (!stopped.empty()) {
         if (stopped == "DCTDecode") {
@@ -343,18 +340,73 @@ bool pdf_decode_image(PDFResolver& resolver, const PDFValue& stream, const PDFOp
 
     // /SMask：灰度 alpha 乘到 alpha（近似，不重解颜色）。
     const PDFValue* smval = stream.find("SMask");
-    if (smval) {
-        std::shared_ptr<const PDFValue> smk = resolver.deref(smval);
+    if (smval && res.r) {
+        std::shared_ptr<const PDFValue> smk = res.deref(smval);
         if (smk && smk->is_stream()) {
             PDFImageData alpha;
             std::string aerr;
-            if (pdf_decode_image(resolver, *smk, opt, alpha, &aerr) && alpha.width == out.width &&
+            if (pdf_decode_image(*res.r, *smk, opt, alpha, &aerr) && alpha.width == out.width &&
                 alpha.height == out.height) {
                 for (size_t i = 0; i < out.rgba.size(); i += 4) out.rgba[i + 3] = alpha.rgba[i];
             }
         }
     }
     return true;
+}
+
+}  // namespace
+
+bool pdf_decode_image(PDFResolver& resolver, const PDFValue& stream, const PDFOptions& opt,
+                      PDFImageData& out, std::string* err) {
+    out = PDFImageData{};
+    if (!stream.is_stream()) {
+        if (err) *err = "not a stream";
+        return false;
+    }
+    std::vector<uint8_t> data;
+    std::string stopped, derr;
+    if (!resolver.decode_stream(stream, data, &stopped, &derr)) {
+        if (err) *err = derr.empty() ? std::string("stream decode failed") : derr;
+        return false;
+    }
+    Res res;
+    res.r = &resolver;
+    return decode_image_core(res, stream, data, stopped, opt, out, err);
+}
+
+bool pdf_decode_image_mem(const PDFValue& dict, const std::vector<uint8_t>& raw,
+                          const PDFOptions& opt, PDFImageData& out, std::string* err) {
+    out = PDFImageData{};
+    std::vector<std::string> names;
+    std::vector<const PDFValue*> parms;
+    const PDFValue* fv = dict.find("Filter");
+    const PDFValue* dp = dict.find("DecodeParms");
+    if (fv) {
+        if (fv->is_name()) {
+            names.push_back(fv->s);
+            parms.push_back(dp);
+        } else if (fv->is_array()) {
+            for (std::size_t i = 0; i < fv->arr.size(); ++i) {
+                const PDFValue& el = fv->arr[i];
+                if (el.is_name()) names.push_back(el.s);
+                parms.push_back(dp && dp->is_array() && i < dp->arr.size() ? &dp->arr[i] : nullptr);
+            }
+        }
+    }
+    std::vector<uint8_t> data = raw;
+    std::string stopped, derr;
+    if (!names.empty()) {
+        PDFFilterLimits lim;
+        lim.max_out = opt.max_stream_bytes;
+        lim.max_ratio = opt.max_stream_ratio;
+        if (!pdf_decode_filters(names, parms, data, lim, &stopped, &derr)) {
+            if (err) *err = derr.empty() ? std::string("inline image filter failed") : derr;
+            return false;
+        }
+    }
+
+    Res res;
+    return decode_image_core(res, dict, data, stopped, opt, out, err);
 }
 
 }  // namespace pdfdoc

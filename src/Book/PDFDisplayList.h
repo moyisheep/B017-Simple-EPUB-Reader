@@ -12,6 +12,8 @@
 #include <string>
 #include <vector>
 
+#include "PDFObject.h"
+
 namespace pdfdoc {
 
 struct PDFColor {
@@ -53,8 +55,13 @@ struct PDFPathCommand {
 };
 
 struct PDFImageDraw {
-  int xobject = 0;              // Image XObject 对象号（0 = 内联图像占位）
+  int xobject = 0;              // Image XObject 对象号（0 = 内联图像）
   float ctm[6] = {1, 0, 0, 1, 0, 0};
+  // 内联图像（BI … ID … EI）：字典与未解码样本直接随绘制项携带
+  bool inline_image = false;
+  PDFValue inline_dict;
+  std::vector<uint8_t> inline_data;
+  PDFColor mask_color;          // /ImageMask 涂色（当前填充色）
 };
 
 enum class PDFDrawKind : uint8_t { Text = 0, Path = 1, Image = 2 };

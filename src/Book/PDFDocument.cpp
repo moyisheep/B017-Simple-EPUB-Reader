@@ -51,10 +51,12 @@ struct PDFDocument::Impl {
   mutable std::mutex res_mtx;
   mutable std::unordered_map<int, std::shared_ptr<PDFFontSlot>> font_slots;
   mutable std::unordered_map<int, std::shared_ptr<PDFImageData>> img_cache;
+  mutable std::unordered_map<uint64_t, std::shared_ptr<PDFImageData>> inline_cache;
   mutable std::atomic<uint64_t> image_decodes{0};
 
   std::shared_ptr<PDFFontSlot> get_font(int objnum) const;
   std::shared_ptr<PDFImageData> get_image(int objnum) const;
+  std::shared_ptr<PDFImageData> get_inline_image(int page, int index, const PDFImageDraw& draw) const;
 };
 
 std::shared_ptr<PDFFontSlot> PDFDocument::Impl::get_font(int objnum) const {
@@ -95,6 +97,27 @@ std::shared_ptr<PDFImageData> PDFDocument::Impl::get_image(int objnum) const {
     {
         std::lock_guard<std::mutex> lock(res_mtx);
         img_cache[objnum] = out;
+    }
+    return out;
+}
+
+std::shared_ptr<PDFImageData> PDFDocument::Impl::get_inline_image(int page, int index,
+                                                                  const PDFImageDraw& draw) const {
+    const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(page)) << 32) |
+                         static_cast<uint32_t>(index);
+    {
+        std::lock_guard<std::mutex> lock(res_mtx);
+        auto it = inline_cache.find(key);
+        if (it != inline_cache.end()) return it->second;
+    }
+    auto out = std::make_shared<PDFImageData>();
+    std::string err;
+    if (!pdf_decode_image_mem(draw.inline_dict, draw.inline_data, opt, *out, &err)) out->rgba.clear();
+    image_decodes.fetch_add(1);
+    {
+        std::lock_guard<std::mutex> lock(res_mtx);
+        if (inline_cache.size() >= 512) inline_cache.clear();  // 内联图像按页累积，简单封顶
+        inline_cache[key] = out;
     }
     return out;
 }
@@ -324,8 +347,12 @@ bool PDFDocument::render_band(int page, int out_w, int out_h, int band_top, int 
         if (item.kind == PDFDrawKind::Image) {
             if (item.index < 0 || item.index >= static_cast<int>(dl->images.size())) continue;
             const PDFImageDraw& idraw = dl->images[item.index];
-            if (idraw.xobject <= 0) continue;
-            auto img = impl_->get_image(idraw.xobject);
+            std::shared_ptr<PDFImageData> img;
+            if (idraw.inline_image) {
+                img = impl_->get_inline_image(page, item.index, idraw);
+            } else if (idraw.xobject > 0) {
+                img = impl_->get_image(idraw.xobject);
+            }
             if (!img || img->rgba.empty() || img->width <= 0 || img->height <= 0) continue;
             const float a = idraw.ctm[0], b = idraw.ctm[1], c = idraw.ctm[2], d = idraw.ctm[3];
             const float e = idraw.ctm[4], f = idraw.ctm[5];

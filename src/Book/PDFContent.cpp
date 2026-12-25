@@ -426,10 +426,25 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                 }
             }
         } else if (op == "BI") {
-            if (!lex.skip_inline_image()) {
+            PDFInlineImage ii;
+            if (!lex.read_inline_image(ii)) {
                 ++unsupported_ops_;
                 break;
             }
+            PDFImageDraw img;
+            img.xobject = 0;
+            img.inline_image = true;
+            img.inline_dict = std::move(ii.dict);
+            img.inline_data = std::move(ii.data);
+            img.mask_color = gs.fill;
+            img.ctm[0] = gs.ctm.a;
+            img.ctm[1] = gs.ctm.b;
+            img.ctm[2] = gs.ctm.c;
+            img.ctm[3] = gs.ctm.d;
+            img.ctm[4] = gs.ctm.e;
+            img.ctm[5] = gs.ctm.f;
+            out.order.push_back(PDFDrawItem{PDFDrawKind::Image, static_cast<int>(out.images.size())});
+            out.images.push_back(std::move(img));
         } else if (op == "gs" || op == "ri" || op == "i" || op == "j" || op == "J" || op == "M" ||
                    op == "d" || op == "BMC" || op == "BDC" || op == "EMC" || op == "MP" || op == "DP" ||
                    op == "BX" || op == "EX" || op == "CS" || op == "cs" || op == "SC" || op == "SCN" ||
