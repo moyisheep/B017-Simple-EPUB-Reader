@@ -169,7 +169,9 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
         if (cv && cv->is_stream()) {
             add_stream(cv);
         } else if (cv && cv->is_array()) {
-            for (const PDFValue& el : cv->arr) {
+            const std::size_t kMaxParts = 4096;  // 恶意 /Contents 数组的元素数上限
+            for (std::size_t i = 0; i < cv->arr.size() && i < kMaxParts; ++i) {
+                const PDFValue& el = cv->arr[i];
                 if (el.is_ref()) add_stream(resolver_.deref(&el));
             }
         }

@@ -3,6 +3,7 @@
 // 夹具在测试内字节级拼装（C13）；判据为像素数值与字节一致（C30）。
 #include "../../src/Book/PDFDocument.h"
 #include "../../src/Book/PDFDisplayList.h"
+#include "../../src/Book/PDFCache.h"
 #include "pdf_fixture.h"
 
 #include <cstdio>
@@ -538,6 +539,19 @@ void test_interpret_budget() {
     check(doc->stats().unsupported_ops > 500, "budget: form runs capped");
 }
 
+void test_cache_zero_contract() {
+    // object_cache_bytes=0 语义是"不缓存"（PDFCache max_bytes=0 不再保留条目）。
+    pdfdoc::PDFCache<int, int> c(0, true);
+    c.put(7, 42, 1);
+    int v = 0;
+    check(!c.get(7, v), "cache: zero byte cap stores nothing");
+    pdfdoc::PDFOptions opt;
+    opt.object_cache_bytes = 0;
+    auto doc = pdfdoc::PDFDocument::open(std::make_shared<MemSource>(build_doc("0 0 10 10 re f")), opt);
+    Img img;
+    check(doc && doc->render_band(0, 100, 100, 0, 100, img.px), "cache: doc renders with zero object cache");
+}
+
 void test_bad_args() {
     auto doc = open_pdf(build_doc("0 g 0 0 10 10 re f"));
     std::vector<uint8_t> v;
@@ -571,6 +585,7 @@ int main(int argc, char** argv) {
     test_image_devicen_cap();
     test_extreme_coords();
     test_interpret_budget();
+    test_cache_zero_contract();
     test_bad_args();
     std::printf("pdf_raster: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

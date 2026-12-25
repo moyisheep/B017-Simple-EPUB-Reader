@@ -190,7 +190,7 @@ bool PDFResolver::decode_stream(const PDFValue& stream_in, std::vector<uint8_t>&
         }
     }
     std::vector<uint8_t> raw;
-    if (!pdf_stream_raw_bytes(*src_, s, raw, err)) return false;
+    if (!pdf_stream_raw_bytes(*src_, s, raw, err, limits_.max_out)) return false;
     bool skip_decrypt = stream_in.obj_num <= 0 || stream_in.obj_num == encrypt_objnum_;
     if (sec_ && !skip_decrypt && !sec_->encrypt_metadata() && s.name_of("Type") == "Metadata") {
         skip_decrypt = true;  // EncryptMetadata=false：元数据流不加密

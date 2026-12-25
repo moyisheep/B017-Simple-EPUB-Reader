@@ -202,6 +202,7 @@ std::shared_ptr<PDFDocument> PDFDocument::open(std::shared_ptr<PDFSource> src,
                              "encryption not supported: " + sec->error());
         }
         impl->resolver->set_security(sec, enc_objnum);
+        impl->opt.password.clear();  // 派生完密钥后不再保留明文口令
     }
 
     auto catalog = std::shared_ptr<const PDFValue>();
@@ -294,7 +295,7 @@ bool PDFDocument::render_band(int page, int out_w, int out_h, int band_top, int 
                               std::vector<uint8_t>& rgba8) const {
     rgba8.clear();
     if (out_w <= 0 || out_h <= 0 || band_h <= 0) return false;
-    if (band_top < 0 || band_top + band_h > out_h) return false;
+    if (band_top < 0 || band_top > out_h || band_h > out_h - band_top) return false;
     auto dl = display_list(page);
     if (!dl) return false;
     const double W = dl->width_pt > 0 ? dl->width_pt : 612.0;

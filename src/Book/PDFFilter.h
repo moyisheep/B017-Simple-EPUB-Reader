@@ -48,7 +48,8 @@ bool pdf_decode_filters(const std::vector<std::string>& filters,
 
 // 读流对象的原始字节（/Length 未知时按 endstream 扫描）。供 xref 流与解析器共用。
 bool pdf_stream_raw_bytes(const PDFSource& src, const PDFValue& stream,
-                          std::vector<uint8_t>& raw, std::string* err);
+                          std::vector<uint8_t>& raw, std::string* err,
+                          std::size_t max_bytes = 256ull << 20);
 
 // 按流字典里的 /Filter 与 /DecodeParms（要求为直接对象）解码。
 bool pdf_decode_stream_direct(const PDFSource& src, const PDFValue& stream,

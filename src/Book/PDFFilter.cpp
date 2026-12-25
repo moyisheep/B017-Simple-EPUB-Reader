@@ -363,7 +363,8 @@ bool pdf_decode_filters(const std::vector<std::string>& filters,
     return true;
 }
 
-bool pdf_stream_raw_bytes(const PDFSource& src, const PDFValue& stream, std::vector<uint8_t>& raw, std::string* err) {
+bool pdf_stream_raw_bytes(const PDFSource& src, const PDFValue& stream, std::vector<uint8_t>& raw, std::string* err,
+                          std::size_t max_bytes) {
     raw.clear();
     if (!stream.is_stream()) {
         set_err(err, "not a stream");
@@ -413,7 +414,7 @@ bool pdf_stream_raw_bytes(const PDFSource& src, const PDFValue& stream, std::vec
             len = 0;
         }
     }
-    if (len > (256ull << 20)) {
+    if (len > static_cast<uint64_t>(max_bytes)) {
         set_err(err, "stream too large");
         return false;
     }
@@ -433,7 +434,7 @@ bool pdf_decode_stream_direct(const PDFSource& src, const PDFValue& stream,
                               const PDFFilterLimits& limits,
                               std::vector<uint8_t>& out, std::string* stopped_at, std::string* err) {
     std::vector<uint8_t> raw;
-    if (!pdf_stream_raw_bytes(src, stream, raw, err)) return false;
+    if (!pdf_stream_raw_bytes(src, stream, raw, err, limits.max_out)) return false;
     std::vector<std::string> names;
     std::vector<const PDFValue*> parms;
     const PDFValue* fv = stream.find("Filter");

@@ -5,8 +5,10 @@
 //
 // M3 覆盖：图形状态（q/Q/cm/w）、颜色（g/rg/k 等）、路径（m/l/c/v/y/h/re）与绘制
 // （S/f/B/…/n）、裁剪标记（W/W*）、文本（BT/ET/Tf/Td/TD/Tm/T*/Tc/Tw/Tz/TL/Ts/Tr/
-// Tj/TJ/'/"）、XObject 图像占位（Do → PDFImageDraw）、内联图像跳过、标记内容忽略。
-// Form XObject 递归（/Matrix 并入 CTM，深度上限 12；/BBox 裁剪未做）、Pattern/Shading 属后置（计数 unsupported_ops）。
+// Tj/TJ/'/"）、XObject 图像（Do → PDFImageDraw）、内联图像（BI/ID/EI）、标记内容忽略；
+// Form XObject 递归（/Matrix 并入 CTM，深度上限 12；/BBox 裁剪未做）；
+// 渐变（sh → PDFShadingDraw）、ExtGState 透明度（ca/CA）。
+// 单页绘制项与 Form 进入次数有预算（超限计 unsupported_ops）；Pattern 填充与 Type3 属后置。
 
 #include <map>
 #include <memory>

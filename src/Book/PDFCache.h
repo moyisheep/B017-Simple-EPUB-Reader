@@ -33,6 +33,7 @@ class PDFCache {
     }
 
     void put(const K& key, V value, std::size_t bytes) {
+        if (max_bytes_ == 0) return;  // 0 = 不缓存
         std::lock_guard<std::mutex> lock(mtx_);
         auto it = map_.find(key);
         if (it != map_.end()) {

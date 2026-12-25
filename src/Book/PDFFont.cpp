@@ -93,10 +93,12 @@ void PDFFont::parse_w(const PDFValue& w) {
         }
         const int first = static_cast<int>(arr[i].i);
         ++i;
+        if (first < 0 || first > 0xFFFF) continue;
         if (i >= arr.size()) break;
         if (arr[i].is_array()) {
             int idx = first;
             for (const PDFValue& e : arr[i].arr) {
+                if (idx > 0xFFFF) break;
                 if (e.is_number()) cid_widths_[static_cast<uint32_t>(idx)] = e.number();
                 ++idx;
             }
@@ -105,7 +107,7 @@ void PDFFont::parse_w(const PDFValue& w) {
             const int last = static_cast<int>(arr[i].i);
             const double width = arr[i + 1].number();
             i += 2;
-            if (last >= first && last - first <= 65535) {
+            if (last >= first && last - first <= 65535 && last <= 0xFFFF) {
                 for (int c = first; c <= last; ++c) cid_widths_[static_cast<uint32_t>(c)] = width;
             }
         } else {
