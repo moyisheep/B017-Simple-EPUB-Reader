@@ -124,6 +124,11 @@ void test_aes() {
           "cbc rejects malformed padding");
     check(pdfdoc::pdf_aes_cbc_decrypt(key16.data(), 16, iv, bct.data(), bct.size(), bpt, false),
           "cbc raw decrypt (no unpad) still ok");
+    uint8_t secret[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    pdfdoc::pdf_secure_zero(secret, sizeof(secret));
+    bool wiped = true;
+    for (uint8_t b : secret) wiped = wiped && b == 0;
+    check(wiped, "secure zero wipes buffer");
 }
 
 // ---------------- 加密夹具生成 ----------------

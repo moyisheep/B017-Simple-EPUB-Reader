@@ -561,4 +561,9 @@ bool pdf_aes_cbc_encrypt(const uint8_t* key, std::size_t keylen, const uint8_t i
     return true;
 }
 
+void pdf_secure_zero(void* p, std::size_t n) {
+    volatile uint8_t* v = static_cast<volatile uint8_t*>(p);
+    for (std::size_t i = 0; i < n; ++i) v[i] = 0;
+}
+
 }  // namespace pdfdoc

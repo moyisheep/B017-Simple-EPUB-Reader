@@ -56,6 +56,10 @@ const PDFValue* find_str_filter(const PDFValue& cf, const std::string& name) {
 
 }  // namespace
 
+PDFSecurityHandler::~PDFSecurityHandler() {
+    if (!key_.empty()) pdf_secure_zero(key_.data(), key_.size());
+}
+
 bool PDFSecurityHandler::init(const PDFValue& enc, const std::string& file_id,
                               const std::string& password) {
     ready_ = false;
@@ -149,6 +153,8 @@ void PDFSecurityHandler::compute_legacy_key(const std::vector<uint8_t>& padded_p
         for (int i = 0; i < 50; ++i) pdf_md5(d, key_len_, d);
     }
     key_.assign(d, d + key_len_);
+    pdf_secure_zero(buf.data(), buf.size());
+    pdf_secure_zero(d, sizeof(d));
 }
 
 bool PDFSecurityHandler::user_key_matches(const std::string& u_enc) const {
@@ -176,14 +182,15 @@ bool PDFSecurityHandler::user_key_matches(const std::string& u_enc) const {
 
 bool PDFSecurityHandler::check_user_password(const std::string& password, const std::string& o_enc,
                                              const std::string& u_enc, const std::string& file_id) {
-    const std::vector<uint8_t> padded = pad_password(password);
+    std::vector<uint8_t> padded = pad_password(password);
     compute_legacy_key(padded, o_enc, file_id);
+    pdf_secure_zero(padded.data(), padded.size());
     return user_key_matches(u_enc);
 }
 
 bool PDFSecurityHandler::derive_user_from_owner(const std::string& owner_pw, const std::string& o_enc,
                                                 const std::string& u_enc) {
-    const std::vector<uint8_t> padded = pad_password(owner_pw);
+    std::vector<uint8_t> padded = pad_password(owner_pw);
     uint8_t d[16];
     pdf_md5(padded.data(), padded.size(), d);
     if (r_ >= 3) {
@@ -202,6 +209,8 @@ bool PDFSecurityHandler::derive_user_from_owner(const std::string& owner_pw, con
     }
     if (x.size() != 32) return false;
     compute_legacy_key(x, o_enc, file_id_);
+    pdf_secure_zero(x.data(), x.size());
+    pdf_secure_zero(padded.data(), padded.size());
     return user_key_matches(u_enc);
 }
 
@@ -348,17 +357,24 @@ bool PDFSecurityHandler::decrypt_bytes(int objnum, int gen, bool is_stream,
         data.swap(out);
         return true;
     }
-    const std::vector<uint8_t> k = object_key(objnum, gen, m == Method::AESV2);
+    std::vector<uint8_t> k = object_key(objnum, gen, m == Method::AESV2);
     if (m == Method::AESV2) {
-        if (data.size() < 32 || (data.size() % 16) != 0) return false;
+        if (data.size() < 32 || (data.size() % 16) != 0) {
+            pdf_secure_zero(k.data(), k.size());
+            return false;
+        }
         std::vector<uint8_t> out;
         if (!pdf_aes_cbc_decrypt(k.data(), k.size(), data.data(), data.data() + 16, data.size() - 16,
-                                 out, true))
+                                 out, true)) {
+            pdf_secure_zero(k.data(), k.size());
             return false;
+        }
+        pdf_secure_zero(k.data(), k.size());
         data.swap(out);
         return true;
     }
     pdf_rc4(k.data(), k.size(), data.data(), data.size(), data.data());
+    pdf_secure_zero(k.data(), k.size());
     return true;
 }
 

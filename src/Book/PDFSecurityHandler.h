@@ -20,6 +20,8 @@ namespace pdfdoc {
 
 class PDFSecurityHandler {
  public:
+  ~PDFSecurityHandler();
+
   // encrypt_dict：trailer 的 /Encrypt 所指的字典；file_id：trailer /ID 的第一个串。
   // password：空 = 先试空口令。失败时 error() 给出原因。
   bool init(const PDFValue& encrypt_dict, const std::string& file_id, const std::string& password);

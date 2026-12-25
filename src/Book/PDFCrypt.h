@@ -32,6 +32,9 @@ bool pdf_aes_cbc_decrypt(const uint8_t* key, std::size_t keylen, const uint8_t i
 bool pdf_aes_cbc_encrypt(const uint8_t* key, std::size_t keylen, const uint8_t iv[16],
                          const uint8_t* in, std::size_t in_len, bool pad, std::vector<uint8_t>& out);
 
+// 安全清零（编译期无法优化掉的 volatile 写）：用于口令/密钥等敏感缓冲。
+void pdf_secure_zero(void* p, std::size_t n);
+
 }  // namespace pdfdoc
 
 #endif  // PDF_CRYPT_H
