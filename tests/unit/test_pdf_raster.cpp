@@ -440,6 +440,46 @@ void test_image_smask_cycle() {
     check(img.px[ism] > 200 && img.px[ism + 1] < 50, "smask cycle: image still drawn");
 }
 
+void test_cache_limits() {
+    // display_list_cache_bytes=1（keep_last）：两页交替渲染时第一页的 DisplayList 被淘汰 → 重解。
+    pdf_fixture::Writer w;
+    const int catalog = w.add("<< /Type /Catalog /Pages 2 0 R >>");
+    w.add("<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 /MediaBox [0 0 100 100] >>");
+    w.add("<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>");
+    w.add_stream("", "0 0 10 10 re f");
+    w.add("<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>");
+    w.add_stream("", "0 0 10 10 re f");
+    w.set_root(catalog);
+    pdfdoc::PDFOptions opt;
+    opt.display_list_cache_bytes = 1;
+    auto doc = pdfdoc::PDFDocument::open(std::make_shared<MemSource>(w.build()), opt);
+    std::vector<uint8_t> px;
+    check(doc && doc->render_band(0, 50, 50, 0, 50, px), "cache: page 0 render");
+    check(doc->render_band(1, 50, 50, 0, 50, px), "cache: page 1 render");
+    check(doc->render_band(0, 50, 50, 0, 50, px), "cache: page 0 render again");
+    check(doc->stats().content_interprets == 3, "cache: display list evicted under byte cap");
+
+    // image_cache_bytes=1（keep_last）：同页两张图交替取 → LRU 容量 1，两次渲染各解码 2 次共 4。
+    pdf_fixture::Writer w2;
+    const int c2 = w2.add("<< /Type /Catalog /Pages 2 0 R >>");
+    w2.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>");
+    w2.add("<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Im1 5 0 R /Im2 6 0 R >> >> "
+           "/Contents 4 0 R >>");
+    w2.add_stream("", "/Im1 Do /Im2 Do");
+    const std::string img_dict = "/Type /XObject /Subtype /Image /Width 2 /Height 2 "
+                                 "/BitsPerComponent 8 /ColorSpace /DeviceRGB";
+    const std::string img_data("\xFF\x00\x00\x00\xFF\x00\x00\x00\xFF\xFF\xFF\xFF", 12);
+    w2.add_stream(img_dict, img_data);
+    w2.add_stream(img_dict, img_data);
+    w2.set_root(c2);
+    pdfdoc::PDFOptions opt2;
+    opt2.image_cache_bytes = 1;
+    auto doc2 = pdfdoc::PDFDocument::open(std::make_shared<MemSource>(w2.build()), opt2);
+    check(doc2 && doc2->render_band(0, 100, 100, 0, 100, px), "cache: image page render 1");
+    check(doc2->render_band(0, 100, 100, 0, 100, px), "cache: image page render 2");
+    check(doc2->stats().image_decodes == 4, "cache: image cache evicted under byte cap");
+}
+
 void test_bad_args() {
     auto doc = open_pdf(build_doc("0 g 0 0 10 10 re f"));
     std::vector<uint8_t> v;
@@ -468,6 +508,7 @@ int main(int argc, char** argv) {
     test_alpha();
     test_shading();
     test_image_smask_cycle();
+    test_cache_limits();
     test_bad_args();
     std::printf("pdf_raster: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

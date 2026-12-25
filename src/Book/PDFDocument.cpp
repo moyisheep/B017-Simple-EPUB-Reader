@@ -8,6 +8,7 @@
 #include <mutex>
 #include <unordered_map>
 
+#include "PDFCache.h"
 #include "PDFContent.h"
 #include "PDFDisplayList.h"
 #include "PDFFont.h"
@@ -23,6 +24,28 @@
 #include "PDFXref.h"
 
 namespace pdfdoc {
+
+namespace {
+
+// 缓存条目的近似字节数（供 PDFCache 做上限淘汰）。
+std::size_t display_list_bytes(const PDFDisplayList& dl) {
+    std::size_t n = sizeof(PDFDisplayList) + dl.order.size() * sizeof(PDFDrawItem);
+    n += dl.runs.size() * sizeof(PDFTextRun);
+    for (const PDFTextRun& r : dl.runs) n += r.glyphs.size() * sizeof(PDFDisplayGlyph);
+    n += dl.paths.size() * sizeof(PDFPathCommand);
+    for (const PDFPathCommand& p : dl.paths) n += p.verbs.size() + p.pts.size() * sizeof(float);
+    n += dl.images.size() * sizeof(PDFImageDraw);
+    for (const PDFImageDraw& im : dl.images) n += im.inline_data.size();
+    n += dl.shadings.size() * sizeof(PDFShadingDraw);
+    for (const PDFShadingDraw& sh : dl.shadings) n += sh.ramp.size() * sizeof(PDFColor);
+    return n;
+}
+
+std::size_t image_bytes(const PDFImageData& im) {
+    return sizeof(PDFImageData) + im.rgba.size();
+}
+
+}  // namespace
 
 struct PDFFontSlot {
   std::shared_ptr<PDFFont> font;
@@ -43,16 +66,22 @@ struct PDFDocument::Impl {
   std::string error;
   bool encrypted = false;
 
-  mutable std::mutex dl_mtx;
-  mutable std::unordered_map<int, std::shared_ptr<const PDFDisplayList>> dl_cache;
   mutable std::atomic<uint64_t> content_interprets{0};
   mutable std::atomic<uint64_t> page_errors{0};
-
-  mutable std::mutex res_mtx;
-  mutable std::unordered_map<int, std::shared_ptr<PDFFontSlot>> font_slots;
-  mutable std::unordered_map<int, std::shared_ptr<PDFImageData>> img_cache;
-  mutable std::unordered_map<uint64_t, std::shared_ptr<PDFImageData>> inline_cache;
   mutable std::atomic<uint64_t> image_decodes{0};
+
+  // 上限全部来自 PDFOptions（字节口径）；font_slots 按条数封顶（每条记 1 字节）。
+  mutable PDFCache<int, std::shared_ptr<const PDFDisplayList>> dl_cache;
+  mutable PDFCache<int, std::shared_ptr<PDFFontSlot>> font_slots;
+  mutable PDFCache<int, std::shared_ptr<PDFImageData>> img_cache;
+  mutable PDFCache<uint64_t, std::shared_ptr<PDFImageData>> inline_cache;
+
+  explicit Impl(const PDFOptions& o)
+      : opt(o),
+        dl_cache(o.display_list_cache_bytes, true),
+        font_slots(64, true),
+        img_cache(o.image_cache_bytes, true),
+        inline_cache(o.image_cache_bytes, true) {}
 
   std::shared_ptr<PDFFontSlot> get_font(int objnum) const;
   std::shared_ptr<PDFImageData> get_image(int objnum) const;
@@ -60,11 +89,8 @@ struct PDFDocument::Impl {
 };
 
 std::shared_ptr<PDFFontSlot> PDFDocument::Impl::get_font(int objnum) const {
-    {
-        std::lock_guard<std::mutex> lock(res_mtx);
-        auto it = font_slots.find(objnum);
-        if (it != font_slots.end()) return it->second;
-    }
+    std::shared_ptr<PDFFontSlot> hit;
+    if (font_slots.get(objnum, hit)) return hit;
     std::shared_ptr<PDFFontSlot> slot;
     auto dict = resolver ? resolver->get(objnum) : nullptr;
     if (dict && dict->is_dict()) {
@@ -74,19 +100,13 @@ std::shared_ptr<PDFFontSlot> PDFDocument::Impl::get_font(int objnum) const {
             slot->file = PDFFontFile::load(*resolver, *slot->font);
         }
     }
-    {
-        std::lock_guard<std::mutex> lock(res_mtx);
-        font_slots[objnum] = slot;
-    }
+    font_slots.put(objnum, slot, 1);
     return slot;
 }
 
 std::shared_ptr<PDFImageData> PDFDocument::Impl::get_image(int objnum) const {
-    {
-        std::lock_guard<std::mutex> lock(res_mtx);
-        auto it = img_cache.find(objnum);
-        if (it != img_cache.end()) return it->second;
-    }
+    std::shared_ptr<PDFImageData> hit;
+    if (img_cache.get(objnum, hit)) return hit;
     auto out = std::make_shared<PDFImageData>();
     auto st = resolver ? resolver->get(objnum) : nullptr;
     if (st && st->is_stream()) {
@@ -94,10 +114,7 @@ std::shared_ptr<PDFImageData> PDFDocument::Impl::get_image(int objnum) const {
         if (!pdf_decode_image(*resolver, *st, opt, *out, &err)) out->rgba.clear();
         image_decodes.fetch_add(1);
     }
-    {
-        std::lock_guard<std::mutex> lock(res_mtx);
-        img_cache[objnum] = out;
-    }
+    img_cache.put(objnum, out, image_bytes(*out));
     return out;
 }
 
@@ -105,20 +122,13 @@ std::shared_ptr<PDFImageData> PDFDocument::Impl::get_inline_image(int page, int 
                                                                   const PDFImageDraw& draw) const {
     const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(page)) << 32) |
                          static_cast<uint32_t>(index);
-    {
-        std::lock_guard<std::mutex> lock(res_mtx);
-        auto it = inline_cache.find(key);
-        if (it != inline_cache.end()) return it->second;
-    }
+    std::shared_ptr<PDFImageData> hit;
+    if (inline_cache.get(key, hit)) return hit;
     auto out = std::make_shared<PDFImageData>();
     std::string err;
     if (!pdf_decode_image_mem(draw.inline_dict, draw.inline_data, opt, *out, &err)) out->rgba.clear();
     image_decodes.fetch_add(1);
-    {
-        std::lock_guard<std::mutex> lock(res_mtx);
-        if (inline_cache.size() >= 512) inline_cache.clear();  // 内联图像按页累积，简单封顶
-        inline_cache[key] = out;
-    }
+    inline_cache.put(key, out, image_bytes(*out));
     return out;
 }
 
@@ -146,8 +156,7 @@ std::string read_pdf_version(const PDFSource& src) {
 std::shared_ptr<PDFDocument> PDFDocument::open(std::shared_ptr<PDFSource> src,
                                                const PDFOptions& opt,
                                                std::string* error_detail) {
-    auto impl = std::make_unique<Impl>();
-    impl->opt = opt;
+    auto impl = std::make_unique<Impl>(opt);
     impl->source = std::move(src);
     auto set_error = [&](PDFStatus st, const std::string& msg) -> std::shared_ptr<PDFDocument> {
         impl->status = st;
@@ -249,21 +258,15 @@ PDFStats PDFDocument::stats() const {
 
 std::shared_ptr<const PDFDisplayList> PDFDocument::display_list(int page) const {
     if (page < 0 || page >= impl_->page_count || !impl_->resolver) return nullptr;
-    {
-        std::lock_guard<std::mutex> lock(impl_->dl_mtx);
-        auto it = impl_->dl_cache.find(page);
-        if (it != impl_->dl_cache.end()) return it->second;
-    }
+    std::shared_ptr<const PDFDisplayList> hit;
+    if (impl_->dl_cache.get(page, hit)) return hit;
     auto dl = std::make_shared<PDFDisplayList>();
     PDFContent interp(*impl_->resolver, impl_->pages);
     std::string err;
     const bool ok = interp.interpret(page, *dl, &err);
     if (!ok) impl_->page_errors.fetch_add(1);
     impl_->content_interprets.fetch_add(1);
-    {
-        std::lock_guard<std::mutex> lock(impl_->dl_mtx);
-        impl_->dl_cache[page] = dl;
-    }
+    impl_->dl_cache.put(page, dl, display_list_bytes(*dl));
     return dl;
 }
 
