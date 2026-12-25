@@ -2477,15 +2477,9 @@ widgets::Widget* create_host(widgets::Widget* parent) {
             copy_selection_impl();
             return;
         }
-        // L1-b 补丁：Esc 有选区时清除选区并重绘；无选区放行（e.Skip），不吃事件，
-        // 不干扰查找浮层自身的 Esc 关闭路径。
-        if (e.key.key == SDLK_ESCAPE) {
-            if (!g_host.active->selection.empty() || !g_host.active->textSel.empty()) {
-                esc_clear_selection();
-                return;
-            }
-            return;
-        }
+        // Esc 不在画布侧抢答：交给下面的 keymap（Action::Dismiss → esc_chain），
+        // 由那条唯一的优先级链依次处理 查找/命令面板 → 选区 → 全屏。此前这里
+        // 无选区也直接 return，全屏退出那级永远轮不到（Esc 退不出全屏）。
         // v7 搜索结果导航：n / N（Back 用 Shift）与 F3 / Shift+F3 都在当前搜索会话的
         // 命中之间前后跳；浮层关闭后仍然有效（close_find_bar_impl 不再清命中集）。
         // 只在有书、不在主页、且未按 Ctrl/Alt 时吃键——避免影响输入与其它快捷键。
@@ -3682,6 +3676,14 @@ void set_fullscreen_mode(bool on)
     g_fullscreen_mode = on;
     apply_menu_visibility(g_cfg.displayMenuBar);
     apply_status_visibility();
+    // 进出全屏会切换菜单栏/状态栏显隐。键盘事件只投给当前焦点控件（且要求可见）；
+    // 从菜单点「全屏」后焦点会归还菜单栏，菜单栏随即被隐藏 —— 焦点落在不可见控件上，
+    // 之后 F11/Esc 一律被分发层丢掉，表现为「进得去全屏、按什么键都退不出来」。
+    // 焦点若已不可见，交还阅读画布。
+    if (widgets::Widget* fw = widgets::Widget::focus_widget()) {
+        if (!fw->visible() && g_host.canvas && g_host.canvas->visible())
+            g_host.canvas->set_focus();
+    }
 }
 
 void toggle_fullscreen(widgets::Widget* frame)
