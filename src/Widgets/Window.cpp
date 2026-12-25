@@ -35,6 +35,7 @@ struct Widget::Impl {
     bool dirty_all = true;
     bool shown = false;
     std::string title;
+    uint64_t gen = 0;   // 顶层窗口「显隐/几何」代数：本次事件里被复用/重排过的弹层不再算外部点击目标
     uint32_t window_flags = 0;
     // 每帧复用的软件画布（RGBA）
     std::unique_ptr<Canvas> canvas;
@@ -300,6 +301,7 @@ void Widget::set_rect(Rect r)
             if (cw != tw || ch != th) SDL_SetWindowSize(win, tw, th);
         }
     }
+    if (!parent_) ++impl_of(this)->gen;
     invalidate();
     if (sized) on_size_changed();
 }
@@ -310,6 +312,7 @@ bool Widget::show(bool visible)
     // 否则主窗永远不会 CreateWindow（实测：进程活着但没有窗口，采帧全空）。
     if (visible_ == visible && (!visible || parent_ || impl_of(this)->window)) return true;
     visible_ = visible;
+    if (!parent_) ++impl_of(this)->gen;
     if (!parent_) {
         auto* im = impl_of(this);
         if (!im->window) {
@@ -495,6 +498,10 @@ void paint_top(Widget* t)
         }
     }
     if (!im->dirty_all && im->dirty.empty()) return;
+    // 画前清脏（快照语义）：绘制过程中若有控件再 invalidate()，标记会被重新置上，
+    // 下一帧再画。不清脏会让主循环每 16 ms 无条件整窗重绘（空闲 CPU 高）。
+    im->dirty_all = false;
+    im->dirty.clear();
     if (!im->canvas) im->canvas = std::make_unique<Canvas>(im->surface, im->scale);
     Canvas& c = *im->canvas;
     c.clear(SDL_Color{0, 0, 0, 255});
@@ -505,6 +512,14 @@ void paint_top(Widget* t)
     // 画布（RGBA straight）→ SDL 表面
     c.present(im->surface);
     SDL_UpdateWindowSurface(im->window);
+}
+
+void paint_now(Widget* w)
+{
+    if (!w) return;
+    Widget* t = w->top_level();
+    if (!t) return;
+    paint_top(t);
 }
 
 namespace detail {
@@ -585,12 +600,12 @@ bool sdlui_dispatch_event(const SDL_Event& raw)
             if (hit) return detail::deliver_event(hit, e);
             return detail::deliver_event(t, e);
         }
-        std::vector<Widget*> prePopups;
+        std::vector<std::pair<Widget*, uint64_t>> prePopups;
         Widget* downTop = nullptr;
         if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
             for (Widget* pt : detail::runtime().tops) {
                 if ((impl_of(pt)->window_flags & kPopup) && impl_of(pt)->window && pt->visible())
-                    prePopups.push_back(pt);
+                    prePopups.emplace_back(pt, impl_of(pt)->gen);
             }
             downTop = top_for_window_id(e.button.windowID);
         }
@@ -633,7 +648,11 @@ bool sdlui_dispatch_event(const SDL_Event& raw)
         if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && !prePopups.empty() &&
             !(downTop && (impl_of(downTop)->window_flags & kPopup))) {
             const Uint32 downWid = e.button.windowID;
-            for (Widget* pt : prePopups) {
+            for (const auto& pp : prePopups) {
+                Widget* pt = pp.first;
+                // 本次事件里被复用/重排（如菜单栏 Click 换菜单：同一个弹层 SwitchAt）：
+                // gen 变了就不再是「旧弹层」，不能当外部点击把它关掉。
+                if (impl_of(pt)->gen != pp.second) continue;
                 SDL_Window* pwin = window_of(pt);
                 if (!pwin || !pt->visible() || SDL_GetWindowID(pwin) == downWid) continue;
                 SDL_Event dis{};

@@ -50,11 +50,13 @@ std::wstring lower_w(const std::wstring& s)
 // （g_cfg.ui_font_family，SIMP-123：菜单栏/目录栏/状态栏/弹出菜单/设置页…）。
 enum class FontPickerTarget { Body, Ui };
 
+void close_font_dialog_now();   // 关窗并释放（窗口关闭事件 / OK / 取消 共用）
+
 class FontPickerPanel : public widgets::Widget {
 public:
     FontPickerPanel(widgets::Widget* parent, FontPickerTarget target)
         : widgets::Widget(parent, widgets::Rect(0, 0, 520, 640),
-                          widgets::kWantChars | widgets::kTopLevel | widgets::kBorderNone)
+                          widgets::kWantChars | widgets::kTopLevel)
         , caret_([this] { invalidate(); })
         , target_(target)
     {
@@ -100,6 +102,15 @@ public:
     bool on_event(const SDL_Event& e) override
     {
         switch (e.type) {
+        case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+            close_font_dialog_now();   // 含 delete this：之后不得再触碰成员
+            return true;
+        case SDL_EVENT_KEY_DOWN:
+            if (e.key.key == SDLK_ESCAPE) {
+                Cancel();
+                return true;
+            }
+            return false;
         case SDL_EVENT_WINDOW_RESIZED:
             LayoutForSize();
             invalidate();
@@ -569,6 +580,16 @@ FontPickerPanel* g_fontPanel = nullptr;
 
 } // namespace
 
+namespace {
+void close_font_dialog_now()
+{
+    widgets::Widget* w = g_fontDlg;
+    g_fontDlg = nullptr;
+    g_fontPanel = nullptr;
+    if (w) delete w;
+}
+} // namespace
+
 // ---------------------------------------------------------------------------
 // 公开入口
 // ---------------------------------------------------------------------------
@@ -576,7 +597,12 @@ namespace {
 
 void open_font_dialog(FontPickerTarget target)
 {
-    if (g_fontDlg) { g_fontDlg->invalidate(); return; }
+    if (g_fontDlg) {
+        g_fontDlg->show(true);
+        if (g_fontDlg->sdl_window()) SDL_RaiseWindow(g_fontDlg->sdl_window());
+        g_fontDlg->invalidate();
+        return;
+    }
 
     std::vector<std::string> faces = plat::list_font_families();
     s_fontFaces.clear();
@@ -606,6 +632,8 @@ void open_font_dialog(FontPickerTarget target)
     auto* dlg = new FontPickerPanel(nullptr, target);
     g_fontDlg = dlg;
     g_fontPanel = dlg;
+    dlg->set_title(target == FontPickerTarget::Ui ? Tr("dlg.font.ui_title", "选择界面字体")
+                                                  : Tr("dlg.font.title", "选择字体"));
     draw::ApplyAppIcon(dlg);
     const int w = 520, h = 640;
     widgets::Rect bounds;
@@ -615,6 +643,7 @@ void open_font_dialog(FontPickerTarget target)
         dlg->set_rect(widgets::Rect(0, 0, w, h));
     }
     dlg->show(true);
+    if (dlg->sdl_window()) SDL_RaiseWindow(dlg->sdl_window());
     dlg->FocusSearch();
 }
 

@@ -181,6 +181,10 @@ bool dump_window_png(Widget* w, const std::string& utf8_path);
 // 取控件所在顶层窗口当前表面的 RGB24 像素（测试/取证钩子：帧哈希用）。
 bool capture_window_rgb(Widget* w, std::vector<unsigned char>& out, int* pw, int* ph);
 
+// 立即同步绘制该控件所在顶层窗口的一帧（不等主循环下一帧）。
+// 用于「先画后显」的提示窗/弹窗：窗口出现时表面已是本次内容而不是上一次的旧帧。
+void paint_now(Widget* w);
+
 class App {
 public:
     static App& instance();

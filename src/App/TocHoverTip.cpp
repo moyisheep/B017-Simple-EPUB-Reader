@@ -175,7 +175,17 @@ void TocHoverTip::Show(widgets::Widget* owner, const std::wstring& text, const w
     m_win->border = m_border;
     m_win->ink = m_ink;
     m_win->set_rect(widgets::Rect(x, y, w, m_h));
-    if (!m_win->visible()) m_win->show(true);
+    // 先画后显：先同步画一帧，再显示窗口。否则 show 之后要等主循环下一次
+    // paint_top 才画，其间窗口表面还是上一次的旧内容（复用窗）或未初始化的空帧，
+    // 用户会看到「先闪一下其他内容」。
+    m_win->invalidate();
+    widgets::paint_now(m_win);
+    if (!m_win->visible()) {
+        m_win->show(true);
+        // 隐藏态可能还拿不到窗口表面（paint_now 早退）：显示后立刻补画一帧。
+        m_win->invalidate();
+        widgets::paint_now(m_win);
+    }
 #ifdef _WIN32
     // 鼠标穿透：提示带直接盖在原行上，若拦截鼠标会让目录立刻收到 MOUSE_LEAVE、
     // 点击也落在提示窗上，造成闪烁/偶发不显示。穿透后鼠标始终留在目录行内。
