@@ -22,6 +22,11 @@ list(APPEND CORE_BOOK_SOURCES
     src/Book/CbzBook.cpp
     src/Book/CbrBook.cpp
     src/Book/PdfBook.cpp
+    src/Book/PDFLexer.cpp
+    src/Book/PDFFilter.cpp
+    src/Book/PDFXref.cpp
+    src/Book/PDFObjectStream.cpp
+    src/Book/PDFResolver.cpp
     src/Book/CHMBook.cpp
     src/Book/CssCompat.cpp
     src/Book/DjvuBook.cpp

@@ -162,3 +162,11 @@ target_link_libraries(test_pdf_standalone PRIVATE core)
 target_compile_features(test_pdf_standalone PRIVATE cxx_std_17)
 add_test(NAME pdf_standalone COMMAND test_pdf_standalone
          ${CMAKE_CURRENT_SOURCE_DIR}/src/Book ${CMAKE_BINARY_DIR}/testdata-gen)
+
+add_executable(test_pdf_objects tests/unit/test_pdf_objects.cpp)
+target_link_libraries(test_pdf_objects PRIVATE core)
+target_compile_features(test_pdf_objects PRIVATE cxx_std_17)
+target_include_directories(test_pdf_objects PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit)
+add_test(NAME pdf_objects COMMAND test_pdf_objects)
