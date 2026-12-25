@@ -22,6 +22,8 @@
 
 namespace pdfdoc {
 
+class PDFObjectStream;
+
 class PDFSecurityHandler;
 
 class PDFResolver {
@@ -63,7 +65,7 @@ class PDFResolver {
   std::shared_ptr<const PDFValue> parse_at(uint64_t offset);
   std::shared_ptr<const PDFValue> parse_objstm_member(int container, int index);
   bool load_objstm(int container, std::shared_ptr<const std::vector<uint8_t>>& data,
-                   int& n, int& first);
+                   std::shared_ptr<const PDFObjectStream>& table, int& first);
 
   std::shared_ptr<const PDFSource> src_;
   PDFXref xref_;
@@ -75,7 +77,7 @@ class PDFResolver {
   Stats stats_;
   int last_objstm_num_ = -1;
   std::shared_ptr<const std::vector<uint8_t>> last_objstm_data_;
-  int last_objstm_n_ = 0;
+  std::shared_ptr<const PDFObjectStream> last_objstm_table_;  // 已解析的对象流表（避免每成员重解析）
   int last_objstm_first_ = 0;
 };
 

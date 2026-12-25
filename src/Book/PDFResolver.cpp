@@ -94,12 +94,12 @@ std::shared_ptr<const PDFValue> PDFResolver::parse_at(uint64_t offset) {
 }
 
 bool PDFResolver::load_objstm(int container, std::shared_ptr<const std::vector<uint8_t>>& data,
-                              int& n, int& first) {
+                              std::shared_ptr<const PDFObjectStream>& table, int& first) {
     {
         std::lock_guard<std::mutex> lock(mtx_);
-        if (last_objstm_num_ == container && last_objstm_data_) {
+        if (last_objstm_num_ == container && last_objstm_data_ && last_objstm_table_) {
             data = last_objstm_data_;
-            n = last_objstm_n_;
+            table = last_objstm_table_;
             first = last_objstm_first_;
             return true;
         }
@@ -114,29 +114,31 @@ bool PDFResolver::load_objstm(int container, std::shared_ptr<const std::vector<u
     if (!decode_stream(*sp, decoded, &stopped, &err)) return false;
     if (!stopped.empty()) return false;
     auto shared = std::make_shared<const std::vector<uint8_t>>(std::move(decoded));
+    const int first_i = static_cast<int>(fv->i);
+    // 对象流表只解析一次并随解码数据一起缓存（原先每个成员都要重解析整张表）。
+    auto tbl = std::make_shared<PDFObjectStream>();
+    if (!tbl->parse(*shared, static_cast<int>(nv->i), first_i, &err)) return false;
     {
         std::lock_guard<std::mutex> lock(mtx_);
         last_objstm_num_ = container;
         last_objstm_data_ = shared;
-        last_objstm_n_ = static_cast<int>(nv->i);
-        last_objstm_first_ = static_cast<int>(fv->i);
-        n = last_objstm_n_;
-        first = last_objstm_first_;
+        last_objstm_table_ = tbl;
+        last_objstm_first_ = first_i;
     }
     data = shared;
+    table = tbl;
+    first = first_i;
     return true;
 }
 
 std::shared_ptr<const PDFValue> PDFResolver::parse_objstm_member(int container, int index) {
     std::shared_ptr<const std::vector<uint8_t>> data;
-    int n = 0, first = 0;
-    if (!load_objstm(container, data, n, first)) return nullptr;
-    PDFObjectStream os;
-    std::string err;
-    if (!os.parse(*data, n, first, &err)) return nullptr;
+    std::shared_ptr<const PDFObjectStream> table;
+    int first = 0;
+    if (!load_objstm(container, data, table, first)) return nullptr;
     int objnum = 0;
     uint64_t rel = 0;
-    if (!os.at(index, objnum, rel)) return nullptr;
+    if (!table || !table->at(index, objnum, rel)) return nullptr;
     const std::size_t pos = static_cast<std::size_t>(first) + static_cast<std::size_t>(rel);
     if (pos >= data->size()) return nullptr;
     PDFLexer lex(data->data(), data->size(), pos, 0);
