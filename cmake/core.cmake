@@ -31,6 +31,11 @@ list(APPEND CORE_BOOK_SOURCES
     src/Book/PDFOutline.cpp
     src/Book/PDFMetadata.cpp
     src/Book/PDFDocument.cpp
+    src/Book/PDFCMap.cpp
+    src/Book/PDFFont.cpp
+    src/Book/PDFContentLexer.cpp
+    src/Book/PDFContent.cpp
+    src/Book/PDFText.cpp
     src/Book/CHMBook.cpp
     src/Book/CssCompat.cpp
     src/Book/DjvuBook.cpp

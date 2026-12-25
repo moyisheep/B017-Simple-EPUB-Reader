@@ -178,3 +178,11 @@ target_include_directories(test_pdf_doc PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit)
 add_test(NAME pdf_doc COMMAND test_pdf_doc)
+
+add_executable(test_pdf_text tests/unit/test_pdf_text.cpp)
+target_link_libraries(test_pdf_text PRIVATE core)
+target_compile_features(test_pdf_text PRIVATE cxx_std_17)
+target_include_directories(test_pdf_text PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit)
+add_test(NAME pdf_text COMMAND test_pdf_text)

@@ -15,6 +15,8 @@
 
 namespace pdfdoc {
 
+struct PDFDisplayList;
+
 // 最小字节源：宿主把 bookutil::RandomAccessFile 之类包一层即可；库内不读文件。
 class PDFSource {
  public:
@@ -93,6 +95,11 @@ class PDFDocument {
   std::string format_version() const;
   bool encrypted() const;
   PDFStats stats() const;
+
+  // 页面层（惰性、库内缓存、线程安全只读）
+  std::shared_ptr<const PDFDisplayList> display_list(int page) const;
+  std::string page_text(int page) const;   // UTF-8 text, lines separated by LF
+  bool page_text_lines(int page, std::vector<PDFTextLine>& out) const;
 
  private:
   struct Impl;

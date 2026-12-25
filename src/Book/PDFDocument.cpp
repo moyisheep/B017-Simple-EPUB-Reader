@@ -1,12 +1,18 @@
 #include "PDFDocument.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
+#include <mutex>
+#include <unordered_map>
 
+#include "PDFContent.h"
+#include "PDFDisplayList.h"
 #include "PDFMetadata.h"
 #include "PDFOutline.h"
 #include "PDFPages.h"
 #include "PDFResolver.h"
+#include "PDFText.h"
 #include "PDFXref.h"
 
 namespace pdfdoc {
@@ -24,6 +30,11 @@ struct PDFDocument::Impl {
   std::string version;
   std::string error;
   bool encrypted = false;
+
+  mutable std::mutex dl_mtx;
+  mutable std::unordered_map<int, std::shared_ptr<const PDFDisplayList>> dl_cache;
+  mutable std::atomic<uint64_t> content_interprets{0};
+  mutable std::atomic<uint64_t> page_errors{0};
 };
 
 PDFDocument::PDFDocument(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -120,7 +131,45 @@ PDFStats PDFDocument::stats() const {
         s.objects_parsed = rs.objects_parsed;
         s.streams_decoded = rs.streams_decoded;
     }
+    s.content_interprets = impl_->content_interprets.load();
+    s.page_errors = impl_->page_errors.load();
     return s;
+}
+
+std::shared_ptr<const PDFDisplayList> PDFDocument::display_list(int page) const {
+    if (page < 0 || page >= impl_->page_count || !impl_->resolver) return nullptr;
+    {
+        std::lock_guard<std::mutex> lock(impl_->dl_mtx);
+        auto it = impl_->dl_cache.find(page);
+        if (it != impl_->dl_cache.end()) return it->second;
+    }
+    auto dl = std::make_shared<PDFDisplayList>();
+    PDFContent interp(*impl_->resolver, impl_->pages);
+    std::string err;
+    const bool ok = interp.interpret(page, *dl, &err);
+    if (!ok) impl_->page_errors.fetch_add(1);
+    impl_->content_interprets.fetch_add(1);
+    {
+        std::lock_guard<std::mutex> lock(impl_->dl_mtx);
+        impl_->dl_cache[page] = dl;
+    }
+    return dl;
+}
+
+std::string PDFDocument::page_text(int page) const {
+    auto dl = display_list(page);
+    if (!dl) return {};
+    return pdf_lines_to_text(pdf_extract_text_lines(*dl));
+}
+
+bool PDFDocument::page_text_lines(int page, std::vector<PDFTextLine>& out) const {
+    out.clear();
+    auto dl = display_list(page);
+    if (!dl) return false;
+    const auto lines = pdf_extract_text_lines(*dl);
+    if (lines.empty()) return false;
+    out = pdf_normalize_text_lines(lines, *dl);
+    return true;
 }
 
 }  // namespace pdfdoc

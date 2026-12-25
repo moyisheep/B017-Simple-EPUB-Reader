@@ -1,0 +1,79 @@
+#ifndef PDF_DISPLAY_LIST_H
+#define PDF_DISPLAY_LIST_H
+
+// PDFDisplayList.h —— 内容流解释的产物（页面坐标 pt，y 向上）。
+//
+// 文本层与渲染共用同一份 DisplayList（方案 §5.1/§7.1）：
+//   * PDFTextRun / PDFDisplayGlyph —— 文本抽取（M3）与字形渲染（M4）；
+//   * PDFPathCommand —— 路径/填充/描边/裁剪（M4 渲染）；
+//   * PDFImageDraw —— 图像 XObject（M4 解码后绘制）。
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace pdfdoc {
+
+struct PDFColor {
+  float r = 0, g = 0, b = 0;
+};
+
+struct PDFDisplayGlyph {
+  uint32_t code = 0;          // 原始字符码
+  uint32_t unicode = 0xFFFD;  // 字符码→Unicode（ToUnicode / 回退）
+  uint16_t gid = 0;           // 字形索引（M4）
+  float x = 0, y = 0;         // 字形原点（页面坐标 pt，y 向上）
+  float adv = 0;              // 沿书写方向的步进（页面坐标 pt）
+  float size = 0;             // 字号（pt）
+  float dir_x = 1, dir_y = 0; // 书写方向单位向量（页面坐标）
+};
+
+struct PDFTextRun {
+  int font_id = 0;              // 字体对象号
+  float size = 12.f;            // Tfs
+  float trm[6] = {1, 0, 0, 1, 0, 0};   // 文字渲染矩阵（字形空间→页面）
+  PDFColor fill_color;
+  PDFColor stroke_color;
+  uint8_t render_mode = 0;
+  bool vertical = false;
+  std::vector<PDFDisplayGlyph> glyphs;
+};
+
+struct PDFPathCommand {
+  std::vector<uint8_t> verbs;   // 0 m, 1 l, 2 c, 3 h
+  std::vector<float> pts;       // x,y 对（与 verbs 对应：c 3 对，h 0 对）
+  bool fill = false;
+  bool stroke = false;
+  bool even_odd = false;
+  bool clip = false;
+  bool clip_even_odd = false;
+  float line_width = 1.f;
+  PDFColor fill_color;
+  PDFColor stroke_color;
+};
+
+struct PDFImageDraw {
+  int xobject = 0;              // Image XObject 对象号（0 = 内联图像占位）
+  float ctm[6] = {1, 0, 0, 1, 0, 0};
+};
+
+enum class PDFDrawKind : uint8_t { Text = 0, Path = 1, Image = 2 };
+
+struct PDFDrawItem {
+  PDFDrawKind kind = PDFDrawKind::Text;
+  int index = -1;
+};
+
+struct PDFDisplayList {
+  double width_pt = 612.0;       // CropBox 宽（未旋转）
+  double height_pt = 792.0;
+  int rotate = 0;
+  std::vector<PDFTextRun> runs;
+  std::vector<PDFPathCommand> paths;
+  std::vector<PDFImageDraw> images;
+  std::vector<PDFDrawItem> order;
+};
+
+}  // namespace pdfdoc
+
+#endif  // PDF_DISPLAY_LIST_H
