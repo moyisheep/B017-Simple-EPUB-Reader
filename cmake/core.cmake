@@ -21,7 +21,6 @@ list(APPEND CORE_BOOK_SOURCES
     src/Book/BookFactory.cpp
     src/Book/CbzBook.cpp
     src/Book/CbrBook.cpp
-    src/Book/PdfBook.cpp
     src/Book/PDFLexer.cpp
     src/Book/PDFFilter.cpp
     src/Book/PDFXref.cpp
@@ -55,9 +54,20 @@ list(APPEND CORE_BOOK_SOURCES
     src/Book/PlainText.cpp
 )
 
+# PDF 后端临时开关（M4）：默认仍走 pdfium 动态加载；-DSR_PDF_BACKEND=pdfdoc 切换到自研库。
+set(SR_PDF_BACKEND "pdfium" CACHE STRING "PDF backend: pdfium | pdfdoc")
+if(SR_PDF_BACKEND STREQUAL "pdfdoc")
+    list(APPEND CORE_BOOK_SOURCES src/Book/PdfBookDoc.cpp)
+else()
+    list(APPEND CORE_BOOK_SOURCES src/Book/PdfBook.cpp)
+endif()
+
 add_library(core STATIC
     ${CORE_BOOK_SOURCES}
 )
+if(SR_PDF_BACKEND STREQUAL "pdfdoc")
+    target_compile_definitions(core PUBLIC SR_PDF_BACKEND_DOC=1)
+endif()
 # 崩溃行号（SIMP-68 前置）：Release 也带 PDB。
 if(MSVC)
     target_compile_options(core PRIVATE $<$<CONFIG:Release>:/Zi>)

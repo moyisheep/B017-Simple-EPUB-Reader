@@ -52,6 +52,9 @@ public:
     bool supports_text_search() const override;          // 实际有文本层才可搜
     bool get_page_bgra(int page_1based, int* width, int* height,
                        std::vector<uint8_t>& out_bgra);  // BGRA 位图（诊断/上层自绘）
+    // 页文本行（归一化 [0,1] 左上原点），供划选；pdfdoc 后端提供，pdfium 后端返回 false。
+    bool get_page_text_lines(int page_index,
+                             std::vector<sel::PageTextLine>& out) const override;
 
     // ---- Q1（SIMP-14）：按目标设备像素渲染整页或一条带 ----
     // 输出 RGBA8 straight（stride = width * 4），宽高与 band 均为设备像素。

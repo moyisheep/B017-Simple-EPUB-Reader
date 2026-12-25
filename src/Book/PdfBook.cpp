@@ -1282,6 +1282,13 @@ bool PDFBook::get_page_bgra(int page_1based, int* width, int* height,
 }
 
 
+bool PDFBook::get_page_text_lines(int page_index,
+                                  std::vector<sel::PageTextLine>& out) const {
+    (void)page_index;
+    out.clear();
+    return false;
+}
+
 // 像素面直出（SIMP-14 的解码侧，口径按本仓已落地的 Book::page_rgba 签名）：
 // 绘制不再「渲染成 PNG → stb 解回来」，直接给出 RGBA。target_long_side<=0 时沿用旧
 // PNG 路径的尺寸口径，保证切换这条路径不改变显示分辨率。
