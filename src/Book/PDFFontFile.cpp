@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "PDFFont.h"
@@ -225,6 +226,8 @@ struct PDFFontFile::Impl {
     // FT_Load_Glyph 会改动 face 内部状态；同一文档的字体槽在多线程渲染间共享，
     // 必须在此串行化（库内保证线程安全，不把约定推给宿主）。
     mutable std::mutex glyph_mtx;
+    // 字形轮廓缓存（gid → em 归一后的 PDFPathCommand）：重复渲染同页时省掉 FreeType 加载与分解。
+    mutable std::unordered_map<uint32_t, PDFPathCommand> outline_cache;
 };
 
 PDFFontFile::PDFFontFile() : impl_(new Impl()) {}
@@ -273,16 +276,26 @@ bool PDFFontFile::outline(const PDFFont& font, uint32_t code, PDFPathCommand& ou
     std::lock_guard<std::mutex> lock(impl_->glyph_mtx);
     const uint32_t gid = glyph_index_for(impl_->face, font, code, impl_->fallback);
     if (gid == 0) return false;
+    auto cit = impl_->outline_cache.find(gid);
+    if (cit != impl_->outline_cache.end()) {
+        out = cit->second;
+        return !out.verbs.empty();
+    }
     if (FT_Load_Glyph(impl_->face, gid, FT_LOAD_NO_SCALE | FT_LOAD_NO_BITMAP) != 0) return false;
     const FT_Outline& ol = impl_->face->glyph->outline;
     if (ol.n_points == 0 || ol.n_contours == 0) return false;
-    DecomposeCtx ctx{&out, 1.f / static_cast<float>(impl_->upem), 0, 0, false};
+    PDFPathCommand built;
+    DecomposeCtx ctx{&built, 1.f / static_cast<float>(impl_->upem), 0, 0, false};
     FT_Outline_Funcs funcs{};
     funcs.move_to = cb_move_to;
     funcs.line_to = cb_line_to;
     funcs.conic_to = cb_conic_to;
     funcs.cubic_to = cb_cubic_to;
     if (FT_Outline_Decompose(const_cast<FT_Outline*>(&ol), &funcs, &ctx) != 0) return false;
+    if (built.verbs.empty()) return false;
+    if (impl_->outline_cache.size() >= 4096) impl_->outline_cache.clear();  // 简单封顶
+    impl_->outline_cache.emplace(gid, built);
+    out = std::move(built);
     return !out.verbs.empty();
 }
 
