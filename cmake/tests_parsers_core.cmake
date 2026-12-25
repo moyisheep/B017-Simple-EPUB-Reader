@@ -143,3 +143,22 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll")
 endif()
 add_test(NAME pdf_pixel_path COMMAND test_pdf_pixel_path
          WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+
+# ---------------------------------------------------------------------------
+# SIMP-122：自研 PDF 解析库（namespace pdfdoc，src/Book/PDF*.h/.cpp）
+#   pdf_base        —— M0 基座：PDFCache 字节上限 LRU + 夹具生成器自检
+#   pdf_standalone  —— 库可独立抽出：静态扫描不得依赖项目内模块/全局配置
+# ---------------------------------------------------------------------------
+add_executable(test_pdf_base tests/unit/test_pdf_base.cpp)
+target_link_libraries(test_pdf_base PRIVATE core)
+target_compile_features(test_pdf_base PRIVATE cxx_std_17)
+target_include_directories(test_pdf_base PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit)
+add_test(NAME pdf_base COMMAND test_pdf_base ${SR_TESTDATA_DIR} ${CMAKE_BINARY_DIR}/testdata-gen)
+
+add_executable(test_pdf_standalone tests/unit/test_pdf_standalone.cpp)
+target_link_libraries(test_pdf_standalone PRIVATE core)
+target_compile_features(test_pdf_standalone PRIVATE cxx_std_17)
+add_test(NAME pdf_standalone COMMAND test_pdf_standalone
+         ${CMAKE_CURRENT_SOURCE_DIR}/src/Book ${CMAKE_BINARY_DIR}/testdata-gen)
