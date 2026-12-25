@@ -1,5 +1,6 @@
 // TabStripView.cpp —— 自绘标签条（见 TabStripView.height）。
 #include "TabStripView.h"
+#include "../Widgets/ScreenCoords.h"
 
 namespace {
 
@@ -167,10 +168,9 @@ void TabStripView::OnRight(const widgets::Point& p)
             screen.y += q->rect().y;
         }
         if (SDL_Window* w = sdl_window()) {
-            int wx = 0, wy = 0;
-            SDL_GetWindowPosition(w, &wx, &wy);
-            screen.x += wx;
-            screen.y += wy;
+            const widgets::Point wp = widgets::window_position_dip(w);
+            screen.x += wp.x;
+            screen.y += wp.y;
         }
         OnContextMenu(tab, screen);
     }

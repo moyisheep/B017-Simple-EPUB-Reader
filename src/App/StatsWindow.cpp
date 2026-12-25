@@ -19,6 +19,7 @@
 #include "../Core/Lang.h"
 #include "../Core/Theme.h"
 #include "../Platform/Platform.h"   // plat::ui_scale_factor：离屏导出按设备像素分配位图
+#include "../Widgets/ScreenCoords.h"
 
 
 #include <algorithm>
@@ -211,9 +212,8 @@ void open(int page)
                                widgets::kTopLevel | widgets::kWantChars);
     g_win->set_title(title);
     draw::ApplyAppIcon(g_win);
-    SDL_Rect bounds{};
-    const SDL_DisplayID disp = SDL_GetPrimaryDisplay();
-    if (disp != 0 && SDL_GetDisplayUsableBounds(disp, &bounds))
+    widgets::Rect bounds;
+    if (widgets::display_usable_bounds_dip(SDL_GetPrimaryDisplay(), &bounds))
         g_win->set_position(bounds.x + (bounds.w - 1000) / 2, bounds.y + (bounds.h - 740) / 2);
     g_panel = new StatsPanel(g_win, page);
     g_panel->set_rect(widgets::Rect(0, 0, 1000, 740));

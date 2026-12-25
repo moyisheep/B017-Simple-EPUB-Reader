@@ -36,9 +36,9 @@ void set_scale_of(Widget* w, double s);
 void drop_canvas(Widget* w);
 void mark_dirty_all(Widget* w);
 
-// 主窗当前渲染倍率（无窗口返回 0）；把倍率应用到全部顶层并重画。
+// 主窗当前渲染倍率（无窗口返回 0）；按当前生效倍率重设全部顶层窗口的像素尺寸并重画。
 double primary_scale();
-void rescale_tops(double scale);
+void rescale_tops();
 
 // 抓顶层窗口表面的 RGBA32 像素（已锁表面并转换格式）。
 bool grab_surface_rgba(SDL_Window* window, std::vector<unsigned char>& rgba, int* pw, int* ph);

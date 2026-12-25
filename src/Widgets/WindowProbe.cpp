@@ -2,6 +2,7 @@
 //
 // 走的是同一条命中测试 + 事件投递链路（sdlui_dispatch_event），只省掉真实鼠标那层。
 #include "Detail.h"
+#include "ScreenCoords.h"
 #include "../Platform/Platform.h"
 
 #include <SDL3/SDL.h>
@@ -15,17 +16,21 @@ static Uint32 g_probe_window_id = 0;
 
 static void probe_mouse(Uint32 type, float x, float y, Uint8 button, Uint8 clicks, Uint32 state)
 {
+    // 探针入参是 DIP；sdlui_dispatch_event 按 SDL 原始事件口径把像素折回 DIP，
+    // 所以这里先乘回该窗口的倍率。
+    SDL_Window* win = g_probe_window_id ? SDL_GetWindowFromID(g_probe_window_id) : nullptr;
+    const double sc = widgets::window_dip_scale(win);
     SDL_Event ev{};
     ev.type = type;
     if (type == SDL_EVENT_MOUSE_MOTION) ev.motion.windowID = g_probe_window_id;
     else if (type == SDL_EVENT_MOUSE_BUTTON_DOWN || type == SDL_EVENT_MOUSE_BUTTON_UP) ev.button.windowID = g_probe_window_id;
     if (type == SDL_EVENT_MOUSE_MOTION) {
-        ev.motion.x = x;
-        ev.motion.y = y;
+        ev.motion.x = static_cast<float>(x * sc);
+        ev.motion.y = static_cast<float>(y * sc);
         ev.motion.state = state;
     } else {
-        ev.button.x = x;
-        ev.button.y = y;
+        ev.button.x = static_cast<float>(x * sc);
+        ev.button.y = static_cast<float>(y * sc);
         ev.button.button = button;
         ev.button.clicks = clicks;
         ev.button.down = (type == SDL_EVENT_MOUSE_BUTTON_DOWN);
@@ -99,8 +104,11 @@ std::string window_probe_state()
         return buf;
     }
     const Uint32 flags = SDL_GetWindowFlags(w);
-    int ww = 0, wh = 0;
-    SDL_GetWindowSize(w, &ww, &wh);
+    int pw = 0, ph = 0;
+    SDL_GetWindowSizeInPixels(w, &pw, &ph);
+    const double sc = widgets::window_dip_scale(w);
+    const int ww = std::max(1, static_cast<int>(std::lround(pw / sc)));
+    const int wh = std::max(1, static_cast<int>(std::lround(ph / sc)));
     const int fs = (flags & SDL_WINDOW_FULLSCREEN) ? 1 : 0;
     char buf[192];
     std::snprintf(buf, sizeof buf, "flags=0x%08X tops=%d client=%dx%d dpi=%.2f fs=%d",

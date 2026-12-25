@@ -1,5 +1,6 @@
 // TocHoverTip.cpp —— 目录悬浮全名提示（单行横向延伸出目录栏）。
 #include "TocHoverTip.h"
+#include "../Widgets/ScreenCoords.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -123,10 +124,10 @@ void TocHoverTip::Show(widgets::Widget* owner, const std::wstring& text, const w
     m_minW = minWidth;
     // 宽度 = 完整标题实测墨迹宽 + 左右各 8px；下限是目录栏行宽（短标题也不许比行短），
     // 上限是「屏宽 − 16px」：一屏装不下的标题**收口 + 尾部省略号**，绝不把结尾甩到屏幕外。
-    SDL_Rect bounds{};
-    const SDL_Point pt{anchor.x, anchor.y};
-    const SDL_DisplayID disp = SDL_GetDisplayForPoint(&pt);
-    const bool have_screen = disp != 0 && SDL_GetDisplayBounds(disp, &bounds);
+    widgets::Rect bounds;
+    SDL_Window* owin = owner ? owner->sdl_window() : nullptr;
+    const SDL_DisplayID disp = owin ? SDL_GetDisplayForWindow(owin) : SDL_GetPrimaryDisplay();
+    const bool have_screen = widgets::display_bounds_dip(disp, &bounds);
     // 左缘恒固定在 anchor.x - kPadX（文字与行内逐像素对齐、绝不左移），
     // 可用宽度 = 从该左缘到屏幕右缘（留 8px）的距离。
     const int maxW = have_screen && bounds.w > 0

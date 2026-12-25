@@ -2,6 +2,7 @@
 #include "ScrollBar.h"
 
 #include "../Core/Theme.h"
+#include "../Widgets/ScreenCoords.h"
 #include "ScrollBarPaint.h"
 
 #include <algorithm>
@@ -53,10 +54,9 @@ widgets::Point widget_screen_origin(widgets::Widget* w)
     }
     if (w) {
         if (SDL_Window* win = w->sdl_window()) {
-            int wx = 0, wy = 0;
-            SDL_GetWindowPosition(win, &wx, &wy);
-            x += wx;
-            y += wy;
+            const widgets::Point wp = widgets::window_position_dip(win);
+            x += wp.x;
+            y += wp.y;
         }
     }
     return widgets::Point(x, y);
@@ -573,10 +573,10 @@ std::string ScrollBar::probe_hover(int y, const std::string& pngPath)
     if (!pngPath.empty() && m_hint && m_hint->sdl_window()) {
         SDL_Surface* s = SDL_GetWindowSurface(m_hint->sdl_window());
         const widgets::Size hs = m_hint->client_size();
-        if (s && hs.x > 0 && hs.y > 0) {
-            widgets::Image img(hs.x, hs.y);
-            if (img.ok() && SDL_ConvertPixels(hs.x, hs.y, s->format, s->pixels, s->pitch,
-                                              SDL_PIXELFORMAT_RGBA32, img.data(), hs.x * 4)) {
+        if (s && s->w > 0 && s->h > 0) {
+            widgets::Image img(s->w, s->h);
+            if (img.ok() && SDL_ConvertPixels(s->w, s->h, s->format, s->pixels, s->pitch,
+                                              SDL_PIXELFORMAT_RGBA32, img.data(), s->w * 4)) {
                 img.save_png(pngPath);
             }
         }

@@ -5,6 +5,7 @@
 #include "Cursor.h"
 #include "../Platform/StatsFormat.h"
 #include "../Platform/Platform.h"   // plat::ui_scale_factor：截图按设备像素分配位图
+#include "../Widgets/ScreenCoords.h"
 #include "../Core/DurationFormat.h"   // C26：时长格式化唯一实现（首页/状态栏总时长）
 #include "FlowPlan.h"
 #include "../Book/ReadingRecorder.h"   // S1：坏库归档记录（进程级）
@@ -60,12 +61,10 @@
 
 namespace {
 
-// 全局鼠标位置（屏幕坐标），替原来的 wxGetMousePosition()。
+// 全局鼠标位置（屏幕坐标 DIP），替原来的 wxGetMousePosition()。
 widgets::Point current_mouse_pos()
 {
-    float gx = 0.0f, gy = 0.0f;
-    SDL_GetGlobalMouseState(&gx, &gy);
-    return widgets::Point(static_cast<int>(gx), static_cast<int>(gy));
+    return widgets::global_mouse_dip();
 }
 
 } // namespace

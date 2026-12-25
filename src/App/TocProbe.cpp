@@ -5,6 +5,7 @@
 #include "DesignMetrics.h"
 #include "../Core/Theme.h"
 #include "../Widgets/Widgets.h"
+#include "../Widgets/ScreenCoords.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -152,11 +153,11 @@ bool TocListView::SaveHoverProbe(const std::string& path, std::string* diag)
     const bool sizeOk = m_tip.RequestedW() == sr.width && m_tip.FrameClientW() == sr.width;
     widgets::Rect screenRect(0, 0, 0, 0);
     {
-        SDL_Rect bounds{};
-        const SDL_Point pt{sr.x, sr.y};
-        const SDL_DisplayID disp = SDL_GetDisplayForPoint(&pt);
-        if (disp != 0 && SDL_GetDisplayBounds(disp, &bounds))
-            screenRect = widgets::Rect(bounds.x, bounds.y, bounds.w, bounds.h);
+        widgets::Rect bounds;
+        SDL_Window* win = sdl_window();
+        const SDL_DisplayID disp = win ? SDL_GetDisplayForWindow(win) : SDL_GetPrimaryDisplay();
+        if (widgets::display_bounds_dip(disp, &bounds))
+            screenRect = bounds;
     }
     const int screenMaxW = screenRect.width > 0 ? screenRect.width - 16 : sr.width;
     const bool widthLimOk = sr.width <= screenMaxW;

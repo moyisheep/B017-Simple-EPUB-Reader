@@ -15,6 +15,7 @@
 
 #include "../Widgets/Widgets.h"
 #include "../Widgets/DpiHelper.h"
+#include "../Widgets/ScreenCoords.h"
 #include "../Platform/Platform.h"
 
 #include "../Book/Book.h"
@@ -35,8 +36,7 @@ inline widgets::Point client_to_screen(widgets::Widget* w, widgets::Point p)
     for (widgets::Widget* q = w; q && q->parent(); q = q->parent()) { ax += q->rect().x; ay += q->rect().y; }
     if (w) {
         if (SDL_Window* win = w->sdl_window()) {
-            SDL_Point wp{0, 0};
-            SDL_GetWindowPosition(win, &wp.x, &wp.y);
+            const widgets::Point wp = widgets::window_position_dip(win);
             ax += wp.x;
             ay += wp.y;
         }

@@ -20,6 +20,7 @@
 #include "ThemeManager.h"
 #include "Draw.h"
 #include "WxPortableHost.h"
+#include "../Widgets/ScreenCoords.h"
 #include "../Core/Lang.h"
 #include "../Core/Theme.h"
 #include "../Platform/Platform.h"
@@ -2173,9 +2174,8 @@ void open(int page)
                                   widgets::kTopLevel | widgets::kWantChars);
     g_win->set_title(title);
     draw::ApplyAppIcon(g_win);
-    SDL_Rect bounds{};
-    const SDL_DisplayID disp = SDL_GetPrimaryDisplay();
-    if (disp != 0 && SDL_GetDisplayUsableBounds(disp, &bounds))
+    widgets::Rect bounds;
+    if (widgets::display_usable_bounds_dip(SDL_GetPrimaryDisplay(), &bounds))
         g_win->set_position(bounds.x + (bounds.w - 880) / 2, bounds.y + (bounds.h - 700) / 2);
     g_panel = new SettingsPanel(g_win, page);
     g_panel->set_rect(widgets::Rect(0, 0, 880, 700));

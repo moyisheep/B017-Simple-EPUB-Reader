@@ -9,6 +9,7 @@
 
 #include "../Core/Theme.h"
 #include "../Platform/Platform.h"
+#include "../Widgets/ScreenCoords.h"
 
 #include <algorithm>
 #include <cctype>
@@ -292,10 +293,9 @@ private:
     widgets::Rect Place(const widgets::Rect& anchorScreen, bool placeRight)
     {
         widgets::Rect work(0, 0, 1280, 800);
-        SDL_Rect bounds{};
-        const SDL_DisplayID disp = SDL_GetPrimaryDisplay();
-        if (disp != 0 && SDL_GetDisplayUsableBounds(disp, &bounds))
-            work = widgets::Rect(bounds.x, bounds.y, bounds.w, bounds.h);
+        widgets::Rect bounds;
+        if (widgets::display_usable_bounds_dip(SDL_GetPrimaryDisplay(), &bounds))
+            work = bounds;
         const int margin = dip(4);
         int w = m_width;
         const int maxW = std::min(dip(420), work.width - margin * 2);
@@ -995,10 +995,9 @@ void MenuBar::OpenMenu(int index)
     m_open = index;
     widgets::Point barOrigin(rect().x, rect().y);
     if (SDL_Window* w = sdl_window()) {
-        int wx = 0, wy = 0;
-        SDL_GetWindowPosition(w, &wx, &wy);
-        barOrigin.x += wx;
-        barOrigin.y += wy;
+        const widgets::Point wp = widgets::window_position_dip(w);
+        barOrigin.x += wp.x;
+        barOrigin.y += wp.y;
     }
     const Entry& e = m_entries[static_cast<size_t>(index)];
     const widgets::Rect anchor(barOrigin.x + e.rect.x, barOrigin.y, e.rect.width, rect().height);

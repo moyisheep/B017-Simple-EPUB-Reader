@@ -7,6 +7,7 @@
 #include "Detail.h"
 #include "Widgets.h"
 #include "SoftCanvas.h"
+#include "ScreenCoords.h"
 
 #include "../Platform/Platform.h"
 
@@ -52,12 +53,9 @@ static void refresh_window_surface(Widget* t)
     if (!im->window) return;
     SDL_Surface* s = SDL_GetWindowSurface(im->window);
     if (s) im->surface = s;
-    int ww = 0, wh = 0;
-    SDL_GetWindowSize(im->window, &ww, &wh);
-    // Widget 坐标（rect/client_size/鼠标）一律是窗口坐标 DIP，物理像素映射只能取
-    // 表面像素宽 / 窗口宽，不能用显式 ui_scale 顶替，否则画布与表面错位留黑边。
-    double sc = im->scale;
-    if (im->surface && ww > 0) sc = static_cast<double>(im->surface->w) / ww;
+    // Widget 坐标（rect/client_size/鼠标）一律是 DIP；画布倍率 = 物理像素 / DIP，
+    // 只由界面缩放决定（显式 ui_scale 优先，否则窗口所在显示器缩放）。
+    const double sc = window_dip_scale(im->window);
     const bool scaleChanged = std::abs(sc - im->scale) > 1e-4;
     if (sc > 0.1) im->scale = sc;
     if (im->surface && (im->surface->w != im->surf_w || im->surface->h != im->surf_h ||
@@ -164,12 +162,19 @@ double primary_scale()
     return 0.0;
 }
 
-void rescale_tops(double scale)
+void rescale_tops()
 {
-    const double eff = scale > 0.0 ? scale : 1.0;
     for (Widget* t : runtime().tops) {
         auto* im = impl_of(t);
-        im->scale = eff;
+        const double sc = im->window ? window_dip_scale(im->window) : 1.0;
+        im->scale = sc;
+        if (im->window) {
+            int pw = 0, ph = 0;
+            SDL_GetWindowSizeInPixels(im->window, &pw, &ph);
+            const int nw = std::max(1, static_cast<int>(std::lround(t->rect().w * sc)));
+            const int nh = std::max(1, static_cast<int>(std::lround(t->rect().h * sc)));
+            if (nw != pw || nh != ph) SDL_SetWindowSize(im->window, nw, nh);
+        }
         refresh_window_surface(t);
         im->canvas.reset();
         im->dirty.clear();
@@ -281,12 +286,17 @@ void Widget::set_rect(Rect r)
     rect_ = r;
     if (!parent_ && !s_from_sdl) {
         if (SDL_Window* win = impl_of(this)->window) {
+            const double sc = window_dip_scale(win);
             int cx = 0, cy = 0;
             SDL_GetWindowPosition(win, &cx, &cy);
-            if (cx != r.x || cy != r.y) SDL_SetWindowPosition(win, r.x, r.y);
+            const int tx = static_cast<int>(std::lround(r.x * sc));
+            const int ty = static_cast<int>(std::lround(r.y * sc));
+            if (cx != tx || cy != ty) SDL_SetWindowPosition(win, tx, ty);
             int cw = 0, ch = 0;
-            SDL_GetWindowSize(win, &cw, &ch);
-            if (cw != r.w || ch != r.h) SDL_SetWindowSize(win, r.w, r.h);
+            SDL_GetWindowSizeInPixels(win, &cw, &ch);
+            const int tw = std::max(1, static_cast<int>(std::lround(r.w * sc)));
+            const int th = std::max(1, static_cast<int>(std::lround(r.h * sc)));
+            if (cw != tw || ch != th) SDL_SetWindowSize(win, tw, th);
         }
     }
     invalidate();
@@ -305,14 +315,24 @@ bool Widget::show(bool visible)
             // 必须用 WithProperties 一次性原子指定 HIDDEN + BORDERLESS + 非激活：
             // 旧的 SDL_CreateWindow 会先以默认 WS_OVERLAPPED 可见态建窗（带蓝标题栏 X），
             // 再补样式/移位，DWM 会短暂画出系统标题栏；show 还会抢走主窗激活让标题栏闪。
+            // SDL3 的窗口尺寸/位置是物理像素（Windows 上 125% 不替我们乘倍率），
+            // 布局 rect_ 是 DIP：建窗时按当前倍率折算成像素。
+            const double sc = window_dip_scale(nullptr);
+            im->scale = sc;
+            const int dw = rect_.w > 0 ? rect_.w : 960;
+            const int dh = rect_.h > 0 ? rect_.h : 640;
             SDL_PropertiesID props = SDL_CreateProperties();
             SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, true);
             SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING,
                                   im->title.empty() ? "SimpleReader" : im->title.c_str());
-            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, rect_.w > 0 ? rect_.w : 960);
-            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, rect_.h > 0 ? rect_.h : 640);
-            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, rect_.x);
-            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, rect_.y);
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER,
+                                  std::max(1, static_cast<int>(std::lround(dw * sc))));
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER,
+                                  std::max(1, static_cast<int>(std::lround(dh * sc))));
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER,
+                                  static_cast<int>(std::lround(rect_.x * sc)));
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER,
+                                  static_cast<int>(std::lround(rect_.y * sc)));
             SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, true);
             SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_BORDERLESS_BOOLEAN,
                                    (flags_ & kBorderNone) != 0);
@@ -325,7 +345,9 @@ bool Widget::show(bool visible)
             im->window = SDL_CreateWindowWithProperties(props);
             SDL_DestroyProperties(props);
             if (im->window)
-                SDL_SetWindowPosition(im->window, rect_.x, rect_.y);
+                SDL_SetWindowPosition(im->window,
+                                      static_cast<int>(std::lround(rect_.x * sc)),
+                                      static_cast<int>(std::lround(rect_.y * sc)));
             if (im->window) {
                 im->surface = SDL_GetWindowSurface(im->window);
                 im->surf_w = im->surface ? im->surface->w : 0;
@@ -502,8 +524,35 @@ static Widget* top_for_window_id(Uint32 wid)
 }
 
 // 事件分发入口（Core 的 SDL_PollEvent 循环调用）
-bool sdlui_dispatch_event(const SDL_Event& e)
+bool sdlui_dispatch_event(const SDL_Event& raw)
 {
+    // SDL 鼠标坐标是窗口物理像素；本层的命中测试与控件事件一律 DIP。
+    SDL_Event scaled_storage;
+    const SDL_Event* src = &raw;
+    if (raw.type == SDL_EVENT_MOUSE_MOTION || raw.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+        raw.type == SDL_EVENT_MOUSE_BUTTON_UP || raw.type == SDL_EVENT_MOUSE_WHEEL) {
+        scaled_storage = raw;
+        Uint32 wid = 0;
+        if (raw.type == SDL_EVENT_MOUSE_MOTION) wid = raw.motion.windowID;
+        else if (raw.type == SDL_EVENT_MOUSE_WHEEL) wid = raw.wheel.windowID;
+        else wid = raw.button.windowID;
+        const double sc = window_dip_scale(wid ? SDL_GetWindowFromID(wid) : nullptr);
+        if (sc > 0.1) {
+            SDL_Event& ce = scaled_storage;
+            if (raw.type == SDL_EVENT_MOUSE_MOTION) {
+                ce.motion.x = static_cast<float>(raw.motion.x / sc);
+                ce.motion.y = static_cast<float>(raw.motion.y / sc);
+            } else if (raw.type == SDL_EVENT_MOUSE_WHEEL) {
+                ce.wheel.mouse_x = static_cast<float>(raw.wheel.mouse_x / sc);
+                ce.wheel.mouse_y = static_cast<float>(raw.wheel.mouse_y / sc);
+            } else {
+                ce.button.x = static_cast<float>(raw.button.x / sc);
+                ce.button.y = static_cast<float>(raw.button.y / sc);
+            }
+        }
+        src = &scaled_storage;
+    }
+    const SDL_Event& e = *src;
     switch (e.type) {
     case SDL_EVENT_MOUSE_MOTION:
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -576,29 +625,40 @@ bool sdlui_dispatch_event(const SDL_Event& e)
         }
         return handled;
     }
+    case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+    case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
     case SDL_EVENT_WINDOW_RESIZED:
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
     case SDL_EVENT_WINDOW_MAXIMIZED:
     case SDL_EVENT_WINDOW_RESTORED: {
-        // 顶层窗口尺寸变了：同步表面与画布后再回写 rect，并触发 on_resize 重排重绘。
+        // 顶层窗口尺寸/所在显示器变了：同步表面与画布后再回写 rect，并触发 on_resize 重排重绘。
         Widget* t = top_for_window_id(e.window.windowID);
         if (!t) return false;
         auto* im = impl_of(t);
         if (im->window) {
             refresh_window_surface(t);
-            int ww = 0, wh = 0;
-            SDL_GetWindowSize(im->window, &ww, &wh);
-            s_from_sdl = true;
-            t->set_rect(Rect(t->rect().x, t->rect().y, ww, wh));
-            s_from_sdl = false;
+            int pw = 0, ph = 0;
+            SDL_GetWindowSizeInPixels(im->window, &pw, &ph);
+            if (pw > 0 && ph > 0) {
+                const double sc = im->scale > 0.1 ? im->scale : 1.0;
+                const int wd = std::max(1, static_cast<int>(std::lround(pw / sc)));
+                const int hd = std::max(1, static_cast<int>(std::lround(ph / sc)));
+                s_from_sdl = true;
+                t->set_rect(Rect(t->rect().x, t->rect().y, wd, hd));
+                s_from_sdl = false;
+            }
         }
         return detail::deliver_event(t, e);
     }
     case SDL_EVENT_WINDOW_MOVED: {
         Widget* t = top_for_window_id(e.window.windowID);
         if (!t) return false;
+        auto* im = impl_of(t);
+        const double sc = im->window ? window_dip_scale(im->window) : 1.0;
         s_from_sdl = true;
-        t->set_rect(Rect(e.window.data1, e.window.data2, t->rect().w, t->rect().h));
+        t->set_rect(Rect(static_cast<int>(std::lround(e.window.data1 / sc)),
+                         static_cast<int>(std::lround(e.window.data2 / sc)),
+                         t->rect().w, t->rect().h));
         s_from_sdl = false;
         return true;
     }

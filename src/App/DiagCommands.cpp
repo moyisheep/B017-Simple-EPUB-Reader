@@ -18,6 +18,7 @@
 
 #include "../Book/TextUtil.h"   // bookutil::os_path：UTF-8 路径 → 平台路径
 #include "../Core/Theme.h"
+#include "../Widgets/ScreenCoords.h"
 
 #include <algorithm>
 #include <cctype>
@@ -240,6 +241,7 @@ Reply cmd_input_click(const std::vector<std::string>& args)
     if (!win) return Reply::error("input.click 画布没有 SDL 窗口");
     const widgets::Rect cr = g_host.canvas->rect();
     const SDL_WindowID wid = SDL_GetWindowID(win);
+    const double sc = widgets::window_dip_scale(win);
     SDL_Event ev{};
     ev.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
     ev.button.timestamp = SDL_GetTicksNS();
@@ -247,8 +249,8 @@ Reply cmd_input_click(const std::vector<std::string>& args)
     ev.button.button = SDL_BUTTON_LEFT;
     ev.button.down = true;
     ev.button.clicks = 1;
-    ev.button.x = static_cast<float>(cr.x + x);
-    ev.button.y = static_cast<float>(cr.y + y);
+    ev.button.x = static_cast<float>((cr.x + x) * sc);
+    ev.button.y = static_cast<float>((cr.y + y) * sc);
     SDL_PushEvent(&ev);
     pump_events();
     SDL_Event up{};
@@ -258,8 +260,8 @@ Reply cmd_input_click(const std::vector<std::string>& args)
     up.button.button = SDL_BUTTON_LEFT;
     up.button.down = false;
     up.button.clicks = 1;
-    up.button.x = static_cast<float>(cr.x + x);
-    up.button.y = static_cast<float>(cr.y + y);
+    up.button.x = static_cast<float>((cr.x + x) * sc);
+    up.button.y = static_cast<float>((cr.y + y) * sc);
     SDL_PushEvent(&up);
     pump_events();
     if (g_host.active) scroll_trace_record(3, static_cast<float>(g_host.active->scroll_y), x, y);

@@ -3,11 +3,13 @@
 // 口径：显式倍率（设置页「界面缩放」）优先；否则取主窗当前用的倍率
 // （窗口表面像素 / 布局 DIP）；都没有窗口时退到主显示器 content scale。
 #include "Detail.h"
+#include "ScreenCoords.h"
 #include "../Platform/Platform.h"
 
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cmath>
 
 #ifdef _WIN32
 // DPI 感知：Windows 默认对未声明 DPI-aware 的进程虚报 100%。
@@ -69,7 +71,80 @@ double ui_scale_factor()
 void apply_ui_scale(double scale)
 {
     set_ui_scale(scale);
-    widgets::detail::rescale_tops(ui_scale_factor());
+    widgets::detail::rescale_tops();
 }
 
 }  // namespace plat
+
+namespace widgets {
+
+namespace {
+
+double pick_dip_scale(float display_scale)
+{
+    const double ex = plat::ui_scale();
+    if (ex > 0.0) return ex;
+    return display_scale > 0.1f ? static_cast<double>(display_scale) : 1.0;
+}
+
+}  // namespace
+
+double display_dip_scale(SDL_DisplayID disp)
+{
+    if (!disp) disp = SDL_GetPrimaryDisplay();
+    const float s = disp ? SDL_GetDisplayContentScale(disp) : 0.0f;
+    return pick_dip_scale(s);
+}
+
+double window_dip_scale(SDL_Window* win)
+{
+    if (!win) return display_dip_scale(SDL_GetPrimaryDisplay());
+    float s = SDL_GetWindowDisplayScale(win);
+    if (!(s > 0.1f)) {
+        const SDL_DisplayID d = SDL_GetDisplayForWindow(win);
+        s = d ? SDL_GetDisplayContentScale(d) : 0.0f;
+    }
+    return pick_dip_scale(s);
+}
+
+Point window_position_dip(SDL_Window* win)
+{
+    int x = 0, y = 0;
+    if (win) SDL_GetWindowPosition(win, &x, &y);
+    const double s = window_dip_scale(win);
+    return Point(static_cast<int>(std::lround(x / s)), static_cast<int>(std::lround(y / s)));
+}
+
+bool display_usable_bounds_dip(SDL_DisplayID disp, Rect* out)
+{
+    if (!disp) disp = SDL_GetPrimaryDisplay();
+    SDL_Rect b{};
+    if (!disp || !out || !SDL_GetDisplayUsableBounds(disp, &b)) return false;
+    const double s = display_dip_scale(disp);
+    *out = Rect(static_cast<int>(std::lround(b.x / s)), static_cast<int>(std::lround(b.y / s)),
+                static_cast<int>(std::lround(b.w / s)), static_cast<int>(std::lround(b.h / s)));
+    return true;
+}
+
+bool display_bounds_dip(SDL_DisplayID disp, Rect* out)
+{
+    if (!disp) disp = SDL_GetPrimaryDisplay();
+    SDL_Rect b{};
+    if (!disp || !out || !SDL_GetDisplayBounds(disp, &b)) return false;
+    const double s = display_dip_scale(disp);
+    *out = Rect(static_cast<int>(std::lround(b.x / s)), static_cast<int>(std::lround(b.y / s)),
+                static_cast<int>(std::lround(b.w / s)), static_cast<int>(std::lround(b.h / s)));
+    return true;
+}
+
+Point global_mouse_dip()
+{
+    float gx = 0.0f, gy = 0.0f;
+    SDL_GetGlobalMouseState(&gx, &gy);
+    const SDL_Point p{static_cast<int>(std::lround(gx)), static_cast<int>(std::lround(gy))};
+    const SDL_DisplayID d = SDL_GetDisplayForPoint(&p);
+    const double s = display_dip_scale(d);
+    return Point(static_cast<int>(std::lround(gx / s)), static_cast<int>(std::lround(gy / s)));
+}
+
+}  // namespace widgets

@@ -4,6 +4,7 @@
 
 #include "../Core/Lang.h"
 #include "../Platform/Platform.h"   // plat::ui_scale_factor：离屏合成按设备像素分配位图
+#include "../Widgets/ScreenCoords.h"
 
 #include <algorithm>
 #include <chrono>
@@ -24,10 +25,9 @@ widgets::Point to_screen(const widgets::Widget* w, widgets::Point p)
     }
     if (w) {
         if (SDL_Window* win = const_cast<SDL_Window*>(w->sdl_window())) {
-            int wx = 0, wy = 0;
-            SDL_GetWindowPosition(win, &wx, &wy);
-            x += wx;
-            y += wy;
+            const widgets::Point wp = widgets::window_position_dip(win);
+            x += wp.x;
+            y += wp.y;
         }
     }
     return widgets::Point(x, y);

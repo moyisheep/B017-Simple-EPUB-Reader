@@ -8,6 +8,7 @@
 #include "../Platform/DebugLog.h"
 
 #include "../Widgets/Widgets.h"
+#include "../Widgets/ScreenCoords.h"
 
 #include <algorithm>
 #include <string>
@@ -178,10 +179,10 @@ bool show(const std::string& note_html_utf8, int screen_x, int screen_y,
     int width = 440;
     int px = screen_x + 12;
     int py = screen_y + 16;
-    SDL_Rect work{0, 0, 1280, 800};
-    const SDL_Point pt{screen_x, screen_y};
-    const SDL_DisplayID disp = SDL_GetDisplayForPoint(&pt);
-    const bool have_work = disp != 0 && SDL_GetDisplayUsableBounds(disp, &work);
+    widgets::Rect work(0, 0, 1280, 800);
+    SDL_Window* pwin = parent->sdl_window();
+    const SDL_DisplayID disp = pwin ? SDL_GetDisplayForWindow(pwin) : SDL_GetPrimaryDisplay();
+    const bool have_work = widgets::display_usable_bounds_dip(disp, &work);
     if (have_work) width = std::clamp(width, 240, std::max(240, work.w - 40));
 
     auto* popup = new NotePopup(wrapper, width, std::move(jump_on));

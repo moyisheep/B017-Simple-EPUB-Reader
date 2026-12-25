@@ -7,6 +7,7 @@
 #include "Draw.h"
 #include "SettingsWindow.h"
 #include "../Platform/Platform.h"   // plat::ui_scale_factor：离屏导出按设备像素分配位图
+#include "../Widgets/ScreenCoords.h"
 
 #include <algorithm>
 #include <cmath>
@@ -568,9 +569,8 @@ void show_font_dialog()
     g_fontPanel = dlg;
     draw::ApplyAppIcon(dlg);
     const int w = 520, h = 640;
-    SDL_Rect bounds{};
-    const SDL_DisplayID disp = SDL_GetPrimaryDisplay();
-    if (disp != 0 && SDL_GetDisplayUsableBounds(disp, &bounds)) {
+    widgets::Rect bounds;
+    if (widgets::display_usable_bounds_dip(SDL_GetPrimaryDisplay(), &bounds)) {
         dlg->set_rect(widgets::Rect(bounds.x + (bounds.w - w) / 2, bounds.y + (bounds.h - h) / 2, w, h));
     } else {
         dlg->set_rect(widgets::Rect(0, 0, w, h));
