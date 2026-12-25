@@ -784,6 +784,14 @@ dlg.prefs.image_dim_darker|Darker
 dlg.prefs.image_dim_dim|Dimmed
 dlg.prefs.image_dim_hint|Dims illustrations, comics and covers in dark themes only (black stays black); light themes are unchanged. Text and formula line art are not affected. Applies immediately.
 dlg.prefs.image_dim_off|Original
+dlg.prefs.section.ui_font|Interface font
+dlg.prefs.ui_font|UI font
+dlg.prefs.ui_font_auto_suffix| (default)
+dlg.prefs.ui_font_hint|Applies to all interface text except the reading text: menu bar, table of contents, status bar, popup menus and the settings page. Windows defaults to Microsoft YaHei UI. Applies immediately.
+dlg.prefs.ui_font_reset|Reset to default
+dlg.prefs.ui_font_system|System default
+dlg.font.ui_caption|Interface font
+dlg.font.ui_hint|Applies to interface text: menu bar, contents, status bar, popup menus and settings
 dlg.prefs.ui_scale|UI scale (DPI)
 dlg.prefs.ui_scale_follow|Follow system
 dlg.prefs.ui_scale_follow_short|System

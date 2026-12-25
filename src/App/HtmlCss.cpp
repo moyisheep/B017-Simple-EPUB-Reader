@@ -168,6 +168,20 @@ bool read_utf8_file(const std::string& path, std::string& out)
     return !out.empty();
 }
 
+// 界面（UI）字体栈（SIMP-123）：设置页「UI 字体」→ 平台默认 → 回退链，再接静态兜底。
+// 与 widget 层（Widgets/Text.cpp）读的是同一份 plat::ui_font_candidates()。
+std::string ui_font_stack()
+{
+    std::string css;
+    for (const std::string& fam : plat::ui_font_candidates()) {
+        if (fam.empty() || fam.find('"') != std::string::npos) continue;
+        css += "\"" + fam + "\",";
+    }
+    css += "\"Segoe UI Variable Text\",\"Segoe UI\",\"Microsoft YaHei UI\",\"Microsoft YaHei\","
+           "\"PingFang SC\",\"Noto Sans CJK SC\",sans-serif";
+    return css;
+}
+
 } // namespace
 
 std::string theme_vars(const theme::ThemeTokens& t)
@@ -194,8 +208,8 @@ std::string theme_vars(const theme::ThemeTokens& t)
     css += "--sr-warning:" + rgb_hex(t.warning) + ";";
     css += "--sr-success:" + rgb_hex(t.success) + ";";
     // 静态字体链（规范 §2 第 5 条）：不随主题变化，但模板要用。
-    css += "--sr-sans:\"Segoe UI Variable Text\",\"Segoe UI\",\"Microsoft YaHei UI\","
-           "\"Microsoft YaHei\",\"PingFang SC\",\"Noto Sans CJK SC\",sans-serif;";
+    // SIMP-123：首部跟随「UI 字体」设置（未设置时 Windows = 微软雅黑 UI）。
+    css += "--sr-sans:" + ui_font_stack() + ";";
     css += "--sr-serif:\"Iowan Old Style\",Georgia,\"Songti SC\",SimSun,"
            "\"Noto Serif CJK SC\",serif;";
     css += "--sr-mono:\"Cascadia Mono\",Consolas,\"DejaVu Sans Mono\",monospace;";
@@ -214,8 +228,14 @@ std::string theme_vars(const theme::ThemeTokens& t)
 std::string base()
 {
     std::string loaded;
-    if (read_utf8_file(ui_dir_file("base.css"), loaded)) return loaded;
-    return kBuiltinBase;
+    std::string out;
+    if (read_utf8_file(ui_dir_file("base.css"), loaded)) out = std::move(loaded);
+    else out = kBuiltinBase;
+    // SIMP-123：界面（UI）字体。base.css 自带的 body 字体声明是静态栈；这里追加
+    // 动态 --sr-sans（设置页「UI 字体」）并让 body 用它 —— 部署目录里的旧 base.css
+    // 不重新部署也能跟着设置走（追加在末尾，同优先级后者胜）。
+    out += "\n:root{--sr-sans:" + ui_font_stack() + ";}\nbody{font-family:var(--sr-sans);}\n";
+    return out;
 }
 
 } // namespace html_css

@@ -163,6 +163,7 @@ void show_book_info_page();   // 书籍特性页（菜单 IDM_PORT_BOOKINFO；�
 void show_shortcut_help_dialog();  // 快捷键帮助展示页（HTML；菜单/偏好页入口）
 void show_custom_theme_dialog();   // 自定义主题编辑页（HTML；色板取色走原生对话框）
 void show_font_dialog();           // 字体选择页（HTML 列表/预览 + 原生搜索框）
+void show_ui_font_dialog();        // SIMP-123：同一对话框，落在「界面字体」目标
 bool dump_font_page_png(const std::string& path_utf8, const std::string& query);  // 冒烟取证
 bool dump_shortcut_help_png(const std::string& path_utf8);  // 冒烟取证：导出帮助页 PNG
 bool dump_custom_theme_png(const std::string& path_utf8);   // 冒烟取证：导出自定义主题页 PNG

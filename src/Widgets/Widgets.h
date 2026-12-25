@@ -133,6 +133,10 @@ protected:
 // ---------------------------------------------------------------------------
 // 画布（软件光栅，目标可为 SDL_Surface 或离屏位图）
 // ---------------------------------------------------------------------------
+// 取证/测试：该字体实际命中的系统族名（UTF-8）。face 为空时按「UI 字体」设置
+// （plat::ui_font_candidates）解析，即界面文字真正用的字面。
+std::string resolved_family(const Font& f);
+
 class Canvas {
 public:
     explicit Canvas(SDL_Surface* target, double scale = 1.0);

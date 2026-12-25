@@ -82,6 +82,10 @@ struct AppSettings {
     // 界面缩放（DPI 倍率）：0 = 跟随系统，其余为 100/125/150/175/200。
     // 只决定「1 CSS px 折多少设备像素」，不参与字号/版心计算（不重排）。
     int ui_scale = 0;
+    // SIMP-123 界面（UI）字体族（[display] ui_font_family）：除正文外的全部界面文字
+    // （菜单栏/目录栏/状态栏/弹出菜单/设置页…）的字体。空串 = 自动：Windows 用
+    // "Microsoft YaHei UI"（微软雅黑 UI），其它平台沿用系统默认。不碰正文字体。
+    std::string ui_font_family;
     // 夜间图片亮度（[display] image_dim）：0 原样 / 1 调暗（0.85）/ 2 更暗（0.75）。
     // 跟随主题：亮色主题下任何档位都不压暗；默认「调暗」。
     int image_dim = 1;

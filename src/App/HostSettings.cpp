@@ -591,6 +591,36 @@ void open_data_dir()
     SDL_OpenURL(url.c_str());
 }
 
+// ---- SIMP-123 界面（UI）字体族 ----
+
+void apply_ui_font()
+{
+    plat::set_ui_font_setting(g_cfg.ui_font_family);
+    // 界面文字按新字体重绘：菜单栏走壳层同步钩子；目录栏/状态栏/画布与订阅了主题的
+    // 窗口（设置页、统计页、看图）各自 invalidate。正文字体与排版不受影响（不重排）。
+    if (g_host.themeChanged) g_host.themeChanged();
+    theme_mgr::notify();
+    apply_status_theme();
+    apply_panel_theme();
+    refresh_view();
+}
+
+void on_settings_ui_font_reset()
+{
+    if (g_cfg.ui_font_family.empty()) return;
+    g_cfg.ui_font_family.clear();
+    apply_ui_font();
+    g_cfg.save_global();
+}
+
+std::string settings_ui_font_label()
+{
+    if (!g_cfg.ui_font_family.empty()) return g_cfg.ui_font_family;
+    const std::string def = plat::ui_font_default();
+    if (def.empty()) return std::string(lang::tr_or("dlg.prefs.ui_font_system", "系统默认"));
+    return def + std::string(lang::tr_or("dlg.prefs.ui_font_auto_suffix", "（默认）"));
+}
+
 // ============================================================
 // SIMP-29 阅读状态根：发布 / 失效 / 书内覆盖层
 // ============================================================

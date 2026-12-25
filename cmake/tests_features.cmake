@@ -176,6 +176,21 @@ target_link_libraries(test_html_css PRIVATE platform)
 target_compile_features(test_html_css PRIVATE cxx_std_17)
 add_test(NAME html_css COMMAND test_html_css)
 
+# SIMP-123：界面（UI）字体设置守护（平台默认 / 候选链 / 回退解析 / widget 默认字面）。
+if(TARGET widgets)
+    add_executable(test_ui_font
+        tests/unit/test_ui_font.cpp)
+    target_include_directories(test_ui_font PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Widgets
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Render
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Platform
+    )
+    target_compile_definitions(test_ui_font PRIVATE SR_RENDER_BACKEND_SDL=1)
+    target_link_libraries(test_ui_font PRIVATE widgets render platform)
+    target_compile_features(test_ui_font PRIVATE cxx_std_17)
+    add_test(NAME ui_font COMMAND test_ui_font)
+endif()
+
 # SIMP-18 S1：统计异步装载的代次作废（快速连开多本时只允许最后一次落地）。
 add_executable(test_stats_load_gate
     tests/unit/test_stats_load_gate.cpp)

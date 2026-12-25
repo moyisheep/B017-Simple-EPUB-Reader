@@ -784,6 +784,21 @@ private:
         AddCheck("displayScrollBar", g_cfg.displayScrollBar,
                  "dlg.prefs.show_scrollbar", "显示滚动条");
 
+        // SIMP-123：界面（UI）字体 —— 除正文外的全部界面文字（菜单栏/目录栏/状态栏/
+        // 弹出菜单/设置页…）。默认 Windows 微软雅黑 UI；选中族写入 g_cfg.ui_font_family。
+        AddSection("dlg.prefs.section.ui_font", "界面字体");
+        {
+            std::vector<std::pair<std::string, std::string>> acts = {
+                { "uifont", Tr("dlg.prefs.choose_family", "选择字体…") } };
+            if (!g_cfg.ui_font_family.empty())
+                acts.push_back({ "uifontreset", Tr("dlg.prefs.ui_font_reset", "恢复默认") });
+            AddKv("dlg.prefs.ui_font", "UI 字体", ui_portable::settings_ui_font_label(),
+                  std::move(acts));
+        }
+        AddHint("dlg.prefs.ui_font_hint",
+                "作用于菜单栏、目录栏、状态栏、弹出菜单与设置页等除正文外的界面文字；"
+                "Windows 默认微软雅黑 UI（Microsoft YaHei UI），改完立即生效。");
+
         AddSection("dlg.prefs.statusbar_items", "状态栏项目");
         static const char* const kItems[] = { "page", "progress", "frame_rate", "render_speed",
             "current", "format", "time", "font_size", "line_height", "doc_width", "zoom", "encoding",
@@ -2038,6 +2053,12 @@ private:
         widgets::Widget* parent = top_level();
         if (action == "font") {
             ui_portable::show_font_dialog();
+            Rebuild();
+        } else if (action == "uifont") {
+            ui_portable::show_ui_font_dialog();
+            Rebuild();
+        } else if (action == "uifontreset") {
+            ui_portable::on_settings_ui_font_reset();
             Rebuild();
         } else if (action == "customtheme") {
             ui_portable::show_custom_theme_dialog();

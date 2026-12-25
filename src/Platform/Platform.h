@@ -40,6 +40,18 @@ std::string utf16_bytes_to_utf8(const unsigned char* data, size_t bytes, bool bi
 // FreeType 读族名，三平台同源（FontEnum.cpp）。
 std::vector<std::string> list_font_families();
 
+// ---------- 界面（UI）字体族（SIMP-123，UiFont.cpp） ----------
+// 作用范围 = 除正文外的全部界面文字（菜单栏/目录栏/状态栏/弹出菜单/设置页…）。
+// 取值为 UTF-8 族名；空串 = 自动：Windows 用 "Microsoft YaHei UI"（微软雅黑 UI），
+// 其它平台沿用系统默认（与改前一致）。
+std::string ui_font_setting();
+void set_ui_font_setting(const std::string& family8);
+// 平台默认族名（自动档）：Windows = "Microsoft YaHei UI"；其它平台空串。
+std::string ui_font_default();
+// 实际查找顺序：设置值（若有）→ 平台默认 → 回退链（Windows：微软雅黑 → Segoe UI →
+// Noto Sans CJK SC）。不含通用族 sans-serif —— 那是候选都缺席时的最后兜底。
+std::vector<std::string> ui_font_candidates();
+
 // ---------- 代码页降级解码（batch14，Book 层 ACP 回退的等价物） ----------
 // ACP（Windows 系统 ANSI 代码页）→ UTF-8：
 //   Windows = MultiByteToWideChar(CP_ACP, 0)（非法字节→系统替换符，不失败）；

@@ -360,6 +360,8 @@ namespace {
         toml::table display;
         display.insert_or_assign("ui_scale", s.ui_scale);
         display.insert_or_assign("image_dim", s.image_dim);
+        // SIMP-123：界面（UI）字体族（空串 = 自动/平台默认）。
+        display.insert_or_assign("ui_font_family", s.ui_font_family);
         doc.insert_or_assign("display", std::move(display));
 
         toml::table window;
@@ -533,6 +535,8 @@ namespace {
 
         // [display] image_dim：夜间图片亮度档位（0 原样 / 1 调暗 / 2 更暗），越界回落默认「调暗」。
         s.image_dim = std::clamp(display["image_dim"].value_or<int>(1), 0, 2);
+        // [display] ui_font_family：界面（UI）字体族；缺键/空串 = 自动（平台默认）。
+        s.ui_font_family = display["ui_font_family"].value_or<std::string>("");
 
         const auto window = doc["window"];
         s.win_x = window["x"].value_or<int>(-1);

@@ -111,6 +111,12 @@ bool on_settings_data_dir(const std::string& dir8);
 void on_settings_bg_image(const std::string& path8);
 void on_settings_reset_keys();
 void open_data_dir();
+// SIMP-123：界面（UI）字体族。apply 把 g_cfg.ui_font_family 推给平台层并让所有
+// 界面窗口按新字体重绘；reset 恢复自动（空串 = Windows 微软雅黑 UI）。
+void apply_ui_font();
+void on_settings_ui_font_reset();
+// 设置页「UI 字体」行的当前值文案（显式选择 → 族名；自动 → 平台默认族名 + 默认标记）。
+std::string settings_ui_font_label();
 // 自定义主题编辑页（HTML；色板取色走原生对话框）。
 void show_custom_theme_dialog();
 
@@ -138,6 +144,9 @@ void open_advanced_settings();
 // B8：字体族选择对话框（wx 中性枚举系统字体族 + 实时预览；选中族写入
 // g_cfg.font_name 并经既有排版通道重排，TOML 持久化）。
 void show_font_dialog();
+// SIMP-123：同一个字体选择对话框的「界面字体」目标（写 g_cfg.ui_font_family，
+// 立即作用于除正文外的界面文字）。
+void show_ui_font_dialog();
 
 // 阅读统计对话框（#6/#7：汇总 + 近 7 日柱状图 + Top10 占比条，wxDC 双平台自绘）。
 void show_stats_dialog(int initialPage = 0);

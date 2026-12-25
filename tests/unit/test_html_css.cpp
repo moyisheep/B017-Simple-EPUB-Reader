@@ -6,6 +6,7 @@
 
 #include "../App/HtmlCss.h"
 #include "../Core/Theme.h"
+#include "../Platform/Platform.h"
 
 #include <cstdio>
 #include <string>
@@ -39,6 +40,18 @@ int main()
     // 1b) 统一 UI 字体栈（无裸 sans-serif；Windows 落到 Segoe UI 系）。
     CHECK(contains(css, "Segoe UI Variable Text"));
     CHECK(!contains(css, "font-family:sans-serif"));
+
+    // 1b-2) SIMP-123：界面（UI）字体设置 —— base() 末尾追加动态 --sr-sans 与 body 规则，
+    //       设置族排在字体栈最前（Windows 默认微软雅黑 UI）。
+    CHECK(contains(css, "body{font-family:var(--sr-sans);}"));
+    {
+        const std::string def = plat::ui_font_default();
+        if (!def.empty()) CHECK(css.find("\"" + def + "\"") != std::string::npos);
+        plat::set_ui_font_setting("Segoe UI");
+        const std::string dyn = html_css::base();
+        CHECK(dyn.find(":root{--sr-sans:\"Segoe UI\"") != std::string::npos);
+        plat::set_ui_font_setting(std::string());
+    }
 
     // 1a) 控件状态矩阵（规范 §12.1）：五态伪类齐全，且只用 --sr-st-* 派生色。
     const char* const kStates[] = { ":hover", ":active", ":disabled", ":focus" };

@@ -114,6 +114,8 @@ static void fill_all(AppSettings& s)
     s.bg_image_path = "D:/Books/背景图.png";
     s.bg_image_mode = 2;
     s.bg_image_dim = 0.75f;
+    // SIMP-123 [display] ui_font_family：界面（UI）字体族回环
+    s.ui_font_family = "Microsoft YaHei UI";
 }
 
 static void verify_all(const AppSettings& a, const AppSettings& b)
@@ -199,6 +201,8 @@ static void verify_all(const AppSettings& a, const AppSettings& b)
     CHECK(a.bg_image_mode == b.bg_image_mode);
     CHECK(static_cast<int>(a.bg_image_dim * 100.0f + 0.5f) ==
           static_cast<int>(b.bg_image_dim * 100.0f + 0.5f));
+    // SIMP-123 [display]：界面（UI）字体族原样回环
+    CHECK(a.ui_font_family == b.ui_font_family);
 }
 
 static void test_roundtrip()

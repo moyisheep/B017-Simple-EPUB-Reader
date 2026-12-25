@@ -117,6 +117,7 @@ set(SR_RECORDER_TARGET recorder)
 # 不能再无条件加入。两侧均整文件条件编译隔离，UTF 转换共用纯标准实现。
 set(PLATFORM_SOURCES src/Platform/Utf.cpp
                      src/Platform/FontEnum.cpp
+                     src/Platform/UiFont.cpp
                      src/Platform/MemoryBudget.cpp)
 if(WIN32)
     list(APPEND PLATFORM_SOURCES src/Platform/PlatformWin32.cpp

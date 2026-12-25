@@ -46,17 +46,22 @@ std::wstring lower_w(const std::wstring& s)
     return out;
 }
 
+// 字体对话框的两个落点：Body = 正文字体族（g_cfg.font_name）；Ui = 界面字体族
+// （g_cfg.ui_font_family，SIMP-123：菜单栏/目录栏/状态栏/弹出菜单/设置页…）。
+enum class FontPickerTarget { Body, Ui };
+
 class FontPickerPanel : public widgets::Widget {
 public:
-    explicit FontPickerPanel(widgets::Widget* parent)
+    FontPickerPanel(widgets::Widget* parent, FontPickerTarget target)
         : widgets::Widget(parent, widgets::Rect(0, 0, 520, 640),
                           widgets::kWantChars | widgets::kTopLevel | widgets::kBorderNone)
         , caret_([this] { invalidate(); })
+        , target_(target)
     {
         sink_.Bind(this);
         sink_.on_change = [this] { OnQueryChanged(); };
         sink_.on_key = [this](const SDL_Event& e) { return OnSinkKey(e); };
-        override_ = g_cfg.body_font_family_override;
+        override_ = target_ == FontPickerTarget::Body && g_cfg.body_font_family_override;
         Refilter();
     }
 
@@ -135,6 +140,7 @@ private:
     }
 
     bool override_ = false;
+    FontPickerTarget target_ = FontPickerTarget::Body;
 
     widgets::Color FieldBg() const { return Col(theme::current().window_bg); }
 
@@ -234,7 +240,8 @@ private:
 
     bool doneRectHot(const widgets::Point& p) const
     {
-        return okRect_.contains(p) || cancelRect_.contains(p) || checkRect_.contains(p);
+        return okRect_.contains(p) || cancelRect_.contains(p) ||
+               (target_ == FontPickerTarget::Body && checkRect_.contains(p));
     }
 
     void OnWheel(const widgets::Point& p, float dy)
@@ -249,7 +256,7 @@ private:
     {
         if (okRect_.contains(p)) { Apply(); return; }
         if (cancelRect_.contains(p)) { Cancel(); return; }
-        if (checkRect_.contains(p)) {
+        if (target_ == FontPickerTarget::Body && checkRect_.contains(p)) {
             override_ = !override_;
             FocusSearch();
             invalidate();
@@ -287,6 +294,13 @@ private:
     void Apply()
     {
         if (s_fontSel.empty()) return;
+        if (target_ == FontPickerTarget::Ui) {
+            g_cfg.ui_font_family = s_fontSel;
+            apply_ui_font();       // 推给平台层并让界面窗口按新字体重绘（不碰正文）
+            g_cfg.save_global();
+            Cancel();
+            return;
+        }
         g_cfg.font_name = s_fontSel;
         g_cfg.body_font_family_override = override_;
         g_cfg.save_global();
@@ -310,8 +324,10 @@ private:
         {
             widgets::Font titleFont = draw::FontPx(design_metrics::kFontSection, true);
             titleFont.px = std::max(12, S(20));
-            cv.Text(U8(Tr("dlg.font.caption", "字体")), S(24), S(20), titleFont,
-                    Col(t.text_primary));
+            const std::string caption = target_ == FontPickerTarget::Ui
+                ? Tr("dlg.font.ui_caption", "界面字体")
+                : Tr("dlg.font.caption", "字体");
+            cv.Text(U8(caption), S(24), S(20), titleFont, Col(t.text_primary));
         }
         const std::wstring count = draw::Format(L"%d / %d ", static_cast<int>(filtered_.size()),
                                                 static_cast<int>(s_fontFaces.size())) +
@@ -434,19 +450,30 @@ private:
     void DrawFooter(draw::Canvas& cv, const theme::ThemeTokens& t)
     {
         const widgets::Font f = draw::FontPx(design_metrics::kFontControl);
-        if (override_) {
-            cv.Round(checkRect_, S(design_metrics::kRadius6), Col(t.accent));
-            cv.Checkmark(checkRect_.x, checkRect_.y, checkRect_.width, checkRect_.height, draw::OnAccent(t),
-                         S(2));
+        // 「覆盖书内字体族」只对正文字体有意义；界面字体（Ui）不显示该开关。
+        const std::wstring label = target_ == FontPickerTarget::Ui
+            ? U8(Tr("dlg.font.ui_hint", "作用于菜单栏、目录栏、状态栏、弹出菜单与设置页等界面文字"))
+            : U8(Tr("dlg.prefs.override_font",
+                    "覆盖书内字体族（强制使用所选系统字体）"));
+        if (target_ == FontPickerTarget::Body) {
+            if (override_) {
+                cv.Round(checkRect_, S(design_metrics::kRadius6), Col(t.accent));
+                cv.Checkmark(checkRect_.x, checkRect_.y, checkRect_.width, checkRect_.height,
+                             draw::OnAccent(t), S(2));
+            } else {
+                cv.Round(checkRect_, S(design_metrics::kRadius6), Col(t.window_bg));
+                cv.RoundStroke(checkRect_, S(design_metrics::kRadius6), Col(t.border_control), 1.2);
+            }
+            cv.Text(draw::Ellipsize(cv, label, f, cancelRect_.x - (checkRect_.x + checkRect_.width) - S(24)),
+                    checkRect_.x + checkRect_.width + S(10),
+                    checkRect_.y + (checkRect_.height - cv.Measure(label, f).y) / 2, f,
+                    Col(t.text_primary));
         } else {
-            cv.Round(checkRect_, S(design_metrics::kRadius6), Col(t.window_bg));
-            cv.RoundStroke(checkRect_, S(design_metrics::kRadius6), Col(t.border_control), 1.2);
+            cv.Text(draw::Ellipsize(cv, label, f, cancelRect_.x - checkRect_.x - S(24)),
+                    checkRect_.x,
+                    checkRect_.y + (checkRect_.height - cv.Measure(label, f).y) / 2, f,
+                    Col(t.text_secondary));
         }
-        const std::wstring label = U8(Tr("dlg.prefs.override_font",
-            "覆盖书内字体族（强制使用所选系统字体）"));
-        cv.Text(draw::Ellipsize(cv, label, f, cancelRect_.x - (checkRect_.x + checkRect_.width) - S(24)),
-                checkRect_.x + checkRect_.width + S(10),
-                checkRect_.y + (checkRect_.height - cv.Measure(label, f).y) / 2, f, Col(t.text_primary));
 
         // 取消（描边）
         cv.Round(cancelRect_, S(design_metrics::kRadius8), Col(t.window_bg));
@@ -545,7 +572,9 @@ FontPickerPanel* g_fontPanel = nullptr;
 // ---------------------------------------------------------------------------
 // 公开入口
 // ---------------------------------------------------------------------------
-void show_font_dialog()
+namespace {
+
+void open_font_dialog(FontPickerTarget target)
 {
     if (g_fontDlg) { g_fontDlg->invalidate(); return; }
 
@@ -554,9 +583,19 @@ void show_font_dialog()
     for (const std::string& f : faces) s_fontFaces.push_back(U8(f));
     s_fontQuery.clear();
 
+    // 初选：正文 = 当前正文字体族（缺则默认族）；界面 = 当前 UI 字体设置（缺则平台默认）。
+    std::vector<std::string> wants;
+    if (target == FontPickerTarget::Ui) {
+        if (!g_cfg.ui_font_family.empty()) wants.push_back(g_cfg.ui_font_family);
+        const std::string def = plat::ui_font_default();
+        if (!def.empty()) wants.push_back(def);
+    } else {
+        wants.push_back(g_cfg.font_name);
+        wants.push_back(g_cfg.default_font_name);
+    }
     s_fontSel.clear();
-    for (const char* want : { g_cfg.font_name.c_str(), g_cfg.default_font_name.c_str() }) {
-        if (!want || !*want) continue;
+    for (const std::string& want : wants) {
+        if (want.empty()) continue;
         bool hit = false;
         for (const std::string& f : faces) {
             if (f == want) { s_fontSel = f; hit = true; break; }
@@ -564,7 +603,7 @@ void show_font_dialog()
         if (hit) break;
     }
 
-    auto* dlg = new FontPickerPanel(nullptr);
+    auto* dlg = new FontPickerPanel(nullptr, target);
     g_fontDlg = dlg;
     g_fontPanel = dlg;
     draw::ApplyAppIcon(dlg);
@@ -578,6 +617,12 @@ void show_font_dialog()
     dlg->show(true);
     dlg->FocusSearch();
 }
+
+} // namespace
+
+void show_font_dialog() { open_font_dialog(FontPickerTarget::Body); }
+
+void show_ui_font_dialog() { open_font_dialog(FontPickerTarget::Ui); }
 
 bool dump_font_page_png(const std::string& path_utf8, const std::string& query)
 {

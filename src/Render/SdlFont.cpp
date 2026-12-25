@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -267,6 +268,42 @@ bool FontLibrary::match_system(const std::string& family, bool bold, bool italic
         std::fflush(stderr);
     }
     return ok;
+}
+
+std::string FontLibrary::resolve_family(const std::vector<std::string>& candidates, bool bold,
+                                        bool italic)
+{
+    FcConfig* cfg = fc_config();
+    if (!cfg) return std::string();
+    const auto norm = [](const std::string& s) {
+        std::string out;
+        for (char c : s) {
+            if (c == ' ' || c == '\t') continue;
+            out += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        return out;
+    };
+    for (const std::string& fam : candidates) {
+        if (fam.empty()) continue;
+        FcPattern* pat = FcPatternCreate();
+        FcPatternAddString(pat, FC_FAMILY, reinterpret_cast<const FcChar8*>(fam.c_str()));
+        FcPatternAddInteger(pat, FC_WEIGHT, bold ? FC_WEIGHT_BOLD : FC_WEIGHT_REGULAR);
+        FcPatternAddInteger(pat, FC_SLANT, italic ? FC_SLANT_ITALIC : FC_SLANT_ROMAN);
+        FcConfigSubstitute(cfg, pat, FcMatchPattern);
+        FcDefaultSubstitute(pat);
+        FcResult res;
+        FcPattern* match = FcFontMatch(cfg, pat, &res);
+        FcPatternDestroy(pat);
+        bool exists = false;
+        if (match) {
+            FcChar8* got = nullptr;
+            if (FcPatternGetString(match, FC_FAMILY, 0, &got) == FcResultMatch && got)
+                exists = norm(reinterpret_cast<const char*>(got)) == norm(fam);
+            FcPatternDestroy(match);
+        }
+        if (exists) return fam;
+    }
+    return std::string();
 }
 
 FT_Face FontLibrary::system_face(const std::string& file, int face_index)
@@ -1671,6 +1708,14 @@ bool match_system_face(const std::string& family, bool bold, bool italic,
 }
 FT_Face system_face(const std::string& file, int face_index) {
     return render::sdl_detail::font_library().system_face(file, face_index);
+}
+std::string resolve_system_family(const std::vector<std::string>& candidates, bool bold,
+                                  bool italic) {
+    return render::sdl_detail::font_library().resolve_family(candidates, bold, italic);
+}
+std::string face_family_name(FT_Face face) {
+    if (!face || !face->family_name) return std::string();
+    return std::string(face->family_name);
 }
 FaceCacheKey face_cache_key(FT_Face face) {
     if (!face) return FaceCacheKey{};

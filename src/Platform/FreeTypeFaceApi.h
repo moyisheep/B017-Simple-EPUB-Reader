@@ -61,5 +61,12 @@ std::uint64_t face_generation();
 bool match_system_face(const std::string& family, bool bold, bool italic,
                        std::string& file, int& face_index);
 FT_Face system_face(const std::string& file, int face_index);
+// 候选族里第一个「系统真装了」的族名（fontconfig 匹配结果的 FC_FAMILY 与请求一致，
+// 忽略大小写）；都不存在返回空串。FcFontMatch 找不到请求族时仍会返回「最佳」字面，
+// 所以不能用 match_system_face 的成败代表这个族存在（UI 字体回退链靠它逐级下探）。
+std::string resolve_system_family(const std::vector<std::string>& candidates, bool bold,
+                                  bool italic);
+// 字面自身的族名（FT_Face::family_name，UTF-8）；取不到返回空串。
+std::string face_family_name(FT_Face face);
 
 } // namespace ftface

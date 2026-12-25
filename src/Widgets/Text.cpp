@@ -11,6 +11,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #if defined(__has_include)
 #if __has_include(<stb_image_write.h>)
@@ -41,23 +42,54 @@ struct TypefaceKeyHash {
     }
 };
 
+// 界面默认字体（Font::face 为空）的族解析：按 plat::ui_font_candidates() 的顺序取
+// 第一个系统真装了的族（SIMP-123：设置页「UI 字体」；未设置时 Windows 落到
+// Microsoft YaHei UI，其它平台沿用系统默认 sans-serif）。结果按「候选链 + 粗斜」缓存：
+// 改设置 → 候选链变 → 换键重解析，不会把旧字面复用回来。
+std::string ui_default_family(bool bold, bool italic)
+{
+    static std::mutex mtx;
+    static std::unordered_map<std::string, std::string> cache;
+    const std::vector<std::string> cands = plat::ui_font_candidates();
+    std::string key;
+    for (const std::string& c : cands) key += c + "|";
+    key += bold ? "B" : "R";
+    key += italic ? "I" : "N";
+    {
+        std::lock_guard<std::mutex> lk(mtx);
+        auto it = cache.find(key);
+        if (it != cache.end()) return it->second;
+    }
+    const std::string fam = cands.empty() ? std::string()
+                                          : ftface::resolve_system_family(cands, bold, italic);
+    {
+        std::lock_guard<std::mutex> lk(mtx);
+        cache.emplace(key, fam);
+    }
+    return fam;
+}
+
 FT_Face primary_typeface(const std::wstring& face, int weight, bool italic)
 {
     static std::mutex cache_mtx;
     static std::unordered_map<TypefaceKey, FT_Face, TypefaceKeyHash> cache;
     static std::uint64_t cache_gen = 0;
     const std::uint64_t gen = ftface::face_generation();
-    TypefaceKey key{face, weight, italic};
+    const bool bold = weight >= 600;
+    // face 为空 = 界面文字：先解析成实际存在的族名再进缓存键，否则改「UI 字体」
+    // 设置后空串键会把旧字面复用回来。
+    std::wstring eff = face;
+    if (eff.empty()) eff = to_wide(ui_default_family(bold, italic));
+    TypefaceKey key{eff, weight, italic};
     {
         std::lock_guard<std::mutex> lk(cache_mtx);
         if (cache_gen != gen) { cache.clear(); cache_gen = gen; }
         auto it = cache.find(key);
         if (it != cache.end()) return it->second;
     }
-    const bool bold = weight >= 600;
     std::string file; int idx = 0;
     FT_Face tf = nullptr;
-    const std::string f8 = face.empty() ? std::string("sans-serif") : to_utf8(face);
+    const std::string f8 = eff.empty() ? std::string("sans-serif") : to_utf8(eff);
     if (ftface::match_system_face(f8, bold, italic, file, idx)) tf = ftface::system_face(file, idx);
     if (!tf && ftface::match_system_face("sans-serif", bold, italic, file, idx))
         tf = ftface::system_face(file, idx);
@@ -115,6 +147,12 @@ struct GlyphRef {
 }  // namespace text_detail
 
 using namespace text_detail;   // 本 TU 内部实现细节（原先靠匿名 namespace 的隐式 using）
+
+std::string resolved_family(const Font& f)
+{
+    FT_Face tf = primary_typeface(f.face, f.weight, f.italic);
+    return tf ? ftface::face_family_name(tf) : std::string();
+}
 
 // ---------------------------------------------------------------------------
 // 文本测量 / 绘制（与 SdlCompatDraw 的算法一致：逐码点走字形缓存，物理分辨率栅格化）

@@ -1239,6 +1239,20 @@ void poll_hooks_part1(const std::string& dir)
             if (g_host.statusRow) findBar((g_host.statusRow)->top_level());
             const double scale = plat::ui_scale_factor() > 0 ? plat::ui_scale_factor() : 1.0;
             rf << "scale=" << scale << "\n";
+            // SIMP-123：界面（UI）字体 —— 设置值 / 平台默认 / 设置页文案 / 实际查找顺序。
+            {
+                rf << "ui_font_setting=[" << g_cfg.ui_font_family << "]"
+                   << " ui_font_default=[" << plat::ui_font_default() << "]"
+                   << " ui_font_label=[" << settings_ui_font_label() << "]"
+                   << " ui_font_candidates=[";
+                bool first = true;
+                for (const std::string& c : plat::ui_font_candidates()) {
+                    if (!first) rf << ",";
+                    rf << c;
+                    first = false;
+                }
+                rf << "]\n";
+            }
             auto dumpFont = [&](const char* who, const widgets::Font& f, const char* text) {
                 if (!f.ok()) { rf << who << " err=no_font\n"; return; }
                 static SDL_Surface* sf = SDL_CreateSurface(4, 4, SDL_PIXELFORMAT_RGBA32);
@@ -1248,6 +1262,7 @@ void poll_hooks_part1(const std::string& dir)
                 const widgets::Size ext = cv.measure_text(t);
                 const widgets::Size ink = cv.measure_ink(t);
                 rf << who << " face=[" << widgets::to_utf8(f.face) << "]"
+                   << " eff=[" << widgets::resolved_family(f) << "]"
                    << " px_dip=" << f.px
                    << " px_dev=" << static_cast<double>(f.px) * scale
                    << " weight=" << f.weight
@@ -1293,6 +1308,7 @@ void poll_hooks_part1(const std::string& dir)
                     const widgets::Size ext = mc.measure_text(sample);
                     const double pxDev = static_cast<double>(f.px) * scale;
                     rf << who << " face=[" << widgets::to_utf8(f.face) << "]"
+                       << " eff=[" << widgets::resolved_family(f) << "]"
                        << " px_dip=" << f.px << " px_dev=" << pxDev
                        << " px_dev_frac=" << (pxDev - std::floor(pxDev))
                        << " bold=" << (f.weight >= 600 ? 1 : 0) << mark

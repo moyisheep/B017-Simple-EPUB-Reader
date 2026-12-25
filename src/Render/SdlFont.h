@@ -121,6 +121,8 @@ struct FontLibrary {
     // fontconfig 按族名+风格匹配，返回文件路径与 face index；未命中返回 false。
     bool match_system(const std::string& family, bool bold, bool italic,
                       std::string& file, int& face_index);
+    // 候选族里第一个系统真装了的族名（FC_FAMILY 与请求一致，忽略大小写）；都没有返回空串。
+    std::string resolve_family(const std::vector<std::string>& candidates, bool bold, bool italic);
     // 取/建系统字面（按 file+index 缓存）。
     FT_Face system_face(const std::string& file, int face_index);
     // 从内存建字面（私有字体/别名）。

@@ -784,6 +784,14 @@ dlg.prefs.image_dim_darker|更暗
 dlg.prefs.image_dim_dim|调暗
 dlg.prefs.image_dim_hint|只在暗色主题下压暗插图、漫画与封面（黑场保持不动），亮色主题一律原样；文字与公式线稿不参与，改完立即生效。
 dlg.prefs.image_dim_off|原样
+dlg.prefs.section.ui_font|界面字体
+dlg.prefs.ui_font|UI 字体
+dlg.prefs.ui_font_auto_suffix|（默认）
+dlg.prefs.ui_font_hint|作用于菜单栏、目录栏、状态栏、弹出菜单与设置页等除正文外的界面文字；Windows 默认微软雅黑 UI（Microsoft YaHei UI），改完立即生效。
+dlg.prefs.ui_font_reset|恢复默认
+dlg.prefs.ui_font_system|系统默认
+dlg.font.ui_caption|界面字体
+dlg.font.ui_hint|作用于菜单栏、目录栏、状态栏、弹出菜单与设置页等界面文字
 dlg.prefs.ui_scale|界面缩放（DPI）
 dlg.prefs.ui_scale_follow|跟随系统
 dlg.prefs.ui_scale_follow_short|跟随系统
