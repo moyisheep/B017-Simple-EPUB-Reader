@@ -68,7 +68,18 @@ struct PDFImageDraw {
   PDFColor mask_color;          // /ImageMask 涂色（当前填充色）
 };
 
-enum class PDFDrawKind : uint8_t { Text = 0, Path = 1, Image = 2 };
+// 渐变填充（sh）：轴（2）/ 径向（3）。ramp 为 256 级颜色查找表（解释时按 /Function 求得）。
+struct PDFShadingDraw {
+  int type = 2;
+  float ctm[6] = {1, 0, 0, 1, 0, 0};
+  float x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // 轴/径向起点终点（渐变空间）
+  float r0 = 0, r1 = 0;                  // 径向半径
+  bool extend0 = false, extend1 = false;
+  float alpha = 1.f;
+  std::vector<PDFColor> ramp;
+};
+
+enum class PDFDrawKind : uint8_t { Text = 0, Path = 1, Image = 2, Shading = 3 };
 
 struct PDFDrawItem {
   PDFDrawKind kind = PDFDrawKind::Text;
@@ -82,6 +93,7 @@ struct PDFDisplayList {
   std::vector<PDFTextRun> runs;
   std::vector<PDFPathCommand> paths;
   std::vector<PDFImageDraw> images;
+  std::vector<PDFShadingDraw> shadings;
   std::vector<PDFDrawItem> order;
 };
 

@@ -41,6 +41,92 @@ PDFColor cmyk_to_rgb(float c, float m, float y, float k) {
     return col;
 }
 
+// 渐变函数求值：FunctionType 2（指数插值 C0→C1）、3（拼接 Bounds/Encode/Functions）。
+bool eval_shading_func(PDFResolver& r, const PDFValue* fv, double t, std::vector<double>& out,
+                       int depth) {
+    if (!fv || depth > 8) return false;
+    std::shared_ptr<const PDFValue> f = r.deref(fv);
+    if (!f || !f->is_dict()) return false;
+    const PDFValue* ftv = f->find("FunctionType");
+    const int ft = (ftv && ftv->is_number()) ? static_cast<int>(ftv->to_int()) : -1;
+    auto num = [&](const char* k, double def) {
+        const PDFValue* v = f->find(k);
+        return (v && v->is_number()) ? v->number() : def;
+    };
+    if (ft == 2) {
+        auto read_comp = [&](const char* key, double def) {
+            std::vector<double> v;
+            if (const PDFValue* p = f->find(key)) {
+                std::shared_ptr<const PDFValue> pv = r.deref(p);
+                if (pv && pv->is_array()) {
+                    for (const PDFValue& e : pv->arr)
+                        if (e.is_number()) v.push_back(e.number());
+                } else if (pv && pv->is_number()) {
+                    v.push_back(pv->number());
+                }
+            }
+            if (v.empty()) v.push_back(def);
+            return v;
+        };
+        const std::vector<double> c0 = read_comp("C0", 0.0);
+        const std::vector<double> c1 = read_comp("C1", 1.0);
+        const double nn = num("N", 1.0);
+        double tt = std::clamp(t, 0.0, 1.0);
+        if (nn != 1.0) tt = std::pow(tt, nn);
+        out.assign(c0.size(), 0.0);
+        for (std::size_t i = 0; i < c0.size(); ++i) {
+            const double a = c0[i];
+            const double b = i < c1.size() ? c1[i] : 1.0;
+            out[i] = a + (b - a) * tt;
+        }
+        return true;
+    }
+    if (ft == 3) {
+        std::shared_ptr<const PDFValue> fb, fe, ff;
+        if (const PDFValue* v = f->find("Bounds")) fb = r.deref(v);
+        if (const PDFValue* v = f->find("Encode")) fe = r.deref(v);
+        if (const PDFValue* v = f->find("Functions")) ff = r.deref(v);
+        if (!ff || !ff->is_array() || ff->arr.empty()) return false;
+        const std::size_t n = ff->arr.size();
+        std::size_t k = n - 1;
+        if (fb && fb->is_array() && !fb->arr.empty()) {
+            k = 0;
+            while (k < fb->arr.size() && fb->arr[k].is_number() && t >= fb->arr[k].number()) ++k;
+            if (k >= n) k = n - 1;
+        }
+        const double lo = (k > 0 && fb && fb->is_array() && k - 1 < fb->arr.size() &&
+                           fb->arr[k - 1].is_number()) ? fb->arr[k - 1].number() : 0.0;
+        const double hi = (fb && fb->is_array() && k < fb->arr.size() && fb->arr[k].is_number())
+                              ? fb->arr[k].number() : 1.0;
+        double e0 = 0.0, e1 = 1.0;
+        if (fe && fe->is_array() && fe->arr.size() >= 2 * n && 2 * k + 1 < fe->arr.size()) {
+            e0 = fe->arr[2 * k].number();
+            e1 = fe->arr[2 * k + 1].number();
+        }
+        double sub = (hi > lo) ? (t - lo) / (hi - lo) : 0.0;
+        sub = std::clamp(sub, 0.0, 1.0);
+        return eval_shading_func(r, &ff->arr[k], e0 + (e1 - e0) * sub, out, depth + 1);
+    }
+    return false;
+}
+
+PDFColor shading_color(const std::vector<double>& v) {
+    PDFColor c;
+    if (v.size() >= 4) {
+        c = cmyk_to_rgb(static_cast<float>(std::clamp(v[0], 0.0, 1.0)),
+                        static_cast<float>(std::clamp(v[1], 0.0, 1.0)),
+                        static_cast<float>(std::clamp(v[2], 0.0, 1.0)),
+                        static_cast<float>(std::clamp(v[3], 0.0, 1.0)));
+    } else if (v.size() == 3) {
+        c.r = static_cast<float>(std::clamp(v[0], 0.0, 1.0));
+        c.g = static_cast<float>(std::clamp(v[1], 0.0, 1.0));
+        c.b = static_cast<float>(std::clamp(v[2], 0.0, 1.0));
+    } else if (v.size() == 1) {
+        c.r = c.g = c.b = static_cast<float>(std::clamp(v[0], 0.0, 1.0));
+    }
+    return c;
+}
+
 struct GState {
     Mat ctm;
     float line_width = 1.f;
@@ -107,6 +193,7 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
         std::map<std::string, PDFValue> font_res;
         std::map<std::string, PDFValue> xobj_res;
         std::map<std::string, PDFValue> extg_res;
+        std::map<std::string, PDFValue> shad_res;
         if (resources && resources->is_dict()) {
             if (const PDFValue* f = resources->find("Font")) {
                 auto fd = resolver_.deref(f);
@@ -124,6 +211,12 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                 auto gd = resolver_.deref(g);
                 if (gd && gd->is_dict()) {
                     for (const auto& kv : gd->dict) extg_res.emplace(kv.first, kv.second);
+                }
+            }
+            if (const PDFValue* sh = resources->find("Shading")) {
+                auto shd = resolver_.deref(sh);
+                if (shd && shd->is_dict()) {
+                    for (const auto& kv : shd->dict) shad_res.emplace(kv.first, kv.second);
                 }
             }
         }
@@ -530,10 +623,81 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                         }
                     }
                 }
+            } else if (op == "sh") {
+                const PDFValue* sname = opnd(1);
+                if (sname && sname->is_name()) {
+                    auto sit = shad_res.find(sname->s);
+                    if (sit != shad_res.end()) {
+                        std::shared_ptr<const PDFValue> sd = resolver_.deref(&sit->second);
+                        const PDFValue* stv = sd ? sd->find("ShadingType") : nullptr;
+                        const int stype = (stv && stv->is_number()) ? static_cast<int>(stv->to_int()) : 0;
+                        const PDFValue* fnv = sd ? sd->find("Function") : nullptr;
+                        std::shared_ptr<const PDFValue> cv;
+                        if (const PDFValue* coords = sd ? sd->find("Coords") : nullptr)
+                            cv = resolver_.deref(coords);
+                        if ((stype == 2 || stype == 3) && fnv && cv && cv->is_array() &&
+                            cv->arr.size() >= 4) {
+                            auto cnum = [&](std::size_t i) {
+                                return (i < cv->arr.size() && cv->arr[i].is_number())
+                                           ? cv->arr[i].number() : 0.0;
+                            };
+                            PDFShadingDraw sh;
+                            sh.type = stype;
+                            if (stype == 3) {
+                                // 径向：[x0 y0 r0 x1 y1 r1]
+                                sh.x0 = static_cast<float>(cnum(0));
+                                sh.y0 = static_cast<float>(cnum(1));
+                                sh.r0 = static_cast<float>(cnum(2));
+                                sh.x1 = static_cast<float>(cnum(3));
+                                sh.y1 = static_cast<float>(cnum(4));
+                                sh.r1 = static_cast<float>(cnum(5));
+                            } else {
+                                // 轴：[x0 y0 x1 y1]
+                                sh.x0 = static_cast<float>(cnum(0));
+                                sh.y0 = static_cast<float>(cnum(1));
+                                sh.x1 = static_cast<float>(cnum(2));
+                                sh.y1 = static_cast<float>(cnum(3));
+                            }
+                            if (const PDFValue* ext = sd->find("Extend")) {
+                                std::shared_ptr<const PDFValue> ev = resolver_.deref(ext);
+                                if (ev && ev->is_array() && ev->arr.size() >= 2) {
+                                    sh.extend0 = ev->arr[0].is_bool() && ev->arr[0].b;
+                                    sh.extend1 = ev->arr[1].is_bool() && ev->arr[1].b;
+                                }
+                            }
+                            sh.ctm[0] = gs.ctm.a;
+                            sh.ctm[1] = gs.ctm.b;
+                            sh.ctm[2] = gs.ctm.c;
+                            sh.ctm[3] = gs.ctm.d;
+                            sh.ctm[4] = gs.ctm.e;
+                            sh.ctm[5] = gs.ctm.f;
+                            sh.alpha = gs.fill_alpha;
+                            sh.ramp.reserve(256);
+                            bool ok = true;
+                            for (int k = 0; k < 256; ++k) {
+                                std::vector<double> comps;
+                                if (!eval_shading_func(resolver_, fnv, k / 255.0, comps, 0)) {
+                                    ok = false;
+                                    break;
+                                }
+                                sh.ramp.push_back(shading_color(comps));
+                            }
+                            if (ok && !sh.ramp.empty()) {
+                                out.order.push_back(
+                                    PDFDrawItem{PDFDrawKind::Shading, static_cast<int>(out.shadings.size())});
+                                out.shadings.push_back(std::move(sh));
+                            } else {
+                                ++unsupported_ops_;
+                            }
+                        } else {
+                            ++unsupported_ops_;
+                        }
+                    }
+                }
             } else if (op == "ri" || op == "i" || op == "j" || op == "J" || op == "M" ||
                        op == "d" || op == "BMC" || op == "BDC" || op == "EMC" || op == "MP" || op == "DP" ||
                        op == "BX" || op == "EX" || op == "CS" || op == "cs" || op == "SC" || op == "SCN" ||
-                       op == "sc" || op == "scn" || op == "sh" || op == "d0" || op == "d1") {
+                       op == "sc" || op == "scn" || op == "d0" || op == "d1") {
                 // 已知但不影响 M3 文本抽取的操作符：忽略
             } else {
                 ++unsupported_ops_;

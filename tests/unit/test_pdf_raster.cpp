@@ -384,6 +384,43 @@ void test_alpha() {
     check(img.at(50, 95) > 240, "alpha: untouched area stays white");
 }
 
+void test_shading() {
+    // 轴（ShadingType 2）黑白线性渐变：x=0 黑 → x=100 白。
+    pdf_fixture::Writer w;
+    const int catalog = w.add("<< /Type /Catalog /Pages 2 0 R >>");
+    w.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>");
+    w.add("<< /Type /Page /Parent 2 0 R /Resources << /Shading << /Sh1 5 0 R >> >> /Contents 4 0 R >>");
+    w.add_stream("", "q 0 0 100 100 re W n /Sh1 sh Q");
+    w.add("<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Extend [true true] "
+          "/Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 1 1] /N 1 >> >>");
+    w.set_root(catalog);
+    auto doc = open_pdf(w.build());
+    Img img;
+    check(doc && doc->render_band(0, 100, 100, 0, 100, img.px), "shading: axial render ok");
+    img.w = img.h = 100;
+    const int left = img.at(25, 50), right = img.at(75, 50);
+    check(left > 40 && left < 90, "shading: axial low-x quarter is dark gray");
+    check(right > 160 && right < 220, "shading: axial high-x quarter is light gray");
+
+    // 径向（ShadingType 3）：中心红 → 半径 50 处蓝。
+    pdf_fixture::Writer w2;
+    const int c2 = w2.add("<< /Type /Catalog /Pages 2 0 R >>");
+    w2.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>");
+    w2.add("<< /Type /Page /Parent 2 0 R /Resources << /Shading << /Sh2 5 0 R >> >> /Contents 4 0 R >>");
+    w2.add_stream("", "q 0 0 100 100 re W n /Sh2 sh Q");
+    w2.add("<< /ShadingType 3 /ColorSpace /DeviceRGB /Coords [50 50 0 50 50 50] /Extend [true true] "
+           "/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>");
+    w2.set_root(c2);
+    auto doc2 = open_pdf(w2.build());
+    Img img2;
+    check(doc2 && doc2->render_band(0, 100, 100, 0, 100, img2.px), "shading: radial render ok");
+    img2.w = img2.h = 100;
+    const size_t ic = (50 * 100 + 50) * 4;
+    check(img2.px[ic] > 200 && img2.px[ic + 2] < 60, "shading: radial center is red");
+    const int bx = img2.px[(50 * 100 + 95) * 4], by = img2.px[(50 * 100 + 95) * 4 + 2];
+    check(by > 180 && bx < 90, "shading: radial edge is blue");
+}
+
 void test_bad_args() {
     auto doc = open_pdf(build_doc("0 g 0 0 10 10 re f"));
     std::vector<uint8_t> v;
@@ -410,6 +447,7 @@ int main(int argc, char** argv) {
     test_form_xobject();
     test_path_ctm();
     test_alpha();
+    test_shading();
     test_bad_args();
     std::printf("pdf_raster: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

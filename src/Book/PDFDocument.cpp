@@ -402,6 +402,90 @@ bool PDFDocument::render_band(int page, int out_w, int out_h, int band_top, int 
             }
             continue;
         }
+        if (item.kind == PDFDrawKind::Shading) {
+            if (item.index < 0 || item.index >= static_cast<int>(dl->shadings.size())) continue;
+            const PDFShadingDraw& sd = dl->shadings[item.index];
+            if (sd.ramp.empty()) continue;
+            const float a = sd.ctm[0], b = sd.ctm[1], c = sd.ctm[2], d = sd.ctm[3];
+            const float e = sd.ctm[4], f = sd.ctm[5];
+            const float det = a * d - b * c;
+            if (std::fabs(det) < 1e-12f) continue;
+            for (int y = 0; y < band_h; ++y) {
+                for (int x = 0; x < out_w; ++x) {
+                    const double rx = (x + 0.5) / sx;
+                    const double ry = RH - (y + 0.5 + band_top) / sy;
+                    double px = rx, py = ry;
+                    if (rot == 90) {
+                        px = W - ry;
+                        py = rx;
+                    } else if (rot == 180) {
+                        px = W - rx;
+                        py = H - ry;
+                    } else if (rot == 270) {
+                        px = ry;
+                        py = H - rx;
+                    }
+                    const double ux = (d * (px - e) - c * (py - f)) / det;
+                    const double uy = (-b * (px - e) + a * (py - f)) / det;
+                    double tt = 0.0;
+                    if (sd.type == 2) {
+                        const double ax = sd.x1 - sd.x0, ay = sd.y1 - sd.y0;
+                        const double len2 = ax * ax + ay * ay;
+                        if (len2 < 1e-12) continue;
+                        tt = ((ux - sd.x0) * ax + (uy - sd.y0) * ay) / len2;
+                    } else {
+                        const double dx0 = ux - sd.x0, dy0 = uy - sd.y0;
+                        const double ddx = sd.x1 - sd.x0, ddy = sd.y1 - sd.y0;
+                        const double dr = sd.r1 - sd.r0;
+                        const double A = ddx * ddx + ddy * ddy - dr * dr;
+                        const double B = -2.0 * (dx0 * ddx + dy0 * ddy + sd.r0 * dr);
+                        const double C = dx0 * dx0 + dy0 * dy0 - sd.r0 * sd.r0;
+                        bool found = false;
+                        double best = 0.0;
+                        if (std::fabs(A) < 1e-12) {
+                            if (std::fabs(B) > 1e-12) {
+                                best = -C / B;
+                                found = best >= -1e-9 && best <= 1.0 + 1e-9;
+                            }
+                        } else {
+                            const double disc = B * B - 4.0 * A * C;
+                            if (disc >= 0.0) {
+                                const double sq = std::sqrt(disc);
+                                const double t1 = (-B + sq) / (2.0 * A);
+                                const double t2 = (-B - sq) / (2.0 * A);
+                                const double hi = std::max(t1, t2), lo = std::min(t1, t2);
+                                if (hi >= -1e-9 && hi <= 1.0 + 1e-9) {
+                                    best = hi;
+                                    found = true;
+                                } else if (lo >= -1e-9 && lo <= 1.0 + 1e-9) {
+                                    best = lo;
+                                    found = true;
+                                }
+                            }
+                        }
+                        if (!found) continue;
+                        tt = best;
+                    }
+                    if (tt < 0.0) {
+                        if (!sd.extend0) continue;
+                        tt = 0.0;
+                    }
+                    if (tt > 1.0) {
+                        if (!sd.extend1) continue;
+                        tt = 1.0;
+                    }
+                    const int idx = std::clamp(static_cast<int>(tt * 255.0 + 0.5), 0,
+                                               static_cast<int>(sd.ramp.size()) - 1);
+                    const PDFColor& col = sd.ramp[static_cast<size_t>(idx)];
+                    const uint8_t px4[4] = {
+                        static_cast<uint8_t>(std::clamp(col.r, 0.f, 1.f) * 255.f + 0.5f),
+                        static_cast<uint8_t>(std::clamp(col.g, 0.f, 1.f) * 255.f + 0.5f),
+                        static_cast<uint8_t>(std::clamp(col.b, 0.f, 1.f) * 255.f + 0.5f), 255};
+                    raster.blend_pixel(x, y, px4, sd.alpha);
+                }
+            }
+            continue;
+        }
         if (item.kind != PDFDrawKind::Path) continue;
         if (item.index < 0 || item.index >= static_cast<int>(dl->paths.size())) continue;
         const PDFPathCommand& pc = dl->paths[item.index];
