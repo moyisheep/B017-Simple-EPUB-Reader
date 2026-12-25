@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -221,6 +222,9 @@ struct PDFFontFile::Impl {
     std::vector<uint8_t> bytes;
     int upem = 1000;
     bool fallback = false;
+    // FT_Load_Glyph 会改动 face 内部状态；同一文档的字体槽在多线程渲染间共享，
+    // 必须在此串行化（库内保证线程安全，不把约定推给宿主）。
+    mutable std::mutex glyph_mtx;
 };
 
 PDFFontFile::PDFFontFile() : impl_(new Impl()) {}
@@ -266,6 +270,7 @@ int PDFFontFile::units_per_em() const { return impl_ ? impl_->upem : 1000; }
 bool PDFFontFile::outline(const PDFFont& font, uint32_t code, PDFPathCommand& out) const {
     out = PDFPathCommand{};
     if (!impl_ || !impl_->face) return false;
+    std::lock_guard<std::mutex> lock(impl_->glyph_mtx);
     const uint32_t gid = glyph_index_for(impl_->face, font, code, impl_->fallback);
     if (gid == 0) return false;
     if (FT_Load_Glyph(impl_->face, gid, FT_LOAD_NO_SCALE | FT_LOAD_NO_BITMAP) != 0) return false;
@@ -283,6 +288,7 @@ bool PDFFontFile::outline(const PDFFont& font, uint32_t code, PDFPathCommand& ou
 
 double PDFFontFile::advance_em(const PDFFont& font, uint32_t code) const {
     if (!impl_ || !impl_->face) return 0.0;
+    std::lock_guard<std::mutex> lock(impl_->glyph_mtx);
     const uint32_t gid = glyph_index_for(impl_->face, font, code, impl_->fallback);
     if (gid == 0) return 0.0;
     if (FT_Load_Glyph(impl_->face, gid, FT_LOAD_NO_SCALE | FT_LOAD_NO_BITMAP) != 0) return 0.0;
