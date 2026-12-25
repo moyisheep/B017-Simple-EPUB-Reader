@@ -308,7 +308,7 @@ public:
     }
 
 private:
-    int S(int v) const { return static_cast<int>(v * plat::ui_scale_factor() + 0.5); }
+    int S(int v) const { return v; }
     int Hit(const widgets::Point& p) const
     {
         if (p.y < PadY()) return -1;
@@ -841,7 +841,7 @@ private:
     }
 
     // ---------------- 布局 ----------------
-    int S(int v) const { return static_cast<int>(v * plat::ui_scale_factor() + 0.5); }
+    int S(int v) const { return v; }
 
     int HeaderH() const { return S(84); }
     // 左栏硬边界 168 DIP（SIMP-100：最宽译文 ru「Сочетания клавиш」120.3，文本起点
@@ -2122,6 +2122,24 @@ widgets::Widget* g_win = nullptr;
 SettingsPanel* g_panel = nullptr;
 int        g_theme_sub = 0;
 
+void do_close();
+
+class SettingsWinWindow final : public widgets::Widget {
+public:
+    using widgets::Widget::Widget;
+    bool on_event(const SDL_Event& e) override
+    {
+        if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) { do_close(); return true; }
+        if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) { do_close(); return true; }
+        if (e.type == SDL_EVENT_WINDOW_RESIZED) {
+            const widgets::Size cs = client_size();
+            for (widgets::Widget* ch : children())
+                ch->set_rect(widgets::Rect(0, 0, cs.x, cs.y));
+        }
+        return false;
+    }
+};
+
 void unsubscribe_theme()
 {
     if (g_theme_sub) { theme_mgr::unsubscribe(g_theme_sub); g_theme_sub = 0; }
@@ -2145,12 +2163,14 @@ void open(int page)
     if (g_win) {
         if (g_panel) g_panel->SetPage(page);
         g_win->invalidate();
+        g_win->show(true);
+        if (g_win->sdl_window()) SDL_RaiseWindow(g_win->sdl_window());
         return;
     }
 
     const std::string title = Tr("dlg.prefs.title", "偏好设置");
-    g_win = new widgets::Widget(nullptr, widgets::Rect(0, 0, 880, 700),
-                                widgets::kTopLevel | widgets::kBorderNone);
+    g_win = new SettingsWinWindow(nullptr, widgets::Rect(0, 0, 880, 700),
+                                  widgets::kTopLevel | widgets::kWantChars);
     g_win->set_title(title);
     draw::ApplyAppIcon(g_win);
     SDL_Rect bounds{};
@@ -2164,6 +2184,7 @@ void open(int page)
         if (g_panel) g_panel->Rebuild();
     });
     g_win->show(true);
+    if (g_win->sdl_window()) SDL_RaiseWindow(g_win->sdl_window());
     g_panel->set_focus();
 }
 

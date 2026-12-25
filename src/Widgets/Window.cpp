@@ -33,6 +33,7 @@ struct Widget::Impl {
     std::vector<Dirty> dirty;
     bool dirty_all = true;
     bool shown = false;
+    std::string title;
     uint32_t window_flags = 0;
     // 每帧复用的软件画布（RGBA）
     std::unique_ptr<Canvas> canvas;
@@ -53,10 +54,10 @@ static void refresh_window_surface(Widget* t)
     if (s) im->surface = s;
     int ww = 0, wh = 0;
     SDL_GetWindowSize(im->window, &ww, &wh);
-    const double want = plat::ui_scale();
+    // Widget 坐标（rect/client_size/鼠标）一律是窗口坐标 DIP，物理像素映射只能取
+    // 表面像素宽 / 窗口宽，不能用显式 ui_scale 顶替，否则画布与表面错位留黑边。
     double sc = im->scale;
-    if (want > 0.0) sc = want;
-    else if (im->surface && ww > 0) sc = static_cast<double>(im->surface->w) / ww;
+    if (im->surface && ww > 0) sc = static_cast<double>(im->surface->w) / ww;
     const bool scaleChanged = std::abs(sc - im->scale) > 1e-4;
     if (sc > 0.1) im->scale = sc;
     if (im->surface && (im->surface->w != im->surf_w || im->surface->h != im->surf_h ||
@@ -169,18 +170,7 @@ void rescale_tops(double scale)
     for (Widget* t : runtime().tops) {
         auto* im = impl_of(t);
         im->scale = eff;
-        if (im->window && plat::ui_scale() > 0.0 && !(impl_of(t)->window_flags & kPopup)) {
-            int ww = 0, wh = 0;
-            SDL_GetWindowSize(im->window, &ww, &wh);
-            double pd = 1.0;
-            if (im->surface && ww > 0) pd = static_cast<double>(im->surface->w) / ww;
-            else { const float p = SDL_GetWindowPixelDensity(im->window); if (p > 0.1f) pd = p; }
-            const int nw = std::max(320, static_cast<int>(std::lround(t->rect().w * eff / pd)));
-            const int nh = std::max(240, static_cast<int>(std::lround(t->rect().h * eff / pd)));
-            if (nw != ww || nh != wh) SDL_SetWindowSize(im->window, nw, nh);
-        }
         refresh_window_surface(t);
-        im->scale = eff;
         im->canvas.reset();
         im->dirty.clear();
         im->dirty_all = true;
@@ -312,13 +302,29 @@ bool Widget::show(bool visible)
     if (!parent_) {
         auto* im = impl_of(this);
         if (!im->window) {
-            // 惰性创建 SDL 窗口（必须在 show 时主线程上）
-            SDL_WindowFlags wf = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
-            if (flags_ & kBorderNone) wf |= SDL_WINDOW_BORDERLESS;
-            if (flags_ & kPopup) wf |= SDL_WINDOW_UTILITY | SDL_WINDOW_TOOLTIP;
-            im->window = SDL_CreateWindow("SimpleReader", rect_.w > 0 ? rect_.w : 960,
-                                          rect_.h > 0 ? rect_.h : 640, wf);
-            if (im->window && (rect_.x != 0 || rect_.y != 0))
+            // 必须用 WithProperties 一次性原子指定 HIDDEN + BORDERLESS + 非激活：
+            // 旧的 SDL_CreateWindow 会先以默认 WS_OVERLAPPED 可见态建窗（带蓝标题栏 X），
+            // 再补样式/移位，DWM 会短暂画出系统标题栏；show 还会抢走主窗激活让标题栏闪。
+            SDL_PropertiesID props = SDL_CreateProperties();
+            SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, true);
+            SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING,
+                                  im->title.empty() ? "SimpleReader" : im->title.c_str());
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, rect_.w > 0 ? rect_.w : 960);
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, rect_.h > 0 ? rect_.h : 640);
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, rect_.x);
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, rect_.y);
+            SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, true);
+            SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_BORDERLESS_BOOLEAN,
+                                   (flags_ & kBorderNone) != 0);
+            SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN,
+                                   (flags_ & kBorderNone) == 0);
+            if (flags_ & kPopup) {
+                SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_UTILITY_BOOLEAN, true);
+                SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_FOCUSABLE_BOOLEAN, false);
+            }
+            im->window = SDL_CreateWindowWithProperties(props);
+            SDL_DestroyProperties(props);
+            if (im->window)
                 SDL_SetWindowPosition(im->window, rect_.x, rect_.y);
             if (im->window) {
                 im->surface = SDL_GetWindowSurface(im->window);
@@ -368,7 +374,9 @@ void Widget::invalidate_now() { invalidate(); }
 void Widget::set_title(const std::string& utf8)
 {
     Widget* t = top_level();
-    if (t && impl_of(t)->window) SDL_SetWindowTitle(impl_of(t)->window, utf8.c_str());
+    if (!t) return;
+    impl_of(t)->title = utf8;
+    if (impl_of(t)->window) SDL_SetWindowTitle(impl_of(t)->window, utf8.c_str());
 }
 
 void Widget::maximize(bool on)
@@ -397,19 +405,19 @@ void Widget::close()
 {
     Widget* t = top_level();
     if (!t) return;
-    // 与系统关闭键同一条链：关窗请求 → 顶层 on_event → on_close_request（拆宿主/回写设置），
-    // 然后隐窗并退出主循环。重入时（处理器里再调 close）只隐窗 + 退出。
+    // 向目标顶层自身投递关窗请求；非主窗只关自己，绝不退出整个 App。
+    // 处理器可能直接 delete t（如设置/统计 do_close），handled=true 后不再触碰 t。
     static bool s_dispatching = false;
+    bool handled = false;
     if (!s_dispatching) {
         s_dispatching = true;
         SDL_Event ev{};
         ev.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
-        if (SDL_Window* w = t->sdl_window()) ev.window.windowID = SDL_GetWindowID(w);
-        detail::sdlui_dispatch_event(ev);
+        if (impl_of(t)->window) ev.window.windowID = SDL_GetWindowID(impl_of(t)->window);
+        handled = detail::deliver_event(t, ev);
         s_dispatching = false;
     }
-    t->show(false);
-    App::instance().quit();
+    if (!handled) t->show(false);
 }
 
 // ---------------------------------------------------------------------------
@@ -485,6 +493,10 @@ static Widget* top_for_window_id(Uint32 wid)
             SDL_Window* win = window_of(t);
             if (win && SDL_GetWindowID(win) == wid) return t;
         }
+        return nullptr;   // 已销毁/未知窗口的事件绝不能误投给 tops.front()（主窗）
+    }
+    for (Widget* t : tops) {
+        if (t->visible() && !(impl_of(t)->window_flags & kPopup)) return t;
     }
     return tops.front();
 }
@@ -497,36 +509,72 @@ bool sdlui_dispatch_event(const SDL_Event& e)
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP:
     case SDL_EVENT_MOUSE_WHEEL: {
+        // 记录 MOUSE_BUTTON_DOWN 所在的窗口——后续 MOUSE_BUTTON_UP 必须路由到同一窗口，
+        // 否则刚创建的 popup 会被"打开菜单的那次点击的 UP"误关掉。
+        static Uint32 s_downWindowID = 0;
+        static bool   s_downValid = false;
         if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
-            const Uint32 downWid = e.button.windowID;
+            s_downWindowID = e.button.windowID;
+            s_downValid = true;
+        }
+        // MOUSE_BUTTON_UP 路由到 DOWN 所在的窗口（而不是鼠标当前所在的窗口）
+        if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && s_downValid) {
+            s_downValid = false;
+            Widget* t = top_for_window_id(s_downWindowID);
+            if (!t) return false;
+            const float x = e.button.x, y = e.button.y;
+            Widget* hit = detail::hit_test(t, static_cast<int>(x), static_cast<int>(y));
+            if (hit) return detail::deliver_event(hit, e);
+            return detail::deliver_event(t, e);
+        }
+        std::vector<Widget*> prePopups;
+        Widget* downTop = nullptr;
+        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
             for (Widget* pt : detail::runtime().tops) {
-                if (!(impl_of(pt)->window_flags & kPopup)) continue;
+                if ((impl_of(pt)->window_flags & kPopup) && impl_of(pt)->window && pt->visible())
+                    prePopups.push_back(pt);
+            }
+            downTop = top_for_window_id(e.button.windowID);
+        }
+        bool handled = false;
+        if (detail::runtime().capture) {
+            handled = detail::deliver_event(detail::runtime().capture, e);
+        } else if (!detail::runtime().tops.empty()) {
+            Uint32 wid = 0;
+            float x = 0, y = 0;
+            if (e.type == SDL_EVENT_MOUSE_WHEEL) {
+                wid = e.wheel.windowID;
+                x = e.wheel.mouse_x; y = e.wheel.mouse_y;
+            } else if (e.type == SDL_EVENT_MOUSE_MOTION) {
+                wid = e.motion.windowID;
+                x = e.motion.x; y = e.motion.y;
+            } else {
+                wid = e.button.windowID;
+                x = e.button.x; y = e.button.y;
+            }
+            Widget* t = top_for_window_id(wid);
+            if (!t) return false;
+            Widget* hit = detail::hit_test(t, static_cast<int>(x), static_cast<int>(y));
+            handled = detail::deliver_event(hit ? hit : t, e);
+        }
+        // 外部点击收菜单在事件投递之后、只收点击前已存在的弹层：本次点击刚弹出的
+        // 新菜单不在快照里不会被当场关掉；点在弹层（含子菜单）窗口内不触发外部关闭；
+        // 用自定义 SDL_EVENT_USER code 通知，不依赖 TOOLTIP 弹层的 OS 失焦事件。
+        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && !prePopups.empty() &&
+            !(downTop && (impl_of(downTop)->window_flags & kPopup))) {
+            const Uint32 downWid = e.button.windowID;
+            for (Widget* pt : prePopups) {
                 SDL_Window* pwin = window_of(pt);
-                if (pwin && SDL_GetWindowID(pwin) == downWid) continue;
-                SDL_Event lose{};
-                lose.type = SDL_EVENT_WINDOW_FOCUS_LOST;
-                lose.window.windowID = pwin ? SDL_GetWindowID(pwin) : 0;
-                detail::deliver_event(pt, lose);
+                if (!pwin || !pt->visible() || SDL_GetWindowID(pwin) == downWid) continue;
+                SDL_Event dis{};
+                dis.type = SDL_EVENT_USER;
+                dis.user.type = SDL_EVENT_USER;
+                dis.user.code = 0x4d454e55;
+                dis.user.windowID = SDL_GetWindowID(pwin);
+                detail::deliver_event(pt, dis);
             }
         }
-        if (detail::runtime().capture) return detail::deliver_event(detail::runtime().capture, e);
-        if (detail::runtime().tops.empty()) return false;
-        Uint32 wid = 0;
-        float x = 0, y = 0;
-        if (e.type == SDL_EVENT_MOUSE_WHEEL) {
-            wid = e.wheel.windowID;
-            x = e.wheel.mouse_x; y = e.wheel.mouse_y;
-        } else if (e.type == SDL_EVENT_MOUSE_MOTION) {
-            wid = e.motion.windowID;
-            x = e.motion.x; y = e.motion.y;
-        } else {
-            wid = e.button.windowID;
-            x = e.button.x; y = e.button.y;
-        }
-        Widget* t = top_for_window_id(wid);
-        Widget* hit = detail::hit_test(t, static_cast<int>(x), static_cast<int>(y));
-        if (hit) return detail::deliver_event(hit, e);
-        return detail::deliver_event(t, e);
+        return handled;
     }
     case SDL_EVENT_WINDOW_RESIZED:
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
@@ -554,8 +602,14 @@ bool sdlui_dispatch_event(const SDL_Event& e)
         s_from_sdl = false;
         return true;
     }
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED: {
+        Widget* t = top_for_window_id(e.window.windowID);
+        if (!t) return false;
+        if (detail::deliver_event(t, e)) return true;   // 处理器可能已销毁 t
+        t->show(false);
+        return true;
+    }
     case SDL_EVENT_WINDOW_MOUSE_LEAVE:
-    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
     case SDL_EVENT_WINDOW_FOCUS_LOST:
         return detail::deliver_event(top_for_window_id(e.window.windowID), e);
@@ -563,9 +617,17 @@ bool sdlui_dispatch_event(const SDL_Event& e)
     case SDL_EVENT_KEY_UP:
     case SDL_EVENT_TEXT_INPUT:
     case SDL_EVENT_TEXT_EDITING: {
-        if (detail::runtime().focus) return detail::deliver_event(detail::runtime().focus, e);
-        if (!detail::runtime().tops.empty()) return detail::deliver_event(detail::runtime().tops.front(), e);
-        return false;
+        Widget* fw = detail::runtime().focus;
+        if (fw && fw->visible() && detail::deliver_event(fw, e)) return true;
+        if (e.type == SDL_EVENT_KEY_DOWN) {
+            for (Widget* t : detail::runtime().tops) {
+                if (t->visible() && (impl_of(t)->window_flags & kPopup)) {
+                    if (detail::deliver_event(t, e)) return true;
+                }
+            }
+        }
+        Widget* t = top_for_window_id(0);
+        return t ? detail::deliver_event(t, e) : false;
     }
     default:
         if (detail::runtime().tops.empty()) return false;

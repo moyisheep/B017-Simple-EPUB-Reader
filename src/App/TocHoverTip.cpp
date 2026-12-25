@@ -1,6 +1,13 @@
 // TocHoverTip.cpp —— 目录悬浮全名提示（单行横向延伸出目录栏）。
 #include "TocHoverTip.h"
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include <algorithm>
 
 namespace {
@@ -33,6 +40,19 @@ void TocHoverTip::TipWindow::on_paint(widgets::Canvas& c)
     c.draw_text(text, kPadX, (sz.y - textH) / 2);
 }
 
+bool TocHoverTip::TipWindow::on_event(const SDL_Event& e)
+{
+    if (e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
+        if (on_leave) on_leave();
+        return false;
+    }
+    if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+        if (on_dismiss) on_dismiss();
+        return true;
+    }
+    return false;
+}
+
 TocHoverTip::~TocHoverTip()
 {
     if (m_win) {
@@ -45,9 +65,21 @@ void TocHoverTip::Ensure(widgets::Widget* owner)
 {
     if (m_win || !owner) return;
     m_win = new TipWindow();
+    m_win->on_leave = m_onLeave;
+    m_win->on_dismiss = m_onDismiss;
 }
 
-bool TocHoverTip::Visible() const { return m_visible; }
+void TocHoverTip::SetCallbacks(std::function<void()> onLeave, std::function<void()> onDismiss)
+{
+    m_onLeave = std::move(onLeave);
+    m_onDismiss = std::move(onDismiss);
+    if (m_win) {
+        m_win->on_leave = m_onLeave;
+        m_win->on_dismiss = m_onDismiss;
+    }
+}
+
+bool TocHoverTip::Visible() const { return m_visible && m_win && m_win->visible(); }
 
 widgets::Rect TocHoverTip::ScreenRect() const
 {
@@ -95,7 +127,10 @@ void TocHoverTip::Show(widgets::Widget* owner, const std::wstring& text, const w
     const SDL_Point pt{anchor.x, anchor.y};
     const SDL_DisplayID disp = SDL_GetDisplayForPoint(&pt);
     const bool have_screen = disp != 0 && SDL_GetDisplayBounds(disp, &bounds);
-    const int maxW = have_screen && bounds.w > 0 ? std::max(32, bounds.w - kPadX * 2) : 0;
+    // 左缘恒固定在 anchor.x - kPadX（文字与行内逐像素对齐、绝不左移），
+    // 可用宽度 = 从该左缘到屏幕右缘（留 8px）的距离。
+    const int maxW = have_screen && bounds.w > 0
+        ? std::max(32, (bounds.x + bounds.w - 8) - (anchor.x - kPadX)) : 0;
     m_textW = MeasureInkWidth(text, font, &m_textAdv);
     int want = std::max(std::max(8, m_textW + kPadX * 2), minWidth);
     m_clipped = false;
@@ -129,8 +164,6 @@ void TocHoverTip::Show(widgets::Widget* owner, const std::wstring& text, const w
     int x = anchor.x - kPadX;
     int y = anchor.y;
     if (have_screen) {
-        if (x + w > bounds.x + bounds.w) x = bounds.x + bounds.w - w;
-        if (x < bounds.x) x = bounds.x;
         if (y + m_h > bounds.y + bounds.h) y = bounds.y + bounds.h - m_h;
         if (y < bounds.y) y = bounds.y;
     }
@@ -142,6 +175,22 @@ void TocHoverTip::Show(widgets::Widget* owner, const std::wstring& text, const w
     m_win->ink = m_ink;
     m_win->set_rect(widgets::Rect(x, y, w, m_h));
     if (!m_win->visible()) m_win->show(true);
+#ifdef _WIN32
+    // 鼠标穿透：提示带直接盖在原行上，若拦截鼠标会让目录立刻收到 MOUSE_LEAVE、
+    // 点击也落在提示窗上，造成闪烁/偶发不显示。穿透后鼠标始终留在目录行内。
+    if (SDL_Window* sw = m_win->sdl_window()) {
+        const SDL_PropertiesID props = SDL_GetWindowProperties(sw);
+        HWND hwnd = props ? static_cast<HWND>(
+            SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr)) : nullptr;
+        if (hwnd) {
+            const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            if (!(ex & WS_EX_TRANSPARENT)) {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT | WS_EX_LAYERED);
+                SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+            }
+        }
+    }
+#endif
     m_win->invalidate();
     m_visible = m_win->visible();
 }

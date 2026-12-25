@@ -18,7 +18,7 @@ namespace {
 widgets::Point to_screen(const widgets::Widget* w, widgets::Point p)
 {
     int x = p.x, y = p.y;
-    for (const widgets::Widget* q = w; q; q = q->parent()) {
+    for (const widgets::Widget* q = w; q && q->parent(); q = q->parent()) {
         x += q->rect().x;
         y += q->rect().y;
     }
@@ -618,7 +618,7 @@ void TocListView::RebuildAxis(widgets::Canvas&)
 // ---- 悬浮原位展开 ----------------------------------------------------------
 void TocListView::SetExpandedRow(int row)
 {
-    if (m_expandRow == row) return;
+    if (m_expandRow == row && (row < 0 || m_tip.Visible())) return;
     m_expandRow = row;
     if (row >= 0) m_hoverTimer.stop();
     if (row < 0) {
@@ -631,15 +631,11 @@ void TocListView::SetExpandedRow(int row)
     invalidate();
 }
 
-bool TocListView::TipVisible() const { return m_tipOverlayActive && m_tipPaintCount > 0; }
-
-
-
-
+bool TocListView::TipVisible() const { return m_tip.Visible(); }
 
 void TocListView::HideTipOverlay()
 {
-    if (!m_tipOverlayActive) return;
+    if (m_tip.Visible()) m_tip.Hide();
     m_tipOverlayActive = false;
     m_tipPaintCount = 0;
     widgets::Widget* w = this;
@@ -657,15 +653,14 @@ void TocListView::PaintTipOverlay(widgets::Canvas& dc, const widgets::Point& off
     r.x += offset.x;
     r.y += offset.y;
     dc.set_pen(col(tk.border), 1);
-    dc.set_brush(col(tk.window_bg));
+    dc.set_brush(m_tipOverlayBg);
     dc.fill_rect(r);
+    dc.line(r.x + r.width - 1, r.y, r.x + r.width - 1, r.y + r.height - 1);
+    dc.line(r.x, r.y + r.height - 1, r.x + r.width - 1, r.y + r.height - 1);
     dc.set_font(m_tipOverlayFont);
     dc.set_text_color(m_tipOverlayInk);
-    int ty = r.y + m_tipOverlayPad;
-    for (const std::wstring& ln : m_tipOverlayLines) {
-        dc.draw_text(ln, r.x + m_tipOverlayPad, ty);
-        ty += m_tipOverlayLineH;
-    }
+    dc.draw_text(m_tipOverlayLines.front(), r.x + m_tipOverlayTextDx,
+                 r.y + m_tipOverlayTextDy);
     ++m_tipPaintCount;
 }
 
@@ -703,95 +698,40 @@ void TocListView::ShowHoverTip(int row)
     const toc_model::Row& r = m_rows[static_cast<size_t>(row)];
     if (r.node < 0 || r.node >= static_cast<int>(m_model.nodes.size())) { m_tip.Hide(); return; }
     const toc_model::Node& n = m_model.nodes[static_cast<size_t>(r.node)];
-    // 字体口径必须与 OnPaint 的行字体一致（同一份 GetFont 派生），否则实测宽与绘制宽不符。
-    const bool group = !n.children.empty() && r.depth == 0;
-    widgets::Font font;
+    // 原位单行横向扩展：字号/字重/墨色/落笔点与 OnPaint 行绘制严格同源，
+    // 浮层只向右伸出目录栏，不把文字挪到栏外右侧、也不折成多行卡片。
     const bool v9 = toc_v9_enabled();
-    if (v9) {
-        // 浮层字体必须与所属行**完全一致**（同 RowFont）：过去用面板基础字体，
-        // 弹出来的带子字号与墨色都比那一行差一档。
-        font = RowFont(r.depth);
-    } else if (group) {
-        font.px = std::max(9, static_cast<int>(Em() * 0.85 + 0.5));
-    } else if (r.node == m_sel) {
-        font;
-    }
-    const auto& ink = group  ? theme::current().text_muted
-                      : n.note ? theme::current().text_secondary
-                      : (r.depth >= 2 ? theme::current().text_secondary
-                                      : theme::current().text_primary);
-    const bool tipV9 = toc_v9_enabled();
+    const bool selected = (r.node == m_sel);
+    const widgets::Font font = RowFont(r.depth);
     const theme::ThemeTokens& tk = theme::current();
-    // band 高度：栏内 = 行高；越栏段按正文行距网格取整，被遮的正文行整行隐身。
-    int bandH = RowHeightAt(row);
-    if (m_bodyLinePx > 0) bandH = ((bandH + m_bodyLinePx - 1) / m_bodyLinePx) * m_bodyLinePx;
-    const int minW = std::max(8, client_size().x - PadX());
-    // 浮层贴到面板**右外侧**：与该行同高，但不压任何目录行（旧值从 PadX 起画，即盖在行上）。
-    const widgets::Point anchor =
-        to_screen(this, widgets::Point(client_size().x + 24, RowTopOf(row)));
-    ++m_tipShows;    // 不再建顶层浮窗（本构建下 Show() 后 IsShown() 恒 false）：只记下“要画什么、画在哪”，
-    // 由画布 paint 末尾叠在正文之上，不创建窗口也就不吃事件。
-    widgets::Canvas& dc = scratch_canvas();
-    dc.set_font(font);
-    const int padX = std::max(8, static_cast<int>(8 * DpiS()));
-    // 宽度上限 = min(完整标题所需, 窗口宽 − 32 DIP)：不论标题多长都不能盖到半屏。
-    int winW = 0;
-    {
-        widgets::Widget* w = this;
-        while (w && w->parent()) w = w->parent();
-        if (w) winW = static_cast<int>(std::lround(w->client_size().x / DpiS()));
-    }
-    // 决策表 `toc_popup_size`：最宽 320 DIP、最多 6 行、**按词折行**（「不能两行」只约束
-    // 列表行，浮层里必须能读全）。宽度再被窗口宽 − 32 夹一次，永不盖到半屏。
-    const int capW = std::max(120, winW > 0 ? winW - 32 : 0);
-    const int maxBoxW = std::min(static_cast<int>(std::lround(320 * DpiS())),
-                                 static_cast<int>(std::lround(capW * DpiS())));
-    const int pad = std::max(8, static_cast<int>(std::lround(8 * DpiS())));
-    const std::wstring full = widgets::to_wide(n.label.c_str());
-    const int lineH = std::max(1, dc.measure_text(L"\u4e2d").y + static_cast<int>(std::lround(2 * DpiS())));
-    const int textRoom = std::max(40, maxBoxW - 2 * pad);
-    std::vector<std::wstring> lines;
-    {
-        std::wstring rest = full;
-        while (!rest.empty() && static_cast<int>(lines.size()) < kExpandMaxLines) {
-            if (dc.measure_text(rest).x <= textRoom) { lines.push_back(rest); break; }
-            const size_t bp = BreakPointFor(dc, rest, textRoom);
-            if (bp == 0) break;
-            lines.push_back(rest.substr(0, bp));
-            rest = rest.substr(bp);
-            while (!rest.empty() && rest[0] == L' ') rest = rest.substr(1);
-        }
-        if (!rest.empty()) {
-            // 超过 6 行：末行收口 + 省略号（不缩字号、不裁字）。
-            if (lines.empty()) lines.push_back(rest);
-            std::wstring& last = lines.back();
-            while (last.size() > 1 &&
-                   dc.measure_text(last + EllipsisMark()).x > textRoom)
-                last.pop_back();
-            last += EllipsisMark();
-        }
-    }
-    int boxW = 0;
-    for (const std::wstring& ln : lines) boxW = std::max(boxW, dc.measure_text(ln).x);
-    boxW = std::min(maxBoxW, boxW + 2 * pad);
-    const int boxH = static_cast<int>(lines.size()) * lineH + 2 * pad;
-    m_tipOverlayLines = lines;
-    m_tipOverlayLineH = lineH;
-    m_tipOverlayPad = pad;
-    m_tipOverlayFont = font;
-    m_tipOverlayInk = tipV9 ? DepthInk(tk, TierOf(r.depth)) : col(ink);
-    m_tipOverlayText = widgets::to_utf8(full);
-    m_tipOverlayRect = widgets::Rect(client_size().x + std::max(12, static_cast<int>(16 * DpiS())),
-                             RowTopOf(row), boxW, boxH);
-    m_tipOverlayActive = true;
+    const widgets::Color rowBg = selected ? col(tk.bg_row_active) : col(tk.window_bg);
+    const bool group = (r.depth == 0 && !n.children.empty());
+    const widgets::Color tipInk = v9 ? RowInk(tk, r.depth, selected)
+                                     : col(group ? tk.text_muted
+                                           : n.note ? tk.text_secondary
+                                           : (r.depth >= 2 ? tk.text_secondary
+                                                           : tk.text_primary));
+    const int rowTop = RowTopOf(row);
+    const int rowH = RowHeightAt(row);
+    const int textX = TitleColX();
+    const widgets::Point scr = to_screen(this, widgets::Point(textX, rowTop));
+    m_tipOverlayLines.clear();
+    m_tipOverlayActive = false;
     m_tipPaintCount = 0;
-    (void)bandH; (void)minW; (void)anchor;
-    // 整个顶层窗重画：叠加层画在画布上，只刷新目录栏画不出来。
-    {
-        widgets::Widget* w = this;
-        while (w && w->parent()) w = w->parent();
-        if (w) w->invalidate();
-    }
+    m_expandRow = row;
+    m_tip.SetCallbacks([this] {
+        if (!m_tip.Visible()) return;
+        m_expandRow = -1;
+        m_tip.Hide();
+        invalidate();
+    }, [this] {
+        m_expandRow = -1;
+        m_tip.Hide();
+        invalidate();
+    });
+    ++m_tipShows;
+    m_tip.Show(this, widgets::to_wide(n.label.c_str()), font, rowBg, col(tk.rule_hairline),
+               tipInk, scr, rowH, std::max(8, client_size().x - PadX() - 2));
 }
 
 // 取证合成图：行区从控件原位 Blit（本机桌面抓图不可用），右侧补正文底色，
@@ -1780,18 +1720,25 @@ void TocListView::OnMotion(const widgets::Point& p)
         ScrollTo(span > 0 ? rel * MaxTop() / span : 0);
         return;
     }
-    if (TipVisible() && m_tipOverlayRect.contains(p)) return;
     const int row = BarShown() && BarHitRect().contains(p) ? -1 : RowAt(p);
     if (row != m_hover) {
         m_hover = row;
         m_hoverTimer.stop();
         m_expandRow = -1;
-        HideTipOverlay();
-        if (row >= 0 && row < static_cast<int>(m_truncated.size()) &&
-            m_truncated[static_cast<size_t>(row)]) {
+        m_tipOverlayActive = false;
+        m_tipPaintCount = 0;
+        const bool trunc = row >= 0 && row < static_cast<int>(m_truncated.size()) &&
+                           m_truncated[static_cast<size_t>(row)];
+        if (trunc) {
             const int dwell = TipDwellMs();
-            if (dwell <= 0) OnHoverTimer();
-            else m_hoverTimer.start(dwell, true);
+            if (dwell <= 0) {
+                OnHoverTimer();   // 直接原位改几何/文字，不走 hide→show，避免闪烁
+            } else {
+                if (m_tip.Visible()) m_tip.Hide();
+                m_hoverTimer.start(dwell, true);
+            }
+        } else if (m_tip.Visible()) {
+            m_tip.Hide();
         }
         invalidate();
     }
@@ -1830,8 +1777,10 @@ void TocListView::OnKey(const SDL_Event& e)
     const bool ctrl = (e.key.mod & SDL_KMOD_CTRL) != 0;
     const bool alt = (e.key.mod & SDL_KMOD_ALT) != 0;
     if (key == SDLK_ESCAPE) {
-        if (m_tipOverlayActive) {
-            HideTipOverlay();
+        if (m_tip.Visible()) {
+            m_expandRow = -1;
+            m_tip.Hide();
+            invalidate();
             return;
         }
         return;

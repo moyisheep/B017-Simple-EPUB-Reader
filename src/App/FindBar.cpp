@@ -70,7 +70,7 @@ public:
     }
 
 private:
-    int S(int v) const { return static_cast<int>(v * plat::ui_scale_factor() + 0.5); }
+    int S(int v) const { return v; }
     // 两行头：第 1 行整宽输入框，第 2 行按语义分组横排按钮（本章/全书、上一个/下一个、取消）。
     // 单行头时输入框只剩 ~170px，12pt 中文占位提示会被省略成「回â」——这正是
     // 「输入框看不到文字」的来源（实测输入区 120px ≈ 7 个汉字）。

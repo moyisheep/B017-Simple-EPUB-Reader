@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "../Widgets/Widgets.h"
+#include "../Widgets/DpiHelper.h"
 #include "../Platform/Platform.h"
 
 #include "../Book/Book.h"
@@ -31,7 +32,7 @@ namespace ui_portable {
 inline widgets::Point client_to_screen(widgets::Widget* w, widgets::Point p)
 {
     int ax = 0, ay = 0;
-    for (widgets::Widget* q = w; q; q = q->parent()) { ax += q->rect().x; ay += q->rect().y; }
+    for (widgets::Widget* q = w; q && q->parent(); q = q->parent()) { ax += q->rect().x; ay += q->rect().y; }
     if (w) {
         if (SDL_Window* win = w->sdl_window()) {
             SDL_Point wp{0, 0};
@@ -224,11 +225,12 @@ public:
     bool on_event(const SDL_Event& e) override
     {
         switch (e.type) {
-        case SDL_EVENT_MOUSE_MOTION:
+        case SDL_EVENT_MOUSE_MOTION: {
             m_hover = HitTest(widgets::Point(static_cast<int>(e.motion.x),
                                              static_cast<int>(e.motion.y)));
             invalidate();
             return false;
+        }
         case SDL_EVENT_WINDOW_MOUSE_LEAVE:
             m_hover = -1;
             invalidate();
@@ -260,9 +262,9 @@ private:
     int m_sel = -1, m_hover = -1, m_top = 0;
     bool m_queried = false;
 
-    double DpiS() const { const double d = plat::ui_scale_factor(); return d > 0.0 ? d : 1.0; }
-    int RowH() const { return std::max(30, static_cast<int>(40 * DpiS())); }
-    int VisRows() const { return std::max(1, client_size().y / RowH()); }
+    // P4-k 收敛：DpiHelper 三件套（不再各写一份 DpiS/RowH/VisRows）
+    int RowH() const { return widgets::dpi_row_height(40); }
+    int VisRows() const { return widgets::dpi_visible_rows(client_size().y, 40); }
 
     void SyncScroll()
     {
@@ -358,7 +360,7 @@ private:
     std::vector<palette::Entry> m_rows;
     int m_sel = -1, m_hover = -1, m_top = 0;
 
-    double DpiS() const { const double d = plat::ui_scale_factor(); return d > 0.0 ? d : 1.0; }
+    double DpiS() const { return 1.0; }
     int RowH() const { return std::max(28, static_cast<int>(32 * DpiS())); }
     int VisRows() const { return std::max(1, client_size().y / RowH()); }
 

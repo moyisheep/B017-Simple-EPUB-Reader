@@ -134,7 +134,7 @@ void viewer_paint(Viewer& v, widgets::Canvas& c) {
             v.frame_dirty = false;
         }
     }
-    if (v.bmp.ok()) c.draw_bitmap(v.bmp, 0, 0);
+    if (v.bmp.ok()) c.draw_bitmap_device(v.bmp, 0, 0);
     if (tb && !v.first_paint_logged) {
         v.first_paint_logged = true;
         const long long now = imgprobe::now_us();
@@ -203,6 +203,9 @@ public:
         if (!g_viewer || g_viewer->panel != this) return false;
         Viewer& v = *g_viewer;
         switch (e.type) {
+        case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+            imgview::close();
+            return true;
         case SDL_EVENT_WINDOW_RESIZED:
             sync_view_metrics(v);
             relayout(v, v.view_w / 2, v.view_h / 2);
@@ -434,12 +437,18 @@ void close(bool notify) {
     if (!v) return;
     v->notify_on_close = notify;
     widgets::Widget* frame = v->frame;
+    // 先断开 panel 与 frame 的引用，防止事件循环仍访问已删除的控件
+    v->panel = nullptr;
+    v->frame = nullptr;
     if (!frame) {
         release_viewer();
         return;
     }
+    // 先隐藏窗口再释放，防止 paint 循环访问已析构对象
+    frame->show(false);
     release_viewer();
-    delete frame;
+    // 用 App::post 延迟一帧再 delete，让当前事件循环安全完成
+    widgets::App::instance().post([frame]() { delete frame; });
 }
 
 bool visible() { return g_viewer != nullptr && g_viewer->frame != nullptr; }

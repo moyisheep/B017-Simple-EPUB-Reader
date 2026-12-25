@@ -570,7 +570,8 @@ void band_virtual_bounds(float& vmin, float& vmax) {
 }
 
 static int band_rows_for(int h_phys) {
-    return std::min(8192, std::max(h_phys * 4, h_phys + 1));
+    // P3-h（审阅第 8 轮）：带行数必须 ≥ 窗口物理行高，否则 clamp 退化、拷贝越界。
+    return std::max(h_phys, std::min(8192, std::max(h_phys * 4, h_phys + 1)));
 }
 
 bool band_slot_meta_current(const BandSlotState& b, int w_phys, int h_phys, float dsf) {
@@ -1220,16 +1221,7 @@ void on_paint(widgets::Canvas& dc)
         const widgets::Size sz = g_host.canvas->client_size();
         paint_toast_band(dc, sz.x, sz.y, static_cast<float>(plat::ui_scale_factor()));
     }
-    // 目录长标题揭示叠加层：与提示带同一套（画在画布 DC 上、不建窗口、不吃事件）。
-    if (g_host.canvas && g_host.toc && g_host.toc->TipOverlayActive()) {
-        const widgets::Size sz = g_host.canvas->client_size();
-        dc.set_clip(widgets::Rect(0, 0, sz.x, sz.y));
-        // 面板坐标 → 画布坐标的偏移（都是同一个顶层窗的子窗）。
-        const widgets::Point off(g_host.toc->rect().x - g_host.canvas->rect().x,
-                                 g_host.toc->rect().y - g_host.canvas->rect().y);
-        g_host.toc->PaintTipOverlay(dc, off);
-        dc.clear_clip();
-    }
+    // 目录长标题提示改回独立无边框浮窗（TocHoverTip），不再画在正文画布上避免被裁剪。
 }
 
 static widgets::Timer* g_openRingTimer = nullptr;   // SIMP-97：加载环重绘节拍（仅等待期运行）
@@ -1428,50 +1420,21 @@ void on_paint_impl(widgets::Canvas& dc) {
             g_host.active->displayFrame.height() != h_phys)
             g_host.active->displayFrame = widgets::Image(w_phys, h_phys);
         if (unsigned char* dst = g_host.active->displayFrame.data()) {
-            // P1：选区增量重绘。band 有效且正文像素未变时只拷这一带、只在这一带落屏；
-            // 任何一项不满足（band 缺失/越界/正文失效/取证开关）都退回整帧 —— 慢一帧但不会错。
-            // P2：帧边界解算待决拖动点（在拷贝基帧之前，保证本帧画的是最新选区）。
+            // 选区拖动整帧镜像 + 整帧落屏：顶层每帧整幅清底，若只拷/只画局部 band，
+            // 其余区域会直接露出清底色（表现为选择时其他区域短暂变白/空白）；
+            // 且 bandRect 是物理像素，set_clip 按 DIP 再乘倍率会二次缩放错位。
             flush_selection_pending(false);
-            const SelPaintScope scope = g_host.active->selPaintScope;
-            const bool forceFull = std::getenv("SR_SEL_FULL_REPAINT") != nullptr;
-            const bool useBand = !forceFull && g_host.active->selBandArmable && scope.band &&
-                                 !scope.sceneDirty && scope.x0 >= 0 && scope.y0 >= 0 &&
-                                 scope.x1 > scope.x0 && scope.y1 > scope.y0 &&
-                                 scope.x1 <= w_phys && scope.y1 <= h_phys;
             const unsigned char* src =
                 static_cast<const unsigned char*>(g_host.active->baseFrame.data());
-            if (useBand) {
-                const std::size_t rowBytes = static_cast<std::size_t>(w_phys) * 3;
-                for (int y = scope.y0; y < scope.y1; ++y) {
-                    std::memcpy(dst + static_cast<std::size_t>(y) * rowBytes +
-                                    static_cast<std::size_t>(scope.x0) * 3,
-                                src + static_cast<std::size_t>(y) * rowBytes +
-                                    static_cast<std::size_t>(scope.x0) * 3,
-                                static_cast<std::size_t>(scope.x1 - scope.x0) * 3);
-                }
-                ++g_host.active->selBandFrames;
-            } else {
-                std::memcpy(dst, src, static_cast<std::size_t>(w_phys) * h_phys * 3);
-                ++g_host.active->selFullFrames;
-                // 这一帧把 displayFrame 整幅填满 ⇒ 下一次选区变化可以走 band 增量。
-                g_host.active->selBandArmable = true;
-            }
-            // 拖拽快路径自己填好 displayFrame（含高亮）→ 镜像已是最新。
+            std::memcpy(dst, src, static_cast<std::size_t>(w_phys) * h_phys * 3);
+            ++g_host.active->selFullFrames;
+            g_host.active->selBandArmable = true;
             g_host.active->displayMirrorStale = false;
             if (find_hit_highlight_active())      // v7：拖拽帧上也保留命中高亮
                 blend_find_hit_highlight(g_host.active->displayFrame, dsf);
-            const widgets::Rect bandRect(scope.x0, scope.y0, scope.x1 - scope.x0,
-                                  scope.y1 - scope.y0);
-            blend_selection_highlight_clip(g_host.active->displayFrame, dsf,
-                                           useBand ? &bandRect : nullptr);
+            blend_selection_highlight_clip(g_host.active->displayFrame, dsf, nullptr);
             ++g_host.active->displayFrameSeq;
-            if (useBand) {
-                dc.set_clip(bandRect);
-                present_display_frame(dc, g_host.active);
-                dc.clear_clip();
-            } else {
-                present_display_frame(dc, g_host.active);
-            }
+            present_display_frame(dc, g_host.active);
         }
         g_paintDrag.fetch_add(1, std::memory_order_relaxed);
         maybe_start_paged_prefetch();

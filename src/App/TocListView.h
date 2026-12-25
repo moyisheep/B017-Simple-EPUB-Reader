@@ -58,7 +58,7 @@ public:
     // 悬浮全名：单行横向延伸的覆盖窗（栏内只盖本行，越栏后按正文行距网格加高）。
     bool SaveHoverProbe(const std::string& path, std::string* diag = nullptr);
     bool TipVisible() const;
-    bool TipActive() const { return m_tipOverlayActive; }   // Esc 分段：第一段只收浮层
+    bool TipActive() const { return m_tip.Visible(); }   // Esc 分段：第一段只收浮层
     // 三态拆分（HostNav sync_nav）：写入计数，用来判「同值不重写」。
     int SelWriteCount() const { return m_selWrites; }
     // 取证：浮层屏幕矩形（与目录面板矩形同一坐标系：屏幕坐标）。
@@ -157,7 +157,7 @@ private:
     template <typename C>
     static widgets::Color col(const C& c) { return widgets::rgb(c.r, c.g, c.b, c.a); }
 
-    double DpiS() const { const double d = plat::ui_scale_factor(); return d > 0.0 ? d : 1.0; }
+    double DpiS() const { return 1.0; }
     // v8 分层行高：卷 34 / 篇 30 / 章 28 / 节 26（DIP × DPI）。分组行是「段落分隔」，
     // 行高按行类型取；行索引一律走累积高度前缀和 m_rowTop。
     enum class RowKind { Volume, Part, Chapter, Section };
@@ -293,6 +293,9 @@ private:
     std::vector<std::wstring> m_tipOverlayLines;   // 浮层多行文本（≤6 行，按词折行）
     int m_tipOverlayLineH = 0;
     int m_tipOverlayPad = 8;
+    int m_tipOverlayTextDx = 0;      // 单行浮层：文字相对底色框左上角的精确偏移
+    int m_tipOverlayTextDy = 0;
+    widgets::Color m_tipOverlayBg;
     widgets::Font m_tipOverlayFont;
     widgets::Color m_tipOverlayInk;
     int m_tipPaintCount = 0;

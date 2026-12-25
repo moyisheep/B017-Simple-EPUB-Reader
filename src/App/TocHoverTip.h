@@ -11,6 +11,7 @@
 
 #include "../Widgets/Widgets.h"
 
+#include <functional>
 #include <string>
 
 class TocHoverTip {
@@ -19,7 +20,10 @@ public:
     public:
         TipWindow();
         void on_paint(widgets::Canvas& c) override;
+        bool on_event(const SDL_Event& e) override;
 
+        std::function<void()> on_leave;
+        std::function<void()> on_dismiss;
         std::wstring text;
         widgets::Font font;
         widgets::Color bg{}, border{}, ink{};
@@ -33,6 +37,7 @@ public:
               const widgets::Color& bg, const widgets::Color& border, const widgets::Color& ink,
               const widgets::Point& anchor, int bandPx, int minWidth);
     void Hide();
+    void SetCallbacks(std::function<void()> onLeave, std::function<void()> onDismiss);
     bool Visible() const;
     widgets::Rect ScreenRect() const;
     bool FrameShown() const;
@@ -54,6 +59,8 @@ private:
     int MeasureInkWidth(const std::wstring& text, const widgets::Font& font, int* advOut);
 
     TipWindow* m_win = nullptr;
+    std::function<void()> m_onLeave;
+    std::function<void()> m_onDismiss;
     std::wstring m_text;
     widgets::Font m_font;
     widgets::Color m_bg{}, m_border{}, m_ink{};

@@ -159,6 +159,7 @@ public:
             menu_filter_acquire();
             invalidate_now();
         }
+        set_focus();
     }
 
     // 换绑菜单并原地重排重画：复用同一弹层。
@@ -177,6 +178,7 @@ public:
         if (moved) show(false);
         set_rect(g);
         if (moved) show(true);
+        set_focus();
         invalidate();
 #if defined(SR_ENABLE_TEST_HOOKS) && SR_ENABLE_TEST_HOOKS
         {
@@ -267,9 +269,11 @@ public:
             OnDown(p);
             return true;
         }
-        case SDL_EVENT_WINDOW_FOCUS_LOST:
-            CloseChain();
-            return true;
+        case SDL_EVENT_USER:
+            // 仅响应主窗外部点击的定向关闭（0x4d454e55）；不响应 OS 窗口失焦，
+            // TOOLTIP 弹层本身不持焦，靠 FOCUS_LOST 关闭会导致一弹出就消失。
+            if (e.user.code == 0x4d454e55) { CloseChain(); return true; }
+            return false;
         case SDL_EVENT_MOUSE_WHEEL:
             OnWheel(e.wheel.y);
             return true;
@@ -437,11 +441,13 @@ private:
         const widgets::Rect anchor(topLeft.x, topLeft.y, dip(10), r.rect.height);
         if (m_child) {
             if (m_child->menu() != sub) m_child->SwitchAt(sub, anchor, true);
+            m_child->set_focus();
             return;
         }
         m_child = new MenuPopup(m_anchor, sub, false, false, nullptr);
         m_child->m_parent = this;
         m_child->ShowAt(anchor, true);
+        m_child->set_focus();
     }
 
     void Activate(int idx)
@@ -480,6 +486,8 @@ private:
         if (m_parent && m_parent->m_child == this) m_parent->m_child = nullptr;
         if (m_root && g_root == this) g_root = nullptr;
         if (m_root) menu_filter_release();
+        if (m_parent) m_parent->set_focus();
+        else if (m_anchor) m_anchor->set_focus();
         if (m_onClosed) m_onClosed(this);
     }
 
@@ -689,16 +697,6 @@ public:
 
 MenuPopup* MenuPopup::g_root = nullptr;
 std::function<void(int)> MenuPopup::m_commandSink;
-
-namespace {
-int g_filter_refs = 0;
-}
-
-void menu_filter_acquire() { ++g_filter_refs; }
-void menu_filter_release()
-{
-    if (g_filter_refs > 0) --g_filter_refs;
-}
 
 // ---------------------------------------------------------------------------
 // 公共入口

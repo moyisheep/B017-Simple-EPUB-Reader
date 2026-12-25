@@ -156,6 +156,24 @@ widgets::Widget* g_win = nullptr;
 StatsPanel* g_panel = nullptr;
 int g_theme_sub = 0;
 
+void do_close();
+
+class StatsWinWindow final : public widgets::Widget {
+public:
+    using widgets::Widget::Widget;
+    bool on_event(const SDL_Event& e) override
+    {
+        if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) { do_close(); return true; }
+        if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) { do_close(); return true; }
+        if (e.type == SDL_EVENT_WINDOW_RESIZED) {
+            const widgets::Size cs = client_size();
+            for (widgets::Widget* ch : children())
+                ch->set_rect(widgets::Rect(0, 0, cs.x, cs.y));
+        }
+        return false;
+    }
+};
+
 void unsubscribe_theme()
 {
     if (g_theme_sub) { theme_mgr::unsubscribe(g_theme_sub); g_theme_sub = 0; }
@@ -183,13 +201,14 @@ void open(int page)
         }
         g_win->invalidate();
         g_win->show(true);
+        if (g_win->sdl_window()) SDL_RaiseWindow(g_win->sdl_window());
         if (g_panel) g_panel->set_focus();
         return;
     }
 
     const std::string title = Tr("stats.title", "阅读统计");
-    g_win = new widgets::Widget(nullptr, widgets::Rect(0, 0, 1000, 740),
-                                widgets::kTopLevel | widgets::kBorderNone);
+    g_win = new StatsWinWindow(nullptr, widgets::Rect(0, 0, 1000, 740),
+                               widgets::kTopLevel | widgets::kWantChars);
     g_win->set_title(title);
     draw::ApplyAppIcon(g_win);
     SDL_Rect bounds{};
@@ -203,6 +222,7 @@ void open(int page)
         if (g_panel) g_panel->ReloadTheme();
     });
     g_win->show(true);
+    if (g_win->sdl_window()) SDL_RaiseWindow(g_win->sdl_window());
     g_panel->set_focus();
 }
 

@@ -130,8 +130,7 @@ public:
 private:
     int S(int v) const
     {
-        const double f = plat::ui_scale_factor();
-        return static_cast<int>(v * (f > 0.0 ? f : 1.0) + 0.5);
+        return v;
     }
 
     bool override_ = false;

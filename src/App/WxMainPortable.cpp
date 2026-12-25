@@ -419,7 +419,8 @@ public:
             const widgets::Rect r = frame->rect();
             g_cfg.save_window_rect(r.x, r.y, r.width, r.height, false);
             g_cfg.save_global();
-            frame->close();
+            frame->show(false);
+            widgets::App::instance().quit();
         };
 
         // ---- 菜单栏装配（文件/视图/设置/标签四组；文案全部 lang::tr()，

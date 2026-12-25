@@ -978,7 +978,7 @@ private:
     // ---------------- 几何 ----------------
     int S(int v) const
     {
-        return static_cast<int>(v * plat::ui_scale_factor() + 0.5);
+        return v;
     }
     // 窄窗（<680，design-spec §10「并排改堆叠」）：左栏导航换成顶栏下方一行横排页签，
     // 导出按钮属「次级 chrome」先收（§10 第 2 条），内容边距降到 20。
