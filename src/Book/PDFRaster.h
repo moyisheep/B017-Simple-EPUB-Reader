@@ -30,8 +30,10 @@ class PDFRaster {
   void set_clip_box(float x0, float y0, float x1, float y1);
   void clear_clip() { has_clip_ = false; }
 
-  void fill_subpaths(const std::vector<PDFSubpath>& subpaths, bool even_odd, const PDFColor& color);
-  void stroke_subpaths(const std::vector<PDFSubpath>& subpaths, float width, const PDFColor& color);
+  void fill_subpaths(const std::vector<PDFSubpath>& subpaths, bool even_odd, const PDFColor& color,
+                     float alpha = 1.f);
+  void stroke_subpaths(const std::vector<PDFSubpath>& subpaths, float width, const PDFColor& color,
+                       float alpha = 1.f);
   // 图像合成：按 src 的 alpha（再乘 alpha）SrcOver 混合到 (x,y)。
   void blend_pixel(int x, int y, const uint8_t* src, float alpha);
 
@@ -41,7 +43,7 @@ class PDFRaster {
   int height() const { return h_; }
 
  private:
-  void composite(int x, int y, float cov, const PDFColor& c);
+  void composite(int x, int y, float cov, const PDFColor& c, float alpha);
 
   int w_ = 0, h_ = 0;
   std::vector<uint8_t> rgba_;

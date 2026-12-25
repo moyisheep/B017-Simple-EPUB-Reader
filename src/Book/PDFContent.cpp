@@ -44,6 +44,8 @@ PDFColor cmyk_to_rgb(float c, float m, float y, float k) {
 struct GState {
     Mat ctm;
     float line_width = 1.f;
+    float fill_alpha = 1.f;    // ExtGState /ca
+    float stroke_alpha = 1.f;  // ExtGState /CA
     PDFColor fill{0, 0, 0};
     PDFColor stroke{0, 0, 0};
 };
@@ -104,6 +106,7 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
         // ---- 资源：字体 / XObject ----
         std::map<std::string, PDFValue> font_res;
         std::map<std::string, PDFValue> xobj_res;
+        std::map<std::string, PDFValue> extg_res;
         if (resources && resources->is_dict()) {
             if (const PDFValue* f = resources->find("Font")) {
                 auto fd = resolver_.deref(f);
@@ -115,6 +118,12 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                 auto xd = resolver_.deref(x);
                 if (xd && xd->is_dict()) {
                     for (const auto& kv : xd->dict) xobj_res.emplace(kv.first, kv.second);
+                }
+            }
+            if (const PDFValue* g = resources->find("ExtGState")) {
+                auto gd = resolver_.deref(g);
+                if (gd && gd->is_dict()) {
+                    for (const auto& kv : gd->dict) extg_res.emplace(kv.first, kv.second);
                 }
             }
         }
@@ -204,6 +213,7 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
             run.fill_color = gs.fill;
             run.stroke_color = gs.stroke;
             run.render_mode = static_cast<uint8_t>(tr);
+            run.alpha = gs.fill_alpha;
             run.vertical = cur_font->is_vertical();
 
             for (size_t ci = 0; ci < codes.size(); ++ci) {
@@ -408,6 +418,8 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                 pc.clip = clip_pending;
                 pc.clip_even_odd = clip_even;
                 pc.line_width = gs.line_width;
+                pc.fill_alpha = gs.fill_alpha;
+                pc.stroke_alpha = gs.stroke_alpha;
                 pc.fill_color = gs.fill;
                 pc.stroke_color = gs.stroke;
                 if (!pc.verbs.empty()) {
@@ -444,6 +456,7 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                             img.ctm[3] = gs.ctm.d;
                             img.ctm[4] = gs.ctm.e;
                             img.ctm[5] = gs.ctm.f;
+                            img.alpha = gs.fill_alpha;
                             out.order.push_back(PDFDrawItem{PDFDrawKind::Image, static_cast<int>(out.images.size())});
                             out.images.push_back(img);
                         } else if (xo && xo->is_stream() && xo->name_of("Subtype") == "Form") {
@@ -488,6 +501,7 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                 img.inline_dict = std::move(ii.dict);
                 img.inline_data = std::move(ii.data);
                 img.mask_color = gs.fill;
+                img.alpha = gs.fill_alpha;
                 img.ctm[0] = gs.ctm.a;
                 img.ctm[1] = gs.ctm.b;
                 img.ctm[2] = gs.ctm.c;
@@ -496,7 +510,27 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                 img.ctm[5] = gs.ctm.f;
                 out.order.push_back(PDFDrawItem{PDFDrawKind::Image, static_cast<int>(out.images.size())});
                 out.images.push_back(std::move(img));
-            } else if (op == "gs" || op == "ri" || op == "i" || op == "j" || op == "J" || op == "M" ||
+            } else if (op == "gs") {
+                const PDFValue* gname = opnd(1);
+                if (gname && gname->is_name()) {
+                    auto git = extg_res.find(gname->s);
+                    if (git != extg_res.end()) {
+                        std::shared_ptr<const PDFValue> gv = resolver_.deref(&git->second);
+                        if (gv && gv->is_dict()) {
+                            if (const PDFValue* ca = gv->find("ca")) {
+                                std::shared_ptr<const PDFValue> cv = resolver_.deref(ca);
+                                if (cv && cv->is_number())
+                                    gs.fill_alpha = static_cast<float>(std::clamp(cv->number(), 0.0, 1.0));
+                            }
+                            if (const PDFValue* ca = gv->find("CA")) {
+                                std::shared_ptr<const PDFValue> cv = resolver_.deref(ca);
+                                if (cv && cv->is_number())
+                                    gs.stroke_alpha = static_cast<float>(std::clamp(cv->number(), 0.0, 1.0));
+                            }
+                        }
+                    }
+                }
+            } else if (op == "ri" || op == "i" || op == "j" || op == "J" || op == "M" ||
                        op == "d" || op == "BMC" || op == "BDC" || op == "EMC" || op == "MP" || op == "DP" ||
                        op == "BX" || op == "EX" || op == "CS" || op == "cs" || op == "SC" || op == "SCN" ||
                        op == "sc" || op == "scn" || op == "sh" || op == "d0" || op == "d1") {

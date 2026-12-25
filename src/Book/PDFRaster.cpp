@@ -113,10 +113,11 @@ void PDFRaster::set_clip_box(float x0, float y0, float x1, float y1) {
     }
 }
 
-void PDFRaster::composite(int x, int y, float cov, const PDFColor& c) {
+void PDFRaster::composite(int x, int y, float cov, const PDFColor& c, float alpha) {
     if (x < 0 || y < 0 || x >= w_ || y >= h_) return;
-    if (cov <= 0.f) return;
+    if (cov <= 0.f || alpha <= 0.f) return;
     if (cov > 1.f) cov = 1.f;
+    cov *= std::clamp(alpha, 0.f, 1.f);
     if (has_clip_) {
         if (x + 0.5f < clip_x0_ || x + 0.5f > clip_x1_ || y + 0.5f < clip_y0_ || y + 0.5f > clip_y1_) return;
     }
@@ -144,7 +145,8 @@ void PDFRaster::blend_pixel(int x, int y, const uint8_t* src, float alpha) {
     rgba_[i + 3] = 255;
 }
 
-void PDFRaster::fill_subpaths(const std::vector<PDFSubpath>& subpaths, bool even_odd, const PDFColor& color) {
+void PDFRaster::fill_subpaths(const std::vector<PDFSubpath>& subpaths, bool even_odd, const PDFColor& color,
+                              float alpha) {
     std::vector<Edge> edges;
     float miny = 1e30f, maxy = -1e30f;
     float minx = 1e30f, maxx = -1e30f;
@@ -219,14 +221,15 @@ void PDFRaster::fill_subpaths(const std::vector<PDFSubpath>& subpaths, bool even
             }
         }
         for (int x = 0; x < w_; ++x) {
-            if (row[static_cast<size_t>(x)] > 0.f) composite(x, y, row[static_cast<size_t>(x)], color);
+            if (row[static_cast<size_t>(x)] > 0.f) composite(x, y, row[static_cast<size_t>(x)], color, alpha);
         }
     }
     (void)minx;
     (void)maxx;
 }
 
-void PDFRaster::stroke_subpaths(const std::vector<PDFSubpath>& subpaths, float width, const PDFColor& color) {
+void PDFRaster::stroke_subpaths(const std::vector<PDFSubpath>& subpaths, float width, const PDFColor& color,
+                                float alpha) {
     if (width <= 0.f) width = 1.f;
     const float half = width * 0.5f;
     for (const PDFSubpath& sp : subpaths) {
@@ -246,7 +249,7 @@ void PDFRaster::stroke_subpaths(const std::vector<PDFSubpath>& subpaths, float w
             PDFSubpath quad;
             quad.closed = true;
             quad.pts = {ax + nx, ay + ny, bx + nx, by + ny, bx - nx, by - ny, ax - nx, ay - ny};
-            fill_subpaths({quad}, false, color);
+            fill_subpaths({quad}, false, color, alpha);
         }
     }
 }

@@ -339,8 +339,8 @@ bool PDFDocument::render_band(int page, int out_w, int out_h, int band_top, int 
                 }
                 const std::vector<PDFSubpath> subpaths = pdf_flatten_path(gly);
                 if (subpaths.empty()) continue;
-                if (do_fill) raster.fill_subpaths(subpaths, false, run.fill_color);
-                if (do_stroke) raster.stroke_subpaths(subpaths, 1.f, run.stroke_color);
+                if (do_fill) raster.fill_subpaths(subpaths, false, run.fill_color, run.alpha);
+                if (do_stroke) raster.stroke_subpaths(subpaths, 1.f, run.stroke_color, run.alpha);
             }
             continue;
         }
@@ -396,7 +396,8 @@ bool PDFDocument::render_band(int page, int out_w, int out_h, int band_top, int 
                     int iy = static_cast<int>((1.0 - uy) * img->height);
                     ix = std::clamp(ix, 0, img->width - 1);
                     iy = std::clamp(iy, 0, img->height - 1);
-                    raster.blend_pixel(x, y, &img->rgba[(static_cast<size_t>(iy) * img->width + ix) * 4], 1.f);
+                    raster.blend_pixel(x, y, &img->rgba[(static_cast<size_t>(iy) * img->width + ix) * 4],
+                                       idraw.alpha);
                 }
             }
             continue;
@@ -419,10 +420,10 @@ bool PDFDocument::render_band(int page, int out_w, int out_h, int band_top, int 
         const std::vector<PDFSubpath> subpaths = pdf_flatten_path(dev);
         if (subpaths.empty()) continue;
         if (pc.clip) raster.set_clip_box(minx, miny, maxx, maxy);
-        if (pc.fill) raster.fill_subpaths(subpaths, pc.even_odd, pc.fill_color);
+        if (pc.fill) raster.fill_subpaths(subpaths, pc.even_odd, pc.fill_color, pc.fill_alpha);
         if (pc.stroke) {
             const float w = static_cast<float>(pc.line_width * (sx + sy) * 0.5);
-            raster.stroke_subpaths(subpaths, w, pc.stroke_color);
+            raster.stroke_subpaths(subpaths, w, pc.stroke_color, pc.stroke_alpha);
         }
     }
     rgba8 = raster.rgba();

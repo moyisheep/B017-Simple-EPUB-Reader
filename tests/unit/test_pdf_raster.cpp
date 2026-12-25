@@ -366,6 +366,24 @@ void test_form_xobject() {
     check(doc2 && doc2->render_band(0, 100, 100, 0, 100, img2.px), "form: cyclic render ok");
 }
 
+void test_alpha() {
+    // ExtGState /ca 0.5：半透明填充与描边（白底上 50% 黑 ≈ 128 灰度）。
+    pdf_fixture::Writer w;
+    const int catalog = w.add("<< /Type /Catalog /Pages 2 0 R >>");
+    w.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>");
+    w.add("<< /Type /Page /Parent 2 0 R /Resources << /ExtGState << /GS1 5 0 R >> >> /Contents 4 0 R >>");
+    w.add_stream("", "q /GS1 gs 0 0 0 rg 0 60 100 40 re f 4 w 0 0 0 RG 10 30 m 90 30 l S Q");
+    w.add("<< /Type /ExtGState /ca 0.5 /CA 0.5 >>");
+    w.set_root(catalog);
+    auto doc = open_pdf(w.build());
+    Img img;
+    check(doc && doc->render_band(0, 100, 100, 0, 100, img.px), "alpha: render ok");
+    img.w = img.h = 100;
+    check(img.at(50, 20) > 100 && img.at(50, 20) < 160, "alpha: half-transparent fill");
+    check(img.at(50, 70) > 80 && img.at(50, 70) < 180, "alpha: half-transparent stroke");
+    check(img.at(50, 95) > 240, "alpha: untouched area stays white");
+}
+
 void test_bad_args() {
     auto doc = open_pdf(build_doc("0 g 0 0 10 10 re f"));
     std::vector<uint8_t> v;
@@ -391,6 +409,7 @@ int main(int argc, char** argv) {
     test_inline_image();
     test_form_xobject();
     test_path_ctm();
+    test_alpha();
     test_bad_args();
     std::printf("pdf_raster: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

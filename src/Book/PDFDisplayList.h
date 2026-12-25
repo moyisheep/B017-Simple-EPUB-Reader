@@ -37,6 +37,7 @@ struct PDFTextRun {
   PDFColor fill_color;
   PDFColor stroke_color;
   uint8_t render_mode = 0;
+  float alpha = 1.f;            // ExtGState /ca（非描边 alpha）
   bool vertical = false;
   std::vector<PDFDisplayGlyph> glyphs;
 };
@@ -50,6 +51,8 @@ struct PDFPathCommand {
   bool clip = false;
   bool clip_even_odd = false;
   float line_width = 1.f;
+  float fill_alpha = 1.f;       // ExtGState /ca
+  float stroke_alpha = 1.f;     // ExtGState /CA
   PDFColor fill_color;
   PDFColor stroke_color;
 };
@@ -61,6 +64,7 @@ struct PDFImageDraw {
   bool inline_image = false;
   PDFValue inline_dict;
   std::vector<uint8_t> inline_data;
+  float alpha = 1.f;            // ExtGState /ca
   PDFColor mask_color;          // /ImageMask 涂色（当前填充色）
 };
 
