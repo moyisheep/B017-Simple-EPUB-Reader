@@ -16,6 +16,7 @@
 namespace pdfdoc {
 
 struct PDFDisplayList;
+struct PDFTextLineInternal;
 
 // 最小字节源：宿主把 bookutil::RandomAccessFile 之类包一层即可；库内不读文件。
 class PDFSource {
@@ -74,6 +75,7 @@ struct PDFStats {
   uint64_t image_decodes = 0;
   uint64_t page_errors = 0;
   uint64_t unsupported_ops = 0;  // 解释时遇到的不支持算子/超预算项累计
+  uint64_t text_extracts = 0;    // 实际做文本抽取的次数（缓存命中不计）
 };
 
 class PDFDocument {
@@ -111,6 +113,8 @@ class PDFDocument {
  private:
   struct Impl;
   explicit PDFDocument(std::unique_ptr<Impl> impl);
+  // 已抽取且按行归并的文本（带缓存，page_text / page_text_lines 共享）。
+  std::shared_ptr<const std::vector<PDFTextLineInternal>> text_lines(int page) const;
   std::unique_ptr<Impl> impl_;
 };
 

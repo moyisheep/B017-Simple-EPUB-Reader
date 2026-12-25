@@ -45,6 +45,15 @@ std::size_t image_bytes(const PDFImageData& im) {
     return sizeof(PDFImageData) + im.rgba.size();
 }
 
+std::size_t text_lines_bytes(const std::vector<PDFTextLineInternal>& lines) {
+    std::size_t n = lines.size() * sizeof(PDFTextLineInternal);
+    for (const PDFTextLineInternal& l : lines) {
+        n += l.text.size() + l.words.size() * sizeof(PDFTextSpan);
+        for (const PDFTextSpan& w : l.words) n += w.text.size();
+    }
+    return n;
+}
+
 }  // namespace
 
 struct PDFFontSlot {
@@ -70,19 +79,22 @@ struct PDFDocument::Impl {
   mutable std::atomic<uint64_t> page_errors{0};
   mutable std::atomic<uint64_t> image_decodes{0};
   mutable std::atomic<uint64_t> unsupported_ops{0};
+  mutable std::atomic<uint64_t> text_extracts{0};
 
   // 上限全部来自 PDFOptions（字节口径）；font_slots 按条数封顶（每条记 1 字节）。
   mutable PDFCache<int, std::shared_ptr<const PDFDisplayList>> dl_cache;
   mutable PDFCache<int, std::shared_ptr<PDFFontSlot>> font_slots;
   mutable PDFCache<int, std::shared_ptr<PDFImageData>> img_cache;
   mutable PDFCache<uint64_t, std::shared_ptr<PDFImageData>> inline_cache;
+  mutable PDFCache<int, std::shared_ptr<const std::vector<PDFTextLineInternal>>> text_cache;
 
   explicit Impl(const PDFOptions& o)
       : opt(o),
         dl_cache(o.display_list_cache_bytes, true),
         font_slots(64, true),
         img_cache(o.image_cache_bytes, true),
-        inline_cache(o.image_cache_bytes, true) {}
+        inline_cache(o.image_cache_bytes, true),
+        text_cache(o.display_list_cache_bytes, true) {}
 
   std::shared_ptr<PDFFontSlot> get_font(int objnum) const;
   std::shared_ptr<PDFImageData> get_image(int objnum) const;
@@ -256,6 +268,7 @@ PDFStats PDFDocument::stats() const {
     s.page_errors = impl_->page_errors.load();
     s.image_decodes = impl_->image_decodes.load();
     s.unsupported_ops = impl_->unsupported_ops.load();
+    s.text_extracts = impl_->text_extracts.load();
     return s;
 }
 
@@ -275,19 +288,28 @@ std::shared_ptr<const PDFDisplayList> PDFDocument::display_list(int page) const 
     return dl;
 }
 
+std::shared_ptr<const std::vector<PDFTextLineInternal>> PDFDocument::text_lines(int page) const {
+    std::shared_ptr<const std::vector<PDFTextLineInternal>> hit;
+    if (impl_->text_cache.get(page, hit)) return hit;
+    auto lines = std::make_shared<std::vector<PDFTextLineInternal>>();
+    if (auto dl = display_list(page)) *lines = pdf_extract_text_lines(*dl);
+    impl_->text_extracts.fetch_add(1);
+    impl_->text_cache.put(page, lines, text_lines_bytes(*lines));
+    return lines;
+}
+
 std::string PDFDocument::page_text(int page) const {
-    auto dl = display_list(page);
-    if (!dl) return {};
-    return pdf_lines_to_text(pdf_extract_text_lines(*dl));
+    auto lines = text_lines(page);
+    if (!lines || lines->empty()) return {};
+    return pdf_lines_to_text(*lines);
 }
 
 bool PDFDocument::page_text_lines(int page, std::vector<PDFTextLine>& out) const {
     out.clear();
     auto dl = display_list(page);
-    if (!dl) return false;
-    const auto lines = pdf_extract_text_lines(*dl);
-    if (lines.empty()) return false;
-    out = pdf_normalize_text_lines(lines, *dl);
+    auto lines = text_lines(page);
+    if (!dl || !lines || lines->empty()) return false;
+    out = pdf_normalize_text_lines(*lines, *dl);
     return true;
 }
 

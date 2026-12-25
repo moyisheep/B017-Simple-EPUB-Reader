@@ -225,6 +225,13 @@ void test_text() {
     check(ink_count(img, 0, 0, 200, 20) == 0, "text: nothing above glyphs");
     check(ink_count(img, 0, 40, 140, 75) > 50, "text: ink inside glyph band");
     check(ink_count(img, 150, 0, 200, 100) == 0, "text: nothing right of advance");
+    // 文本抽取缓存：page_text 与 page_text_lines 只抽一次。
+    const std::string t1 = doc->page_text(0);
+    const std::string t2 = doc->page_text(0);
+    std::vector<pdfdoc::PDFTextLine> tl;
+    check(!t1.empty() && t1 == t2, "text: page_text stable");
+    check(doc->page_text_lines(0, tl), "text: page_text_lines ok");
+    check(doc->stats().text_extracts == 1, "text: extraction cached");
     // 未嵌入字体：走系统回退，仍能出墨迹。
     auto doc2 = open_pdf(build_text_doc("BT /F1 24 Tf 10 40 Td (HELLO) Tj ET", std::string()));
     Img img2;
