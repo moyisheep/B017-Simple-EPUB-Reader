@@ -497,6 +497,20 @@ void test_image_cap_zero() {
     check(doc->stats().image_decodes == 1, "cap zero: single decode");
 }
 
+void test_image_devicen_cap() {
+    // /DeviceN 分量数来自文件：40 个分量名应被截到上限，样本不足则整图放弃（不溢出/不崩）。
+    std::string names;
+    for (int i = 0; i < 40; ++i) names += "/c" + std::to_string(i) + " ";
+    const std::string dict = "/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 "
+                             "/ColorSpace [/DeviceN [" + names + "] /DeviceRGB 100 << >>]";
+    const std::string data("\xFF\x00\x00\x00\xFF\x00\x00\x00\xFF\xFF\xFF\xFF", 12);
+    auto doc = open_pdf(build_image_doc(dict, data));
+    Img img;
+    check(doc && doc->render_band(0, 100, 100, 0, 100, img.px), "devicen: render ok");
+    img.w = img.h = 100;
+    check(img.at(25, 25) == 255, "devicen: undersized samples rejected");
+}
+
 void test_bad_args() {
     auto doc = open_pdf(build_doc("0 g 0 0 10 10 re f"));
     std::vector<uint8_t> v;
@@ -527,6 +541,7 @@ int main(int argc, char** argv) {
     test_image_smask_cycle();
     test_cache_limits();
     test_image_cap_zero();
+    test_image_devicen_cap();
     test_bad_args();
     std::printf("pdf_raster: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

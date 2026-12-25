@@ -120,7 +120,8 @@ bool parse_colorspace(const Res& res, const PDFValue* cs, ColorSpaceInfo& info) 
         if (n == "CalRGB" || n == "Lab") { info.components = 3; return true; }
         if (n == "CalGray") { info.components = 1; return true; }
         if (n == "DeviceN" && v->arr.size() >= 2 && v->arr[1].is_array()) {
-            info.components = static_cast<int>(v->arr[1].arr.size());
+            const std::size_t nc = v->arr[1].arr.size();
+            info.components = static_cast<int>(nc > 32 ? 32 : nc);
             return true;
         }
         return true;
@@ -141,10 +142,15 @@ void cmyk_to_rgb(float c, float m, float y, float k, uint8_t& r, uint8_t& g, uin
 bool samples_to_rgba(const std::vector<uint8_t>& data, int w, int h, int bpc, int ncomp,
                      const ColorSpaceInfo& cs, const std::vector<double>& decode, bool invert,
                      std::vector<uint8_t>& out) {
-    if (w <= 0 || h <= 0 || bpc <= 0 || bpc > 16 || ncomp <= 0) return false;
-    const int row_bits = w * ncomp * bpc;
-    const size_t row_bytes = static_cast<size_t>((row_bits + 7) / 8);
-    if (data.size() < row_bytes * static_cast<size_t>(h)) return false;
+    if (w <= 0 || h <= 0 || bpc <= 0 || bpc > 16 || ncomp <= 0 || ncomp > 32) return false;
+    // 位宽用 size_t 计算：ncomp 来自文件的 /DeviceN，int 乘法原会溢出（UB）。
+    const std::size_t row_bits = static_cast<std::size_t>(w) * static_cast<std::size_t>(ncomp) *
+                                 static_cast<std::size_t>(bpc);
+    const std::size_t row_bytes = (row_bits + 7) / 8;
+    if (row_bytes == 0 || row_bytes > data.size() ||
+        static_cast<std::size_t>(h) > data.size() / row_bytes)
+        return false;
+    if (data.size() < row_bytes * static_cast<std::size_t>(h)) return false;
     const double sample_max = static_cast<double>((1 << bpc) - 1);
     out.assign(static_cast<size_t>(w) * h * 4, 255);
     std::vector<double> comp(static_cast<size_t>(ncomp), 0.0);
@@ -152,16 +158,19 @@ bool samples_to_rgba(const std::vector<uint8_t>& data, int w, int h, int bpc, in
         const uint8_t* row = data.data() + static_cast<size_t>(y) * row_bytes;
         for (int x = 0; x < w; ++x) {
             for (int c = 0; c < ncomp; ++c) {
-                const int bitpos = (x * ncomp + c) * bpc;
+                const std::size_t bitpos =
+                    (static_cast<std::size_t>(x) * static_cast<std::size_t>(ncomp) +
+                     static_cast<std::size_t>(c)) *
+                    static_cast<std::size_t>(bpc);
                 double val = 0.0;
                 if (bpc == 8) {
                     val = row[bitpos >> 3];
                 } else if (bpc == 16) {
-                    const int bi = bitpos >> 3;
+                    const std::size_t bi = bitpos >> 3;
                     val = static_cast<double>((row[bi] << 8) | row[bi + 1]);
                 } else {
-                    const int bi = bitpos >> 3;
-                    const int shift = 8 - bpc - (bitpos & 7);
+                    const std::size_t bi = bitpos >> 3;
+                    const int shift = 8 - bpc - static_cast<int>(bitpos & 7);
                     const int msk = (1 << bpc) - 1;
                     val = (row[bi] >> shift) & msk;
                 }
