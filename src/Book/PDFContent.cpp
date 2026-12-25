@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <functional>
+#include <utility>
 
 #include "PDFContentLexer.h"
 #include "PDFFont.h"
@@ -86,377 +88,431 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
     }
     if (content.empty()) return true;
 
-    // ---- 资源：字体 / XObject ----
-    std::map<std::string, PDFValue> font_res;
-    std::map<std::string, PDFValue> xobj_res;
-    auto resources = pages_.page_resources(page);
-    if (resources && resources->is_dict()) {
-        if (const PDFValue* f = resources->find("Font"); f) {
-            auto fd = resolver_.deref(f);
-            if (fd && fd->is_dict()) {
-                for (const auto& kv : fd->dict) font_res.emplace(kv.first, kv.second);
-            }
-        }
-        if (const PDFValue* x = resources->find("XObject"); x) {
-            auto xd = resolver_.deref(x);
-            if (xd && xd->is_dict()) {
-                for (const auto& kv : xd->dict) xobj_res.emplace(kv.first, kv.second);
-            }
-        }
-    }
-
-    std::map<std::string, std::shared_ptr<PDFFont>> fonts;
-    auto get_font = [&](const std::string& name) -> std::shared_ptr<PDFFont> {
-        auto it = fonts.find(name);
-        if (it != fonts.end()) return it->second;
-        auto rit = font_res.find(name);
-        if (rit == font_res.end()) return nullptr;
-        std::shared_ptr<const PDFValue> dict;
-        int objnum = 0;
-        if (rit->second.is_ref()) {
-            objnum = static_cast<int>(rit->second.i);
-            dict = resolver_.get(objnum);
-        } else if (rit->second.is_dict()) {
-            dict = std::make_shared<const PDFValue>(rit->second);
-        }
-        if (!dict) return nullptr;
-        auto f = std::make_shared<PDFFont>();
-        if (!f->init(resolver_, objnum, dict)) return nullptr;
-        fonts[name] = f;
-        return f;
-    };
-
-    // ---- 解释器状态 ----
-    GState gs;
-    std::vector<GState> gstack;
-    std::shared_ptr<PDFFont> cur_font;
-    float cur_size = 0;
-    float tc = 0, tw = 0, tz = 100.f, tl = 0, rise = 0;
-    int tr = 0;
-    Mat tm;   // 文本矩阵
-    Mat tlm;  // 文本行矩阵
-    bool in_text = false;
-    PDFPathCommand cur_path;
-    float curx = 0, cury = 0;
-    bool clip_pending = false;
-    bool clip_even = false;
-
-    std::vector<PDFValue> ops;
-    ops.reserve(16);
-
-    auto opnd = [&](std::size_t from_back) -> const PDFValue* {
-        if (from_back == 0 || from_back > ops.size()) return nullptr;
-        return &ops[ops.size() - from_back];
-    };
-    auto num_at = [&](std::size_t from_back) -> double {
-        const PDFValue* v = opnd(from_back);
-        return (v && v->is_number()) ? v->number() : 0.0;
-    };
-
-    auto show = [&](const std::string& bytes) {
-        if (!in_text || !cur_font) return;
-        std::vector<uint32_t> codes;
-        cur_font->split(bytes, codes);
-        const float th = tz / 100.f;
-        const Mat ts_mat{cur_size * th, 0, 0, cur_size, 0, rise};
-        Mat ctm2 = mul(tm, gs.ctm);
-        Mat trm = mul(ts_mat, ctm2);
-        const float sx = std::sqrt(ctm2.a * ctm2.a + ctm2.b * ctm2.b);
-        const float sy = std::sqrt(ctm2.c * ctm2.c + ctm2.d * ctm2.d);
-        {
-            Mat trm0 = mul(ts_mat, ctm2);
-            const float dl = std::sqrt(trm0.a * trm0.a + trm0.b * trm0.b);
-            (void)dl;
-        }
-        const float dl = std::sqrt(trm.a * trm.a + trm.b * trm.b);
-        const float dirx = dl > 1e-9f ? trm.a / dl : 1.f;
-        const float diry = dl > 1e-9f ? trm.b / dl : 0.f;
-        const float glyph_size = cur_size * sy;
-
-        PDFTextRun run;
-        run.font_id = cur_font->object_num();
-        run.size = cur_size;
-        run.trm[0] = trm.a;
-        run.trm[1] = trm.b;
-        run.trm[2] = trm.c;
-        run.trm[3] = trm.d;
-        run.trm[4] = trm.e;
-        run.trm[5] = trm.f;
-        run.fill_color = gs.fill;
-        run.stroke_color = gs.stroke;
-        run.render_mode = static_cast<uint8_t>(tr);
-        run.vertical = cur_font->is_vertical();
-
-        for (size_t ci = 0; ci < codes.size(); ++ci) {
-            const uint32_t code = codes[ci];
-            const double w0 = cur_font->width_1000(code);
-            double tx = (w0 / 1000.0 * cur_size + tc +
-                         ((code == 32 && !cur_font->is_composite()) ? tw : 0.0)) *
-                        th;
-            Mat trm_g = mul(ts_mat, mul(tm, gs.ctm));
-            PDFDisplayGlyph gl;
-            gl.code = code;
-            gl.unicode = cur_font->to_unicode(code);
-            gl.gid = static_cast<uint16_t>(cur_font->glyph_id(code) & 0xffff);
-            gl.x = trm_g.e;
-            gl.y = trm_g.f;
-            gl.adv = static_cast<float>(tx * sx);
-            gl.size = glyph_size;
-            gl.dir_x = dirx;
-            gl.dir_y = diry;
-            run.glyphs.push_back(gl);
-            tm = mul(translate_mat(static_cast<float>(tx), 0.f), tm);
-        }
-        if (!run.glyphs.empty()) {
-            out.order.push_back(PDFDrawItem{PDFDrawKind::Text, static_cast<int>(out.runs.size())});
-            out.runs.push_back(std::move(run));
-        }
-    };
-
-    PDFContentLexer lex(content.data(), content.size());
-    PDFContentToken tok;
-    while (lex.next(tok)) {
-        if (tok.kind == PDFContentToken::Kind::Value) {
-            if (ops.size() < 64) ops.push_back(std::move(tok.value));
-            continue;
-        }
-        if (tok.kind != PDFContentToken::Kind::Op) break;
-        const std::string& op = tok.op;
-
-        if (op == "q") {
-            gstack.push_back(gs);
-            if (gstack.size() > 64) gstack.erase(gstack.begin());
-        } else if (op == "Q") {
-            if (!gstack.empty()) {
-                gs = gstack.back();
-                gstack.pop_back();
-            }
-        } else if (op == "cm") {
-            const float a = static_cast<float>(num_at(6));
-            const float b = static_cast<float>(num_at(5));
-            const float c = static_cast<float>(num_at(4));
-            const float d = static_cast<float>(num_at(3));
-            const float e = static_cast<float>(num_at(2));
-            const float f = static_cast<float>(num_at(1));
-            gs.ctm = mul(Mat{a, b, c, d, e, f}, gs.ctm);
-        } else if (op == "w") {
-            gs.line_width = static_cast<float>(num_at(1));
-        } else if (op == "g" || op == "G") {
-            const float v = static_cast<float>(num_at(1));
-            const PDFColor col{v, v, v};
-            if (op == "g") gs.fill = col; else gs.stroke = col;
-        } else if (op == "rg" || op == "RG") {
-            const PDFColor col{static_cast<float>(num_at(3)), static_cast<float>(num_at(2)),
-                               static_cast<float>(num_at(1))};
-            if (op == "rg") gs.fill = col; else gs.stroke = col;
-        } else if (op == "k" || op == "K") {
-            const PDFColor col = cmyk_to_rgb(static_cast<float>(num_at(4)), static_cast<float>(num_at(3)),
-                                             static_cast<float>(num_at(2)), static_cast<float>(num_at(1)));
-            if (op == "k") gs.fill = col; else gs.stroke = col;
-        } else if (op == "BT") {
-            in_text = true;
-            tm = Mat{};
-            tlm = Mat{};
-        } else if (op == "ET") {
-            in_text = false;
-        } else if (op == "Tf") {
-            const PDFValue* name = opnd(2);
-            cur_size = static_cast<float>(num_at(1));
-            if (name && name->is_name()) {
-                auto f = get_font(name->s);
-                if (f) cur_font = f;
-            }
-        } else if (op == "Td" || op == "TD") {
-            const float tx = static_cast<float>(num_at(2));
-            const float ty = static_cast<float>(num_at(1));
-            tlm = mul(translate_mat(tx, ty), tlm);
-            tm = tlm;
-            if (op == "TD") tl = -ty;
-        } else if (op == "Tm") {
-            tm = Mat{static_cast<float>(num_at(6)), static_cast<float>(num_at(5)),
-                     static_cast<float>(num_at(4)), static_cast<float>(num_at(3)),
-                     static_cast<float>(num_at(2)), static_cast<float>(num_at(1))};
-            tlm = tm;
-        } else if (op == "T*") {
-            tlm = mul(translate_mat(0, -tl), tlm);
-            tm = tlm;
-        } else if (op == "TL") {
-            tl = static_cast<float>(num_at(1));
-        } else if (op == "Tc") {
-            tc = static_cast<float>(num_at(1));
-        } else if (op == "Tw") {
-            tw = static_cast<float>(num_at(1));
-        } else if (op == "Tz") {
-            tz = static_cast<float>(num_at(1));
-        } else if (op == "Ts") {
-            rise = static_cast<float>(num_at(1));
-        } else if (op == "Tr") {
-            tr = static_cast<int>(num_at(1));
-        } else if (op == "Tj") {
-            const PDFValue* s = opnd(1);
-            if (s && s->is_string()) show(s->s);
-        } else if (op == "TJ") {
-            const PDFValue* a = opnd(1);
-            if (a && a->is_array()) {
-                for (const PDFValue& el : a->arr) {
-                    if (el.is_string()) {
-                        show(el.s);
-                    } else if (el.is_number()) {
-                        const float tx = static_cast<float>(-el.number() / 1000.0 * cur_size * (tz / 100.0));
-                        tm = mul(translate_mat(tx, 0.f), tm);
-                    }
-                }
-            }
-        } else if (op == "'") {
-            tlm = mul(translate_mat(0, -tl), tlm);
-            tm = tlm;
-            const PDFValue* s = opnd(1);
-            if (s && s->is_string()) show(s->s);
-        } else if (op == "\"") {
-            tw = static_cast<float>(num_at(3));
-            tc = static_cast<float>(num_at(2));
-            tlm = mul(translate_mat(0, -tl), tlm);
-            tm = tlm;
-            const PDFValue* s = opnd(1);
-            if (s && s->is_string()) show(s->s);
-        } else if (op == "m") {
-            curx = static_cast<float>(num_at(2));
-            cury = static_cast<float>(num_at(1));
-            cur_path.verbs.push_back(0);
-            cur_path.pts.push_back(curx);
-            cur_path.pts.push_back(cury);
-        } else if (op == "l") {
-            curx = static_cast<float>(num_at(2));
-            cury = static_cast<float>(num_at(1));
-            cur_path.verbs.push_back(1);
-            cur_path.pts.push_back(curx);
-            cur_path.pts.push_back(cury);
-        } else if (op == "c") {
-            cur_path.verbs.push_back(2);
-            for (int k = 6; k >= 1; --k) cur_path.pts.push_back(static_cast<float>(num_at(static_cast<std::size_t>(k))));
-            curx = static_cast<float>(num_at(2));
-            cury = static_cast<float>(num_at(1));
-        } else if (op == "v") {
-            cur_path.verbs.push_back(2);
-            cur_path.pts.push_back(curx);
-            cur_path.pts.push_back(cury);
-            for (int k = 4; k >= 1; --k) cur_path.pts.push_back(static_cast<float>(num_at(static_cast<std::size_t>(k))));
-            curx = static_cast<float>(num_at(2));
-            cury = static_cast<float>(num_at(1));
-        } else if (op == "y") {
-            cur_path.verbs.push_back(2);
-            cur_path.pts.push_back(static_cast<float>(num_at(4)));
-            cur_path.pts.push_back(static_cast<float>(num_at(3)));
-            cur_path.pts.push_back(static_cast<float>(num_at(2)));
-            cur_path.pts.push_back(static_cast<float>(num_at(1)));
-            cur_path.pts.push_back(static_cast<float>(num_at(2)));
-            cur_path.pts.push_back(static_cast<float>(num_at(1)));
-            curx = static_cast<float>(num_at(2));
-            cury = static_cast<float>(num_at(1));
-        } else if (op == "h") {
-            cur_path.verbs.push_back(3);
-        } else if (op == "re") {
-            const float x = static_cast<float>(num_at(4));
-            const float y = static_cast<float>(num_at(3));
-            const float w = static_cast<float>(num_at(2));
-            const float h = static_cast<float>(num_at(1));
-            const float xs[4] = {x, x + w, x + w, x};
-            const float ys[4] = {y, y, y + h, y + h};
-            cur_path.verbs.push_back(0);
-            cur_path.pts.push_back(xs[0]);
-            cur_path.pts.push_back(ys[0]);
-            for (int k = 1; k < 4; ++k) {
-                cur_path.verbs.push_back(1);
-                cur_path.pts.push_back(xs[k]);
-                cur_path.pts.push_back(ys[k]);
-            }
-            cur_path.verbs.push_back(3);
-            curx = x;
-            cury = y;
-        } else if (op == "W" || op == "W*") {
-            clip_pending = true;
-            clip_even = (op == "W*");
-        } else if (op == "S" || op == "s" || op == "f" || op == "F" || op == "f*" || op == "B" ||
-                   op == "B*" || op == "b" || op == "b*" || op == "n") {
-            PDFPathCommand pc = cur_path;
-            const bool stroke = (op == "S" || op == "s" || op == "B" || op == "B*" || op == "b" || op == "b*");
-            const bool fill = (op == "f" || op == "F" || op == "f*" || op == "B" || op == "B*" || op == "b" || op == "b*");
-            const bool close = (op == "s" || op == "b" || op == "b*");
-            if (close && !pc.verbs.empty()) pc.verbs.push_back(3);
-            pc.fill = fill;
-            pc.stroke = stroke;
-            pc.even_odd = (op == "f*" || op == "B*" || op == "b*");
-            pc.clip = clip_pending;
-            pc.clip_even_odd = clip_even;
-            pc.line_width = gs.line_width;
-            pc.fill_color = gs.fill;
-            pc.stroke_color = gs.stroke;
-            if (!pc.verbs.empty()) {
-                out.order.push_back(PDFDrawItem{PDFDrawKind::Path, static_cast<int>(out.paths.size())});
-                out.paths.push_back(std::move(pc));
-            }
-            cur_path = PDFPathCommand{};
-            clip_pending = false;
-            clip_even = false;
-        } else if (op == "Do") {
-            const PDFValue* name = opnd(1);
-            if (name && name->is_name()) {
-                auto xit = xobj_res.find(name->s);
-                if (xit != xobj_res.end()) {
-                    std::shared_ptr<const PDFValue> xo;
-                    int objnum = 0;
-                    if (xit->second.is_ref()) {
-                        objnum = static_cast<int>(xit->second.i);
-                        xo = resolver_.get(objnum);
-                    }
-                    if (xo && xo->is_dict() && xo->name_of("Subtype") == "Image") {
-                        PDFImageDraw img;
-                        img.xobject = objnum;
-                        img.ctm[0] = gs.ctm.a;
-                        img.ctm[1] = gs.ctm.b;
-                        img.ctm[2] = gs.ctm.c;
-                        img.ctm[3] = gs.ctm.d;
-                        img.ctm[4] = gs.ctm.e;
-                        img.ctm[5] = gs.ctm.f;
-                        out.order.push_back(PDFDrawItem{PDFDrawKind::Image, static_cast<int>(out.images.size())});
-                        out.images.push_back(img);
-                    } else {
-                        ++unsupported_ops_;  // Form XObject 等（后置）
-                    }
-                }
-            }
-        } else if (op == "BI") {
-            PDFInlineImage ii;
-            if (!lex.read_inline_image(ii)) {
-                ++unsupported_ops_;
-                break;
-            }
-            PDFImageDraw img;
-            img.xobject = 0;
-            img.inline_image = true;
-            img.inline_dict = std::move(ii.dict);
-            img.inline_data = std::move(ii.data);
-            img.mask_color = gs.fill;
-            img.ctm[0] = gs.ctm.a;
-            img.ctm[1] = gs.ctm.b;
-            img.ctm[2] = gs.ctm.c;
-            img.ctm[3] = gs.ctm.d;
-            img.ctm[4] = gs.ctm.e;
-            img.ctm[5] = gs.ctm.f;
-            out.order.push_back(PDFDrawItem{PDFDrawKind::Image, static_cast<int>(out.images.size())});
-            out.images.push_back(std::move(img));
-        } else if (op == "gs" || op == "ri" || op == "i" || op == "j" || op == "J" || op == "M" ||
-                   op == "d" || op == "BMC" || op == "BDC" || op == "EMC" || op == "MP" || op == "DP" ||
-                   op == "BX" || op == "EX" || op == "CS" || op == "cs" || op == "SC" || op == "SCN" ||
-                   op == "sc" || op == "scn" || op == "sh" || op == "d0" || op == "d1") {
-            // 已知但不影响 M3 文本抽取的操作符：忽略
-        } else {
+    // 递归解释一个内容流：页内容与 Form XObject 共用同一解释器。
+    //   resources —— 当前作用域的资源字典（页或 Form 的 /Resources）；null 表示无资源
+    //   gs        —— 进入时的图形状态（Form 的 /Matrix 已并入 ctm）
+    //   depth     —— 递归深度；超过 12 层按循环处理并计 unsupported
+    std::map<std::pair<int, std::string>, std::shared_ptr<PDFFont>> font_cache;
+    std::function<bool(const std::vector<uint8_t>&, const PDFValue*, GState, int)> run;
+    run = [&](const std::vector<uint8_t>& content, const PDFValue* resources, GState gs,
+              int depth) -> bool {
+        if (depth > 12) {
             ++unsupported_ops_;
+            return true;
         }
-        ops.clear();
-    }
 
-    if (lex.failed()) {
+        // ---- 资源：字体 / XObject ----
+        std::map<std::string, PDFValue> font_res;
+        std::map<std::string, PDFValue> xobj_res;
+        if (resources && resources->is_dict()) {
+            if (const PDFValue* f = resources->find("Font")) {
+                auto fd = resolver_.deref(f);
+                if (fd && fd->is_dict()) {
+                    for (const auto& kv : fd->dict) font_res.emplace(kv.first, kv.second);
+                }
+            }
+            if (const PDFValue* x = resources->find("XObject")) {
+                auto xd = resolver_.deref(x);
+                if (xd && xd->is_dict()) {
+                    for (const auto& kv : xd->dict) xobj_res.emplace(kv.first, kv.second);
+                }
+            }
+        }
+
+        std::map<std::string, std::shared_ptr<PDFFont>> fonts;
+        auto get_font = [&](const std::string& name) -> std::shared_ptr<PDFFont> {
+            auto it = fonts.find(name);
+            if (it != fonts.end()) return it->second;
+            auto rit = font_res.find(name);
+            if (rit == font_res.end()) return nullptr;
+            const int objnum = rit->second.is_ref() ? static_cast<int>(rit->second.i) : 0;
+            const std::pair<int, std::string> ck(objnum, name);
+            auto cit = font_cache.find(ck);
+            if (cit != font_cache.end()) {
+                fonts[name] = cit->second;
+                return cit->second;
+            }
+            std::shared_ptr<const PDFValue> dict;
+            if (rit->second.is_ref()) {
+                dict = resolver_.get(objnum);
+            } else if (rit->second.is_dict()) {
+                dict = std::make_shared<const PDFValue>(rit->second);
+            }
+            if (!dict) return nullptr;
+            auto f = std::make_shared<PDFFont>();
+            if (!f->init(resolver_, objnum, dict)) return nullptr;
+            fonts[name] = f;
+            font_cache[ck] = f;
+            return f;
+        };
+
+        // ---- 解释器状态 ----
+        std::vector<GState> gstack;
+        std::shared_ptr<PDFFont> cur_font;
+        float cur_size = 0;
+        float tc = 0, tw = 0, tz = 100.f, tl = 0, rise = 0;
+        int tr = 0;
+        Mat tm;   // 文本矩阵
+        Mat tlm;  // 文本行矩阵
+        bool in_text = false;
+        PDFPathCommand cur_path;
+        float curx = 0, cury = 0;
+        bool clip_pending = false;
+        bool clip_even = false;
+
+        std::vector<PDFValue> ops;
+        ops.reserve(16);
+
+        auto opnd = [&](std::size_t from_back) -> const PDFValue* {
+            if (from_back == 0 || from_back > ops.size()) return nullptr;
+            return &ops[ops.size() - from_back];
+        };
+        auto num_at = [&](std::size_t from_back) -> double {
+            const PDFValue* v = opnd(from_back);
+            return (v && v->is_number()) ? v->number() : 0.0;
+        };
+
+        auto show = [&](const std::string& bytes) {
+            if (!in_text || !cur_font) return;
+            std::vector<uint32_t> codes;
+            cur_font->split(bytes, codes);
+            const float th = tz / 100.f;
+            const Mat ts_mat{cur_size * th, 0, 0, cur_size, 0, rise};
+            Mat ctm2 = mul(tm, gs.ctm);
+            Mat trm = mul(ts_mat, ctm2);
+            const float sx = std::sqrt(ctm2.a * ctm2.a + ctm2.b * ctm2.b);
+            const float sy = std::sqrt(ctm2.c * ctm2.c + ctm2.d * ctm2.d);
+            {
+                Mat trm0 = mul(ts_mat, ctm2);
+                const float dl = std::sqrt(trm0.a * trm0.a + trm0.b * trm0.b);
+                (void)dl;
+            }
+            const float dl = std::sqrt(trm.a * trm.a + trm.b * trm.b);
+            const float dirx = dl > 1e-9f ? trm.a / dl : 1.f;
+            const float diry = dl > 1e-9f ? trm.b / dl : 0.f;
+            const float glyph_size = cur_size * sy;
+
+            PDFTextRun run;
+            run.font_id = cur_font->object_num();
+            run.size = cur_size;
+            run.trm[0] = trm.a;
+            run.trm[1] = trm.b;
+            run.trm[2] = trm.c;
+            run.trm[3] = trm.d;
+            run.trm[4] = trm.e;
+            run.trm[5] = trm.f;
+            run.fill_color = gs.fill;
+            run.stroke_color = gs.stroke;
+            run.render_mode = static_cast<uint8_t>(tr);
+            run.vertical = cur_font->is_vertical();
+
+            for (size_t ci = 0; ci < codes.size(); ++ci) {
+                const uint32_t code = codes[ci];
+                const double w0 = cur_font->width_1000(code);
+                double tx = (w0 / 1000.0 * cur_size + tc +
+                             ((code == 32 && !cur_font->is_composite()) ? tw : 0.0)) *
+                            th;
+                Mat trm_g = mul(ts_mat, mul(tm, gs.ctm));
+                PDFDisplayGlyph gl;
+                gl.code = code;
+                gl.unicode = cur_font->to_unicode(code);
+                gl.gid = static_cast<uint16_t>(cur_font->glyph_id(code) & 0xffff);
+                gl.x = trm_g.e;
+                gl.y = trm_g.f;
+                gl.adv = static_cast<float>(tx * sx);
+                gl.size = glyph_size;
+                gl.dir_x = dirx;
+                gl.dir_y = diry;
+                run.glyphs.push_back(gl);
+                tm = mul(translate_mat(static_cast<float>(tx), 0.f), tm);
+            }
+            if (!run.glyphs.empty()) {
+                out.order.push_back(PDFDrawItem{PDFDrawKind::Text, static_cast<int>(out.runs.size())});
+                out.runs.push_back(std::move(run));
+            }
+        };
+
+        PDFContentLexer lex(content.data(), content.size());
+        PDFContentToken tok;
+        while (lex.next(tok)) {
+            if (tok.kind == PDFContentToken::Kind::Value) {
+                if (ops.size() < 64) ops.push_back(std::move(tok.value));
+                continue;
+            }
+            if (tok.kind != PDFContentToken::Kind::Op) break;
+            const std::string& op = tok.op;
+
+            if (op == "q") {
+                gstack.push_back(gs);
+                if (gstack.size() > 64) gstack.erase(gstack.begin());
+            } else if (op == "Q") {
+                if (!gstack.empty()) {
+                    gs = gstack.back();
+                    gstack.pop_back();
+                }
+            } else if (op == "cm") {
+                const float a = static_cast<float>(num_at(6));
+                const float b = static_cast<float>(num_at(5));
+                const float c = static_cast<float>(num_at(4));
+                const float d = static_cast<float>(num_at(3));
+                const float e = static_cast<float>(num_at(2));
+                const float f = static_cast<float>(num_at(1));
+                gs.ctm = mul(Mat{a, b, c, d, e, f}, gs.ctm);
+            } else if (op == "w") {
+                gs.line_width = static_cast<float>(num_at(1));
+            } else if (op == "g" || op == "G") {
+                const float v = static_cast<float>(num_at(1));
+                const PDFColor col{v, v, v};
+                if (op == "g") gs.fill = col; else gs.stroke = col;
+            } else if (op == "rg" || op == "RG") {
+                const PDFColor col{static_cast<float>(num_at(3)), static_cast<float>(num_at(2)),
+                                   static_cast<float>(num_at(1))};
+                if (op == "rg") gs.fill = col; else gs.stroke = col;
+            } else if (op == "k" || op == "K") {
+                const PDFColor col = cmyk_to_rgb(static_cast<float>(num_at(4)), static_cast<float>(num_at(3)),
+                                                 static_cast<float>(num_at(2)), static_cast<float>(num_at(1)));
+                if (op == "k") gs.fill = col; else gs.stroke = col;
+            } else if (op == "BT") {
+                in_text = true;
+                tm = Mat{};
+                tlm = Mat{};
+            } else if (op == "ET") {
+                in_text = false;
+            } else if (op == "Tf") {
+                const PDFValue* name = opnd(2);
+                cur_size = static_cast<float>(num_at(1));
+                if (name && name->is_name()) {
+                    auto f = get_font(name->s);
+                    if (f) cur_font = f;
+                }
+            } else if (op == "Td" || op == "TD") {
+                const float tx = static_cast<float>(num_at(2));
+                const float ty = static_cast<float>(num_at(1));
+                tlm = mul(translate_mat(tx, ty), tlm);
+                tm = tlm;
+                if (op == "TD") tl = -ty;
+            } else if (op == "Tm") {
+                tm = Mat{static_cast<float>(num_at(6)), static_cast<float>(num_at(5)),
+                         static_cast<float>(num_at(4)), static_cast<float>(num_at(3)),
+                         static_cast<float>(num_at(2)), static_cast<float>(num_at(1))};
+                tlm = tm;
+            } else if (op == "T*") {
+                tlm = mul(translate_mat(0, -tl), tlm);
+                tm = tlm;
+            } else if (op == "TL") {
+                tl = static_cast<float>(num_at(1));
+            } else if (op == "Tc") {
+                tc = static_cast<float>(num_at(1));
+            } else if (op == "Tw") {
+                tw = static_cast<float>(num_at(1));
+            } else if (op == "Tz") {
+                tz = static_cast<float>(num_at(1));
+            } else if (op == "Ts") {
+                rise = static_cast<float>(num_at(1));
+            } else if (op == "Tr") {
+                tr = static_cast<int>(num_at(1));
+            } else if (op == "Tj") {
+                const PDFValue* s = opnd(1);
+                if (s && s->is_string()) show(s->s);
+            } else if (op == "TJ") {
+                const PDFValue* a = opnd(1);
+                if (a && a->is_array()) {
+                    for (const PDFValue& el : a->arr) {
+                        if (el.is_string()) {
+                            show(el.s);
+                        } else if (el.is_number()) {
+                            const float tx = static_cast<float>(-el.number() / 1000.0 * cur_size * (tz / 100.0));
+                            tm = mul(translate_mat(tx, 0.f), tm);
+                        }
+                    }
+                }
+            } else if (op == "'") {
+                tlm = mul(translate_mat(0, -tl), tlm);
+                tm = tlm;
+                const PDFValue* s = opnd(1);
+                if (s && s->is_string()) show(s->s);
+            } else if (op == "\"") {
+                tw = static_cast<float>(num_at(3));
+                tc = static_cast<float>(num_at(2));
+                tlm = mul(translate_mat(0, -tl), tlm);
+                tm = tlm;
+                const PDFValue* s = opnd(1);
+                if (s && s->is_string()) show(s->s);
+            } else if (op == "m") {
+                curx = static_cast<float>(num_at(2));
+                cury = static_cast<float>(num_at(1));
+                cur_path.verbs.push_back(0);
+                cur_path.pts.push_back(curx);
+                cur_path.pts.push_back(cury);
+            } else if (op == "l") {
+                curx = static_cast<float>(num_at(2));
+                cury = static_cast<float>(num_at(1));
+                cur_path.verbs.push_back(1);
+                cur_path.pts.push_back(curx);
+                cur_path.pts.push_back(cury);
+            } else if (op == "c") {
+                cur_path.verbs.push_back(2);
+                for (int k = 6; k >= 1; --k) cur_path.pts.push_back(static_cast<float>(num_at(static_cast<std::size_t>(k))));
+                curx = static_cast<float>(num_at(2));
+                cury = static_cast<float>(num_at(1));
+            } else if (op == "v") {
+                cur_path.verbs.push_back(2);
+                cur_path.pts.push_back(curx);
+                cur_path.pts.push_back(cury);
+                for (int k = 4; k >= 1; --k) cur_path.pts.push_back(static_cast<float>(num_at(static_cast<std::size_t>(k))));
+                curx = static_cast<float>(num_at(2));
+                cury = static_cast<float>(num_at(1));
+            } else if (op == "y") {
+                cur_path.verbs.push_back(2);
+                cur_path.pts.push_back(static_cast<float>(num_at(4)));
+                cur_path.pts.push_back(static_cast<float>(num_at(3)));
+                cur_path.pts.push_back(static_cast<float>(num_at(2)));
+                cur_path.pts.push_back(static_cast<float>(num_at(1)));
+                cur_path.pts.push_back(static_cast<float>(num_at(2)));
+                cur_path.pts.push_back(static_cast<float>(num_at(1)));
+                curx = static_cast<float>(num_at(2));
+                cury = static_cast<float>(num_at(1));
+            } else if (op == "h") {
+                cur_path.verbs.push_back(3);
+            } else if (op == "re") {
+                const float x = static_cast<float>(num_at(4));
+                const float y = static_cast<float>(num_at(3));
+                const float w = static_cast<float>(num_at(2));
+                const float h = static_cast<float>(num_at(1));
+                const float xs[4] = {x, x + w, x + w, x};
+                const float ys[4] = {y, y, y + h, y + h};
+                cur_path.verbs.push_back(0);
+                cur_path.pts.push_back(xs[0]);
+                cur_path.pts.push_back(ys[0]);
+                for (int k = 1; k < 4; ++k) {
+                    cur_path.verbs.push_back(1);
+                    cur_path.pts.push_back(xs[k]);
+                    cur_path.pts.push_back(ys[k]);
+                }
+                cur_path.verbs.push_back(3);
+                curx = x;
+                cury = y;
+            } else if (op == "W" || op == "W*") {
+                clip_pending = true;
+                clip_even = (op == "W*");
+            } else if (op == "S" || op == "s" || op == "f" || op == "F" || op == "f*" || op == "B" ||
+                       op == "B*" || op == "b" || op == "b*" || op == "n") {
+                PDFPathCommand pc = cur_path;
+                const bool stroke = (op == "S" || op == "s" || op == "B" || op == "B*" || op == "b" || op == "b*");
+                const bool fill = (op == "f" || op == "F" || op == "f*" || op == "B" || op == "B*" || op == "b" || op == "b*");
+                const bool close = (op == "s" || op == "b" || op == "b*");
+                if (close && !pc.verbs.empty()) pc.verbs.push_back(3);
+                pc.fill = fill;
+                pc.stroke = stroke;
+                pc.even_odd = (op == "f*" || op == "B*" || op == "b*");
+                pc.clip = clip_pending;
+                pc.clip_even_odd = clip_even;
+                pc.line_width = gs.line_width;
+                pc.fill_color = gs.fill;
+                pc.stroke_color = gs.stroke;
+                if (!pc.verbs.empty()) {
+                    // 路径点从当前用户空间变换到页坐标（与文本/图像一致，DisplayList 只存页坐标）。
+                    for (size_t k = 0; k + 1 < pc.pts.size(); k += 2) {
+                        const float px = pc.pts[k], py = pc.pts[k + 1];
+                        pc.pts[k] = gs.ctm.a * px + gs.ctm.c * py + gs.ctm.e;
+                        pc.pts[k + 1] = gs.ctm.b * px + gs.ctm.d * py + gs.ctm.f;
+                    }
+                    pc.line_width *= std::sqrt(std::fabs(gs.ctm.a * gs.ctm.d - gs.ctm.b * gs.ctm.c));
+                    out.order.push_back(PDFDrawItem{PDFDrawKind::Path, static_cast<int>(out.paths.size())});
+                    out.paths.push_back(std::move(pc));
+                }
+                cur_path = PDFPathCommand{};
+                clip_pending = false;
+                clip_even = false;
+            } else if (op == "Do") {
+                const PDFValue* name = opnd(1);
+                if (name && name->is_name()) {
+                    auto xit = xobj_res.find(name->s);
+                    if (xit != xobj_res.end()) {
+                        std::shared_ptr<const PDFValue> xo;
+                        int objnum = 0;
+                        if (xit->second.is_ref()) {
+                            objnum = static_cast<int>(xit->second.i);
+                            xo = resolver_.get(objnum);
+                        }
+                        if (xo && xo->is_dict() && xo->name_of("Subtype") == "Image") {
+                            PDFImageDraw img;
+                            img.xobject = objnum;
+                            img.ctm[0] = gs.ctm.a;
+                            img.ctm[1] = gs.ctm.b;
+                            img.ctm[2] = gs.ctm.c;
+                            img.ctm[3] = gs.ctm.d;
+                            img.ctm[4] = gs.ctm.e;
+                            img.ctm[5] = gs.ctm.f;
+                            out.order.push_back(PDFDrawItem{PDFDrawKind::Image, static_cast<int>(out.images.size())});
+                            out.images.push_back(img);
+                        } else if (xo && xo->is_stream() && xo->name_of("Subtype") == "Form") {
+                            std::vector<uint8_t> fc;
+                            std::string fstopped, ferr;
+                            if (!resolver_.decode_stream(*xo, fc, &fstopped, &ferr) || !fstopped.empty()) {
+                                ++unsupported_ops_;
+                            } else {
+                                GState fgs = gs;
+                                Mat fm;
+                                if (const PDFValue* mv = xo->find("Matrix")) {
+                                    std::shared_ptr<const PDFValue> mm = resolver_.deref(mv);
+                                    if (mm && mm->is_array() && mm->arr.size() >= 6) {
+                                        float m[6] = {0, 0, 0, 0, 0, 0};
+                                        for (int k = 0; k < 6; ++k) {
+                                            const PDFValue& el = mm->arr[static_cast<size_t>(k)];
+                                            m[k] = el.is_number() ? static_cast<float>(el.number()) : 0.f;
+                                        }
+                                        fm = Mat{m[0], m[1], m[2], m[3], m[4], m[5]};
+                                    }
+                                }
+                                fgs.ctm = mul(fm, gs.ctm);
+                                std::shared_ptr<const PDFValue> fres;
+                                if (const PDFValue* rv = xo->find("Resources")) fres = resolver_.deref(rv);
+                                const PDFValue* fresp = (fres && fres->is_dict()) ? fres.get() : resources;
+                                run(fc, fresp, fgs, depth + 1);
+                            }
+                        } else {
+                            ++unsupported_ops_;
+                        }
+                    }
+                }
+            } else if (op == "BI") {
+                PDFInlineImage ii;
+                if (!lex.read_inline_image(ii)) {
+                    ++unsupported_ops_;
+                    break;
+                }
+                PDFImageDraw img;
+                img.xobject = 0;
+                img.inline_image = true;
+                img.inline_dict = std::move(ii.dict);
+                img.inline_data = std::move(ii.data);
+                img.mask_color = gs.fill;
+                img.ctm[0] = gs.ctm.a;
+                img.ctm[1] = gs.ctm.b;
+                img.ctm[2] = gs.ctm.c;
+                img.ctm[3] = gs.ctm.d;
+                img.ctm[4] = gs.ctm.e;
+                img.ctm[5] = gs.ctm.f;
+                out.order.push_back(PDFDrawItem{PDFDrawKind::Image, static_cast<int>(out.images.size())});
+                out.images.push_back(std::move(img));
+            } else if (op == "gs" || op == "ri" || op == "i" || op == "j" || op == "J" || op == "M" ||
+                       op == "d" || op == "BMC" || op == "BDC" || op == "EMC" || op == "MP" || op == "DP" ||
+                       op == "BX" || op == "EX" || op == "CS" || op == "cs" || op == "SC" || op == "SCN" ||
+                       op == "sc" || op == "scn" || op == "sh" || op == "d0" || op == "d1") {
+                // 已知但不影响 M3 文本抽取的操作符：忽略
+            } else {
+                ++unsupported_ops_;
+            }
+            ops.clear();
+        }
+
+    if (lex.failed()) return false;
+        return true;
+    };
+
+    auto page_res = pages_.page_resources(page);
+    if (!run(content, page_res ? page_res.get() : nullptr, GState{}, 0)) {
         if (err) *err = "content stream tokenizer failed";
         return false;
     }

@@ -317,6 +317,55 @@ void test_inline_image() {
           "inline: filtered bottom-right white");
 }
 
+void test_path_ctm() {
+    // 页内 cm 变换路径：0.5 缩放 + 平移 (50,50) 的 40x40 方块 → 页坐标 (50..70, 50..70)。
+    auto doc = open_pdf(build_doc("q 0.5 0 0 0.5 50 50 cm 0 0 40 40 re f Q"));
+    Img img;
+    check(doc && doc->render_band(0, 100, 100, 0, 100, img.px), "path ctm: render ok");
+    img.w = img.h = 100;
+    check(img.at(60, 40) < 60, "path ctm: transformed rect painted");
+    check(img.at(60, 15) > 240, "path ctm: above rect stays white");
+}
+
+void test_form_xobject() {
+    // 嵌套 Form XObject：页 /Fm1 Do → Fm1（Matrix 平移 10,10）→ /Fm2 Do
+    // → Fm2（Matrix 平移 20,0）填充 20x20 黑块 → 页坐标 (30..50, 10..30)。
+    pdf_fixture::Writer w;
+    const int catalog = w.add("<< /Type /Catalog /Pages 2 0 R >>");
+    w.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>");
+    w.add("<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Fm1 5 0 R >> >> /Contents 4 0 R >>");
+    w.add_stream("", "/Fm1 Do");
+    w.add_stream("/Type /XObject /Subtype /Form /BBox [0 0 50 50] /Matrix [1 0 0 1 10 10] "
+                 "/Resources << /XObject << /Fm2 6 0 R >> >>",
+                 "/Fm2 Do");
+    w.add_stream("/Type /XObject /Subtype /Form /BBox [0 0 20 20] /Matrix [1 0 0 1 20 0] "
+                 "/Resources << >>",
+                 "0 0 0 rg 0 0 20 20 re f");
+    w.set_root(catalog);
+    auto doc = open_pdf(w.build());
+    check(doc && doc->page_count() == 1, "form: opened");
+    Img img;
+    check(doc->render_band(0, 100, 100, 0, 100, img.px), "form: render ok");
+    img.w = img.h = 100;
+    check(img.at(40, 80) < 60, "form: nested matrix rect painted");
+    check(img.at(15, 80) > 240, "form: outside rect stays white");
+    check(img.at(40, 40) > 240, "form: below rect stays white");
+
+    // 自引用 Form（循环）：深度守卫后仍返回，无栈溢出。
+    pdf_fixture::Writer w2;
+    const int c2 = w2.add("<< /Type /Catalog /Pages 2 0 R >>");
+    w2.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>");
+    w2.add("<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Fm1 5 0 R >> >> /Contents 4 0 R >>");
+    w2.add_stream("", "/Fm1 Do");
+    w2.add_stream("/Type /XObject /Subtype /Form /BBox [0 0 20 20] "
+                  "/Resources << /XObject << /Fm1 5 0 R >> >>",
+                  "0 0 0 rg 0 0 10 10 re f /Fm1 Do");
+    w2.set_root(c2);
+    auto doc2 = open_pdf(w2.build());
+    Img img2;
+    check(doc2 && doc2->render_band(0, 100, 100, 0, 100, img2.px), "form: cyclic render ok");
+}
+
 void test_bad_args() {
     auto doc = open_pdf(build_doc("0 g 0 0 10 10 re f"));
     std::vector<uint8_t> v;
@@ -340,6 +389,8 @@ int main(int argc, char** argv) {
     test_image_rgb();
     test_image_decode_and_limit();
     test_inline_image();
+    test_form_xobject();
+    test_path_ctm();
     test_bad_args();
     std::printf("pdf_raster: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
