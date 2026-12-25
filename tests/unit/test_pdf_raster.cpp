@@ -421,6 +421,25 @@ void test_shading() {
     check(by > 180 && bx < 90, "shading: radial edge is blue");
 }
 
+void test_image_smask_cycle() {
+    // /SMask 指向自身：递归必须在深度上限处停下（原实现会栈溢出）。
+    pdf_fixture::Writer w;
+    const int catalog = w.add("<< /Type /Catalog /Pages 2 0 R >>");
+    w.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>");
+    w.add("<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>");
+    w.add_stream("", "q 100 0 0 100 0 0 cm /Im1 Do Q");
+    w.add_stream("/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 "
+                 "/ColorSpace /DeviceRGB /SMask 5 0 R",
+                 std::string("\xFF\x00\x00\x00\xFF\x00\x00\x00\xFF\xFF\xFF\xFF", 12));
+    w.set_root(catalog);
+    auto doc = open_pdf(w.build());
+    Img img;
+    check(doc && doc->render_band(0, 100, 100, 0, 100, img.px), "smask cycle: render ok");
+    img.w = img.h = 100;
+    const size_t ism = (25 * 100 + 25) * 4;
+    check(img.px[ism] > 200 && img.px[ism + 1] < 50, "smask cycle: image still drawn");
+}
+
 void test_bad_args() {
     auto doc = open_pdf(build_doc("0 g 0 0 10 10 re f"));
     std::vector<uint8_t> v;
@@ -448,6 +467,7 @@ int main(int argc, char** argv) {
     test_path_ctm();
     test_alpha();
     test_shading();
+    test_image_smask_cycle();
     test_bad_args();
     std::printf("pdf_raster: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

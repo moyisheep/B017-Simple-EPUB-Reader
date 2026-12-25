@@ -209,9 +209,12 @@ bool samples_to_rgba(const std::vector<uint8_t>& data, int w, int h, int bpc, in
     return true;
 }
 
+bool decode_image_rec(const Res& res, const PDFValue& stream, const PDFOptions& opt,
+                      PDFImageData& out, std::string* err, int depth);
+
 bool decode_image_core(const Res& res, const PDFValue& stream, std::vector<uint8_t>& data,
                        const std::string& stopped, const PDFOptions& opt, PDFImageData& out,
-                       std::string* err) {
+                       std::string* err, int depth) {
     const int w = dict_int(res, stream, "Width", 0);
     const int h = dict_int(res, stream, "Height", 0);
     if (w <= 0 || h <= 0 || w > 65536 || h > 65536) {
@@ -345,8 +348,9 @@ bool decode_image_core(const Res& res, const PDFValue& stream, std::vector<uint8
         if (smk && smk->is_stream()) {
             PDFImageData alpha;
             std::string aerr;
-            if (pdf_decode_image(*res.r, *smk, opt, alpha, &aerr) && alpha.width == out.width &&
-                alpha.height == out.height) {
+            // 深度上限：/SMask 自引用或循环引用时不再递归（原实现可栈溢出）。
+            if (decode_image_rec(res, *smk, opt, alpha, &aerr, depth + 1) &&
+                alpha.width == out.width && alpha.height == out.height) {
                 for (size_t i = 0; i < out.rgba.size(); i += 4) out.rgba[i + 3] = alpha.rgba[i];
             }
         }
@@ -354,24 +358,33 @@ bool decode_image_core(const Res& res, const PDFValue& stream, std::vector<uint8
     return true;
 }
 
-}  // namespace
-
-bool pdf_decode_image(PDFResolver& resolver, const PDFValue& stream, const PDFOptions& opt,
-                      PDFImageData& out, std::string* err) {
+bool decode_image_rec(const Res& res, const PDFValue& stream, const PDFOptions& opt,
+                      PDFImageData& out, std::string* err, int depth) {
     out = PDFImageData{};
-    if (!stream.is_stream()) {
+    if (depth > 4) {
+        if (err) *err = "smask nesting too deep";
+        return false;
+    }
+    if (!stream.is_stream() || !res.r) {
         if (err) *err = "not a stream";
         return false;
     }
     std::vector<uint8_t> data;
     std::string stopped, derr;
-    if (!resolver.decode_stream(stream, data, &stopped, &derr)) {
+    if (!res.r->decode_stream(stream, data, &stopped, &derr)) {
         if (err) *err = derr.empty() ? std::string("stream decode failed") : derr;
         return false;
     }
+    return decode_image_core(res, stream, data, stopped, opt, out, err, depth);
+}
+
+}  // namespace
+
+bool pdf_decode_image(PDFResolver& resolver, const PDFValue& stream, const PDFOptions& opt,
+                      PDFImageData& out, std::string* err) {
     Res res;
     res.r = &resolver;
-    return decode_image_core(res, stream, data, stopped, opt, out, err);
+    return decode_image_rec(res, stream, opt, out, err, 0);
 }
 
 bool pdf_decode_image_mem(const PDFValue& dict, const std::vector<uint8_t>& raw,
@@ -406,7 +419,7 @@ bool pdf_decode_image_mem(const PDFValue& dict, const std::vector<uint8_t>& raw,
     }
 
     Res res;
-    return decode_image_core(res, dict, data, stopped, opt, out, err);
+    return decode_image_core(res, dict, data, stopped, opt, out, err, 0);
 }
 
 }  // namespace pdfdoc
