@@ -22,6 +22,8 @@
 
 namespace pdfdoc {
 
+class PDFSecurityHandler;
+
 class PDFResolver {
  public:
   PDFResolver(std::shared_ptr<const PDFSource> src, PDFXref xref, std::size_t cache_bytes);
@@ -38,6 +40,13 @@ class PDFResolver {
                      std::string* stopped_at, std::string* err);
 
   bool read_range(uint64_t off, std::size_t len, std::vector<uint8_t>& out);
+
+  // 加密：设置安全处理器后，解析到的对象的字符串与流数据按对象号解密。
+  // encrypt_objnum 为 /Encrypt 字典对象号（其自身内容不加密）。
+  void set_security(std::shared_ptr<PDFSecurityHandler> sec, int encrypt_objnum) {
+    sec_ = std::move(sec);
+    encrypt_objnum_ = encrypt_objnum;
+  }
 
   struct Stats {
     uint64_t reads = 0;
@@ -59,6 +68,8 @@ class PDFResolver {
   std::shared_ptr<const PDFSource> src_;
   PDFXref xref_;
   PDFCache<int, std::shared_ptr<const PDFValue>> cache_;
+  std::shared_ptr<PDFSecurityHandler> sec_;
+  int encrypt_objnum_ = 0;
   PDFFilterLimits limits_;
   mutable std::mutex mtx_;
   Stats stats_;

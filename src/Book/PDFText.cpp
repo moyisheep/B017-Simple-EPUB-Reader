@@ -36,11 +36,43 @@ struct FlatGlyph {
 
 std::vector<PDFTextLineInternal> pdf_extract_text_lines(const PDFDisplayList& dl) {
     std::vector<PDFTextLineInternal> lines;
+    std::vector<PDFTextLineInternal> vlines;
     std::vector<FlatGlyph> glyphs;
     for (const PDFTextRun& run : dl.runs) {
-        for (const PDFDisplayGlyph& g : run.glyphs) glyphs.push_back(FlatGlyph{g.x, g.y, g.adv, g.size, g.unicode});
+        if (!run.vertical) {
+            for (const PDFDisplayGlyph& g : run.glyphs)
+                glyphs.push_back(FlatGlyph{g.x, g.y, g.adv, g.size, g.unicode});
+            continue;
+        }
+        // 竖排（M5）：一个 run 一列，字符按内容流顺序；列宽约一个字号，高度按字数估。
+        if (run.glyphs.empty()) continue;
+        const PDFDisplayGlyph& f = run.glyphs.front();
+        PDFTextLineInternal line;
+        std::string text;
+        for (const PDFDisplayGlyph& g : run.glyphs) text += pdf_utf8_from_codepoint(g.unicode);
+        const float size = f.size > 0 ? f.size : 12.f;
+        line.x0 = f.x;
+        line.x1 = f.x + size;
+        line.y1 = f.y;
+        line.y0 = f.y - size * static_cast<float>(run.glyphs.size());
+        line.text = text;
+        PDFTextSpan span;
+        span.x0 = line.x0;
+        span.x1 = line.x1;
+        span.y0 = line.y0;
+        span.y1 = line.y1;
+        span.text = text;
+        line.words.push_back(span);
+        vlines.push_back(std::move(line));
     }
-    if (glyphs.empty()) return lines;
+    if (glyphs.empty() && vlines.empty()) return lines;
+    if (glyphs.empty()) {
+        std::sort(vlines.begin(), vlines.end(), [](const PDFTextLineInternal& a, const PDFTextLineInternal& b) {
+            if (a.x0 != b.x0) return a.x0 > b.x0;   // 竖排：右列先读
+            return a.y1 > b.y1;
+        });
+        return vlines;
+    }
 
     // 自上而下（y 降序）聚基线
     std::sort(glyphs.begin(), glyphs.end(), [](const FlatGlyph& a, const FlatGlyph& b) {
@@ -63,8 +95,26 @@ std::vector<PDFTextLineInternal> pdf_extract_text_lines(const PDFDisplayList& dl
         }
     }
 
+    // 同基线的字形若在横向上有大间隔（多栏版式），拆成多段（每段一行）。
+    std::vector<std::vector<FlatGlyph>> parts;
     for (auto& grp : groups) {
         std::sort(grp.begin(), grp.end(), [](const FlatGlyph& a, const FlatGlyph& b) { return a.x < b.x; });
+        std::vector<FlatGlyph> cur;
+        float prev_end = 0.f;
+        bool have = false;
+        for (const FlatGlyph& g : grp) {
+            const float gap_tol = std::max(2.5f * std::max(g.size, 1.0f), 0.06f * static_cast<float>(dl.width_pt));
+            if (have && (g.x - prev_end) > gap_tol && !cur.empty()) {
+                parts.push_back(std::move(cur));
+                cur.clear();
+            }
+            cur.push_back(g);
+            prev_end = g.x + std::max(g.adv, 0.f);
+            have = true;
+        }
+        if (!cur.empty()) parts.push_back(std::move(cur));
+    }
+    for (auto& grp : parts) {
         PDFTextLineInternal line;
         line.x0 = line.y0 = 1e30;
         line.x1 = line.y1 = -1e30;
@@ -113,11 +163,57 @@ std::vector<PDFTextLineInternal> pdf_extract_text_lines(const PDFDisplayList& dl
         lines.push_back(std::move(line));
     }
 
-    // 行序：自上而下（y1 降序），再自左向右
-    std::sort(lines.begin(), lines.end(), [](const PDFTextLineInternal& a, const PDFTextLineInternal& b) {
-        if (std::fabs(a.y1 - b.y1) > 0.5) return a.y1 > b.y1;
-        return a.x0 < b.x0;
-    });
+    // 行序（M5）：先判多栏（按 x0 聚类，每栏 >= 2 行才算多栏）：
+    //   多栏 → 左栏从上到下，再右栏；单栏 → 自上而下，再自左向右。
+    const double W = dl.width_pt > 0 ? dl.width_pt : 612.0;
+    const double tol = std::max(4.0, 0.03 * W);
+    std::vector<std::size_t> idx(lines.size());
+    for (std::size_t i = 0; i < lines.size(); ++i) idx[i] = i;
+    std::sort(idx.begin(), idx.end(),
+              [&](std::size_t a, std::size_t b) { return lines[a].x0 < lines[b].x0; });
+    std::vector<int> col(lines.size(), 0);
+    int ncol = 1;
+    col[idx[0]] = 0;
+    for (std::size_t k = 1; k < idx.size(); ++k) {
+        if (lines[idx[k]].x0 - lines[idx[k - 1]].x0 > tol) ++ncol;
+        col[idx[k]] = ncol - 1;
+    }
+    bool multi = ncol >= 2;
+    if (multi) {
+        std::vector<int> cnt(static_cast<std::size_t>(ncol), 0);
+        for (int c : col) ++cnt[static_cast<std::size_t>(c)];
+        for (int c = 0; c < ncol; ++c)
+            if (cnt[static_cast<std::size_t>(c)] < 2) multi = false;
+    }
+    if (multi) {
+        std::vector<std::pair<int, PDFTextLineInternal>> ord;
+        ord.reserve(lines.size());
+        for (std::size_t i = 0; i < lines.size(); ++i) ord.emplace_back(col[i], std::move(lines[i]));
+        std::sort(ord.begin(), ord.end(), [](const auto& a, const auto& b) {
+            if (a.first != b.first) return a.first < b.first;
+            if (std::fabs(a.second.y1 - b.second.y1) > 0.5) return a.second.y1 > b.second.y1;
+            return a.second.x0 < b.second.x0;
+        });
+        lines.clear();
+        for (auto& kv : ord) lines.push_back(std::move(kv.second));
+    } else {
+        std::sort(lines.begin(), lines.end(), [](const PDFTextLineInternal& a, const PDFTextLineInternal& b) {
+            if (std::fabs(a.y1 - b.y1) > 0.5) return a.y1 > b.y1;
+            return a.x0 < b.x0;
+        });
+    }
+    if (!vlines.empty()) {
+        std::sort(vlines.begin(), vlines.end(),
+                  [](const PDFTextLineInternal& a, const PDFTextLineInternal& b) {
+                      if (a.x0 != b.x0) return a.x0 > b.x0;
+                      return a.y1 > b.y1;
+                  });
+        std::vector<PDFTextLineInternal> all;
+        all.reserve(vlines.size() + lines.size());
+        for (auto& v : vlines) all.push_back(std::move(v));
+        for (auto& l : lines) all.push_back(std::move(l));
+        return all;
+    }
     return lines;
 }
 

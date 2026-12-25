@@ -16,8 +16,15 @@ bool PDFFont::init(PDFResolver& resolver, int objnum, const std::shared_ptr<cons
         // 编码：Identity-H/V（M3）；内嵌 CMap 流（M5 起解析，先按 identity 口径兜底）
         if (const PDFValue* enc = dict_->find("Encoding"); enc) {
             if (enc->is_name()) {
-                vertical_ = enc->s == "Identity-V";
-                encoding_cmap_ = PDFCMap::identity(vertical_);
+                const std::string& en = enc->s;
+                vertical_ = en == "Identity-V" || (en.size() >= 2 && en.compare(en.size() - 2, 2, "-V") == 0);
+                if (en.rfind("Uni", 0) == 0 &&
+                    (en.find("-UCS2") != std::string::npos || en.find("-UTF16") != std::string::npos)) {
+                    predefined_unicode_cmap_ = true;
+                    predefined_utf16_ = en.find("-UTF16") != std::string::npos;
+                } else {
+                    encoding_cmap_ = PDFCMap::identity(vertical_);
+                }
                 has_encoding_cmap_ = true;
             } else if (enc->is_ref()) {
                 auto sp = resolver.deref(enc);
@@ -122,6 +129,23 @@ double PDFFont::width_1000(uint32_t code) const {
 void PDFFont::split(const std::string& bytes, std::vector<uint32_t>& codes) const {
     codes.clear();
     if (composite_) {
+        if (predefined_unicode_cmap_) {
+            std::size_t i = 0;
+            while (i + 1 < bytes.size()) {
+                uint32_t c = (static_cast<uint8_t>(bytes[i]) << 8) | static_cast<uint8_t>(bytes[i + 1]);
+                i += 2;
+                if (predefined_utf16_ && c >= 0xD800 && c <= 0xDBFF && i + 1 < bytes.size()) {
+                    const uint32_t lo =
+                        (static_cast<uint8_t>(bytes[i]) << 8) | static_cast<uint8_t>(bytes[i + 1]);
+                    if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                        c = 0x10000 + ((c - 0xD800) << 10) + (lo - 0xDC00);
+                        i += 2;
+                    }
+                }
+                codes.push_back(c);
+            }
+            return;
+        }
         encoding_cmap_.split(bytes, codes);
         return;
     }
@@ -137,7 +161,7 @@ uint32_t PDFFont::to_unicode(uint32_t code) const {
             return v;
         }
     }
-    if (composite_ && cid_ordering_ucs2_) return code;
+    if (composite_ && (cid_ordering_ucs2_ || predefined_unicode_cmap_)) return code;
     if (!composite_) {
         // 无 ToUnicode 的简单字体：只兜底 ASCII 可打印区
         if (code >= 32 && code <= 126) return code;

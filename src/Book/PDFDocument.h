@@ -94,6 +94,7 @@ class PDFDocument {
   std::string author() const;
   std::string format_version() const;
   bool encrypted() const;
+  bool repaired() const;   // 打开时走过修复扫描（坏 xref / 截断文件）
   PDFStats stats() const;
 
   // 页面层（惰性、库内缓存、线程安全只读）

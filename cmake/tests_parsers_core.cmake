@@ -202,3 +202,27 @@ target_include_directories(test_pdf_integration PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit)
 add_test(NAME pdf_integration COMMAND test_pdf_integration ${CMAKE_BINARY_DIR}/testdata-gen)
+
+add_executable(test_pdf_crypt tests/unit/test_pdf_crypt.cpp)
+target_link_libraries(test_pdf_crypt PRIVATE core)
+target_compile_features(test_pdf_crypt PRIVATE cxx_std_17)
+target_include_directories(test_pdf_crypt PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit)
+add_test(NAME pdf_crypt COMMAND test_pdf_crypt)
+
+add_executable(test_pdf_repair tests/unit/test_pdf_repair.cpp)
+target_link_libraries(test_pdf_repair PRIVATE core)
+target_compile_features(test_pdf_repair PRIVATE cxx_std_17)
+target_include_directories(test_pdf_repair PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit)
+add_test(NAME pdf_repair COMMAND test_pdf_repair)
+
+add_executable(test_pdf_vertical tests/unit/test_pdf_vertical.cpp)
+target_link_libraries(test_pdf_vertical PRIVATE core)
+target_compile_features(test_pdf_vertical PRIVATE cxx_std_17)
+target_include_directories(test_pdf_vertical PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/unit)
+add_test(NAME pdf_vertical COMMAND test_pdf_vertical)

@@ -139,10 +139,45 @@ bool PDFXref::rebuild_by_scan(const PDFSource& src, std::string* err) {
         set_err(err, "repair: no objects found");
         return false;
     }
-    // 找 Catalog 作为 /Root 候选
-    const std::size_t cat = s.find("/Type /Catalog");
+    // 找 Catalog 作为 /Root 候选：在全文里定位 /Type /Catalog（容忍空白），
+    // 取它之前最近的对象头作为对象号，写入 trailer 的 /Root。
+    std::size_t cat = s.find("/Type /Catalog");
+    if (cat == std::string::npos) cat = s.find("/Type/Catalog");
     if (cat != std::string::npos) {
-        // 只需记录：用 trailer_ 的 Root 无法唯一确定；上层回退找 Catalog。
+        int root_num = 0, root_gen = 0;
+        std::size_t best_off = 0;
+        bool have = false;
+        std::size_t p2 = 0;
+        while ((p2 = s.find("obj", p2)) != std::string::npos) {
+            const std::size_t obj_end = p2 + 3;
+            std::size_t q = p2;
+            while (q > 0 && (s[q - 1] == ' ' || s[q - 1] == '\t')) --q;
+            const std::size_t gen_end = q;
+            while (q > 0 && s[q - 1] >= '0' && s[q - 1] <= '9') --q;
+            if (q == gen_end) {
+                p2 = obj_end;
+                continue;
+            }
+            const int g = std::atoi(s.substr(q, gen_end - q).c_str());
+            while (q > 0 && (s[q - 1] == ' ' || s[q - 1] == '\t')) --q;
+            const std::size_t num_end = q;
+            while (q > 0 && s[q - 1] >= '0' && s[q - 1] <= '9') --q;
+            if (q == num_end) {
+                p2 = obj_end;
+                continue;
+            }
+            const int nn = std::atoi(s.substr(q, num_end - q).c_str());
+            if (nn > 0 && q < cat && (!have || q > best_off)) {
+                root_num = nn;
+                root_gen = g;
+                best_off = q;
+                have = true;
+            }
+            p2 = obj_end;
+        }
+        if (have) {
+            trailer_["Root"] = PDFValue::make_ref(root_num, root_gen);
+        }
     }
     repaired_ = true;
     return true;

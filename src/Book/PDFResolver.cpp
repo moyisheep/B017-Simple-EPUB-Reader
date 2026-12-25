@@ -4,6 +4,7 @@
 
 #include "PDFLexer.h"
 #include "PDFObjectStream.h"
+#include "PDFSecurityHandler.h"
 
 namespace pdfdoc {
 
@@ -18,6 +19,15 @@ std::size_t value_bytes(const PDFValue& v) {
 
 void set_err(std::string* err, const std::string& s) {
     if (err) *err = s;
+}
+
+void decrypt_strings(PDFValue& v, int objnum, int gen, const PDFSecurityHandler& sec) {
+    if (v.is_string()) {
+        sec.decrypt_string(objnum, gen, v.s);
+        return;
+    }
+    for (PDFValue& e : v.arr) decrypt_strings(e, objnum, gen, sec);
+    for (auto& kv : v.dict) decrypt_strings(kv.second, objnum, gen, sec);
 }
 
 }  // namespace
@@ -72,6 +82,9 @@ std::shared_ptr<const PDFValue> PDFResolver::parse_at(uint64_t offset) {
                 std::lock_guard<std::mutex> lock(mtx_);
                 ++stats_.objects_parsed;
             }
+            v.obj_num = num;
+            v.obj_gen = gen;
+            if (sec_ && num > 0 && num != encrypt_objnum_) decrypt_strings(v, num, gen, *sec_);
             return std::make_shared<const PDFValue>(std::move(v));
         }
         if (!lex.truncated()) return nullptr;
@@ -129,6 +142,7 @@ std::shared_ptr<const PDFValue> PDFResolver::parse_objstm_member(int container, 
     PDFLexer lex(data->data(), data->size(), pos, 0);
     PDFValue v;
     if (!lex.parse_value(v, 0)) return nullptr;
+    v.obj_num = objnum;
     {
         std::lock_guard<std::mutex> lock(mtx_);
         ++stats_.objects_parsed;
@@ -177,6 +191,16 @@ bool PDFResolver::decode_stream(const PDFValue& stream_in, std::vector<uint8_t>&
     }
     std::vector<uint8_t> raw;
     if (!pdf_stream_raw_bytes(*src_, s, raw, err)) return false;
+    bool skip_decrypt = stream_in.obj_num <= 0 || stream_in.obj_num == encrypt_objnum_;
+    if (sec_ && !skip_decrypt && !sec_->encrypt_metadata() && s.name_of("Type") == "Metadata") {
+        skip_decrypt = true;  // EncryptMetadata=false：元数据流不加密
+    }
+    if (sec_ && !skip_decrypt) {
+        if (!sec_->decrypt_stream(stream_in.obj_num, stream_in.obj_gen, raw)) {
+            set_err(err, "stream decryption failed");
+            return false;
+        }
+    }
 
     std::vector<std::shared_ptr<const PDFValue>> keep;
     auto resolve = [&](const PDFValue* v) -> const PDFValue* {

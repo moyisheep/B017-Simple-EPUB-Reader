@@ -66,6 +66,8 @@ class PDFFont {
   bool has_to_unicode_ = false;
   bool has_encoding_cmap_ = false;
   bool cid_ordering_ucs2_ = false;
+  bool predefined_unicode_cmap_ = false;  // UniGB/UniJIS/UniCNS/UniKS 的 UCS2/UTF16 预定义 CMap
+  bool predefined_utf16_ = false;         // UTF16 变体（可含代理对）
 };
 
 }  // namespace pdfdoc

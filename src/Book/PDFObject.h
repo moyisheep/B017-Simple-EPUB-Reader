@@ -31,6 +31,8 @@ struct PDFValue {
   uint64_t stream_offset = 0;              // Stream：数据在文件中的字节偏移
   uint64_t stream_length = 0;              // Stream：/Length 为直接整数时的长度
   bool stream_len_unknown = false;         // `/Length` 是间接引用或缺失（解析器兜底扫描）
+  int obj_num = 0;                         // 顶层对象号（解析器填写；解密按对象派生密钥）
+  int obj_gen = 0;                         // 顶层代际号
 
   bool is_null() const { return type == PDFValueType::Null; }
   bool is_bool() const { return type == PDFValueType::Bool; }

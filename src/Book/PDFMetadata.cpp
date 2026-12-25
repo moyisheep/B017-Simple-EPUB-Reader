@@ -57,10 +57,24 @@ const tinyxml2::XMLElement* find_named(const tinyxml2::XMLElement* el, const cha
     return nullptr;
 }
 
+// 按"局部名"匹配（忽略命名空间前缀）：<li> 常写作 <rdf:li>。
+const tinyxml2::XMLElement* find_local(const tinyxml2::XMLElement* el, const char* local) {
+    if (!el) return nullptr;
+    if (el->Name()) {
+        const std::string n = el->Name();
+        const std::size_t c = n.rfind(':');
+        if (n == local || (c != std::string::npos && n.substr(c + 1) == local)) return el;
+    }
+    for (const tinyxml2::XMLElement* c = el->FirstChildElement(); c; c = c->NextSiblingElement()) {
+        if (const tinyxml2::XMLElement* hit = find_local(c, local)) return hit;
+    }
+    return nullptr;
+}
+
 std::string xmp_text(const tinyxml2::XMLElement* root, const char* container) {
     const tinyxml2::XMLElement* el = find_named(root, container);
     if (!el) return {};
-    const tinyxml2::XMLElement* li = find_named(el, "li");
+    const tinyxml2::XMLElement* li = find_local(el, "li");
     if (!li && el->GetText()) return el->GetText();
     return li && li->GetText() ? std::string(li->GetText()) : std::string();
 }
@@ -114,9 +128,17 @@ void pdf_read_metadata(PDFResolver& resolver, const PDFXref& xref, const PDFValu
                 std::vector<uint8_t> bytes;
                 std::string stopped, err;
                 if (resolver.decode_stream(*m, bytes, &stopped, &err) && stopped.empty()) {
+                    std::string xml(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+                    // XMP 的 <?xpacket ...?> 处理指令会干扰解析器：先剥掉
+                    for (;;) {
+                        const std::size_t b = xml.find("<?xpacket");
+                        if (b == std::string::npos) break;
+                        const std::size_t e = xml.find("?>", b);
+                        if (e == std::string::npos) break;
+                        xml.erase(b, e + 2 - b);
+                    }
                     tinyxml2::XMLDocument doc;
-                    if (doc.Parse(reinterpret_cast<const char*>(bytes.data()), bytes.size()) ==
-                        tinyxml2::XML_SUCCESS) {
+                    if (doc.Parse(xml.c_str(), xml.size()) == tinyxml2::XML_SUCCESS) {
                         out.has_xmp = true;
                         if (out.title.empty()) out.title = xmp_text(doc.RootElement(), "dc:title");
                         if (out.author.empty()) out.author = xmp_text(doc.RootElement(), "dc:creator");

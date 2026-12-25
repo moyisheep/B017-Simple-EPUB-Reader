@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <unordered_map>
@@ -17,6 +18,7 @@
 #include "PDFPages.h"
 #include "PDFRaster.h"
 #include "PDFResolver.h"
+#include "PDFSecurityHandler.h"
 #include "PDFText.h"
 #include "PDFXref.h"
 
@@ -142,8 +144,32 @@ std::shared_ptr<PDFDocument> PDFDocument::open(std::shared_ptr<PDFSource> src,
         const bool header_err = err.find("header") != std::string::npos;
         return set_error(header_err ? PDFStatus::BadHeader : PDFStatus::BadXref, err);
     }
-    impl->encrypted = impl->xref.trailer("Encrypt") != nullptr;
     impl->resolver = std::make_shared<PDFResolver>(impl->source, impl->xref, opt.object_cache_bytes);
+    if (const PDFValue* encv = impl->xref.trailer("Encrypt")) {
+        impl->encrypted = true;
+        int enc_objnum = 0;
+        std::shared_ptr<const PDFValue> enc_dict;
+        if (encv->is_ref()) {
+            enc_objnum = static_cast<int>(encv->i);
+            enc_dict = impl->resolver->get(enc_objnum);
+        } else if (encv->is_dict()) {
+            enc_dict = impl->resolver->deref(encv);
+        }
+        std::string file_id;
+        if (const PDFValue* idv = impl->xref.trailer("ID")) {
+            if (idv->is_array() && !idv->arr.empty() && idv->arr[0].is_string())
+                file_id = idv->arr[0].s;
+        }
+        auto sec = std::make_shared<PDFSecurityHandler>();
+        if (!enc_dict || !sec->init(*enc_dict, file_id, opt.password)) {
+            if (sec->password_required()) {
+                return set_error(PDFStatus::PasswordRequired, "password required");
+            }
+            return set_error(PDFStatus::UnsupportedFeature,
+                             "encryption not supported: " + sec->error());
+        }
+        impl->resolver->set_security(sec, enc_objnum);
+    }
 
     auto catalog = std::shared_ptr<const PDFValue>();
     if (const PDFValue* root = impl->xref.trailer("Root"); root) {
@@ -181,6 +207,7 @@ std::string PDFDocument::title() const { return impl_->meta.title; }
 std::string PDFDocument::author() const { return impl_->meta.author; }
 std::string PDFDocument::format_version() const { return impl_->version; }
 bool PDFDocument::encrypted() const { return impl_->encrypted; }
+bool PDFDocument::repaired() const { return impl_->xref.repaired(); }
 
 PDFStats PDFDocument::stats() const {
     PDFStats s;
