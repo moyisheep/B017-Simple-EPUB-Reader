@@ -302,6 +302,12 @@ bool PDFDocument::render_band(int page, int out_w, int out_h, int band_top, int 
     const double sy = out_h / RH;
     PDFRaster raster(out_w, band_h);
     raster.clear(PDFColor{1.f, 1.f, 1.f});
+    auto clamp_i = [](double v, int lo, int hi) -> int {
+        if (!(v == v)) return lo;  // NaN
+        if (v <= static_cast<double>(lo)) return lo;
+        if (v >= static_cast<double>(hi)) return hi;
+        return static_cast<int>(v);
+    };
     auto to_device = [&](float px, float py, float& dx, float& dy) {
         double rx = px, ry = py;
         if (rot == 90) {
@@ -373,10 +379,10 @@ bool PDFDocument::render_band(int page, int out_w, int out_h, int band_top, int 
                 maxx = std::max(maxx, dx);
                 maxy = std::max(maxy, dy);
             }
-            const int x0 = std::max(0, static_cast<int>(std::floor(minx)));
-            const int x1 = std::min(out_w - 1, static_cast<int>(std::ceil(maxx)));
-            const int y0 = std::max(0, static_cast<int>(std::floor(miny)));
-            const int y1 = std::min(band_h - 1, static_cast<int>(std::ceil(maxy)));
+            const int x0 = clamp_i(std::floor(static_cast<double>(minx)), 0, out_w - 1);
+            const int x1 = clamp_i(std::ceil(static_cast<double>(maxx)), 0, out_w - 1);
+            const int y0 = clamp_i(std::floor(static_cast<double>(miny)), 0, band_h - 1);
+            const int y1 = clamp_i(std::ceil(static_cast<double>(maxy)), 0, band_h - 1);
             for (int y = y0; y <= y1; ++y) {
                 for (int x = x0; x <= x1; ++x) {
                     const double rx = (x + 0.5) / sx;

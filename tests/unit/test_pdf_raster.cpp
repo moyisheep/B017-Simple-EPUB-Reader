@@ -511,6 +511,16 @@ void test_image_devicen_cap() {
     check(img.at(25, 25) == 255, "devicen: undersized samples rejected");
 }
 
+void test_extreme_coords() {
+    // 极端坐标（1e30）路径：坐标落点必须夹到 int 范围（直接 static_cast 是 UB），且不影响后续绘制。
+    auto doc = open_pdf(build_doc("1e30 1e30 m 1e30 1e29 l 1e29 1e30 l h f 0 0 10 10 re f"));
+    Img img;
+    check(doc && doc->render_band(0, 100, 100, 0, 100, img.px), "extreme: render ok");
+    img.w = img.h = 100;
+    check(img.at(5, 95) < 60, "extreme: following rect still drawn");
+    check(img.at(50, 50) > 240, "extreme: page center stays white");
+}
+
 void test_bad_args() {
     auto doc = open_pdf(build_doc("0 g 0 0 10 10 re f"));
     std::vector<uint8_t> v;
@@ -542,6 +552,7 @@ int main(int argc, char** argv) {
     test_cache_limits();
     test_image_cap_zero();
     test_image_devicen_cap();
+    test_extreme_coords();
     test_bad_args();
     std::printf("pdf_raster: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

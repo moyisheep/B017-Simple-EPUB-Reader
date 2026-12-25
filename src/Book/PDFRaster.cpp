@@ -14,6 +14,14 @@ struct Edge {
     int dir;
 };
 
+// double → int 的安全落点：NaN/inf/超范围先夹到 [lo, hi] 再转换（直接 static_cast 是 UB）。
+int clamp_to_int(double v, int lo, int hi) {
+    if (!(v == v)) return lo;  // NaN
+    if (v <= static_cast<double>(lo)) return lo;
+    if (v >= static_cast<double>(hi)) return hi;
+    return static_cast<int>(v);
+}
+
 void add_edge(std::vector<Edge>& edges, float x0, float y0, float x1, float y1) {
     if (y0 == y1) return;
     if (y0 < y1) {
@@ -165,8 +173,8 @@ void PDFRaster::fill_subpaths(const std::vector<PDFSubpath>& subpaths, bool even
         }
     }
     if (edges.empty()) return;
-    const int y_lo = std::max(0, static_cast<int>(std::floor(miny)));
-    const int y_hi = std::min(h_ - 1, static_cast<int>(std::ceil(maxy)));
+    const int y_lo = clamp_to_int(std::floor(static_cast<double>(miny)), 0, h_ - 1);
+    const int y_hi = clamp_to_int(std::ceil(static_cast<double>(maxy)), 0, h_ - 1);
     std::vector<float> row(static_cast<size_t>(w_), 0.f);
     std::vector<std::pair<float, int>> xs;
     for (int y = y_lo; y <= y_hi; ++y) {
@@ -193,8 +201,8 @@ void PDFRaster::fill_subpaths(const std::vector<PDFSubpath>& subpaths, bool even
                     } else {
                         inside = false;
                         const float w = 1.f / kSubSamples;
-                        int px0 = std::max(0, static_cast<int>(std::floor(span_start)));
-                        int px1 = std::min(w_ - 1, static_cast<int>(std::floor(p.first)));
+                        const int px0 = clamp_to_int(std::floor(static_cast<double>(span_start)), 0, w_ - 1);
+                        const int px1 = clamp_to_int(std::floor(static_cast<double>(p.first)), 0, w_ - 1);
                         for (int px = px0; px <= px1; ++px) {
                             const float a = std::min(p.first, static_cast<float>(px + 1)) -
                                             std::max(span_start, static_cast<float>(px));
@@ -209,8 +217,8 @@ void PDFRaster::fill_subpaths(const std::vector<PDFSubpath>& subpaths, bool even
                         span_start = p.first;
                     } else if (was_inside && !now_inside) {
                         const float w = 1.f / kSubSamples;
-                        int px0 = std::max(0, static_cast<int>(std::floor(span_start)));
-                        int px1 = std::min(w_ - 1, static_cast<int>(std::floor(p.first)));
+                        const int px0 = clamp_to_int(std::floor(static_cast<double>(span_start)), 0, w_ - 1);
+                        const int px1 = clamp_to_int(std::floor(static_cast<double>(p.first)), 0, w_ - 1);
                         for (int px = px0; px <= px1; ++px) {
                             const float a = std::min(p.first, static_cast<float>(px + 1)) -
                                             std::max(span_start, static_cast<float>(px));
