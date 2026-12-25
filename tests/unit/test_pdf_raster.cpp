@@ -480,6 +480,23 @@ void test_cache_limits() {
     check(doc2->stats().image_decodes == 4, "cache: image cache evicted under byte cap");
 }
 
+void test_image_cap_zero() {
+    // max_image_pixels=0：闸门退回默认上限，合法小图照常解码。
+    pdfdoc::PDFOptions opt;
+    opt.max_image_pixels = 0;
+    const std::string data("\xFF\x00\x00\x00\xFF\x00\x00\x00\xFF\xFF\xFF\xFF", 12);
+    auto doc = pdfdoc::PDFDocument::open(
+        std::make_shared<MemSource>(build_image_doc("/Type /XObject /Subtype /Image /Width 2 /Height 2 "
+                                                    "/BitsPerComponent 8 /ColorSpace /DeviceRGB", data)),
+        opt);
+    Img img;
+    check(doc && doc->render_band(0, 100, 100, 0, 100, img.px), "cap zero: render ok");
+    img.w = img.h = 100;
+    const size_t ip = (25 * 100 + 25) * 4;
+    check(img.px[ip] > 200 && img.px[ip + 1] < 50, "cap zero: image decoded");
+    check(doc->stats().image_decodes == 1, "cap zero: single decode");
+}
+
 void test_bad_args() {
     auto doc = open_pdf(build_doc("0 g 0 0 10 10 re f"));
     std::vector<uint8_t> v;
@@ -509,6 +526,7 @@ int main(int argc, char** argv) {
     test_shading();
     test_image_smask_cycle();
     test_cache_limits();
+    test_image_cap_zero();
     test_bad_args();
     std::printf("pdf_raster: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

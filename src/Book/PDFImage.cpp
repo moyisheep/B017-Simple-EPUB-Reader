@@ -15,6 +15,15 @@ namespace pdfdoc {
 
 namespace {
 
+// 未设置上限（0）时退回默认值：不能用"0 = 无限制"，否则一张声明尺寸巨大的图像
+// 会直接尝试分配 w*h*4 字节。
+constexpr uint64_t kDefaultMaxImagePixels = 80ull * 1024 * 1024;
+
+uint64_t image_pixel_cap(const PDFOptions& opt) {
+    return opt.max_image_pixels > 0 ? static_cast<uint64_t>(opt.max_image_pixels)
+                                    : kDefaultMaxImagePixels;
+}
+
 // 解析器适配：内联图像（BI）的字典/取值不经过 resolver（可能为 nullptr）。
 struct Res {
     PDFResolver* r = nullptr;
@@ -222,7 +231,7 @@ bool decode_image_core(const Res& res, const PDFValue& stream, std::vector<uint8
         return false;
     }
     const uint64_t pixels = static_cast<uint64_t>(w) * static_cast<uint64_t>(h);
-    if (opt.max_image_pixels > 0 && pixels > opt.max_image_pixels) {
+    if (pixels > image_pixel_cap(opt)) {
         if (err) *err = "image too large";
         return false;
     }
@@ -262,8 +271,7 @@ bool decode_image_core(const Res& res, const PDFValue& stream, std::vector<uint8
                 if (err) *err = "dct decode failed";
                 return false;
             }
-            if (static_cast<uint64_t>(iw) * static_cast<uint64_t>(ih) > opt.max_image_pixels &&
-                opt.max_image_pixels > 0) {
+            if (static_cast<uint64_t>(iw) * static_cast<uint64_t>(ih) > image_pixel_cap(opt)) {
                 stbi_image_free(pix);
                 if (err) *err = "image too large";
                 return false;
