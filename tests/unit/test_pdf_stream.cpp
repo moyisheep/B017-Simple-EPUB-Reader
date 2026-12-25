@@ -95,12 +95,6 @@ bool write_bytes(const std::string& dst, const std::vector<uint8_t>& buf) {
     return static_cast<bool>(out);
 }
 
-bool pdfium_unavailable(const std::string& err) {
-    return err.find("pdfium") != std::string::npos ||
-           err.find("未找到") != std::string::npos ||
-           err.find("DLL") != std::string::npos ||
-           err.find("导出函数") != std::string::npos;
-}
 } // namespace
 
 // CTest SKIP_RETURN_CODE（SIMP-73 F1）：缺夹具 / pdfium 未部署 = 跳过。
@@ -125,11 +119,6 @@ int main(int argc, char** argv) {
         const long rss_base = rss_kb(false);
         PDFBook book;
         const bool ok = book.load(good);
-        if (!ok && pdfium_unavailable(book.get_error())) {
-            std::printf("test_pdf_stream: SKIP (pdfium unavailable: %s)\n",
-                        book.get_error().c_str());
-            return kSkipExit;
-        }
         check(ok, "largest pdf loads");
         if (ok) {
             const long rss_open = rss_kb(false);
@@ -181,10 +170,7 @@ int main(int argc, char** argv) {
         write_bytes(trunc.string(), prefix);
         PDFBook b;
         const bool load_ok = b.load(trunc.string());
-        if (!load_ok || pdfium_unavailable(b.get_error()))
-            check(true, "truncated pdf rejected cleanly");
-        else
-            check(false, "truncated pdf should fail cleanly");
+        check(!load_ok, "truncated pdf rejected cleanly");
     }
 
     if (g_fail) { std::printf("test_pdf_stream: %d FAILED\n", g_fail); return 1; }

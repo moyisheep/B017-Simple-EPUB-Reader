@@ -37,12 +37,6 @@ std::string find_first(const std::string& dir, const char* name) {
     if (fs::exists(p, ec)) return p.string();
     return {};
 }
-bool pdfium_unavailable(const std::string& err) {
-    return err.find("pdfium") != std::string::npos ||
-           err.find("未找到") != std::string::npos ||
-           err.find("DLL") != std::string::npos ||
-           err.find("导出函数") != std::string::npos;
-}
 } // namespace
 
 // CTest SKIP_RETURN_CODE（SIMP-73 F1）：缺夹具 / pdfium 未部署 = 跳过。
@@ -61,10 +55,6 @@ int main(int argc, char** argv) {
     if (!good.empty()) {
         PDFBook book;
         const bool ok = book.load(good);
-        if (!ok && pdfium_unavailable(book.get_error())) {
-            std::printf("test_pdf: SKIP (pdfium unavailable: %s)\n", book.get_error().c_str());
-            return kSkipExit;
-        }
         check(ok, "sample1.pdf loads");
         if (ok) {
             check(!book.get_spine().empty(), "PDF spine/pages non-empty");

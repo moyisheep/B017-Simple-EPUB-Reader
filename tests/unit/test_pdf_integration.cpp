@@ -1,6 +1,5 @@
 // test_pdf_integration —— M4：PDFBook（pdfdoc 后端）端到端集成。
 //
-// 只在 -DSR_PDF_BACKEND=pdfdoc 编译时生效（否则打印 skip 并返回 0）。
 // 判据：load / spine / 特征位 / 页文本 / 文本行 zone / 像素面 / band 一致性 / 错误分类。
 #include "PdfBook.h"
 #include "pdf_fixture.h"
@@ -155,15 +154,8 @@ void run_tests(const std::string& scratch) {
 }  // namespace
 
 int main(int argc, char** argv) {
-#ifndef SR_PDF_BACKEND_DOC
-    (void)argc;
-    (void)argv;
-    std::printf("pdf_integration: skipped (pdfium backend)\n");
-    return 0;
-#else
     const std::string scratch = (argc > 1) ? argv[1] : ".";
     run_tests(scratch);
     std::printf("pdf_integration: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
-#endif
 }

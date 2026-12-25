@@ -6,21 +6,16 @@
 #include <string>
 #include <vector>
 
-// PDF 书籍：pdfium（pdfium.dll）运行期动态加载封装。
-// - LoadLibraryW + GetProcAddress 解析全部 FPDF_*（fpdfview / fpdf_bitmap /
-//   fpdf_doc / fpdf_text / fpdf_dataavail），链接期零依赖（不引入 .lib）
-// - 真流式：RandomAccessFile 句柄背衬，首选 FPDF_LoadCustomDocument 直挂
-//   FPDF_FILEACCESS 回调按需 Seek/Read；缺失时回退 fpdf_dataavail 通道；
-//   最旧 DLL 两者都缺才降级 FPDF_LoadMemDocument（整册读入，仅降级路径）
-// - 页面渲染：FPDF_RenderPageBitmap → BGRA → 内置 PNG 编码（stored deflate，
-//   无第三方代码），get_binary("#img=N") 返回第 N 页 PNG，get_string("#pN")
-//   返回单页 HTML（与 CBZBook 的页面服务约定一致）
-// - 书签目录：FPDFBookmark_GetFirstChild/GetNextSibling 递归展开，
-//   层级 = 嵌套深度；直接产出 package.toc（OCFNavPoint，order=深度，
-//   解析期归一化 spine/fragment），不保留格式私有副本
-// - 页面文本：FPDFText_* 提取 UTF-8 纯文本（get_page_text / get_binary("#text=N")），
-//   供上层搜索/划选；Book 基类没有对应虚方法，作为 PDFBook 扩展接口提供
-// - pdfium.dll 缺失/必需导出不齐时 load 返回 false，last_error 说明原因
+// PDF 书籍：自研解析库 pdfdoc（src/Book/PDFDocument.h）的宿主适配层（M4–M6）。
+// - 文件访问走 pdfdoc::PDFSource：路径来源按需 fseek/read（不整册读入），
+//   内存来源直接引用调用方缓冲
+// - 页面渲染：PDFDocument::render_band → RGBA8；get_binary("#img=N") 返回第 N 页 PNG，
+//   get_string("#pN") 返回单页 HTML（与 CBZBook 的页面服务约定一致）
+// - 书签目录：PDFDocument::outline → package.toc（OCFNavPoint，order=深度），
+//   解析期归一化 spine/fragment
+// - 页面文本：PDFDocument::page_text / page_text_lines（get_page_text /
+//   get_binary("#text=N") / get_page_text_lines zone）
+// - 加密 PDF：非空口令返回 LoadErrorKind::Encrypted（口令 UI 后置）
 class PDFBook : public Book {
 public:
     PDFBook();

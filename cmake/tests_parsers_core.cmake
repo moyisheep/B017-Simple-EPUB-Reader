@@ -112,13 +112,6 @@ target_include_directories(test_pdf_render_match PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Book
 )
 target_compile_features(test_pdf_render_match PRIVATE cxx_std_17)
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll")
-    add_custom_command(TARGET test_pdf_render_match POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll"
-                "$<TARGET_FILE_DIR:test_pdf_render_match>/pdfium.dll"
-        COMMENT "Deploy pdfium.dll beside test_pdf_render_match")
-endif()
 add_test(NAME pdf_render_match COMMAND test_pdf_render_match
          WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
 
@@ -134,13 +127,6 @@ target_include_directories(test_pdf_pixel_path PRIVATE
     ${STB_INCLUDE_DIR}    # 导出 PNG 与像素面直出的逐通道对照要解 PNG
 )
 target_compile_features(test_pdf_pixel_path PRIVATE cxx_std_17)
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll")
-    add_custom_command(TARGET test_pdf_pixel_path POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium/pdfium.dll"
-                "$<TARGET_FILE_DIR:test_pdf_pixel_path>/pdfium.dll"
-        COMMENT "Deploy pdfium.dll beside test_pdf_pixel_path")
-endif()
 add_test(NAME pdf_pixel_path COMMAND test_pdf_pixel_path
          WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
 

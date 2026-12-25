@@ -15,8 +15,7 @@ set(CORE_BOOK_SOURCES
 )
 
 # Book 全量源集（batch14 起两平台通用：text_util.h 收敛 platform 层，调用点
-# 经 os_path/fopen_utf8 边界，PDFBook 的 pdfium 加载按 _WIN32 分支 dlopen；
-# M-4 时代的 WIN32 门已移除——此前失败清单见 docs/reports/batch13-linux-build.md §4）
+# 经 os_path/fopen_utf8 边界；此前失败清单见 docs/reports/batch13-linux-build.md §4）
 list(APPEND CORE_BOOK_SOURCES
     src/Book/BookFactory.cpp
     src/Book/CbzBook.cpp
@@ -56,20 +55,12 @@ list(APPEND CORE_BOOK_SOURCES
     src/Book/PlainText.cpp
 )
 
-# PDF 后端临时开关（M4）：默认仍走 pdfium 动态加载；-DSR_PDF_BACKEND=pdfdoc 切换到自研库。
-set(SR_PDF_BACKEND "pdfium" CACHE STRING "PDF backend: pdfium | pdfdoc")
-if(SR_PDF_BACKEND STREQUAL "pdfdoc")
-    list(APPEND CORE_BOOK_SOURCES src/Book/PdfBookDoc.cpp)
-else()
-    list(APPEND CORE_BOOK_SOURCES src/Book/PdfBook.cpp)
-endif()
+# PDF 宿主适配（M6 起唯一后端 = 自研库 pdfdoc；pdfium 已移除）。
+list(APPEND CORE_BOOK_SOURCES src/Book/PdfBook.cpp)
 
 add_library(core STATIC
     ${CORE_BOOK_SOURCES}
 )
-if(SR_PDF_BACKEND STREQUAL "pdfdoc")
-    target_compile_definitions(core PUBLIC SR_PDF_BACKEND_DOC=1)
-endif()
 # 崩溃行号（SIMP-68 前置）：Release 也带 PDB。
 if(MSVC)
     target_compile_options(core PRIVATE $<$<CONFIG:Release>:/Zi>)
