@@ -216,6 +216,7 @@ Widget::~Widget()
     // 顶层/弹窗销毁时同步清掉全局焦点与鼠标捕获，避免下次按键/移动分发到悬垂指针。
     if (detail::runtime().focus == this) detail::runtime().focus = nullptr;
     if (detail::runtime().capture == this) detail::runtime().capture = nullptr;
+    if (detail::runtime().hover == this) detail::runtime().hover = nullptr;
     auto* im = impl_of(this);
     if (im->window) {
         SDL_DestroyWindow(im->window);
@@ -612,6 +613,18 @@ bool sdlui_dispatch_event(const SDL_Event& raw)
             Widget* t = top_for_window_id(wid);
             if (!t) return false;
             Widget* hit = detail::hit_test(t, static_cast<int>(x), static_cast<int>(y));
+            // 指针命中从控件 A 移到 B 时，旧控件必须收到「鼠标离开」：框架的命中
+            // 只投递给当前控件，不给旧控件补 leave，像目录悬浮提示（独立穿透窗，
+            // 收不到自己的 MOUSE_LEAVE）就永远不消失。这里按上次命中补发一次
+            // SDL_EVENT_WINDOW_MOUSE_LEAVE（现有控件都按「清 hover/收浮层」处理它）。
+            if (e.type == SDL_EVENT_MOUSE_MOTION && detail::runtime().hover != hit) {
+                if (Widget* prev = detail::runtime().hover) {
+                    SDL_Event lv{};
+                    lv.type = SDL_EVENT_WINDOW_MOUSE_LEAVE;
+                    detail::deliver_event(prev, lv);
+                }
+                detail::runtime().hover = hit;
+            }
             handled = detail::deliver_event(hit ? hit : t, e);
         }
         // 外部点击收菜单在事件投递之后、只收点击前已存在的弹层：本次点击刚弹出的
@@ -677,7 +690,18 @@ bool sdlui_dispatch_event(const SDL_Event& raw)
         t->show(false);
         return true;
     }
-    case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+    case SDL_EVENT_WINDOW_MOUSE_LEAVE: {
+        // 窗口级离开：顶层只收到它自己的 on_event，子控件（目录栏等）拿不到。
+        // 给最后命中的控件补发一次离开，并清空记录。
+        if (Widget* prev = detail::runtime().hover) {
+            detail::runtime().hover = nullptr;
+            SDL_Event lv{};
+            lv.type = SDL_EVENT_WINDOW_MOUSE_LEAVE;
+            lv.window.windowID = e.window.windowID;
+            detail::deliver_event(prev, lv);
+        }
+        return detail::deliver_event(top_for_window_id(e.window.windowID), e);
+    }
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
     case SDL_EVENT_WINDOW_FOCUS_LOST:
         return detail::deliver_event(top_for_window_id(e.window.windowID), e);
