@@ -27,6 +27,10 @@ list(APPEND CORE_BOOK_SOURCES
     src/Book/PDFXref.cpp
     src/Book/PDFObjectStream.cpp
     src/Book/PDFResolver.cpp
+    src/Book/PDFPages.cpp
+    src/Book/PDFOutline.cpp
+    src/Book/PDFMetadata.cpp
+    src/Book/PDFDocument.cpp
     src/Book/CHMBook.cpp
     src/Book/CssCompat.cpp
     src/Book/DjvuBook.cpp

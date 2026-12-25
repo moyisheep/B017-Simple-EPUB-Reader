@@ -9,7 +9,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
+#include <vector>
 
 namespace pdfdoc {
 
@@ -36,6 +38,66 @@ enum class PDFStatus : int {
   Ok = 0, Io, BadHeader, BadXref, NoCatalog, NoPages, BadObject,
   UnsupportedFilter, UnsupportedFeature, Encrypted, PasswordRequired,
   Limit, Truncated
+};
+
+struct PDFPageSize {
+  double width_pt = 0.0;
+  double height_pt = 0.0;
+  int rotate = 0;
+};
+
+struct PDFTextWord {
+  float x = 0, y = 0, w = 0, h = 0;   // 归一化 [0,1]，左上原点
+  std::string text;
+};
+
+struct PDFTextLine {
+  float x = 0, y = 0, w = 0, h = 0;   // 归一化 [0,1]，左上原点
+  std::string text;
+  std::vector<PDFTextWord> words;
+};
+
+struct PDFOutlineItem {
+  std::string title;
+  int depth = 0;
+  int page = -1;
+};
+
+struct PDFStats {
+  uint64_t reads = 0;
+  uint64_t read_bytes = 0;
+  uint64_t objects_parsed = 0;
+  uint64_t streams_decoded = 0;
+  uint64_t content_interprets = 0;
+  uint64_t image_decodes = 0;
+  uint64_t page_errors = 0;
+};
+
+class PDFDocument {
+ public:
+  ~PDFDocument();
+
+  // 打开：只读文件尾 + xref + Catalog + 页树根（不遍历页面、不读内容流）。
+  // 失败返回空指针并把原因放进 error_detail（如有）；status() 给出分类。
+  static std::shared_ptr<PDFDocument> open(std::shared_ptr<PDFSource> src,
+                                           const PDFOptions& opt = {},
+                                           std::string* error_detail = nullptr);
+
+  PDFStatus status() const;
+
+  int page_count() const;
+  PDFPageSize page_size(int page) const;
+  std::vector<PDFOutlineItem> outline() const;
+  std::string title() const;
+  std::string author() const;
+  std::string format_version() const;
+  bool encrypted() const;
+  PDFStats stats() const;
+
+ private:
+  struct Impl;
+  explicit PDFDocument(std::unique_ptr<Impl> impl);
+  std::unique_ptr<Impl> impl_;
 };
 
 }  // namespace pdfdoc
