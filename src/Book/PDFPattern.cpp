@@ -8,6 +8,35 @@
 
 namespace pdfdoc {
 
+PDFPatternInfo pdf_resolve_pattern(const PDFValue* pattern_obj, PDFResolver& resolver) {
+    PDFPatternInfo info;
+    std::shared_ptr<const PDFValue> pat = resolver.deref(pattern_obj);
+    if (!pat || !pat->is_dict()) return info;
+    const PDFValue* ptv = pat->find("PatternType");
+    const int ptype = (ptv && ptv->is_number()) ? static_cast<int>(ptv->to_int()) : 0;
+    if (ptype == 1) {
+        info.kind = PDFPatternKind::Tiling;
+    } else if (ptype == 2) {
+        info.kind = PDFPatternKind::Shading;
+        if (const PDFValue* shv = pat->find("Shading")) info.shading = resolver.deref(shv);
+    } else {
+        return info;
+    }
+    info.pattern = pat;
+    if (const PDFValue* mv = pat->find("Matrix")) {
+        std::shared_ptr<const PDFValue> mm = resolver.deref(mv);
+        if (mm && mm->is_array() && mm->arr.size() >= 6) {
+            float m[6] = {1, 0, 0, 1, 0, 0};
+            for (int k = 0; k < 6; ++k) {
+                const PDFValue& el = mm->arr[static_cast<size_t>(k)];
+                m[k] = el.is_number() ? static_cast<float>(el.number()) : m[k];
+            }
+            info.matrix = PDFMat{m[0], m[1], m[2], m[3], m[4], m[5]};
+        }
+    }
+    return info;
+}
+
 bool pdf_expand_tiling_pattern(const std::shared_ptr<const PDFValue>& pat, float ux0, float uy0,
                                float ux1, float uy1, const PDFMat& ctm, PDFResolver& resolver,
                                const PDFTileRunner& run_tile,

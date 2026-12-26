@@ -422,4 +422,53 @@ PDFColor pdf_shading_color(const std::vector<double>& v) {
     return c;
 }
 
+bool pdf_build_shading_draw(PDFResolver& r, const PDFValue* sd_in, const float ctm[6], float alpha,
+                            PDFShadingDraw& sh) {
+    std::shared_ptr<const PDFValue> sd = r.deref(sd_in);
+    const PDFValue* stv = sd ? sd->find("ShadingType") : nullptr;
+    const int stype = (stv && stv->is_number()) ? static_cast<int>(stv->to_int()) : 0;
+    const PDFValue* fnv = sd ? sd->find("Function") : nullptr;
+    std::shared_ptr<const PDFValue> cv;
+    if (const PDFValue* coords = sd ? sd->find("Coords") : nullptr) cv = r.deref(coords);
+    if ((stype != 2 && stype != 3) || !fnv || !cv || !cv->is_array() || cv->arr.size() < 4) {
+        return false;
+    }
+    auto cnum = [&](std::size_t i) {
+        return (i < cv->arr.size() && cv->arr[i].is_number()) ? cv->arr[i].number() : 0.0;
+    };
+    sh = PDFShadingDraw{};
+    sh.type = stype;
+    if (stype == 3) {
+        // 径向：[x0 y0 r0 x1 y1 r1]
+        sh.x0 = static_cast<float>(cnum(0));
+        sh.y0 = static_cast<float>(cnum(1));
+        sh.r0 = static_cast<float>(cnum(2));
+        sh.x1 = static_cast<float>(cnum(3));
+        sh.y1 = static_cast<float>(cnum(4));
+        sh.r1 = static_cast<float>(cnum(5));
+    } else {
+        // 轴：[x0 y0 x1 y1]
+        sh.x0 = static_cast<float>(cnum(0));
+        sh.y0 = static_cast<float>(cnum(1));
+        sh.x1 = static_cast<float>(cnum(2));
+        sh.y1 = static_cast<float>(cnum(3));
+    }
+    if (const PDFValue* ext = sd->find("Extend")) {
+        std::shared_ptr<const PDFValue> ev = r.deref(ext);
+        if (ev && ev->is_array() && ev->arr.size() >= 2) {
+            sh.extend0 = ev->arr[0].is_bool() && ev->arr[0].b;
+            sh.extend1 = ev->arr[1].is_bool() && ev->arr[1].b;
+        }
+    }
+    for (int k = 0; k < 6; ++k) sh.ctm[k] = ctm[k];
+    sh.alpha = alpha;
+    sh.ramp.reserve(256);
+    for (int k = 0; k < 256; ++k) {
+        std::vector<double> comps;
+        if (!pdf_eval_shading_func(r, fnv, k / 255.0, comps, 0)) return false;
+        sh.ramp.push_back(pdf_shading_color(comps));
+    }
+    return true;
+}
+
 }  // namespace pdfdoc
