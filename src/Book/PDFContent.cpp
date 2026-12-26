@@ -37,6 +37,8 @@ struct GState {
     PDFColor stroke{0, 0, 0};
     std::string fill_pattern;
     std::string stroke_pattern;
+    std::vector<float> dash;     // /D 虚线数组（用户空间单位）
+    float dash_phase = 0.f;
 };
 
 }  // namespace
@@ -456,7 +458,11 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                         pc.pts[k] = gs.ctm.a * px + gs.ctm.c * py + gs.ctm.e;
                         pc.pts[k + 1] = gs.ctm.b * px + gs.ctm.d * py + gs.ctm.f;
                     }
-                    pc.line_width *= std::sqrt(std::fabs(gs.ctm.a * gs.ctm.d - gs.ctm.b * gs.ctm.c));
+                    const float ctm_scale =
+                        std::sqrt(std::fabs(gs.ctm.a * gs.ctm.d - gs.ctm.b * gs.ctm.c));
+                    pc.line_width *= ctm_scale;
+                    pc.dash = gs.dash;
+                    pc.dash_phase = gs.dash_phase * ctm_scale;
                     bool filled_by_pattern = false;
                     if (fill && !gs.fill_pattern.empty()) {
                         auto pit = pat_res.find(gs.fill_pattern);
@@ -699,8 +705,22 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                         }
                     }
                 }
+            } else if (op == "d") {
+                // 虚线模式：`[array] phase d`，长度存用户空间，绘制时按 CTM 缩放。
+                gs.dash.clear();
+                gs.dash_phase = static_cast<float>(num_at(1));
+                if (const PDFValue* arr = opnd(2)) {
+                    auto ad = resolver_.deref(arr);
+                    if (ad && ad->is_array()) {
+                        for (const PDFValue& el : ad->arr) {
+                            if (el.is_number() && el.number() >= 0.0) {
+                                gs.dash.push_back(static_cast<float>(el.number()));
+                            }
+                        }
+                    }
+                }
             } else if (op == "ri" || op == "i" || op == "j" || op == "J" || op == "M" ||
-                       op == "d" || op == "BMC" || op == "BDC" || op == "EMC" || op == "MP" || op == "DP" ||
+                       op == "BMC" || op == "BDC" || op == "EMC" || op == "MP" || op == "DP" ||
                        op == "BX" || op == "EX" || op == "CS" || op == "cs" ||
                        op == "d0" || op == "d1") {
                 // 已知但不影响 M3 文本抽取的操作符：忽略

@@ -55,6 +55,8 @@ struct PDFPathCommand {
   float stroke_alpha = 1.f;     // ExtGState /CA
   PDFColor fill_color;
   PDFColor stroke_color;
+  std::vector<float> dash;      // 虚线数组（页面坐标长度）；空 = 实线
+  float dash_phase = 0.f;
 };
 
 struct PDFImageDraw {

@@ -236,14 +236,61 @@ void PDFRaster::fill_subpaths(const std::vector<PDFSubpath>& subpaths, bool even
     (void)maxx;
 }
 
-void PDFRaster::stroke_subpaths(const std::vector<PDFSubpath>& subpaths, float width, const PDFColor& color,
-                                float alpha) {
+void PDFRaster::stroke_subpaths(const std::vector<PDFSubpath>& subpaths, float width,
+                                const PDFColor& color, float alpha, const std::vector<float>* dash,
+                                float dash_phase) {
     if (width <= 0.f) width = 1.f;
     const float half = width * 0.5f;
+    // 虚线模式：过滤非正长度；奇数个数按 PDF 规则复制一份补成偶数；全 0 / 空 = 实线。
+    std::vector<float> pat;
+    if (dash) {
+        for (float d : *dash) {
+            if (d > 1e-6f) pat.push_back(d);
+        }
+        if (!pat.empty() && (pat.size() % 2) == 1) pat.insert(pat.end(), pat.begin(), pat.end());
+    }
+    float cycle = 0.f;
+    for (float v : pat) cycle += v;
     for (const PDFSubpath& sp : subpaths) {
         const std::size_t n = sp.pts.size() / 2;
         if (n < 2) continue;
         const std::size_t segs = sp.closed ? n : n - 1;
+        auto stroke_quad = [&](float ax, float ay, float bx, float by) {
+            float dx = bx - ax, dy = by - ay;
+            const float len = std::sqrt(dx * dx + dy * dy);
+            if (len < 1e-6f) return;
+            dx /= len;
+            dy /= len;
+            const float nx = -dy * half, ny = dx * half;
+            PDFSubpath quad;
+            quad.closed = true;
+            quad.pts = {ax + nx, ay + ny, bx + nx, by + ny, bx - nx, by - ny, ax - nx, ay - ny};
+            fill_subpaths({quad}, false, color, alpha);
+        };
+        if (pat.empty() || cycle <= 1e-6f) {
+            for (std::size_t i = 0; i < segs; ++i) {
+                const std::size_t j = (i + 1) % n;
+                stroke_quad(sp.pts[i * 2], sp.pts[i * 2 + 1], sp.pts[j * 2], sp.pts[j * 2 + 1]);
+            }
+            continue;
+        }
+        // 每条子路径从图案起点重新开始（PDF 规则），先把 phase 折算成当前 (idx, on, rem)。
+        std::size_t idx = 0;
+        bool on = true;
+        float rem = pat[0];
+        float phase = std::fmod(dash_phase, cycle);
+        if (phase < 0.f) phase += cycle;
+        while (phase > 1e-6f) {
+            if (phase >= rem) {
+                phase -= rem;
+                idx = (idx + 1) % pat.size();
+                on = (idx % 2) == 0;
+                rem = pat[idx];
+            } else {
+                rem -= phase;
+                phase = 0.f;
+            }
+        }
         for (std::size_t i = 0; i < segs; ++i) {
             const std::size_t j = (i + 1) % n;
             const float ax = sp.pts[i * 2], ay = sp.pts[i * 2 + 1];
@@ -253,11 +300,21 @@ void PDFRaster::stroke_subpaths(const std::vector<PDFSubpath>& subpaths, float w
             if (len < 1e-6f) continue;
             dx /= len;
             dy /= len;
-            const float nx = -dy * half, ny = dx * half;
-            PDFSubpath quad;
-            quad.closed = true;
-            quad.pts = {ax + nx, ay + ny, bx + nx, by + ny, bx - nx, by - ny, ax - nx, ay - ny};
-            fill_subpaths({quad}, false, color, alpha);
+            float pos = 0.f;
+            while (pos < len - 1e-6f) {
+                const float step = std::min(rem, len - pos);
+                if (on) {
+                    stroke_quad(ax + dx * pos, ay + dy * pos, ax + dx * (pos + step),
+                                ay + dy * (pos + step));
+                }
+                pos += step;
+                rem -= step;
+                if (rem <= 1e-6f) {
+                    idx = (idx + 1) % pat.size();
+                    on = (idx % 2) == 0;
+                    rem = pat[idx];
+                }
+            }
         }
     }
 }

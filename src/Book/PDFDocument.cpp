@@ -560,8 +560,16 @@ bool PDFDocument::render_band(int page, int out_w, int out_h, int band_top, int 
         if (pc.clip) raster.set_clip_box(minx, miny, maxx, maxy);
         if (pc.fill) raster.fill_subpaths(subpaths, pc.even_odd, pc.fill_color, pc.fill_alpha);
         if (pc.stroke) {
-            const float w = static_cast<float>(pc.line_width * (sx + sy) * 0.5);
-            raster.stroke_subpaths(subpaths, w, pc.stroke_color, pc.stroke_alpha);
+            const float k = static_cast<float>((sx + sy) * 0.5);
+            const float w = static_cast<float>(pc.line_width * k);
+            if (!dev.dash.empty()) {
+                for (float& dv : dev.dash) dv *= k;
+                dev.dash_phase *= k;
+                raster.stroke_subpaths(subpaths, w, pc.stroke_color, pc.stroke_alpha, &dev.dash,
+                                       dev.dash_phase);
+            } else {
+                raster.stroke_subpaths(subpaths, w, pc.stroke_color, pc.stroke_alpha);
+            }
         }
     }
     rgba8 = raster.rgba();

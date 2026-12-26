@@ -686,6 +686,31 @@ void test_tiling_pattern() {
           "pattern: solid color after pattern clears tiling");
 }
 
+void test_dashed_stroke() {
+    // 虚线：2 宽、[4 4] 0 d 的水平线 → 开段 [10,14) / [18,22)… 与关段交替。
+    auto doc = open_pdf(build_doc("2 w [4 4] 0 d 10 50 m 90 50 l S"));
+    Img img;
+    check(doc && doc->render_band(0, 100, 100, 0, 100, img.px), "dash: render ok");
+    img.w = img.h = 100;
+    check(img.at(12, 49) < 60, "dash: on-segment is stroked");
+    check(img.at(16, 49) > 240, "dash: off-segment stays white");
+    check(img.at(20, 49) < 60, "dash: pattern repeats along the line");
+    // phase 4 = 跳过第一个开段：起点处应为关段，x=18.5 落在开段。
+    auto doc2 = open_pdf(build_doc("2 w [4 4] 4 d 10 50 m 90 50 l S"));
+    Img img2;
+    check(doc2 && doc2->render_band(0, 100, 100, 0, 100, img2.px), "dash: phase render ok");
+    img2.w = img2.h = 100;
+    check(img2.at(12, 49) > 240, "dash: phase shifts pattern to off at start");
+    check(img2.at(16, 49) < 60, "dash: phase restores on-segment at offset 4");
+    check(img2.at(20, 49) > 240, "dash: phase keeps alternating afterwards");
+    // 空数组 = 实线。
+    auto doc3 = open_pdf(build_doc("2 w [] 0 d 10 50 m 90 50 l S"));
+    Img img3;
+    check(doc3 && doc3->render_band(0, 100, 100, 0, 100, img3.px), "dash: empty array render ok");
+    img3.w = img3.h = 100;
+    check(img3.at(16, 49) < 60, "dash: empty array falls back to solid stroke");
+}
+
 void test_bad_args() {
     auto doc = open_pdf(build_doc("0 g 0 0 10 10 re f"));
     std::vector<uint8_t> v;
@@ -725,6 +750,7 @@ int main(int argc, char** argv) {
     test_type3_font();
     test_annot_appearance();
     test_tiling_pattern();
+    test_dashed_stroke();
     test_bad_args();
     std::printf("pdf_raster: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
