@@ -34,6 +34,11 @@ class PDFRaster {
     has_clip_ = false;
     clip_masks_.clear();
   }
+  // 清掉当前裁剪状态（供 Clip 绘制项按快照重建）。
+  void reset_clips() {
+    has_clip_ = false;
+    clip_masks_.clear();
+  }
 
   void fill_subpaths(const std::vector<PDFSubpath>& subpaths, bool even_odd, const PDFColor& color,
                      float alpha = 1.f);

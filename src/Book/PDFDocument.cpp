@@ -351,6 +351,32 @@ bool PDFDocument::render_band(int page, int out_w, int out_h, int band_top, int 
         dy = static_cast<float>((RH - ry) * sy - band_top);
     };
     for (const PDFDrawItem& item : dl->order) {
+        if (item.kind == PDFDrawKind::Clip) {
+            if (item.index < 0 || item.index >= static_cast<int>(dl->clips.size())) continue;
+            raster.reset_clips();
+            const PDFClipDraw& cd = dl->clips[static_cast<std::size_t>(item.index)];
+            for (std::size_t k = 0; k < cd.paths.size(); ++k) {
+                const int pi = cd.paths[k];
+                if (pi < 0 || pi >= static_cast<int>(dl->paths.size())) continue;
+                PDFPathCommand dev = dl->paths[static_cast<std::size_t>(pi)];
+                float cminx = 1e30f, cminy = 1e30f, cmaxx = -1e30f, cmaxy = -1e30f;
+                for (std::size_t i = 0; i + 1 < dev.pts.size(); i += 2) {
+                    float dx = 0, dy = 0;
+                    to_device(dev.pts[i], dev.pts[i + 1], dx, dy);
+                    dev.pts[i] = dx;
+                    dev.pts[i + 1] = dy;
+                    cminx = std::min(cminx, dx);
+                    cminy = std::min(cminy, dy);
+                    cmaxx = std::max(cmaxx, dx);
+                    cmaxy = std::max(cmaxy, dy);
+                }
+                const std::vector<PDFSubpath> sps = pdf_flatten_path(dev);
+                if (sps.empty()) continue;
+                raster.set_clip_box(cminx, cminy, cmaxx, cmaxy);
+                raster.set_clip_path(sps, k < cd.even_odd.size() && cd.even_odd[k] != 0);
+            }
+            continue;
+        }
         if (item.kind == PDFDrawKind::Text) {
             if (item.index < 0 || item.index >= static_cast<int>(dl->runs.size())) continue;
             const PDFTextRun& run = dl->runs[item.index];
@@ -557,10 +583,7 @@ bool PDFDocument::render_band(int page, int out_w, int out_h, int band_top, int 
         }
         const std::vector<PDFSubpath> subpaths = pdf_flatten_path(dev);
         if (subpaths.empty()) continue;
-        if (pc.clip) {
-            raster.set_clip_box(minx, miny, maxx, maxy);
-            raster.set_clip_path(subpaths, pc.clip_even_odd);
-        }
+        if (pc.clip) raster.set_clip_box(minx, miny, maxx, maxy);
         if (pc.fill) raster.fill_subpaths(subpaths, pc.even_odd, pc.fill_color, pc.fill_alpha);
         if (pc.stroke) {
             const float k = static_cast<float>((sx + sy) * 0.5);

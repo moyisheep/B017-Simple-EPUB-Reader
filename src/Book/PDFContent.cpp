@@ -39,6 +39,7 @@ struct GState {
     std::string stroke_pattern;
     std::vector<float> dash;     // /D 虚线数组（用户空间单位）
     float dash_phase = 0.f;
+    std::vector<std::pair<int, uint8_t>> clips;  // 生效裁剪：out.paths 索引 + 奇偶标志（随 q/Q 恢复）
 };
 
 }  // namespace
@@ -259,6 +260,19 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
             ++unsupported_ops_;
             return true;
         }
+        // 裁剪状态快照：按当前 gs.clips 追加一个 Clip 绘制项（光栅据此重建裁剪）。
+        auto emit_clip = [&]() {
+            PDFClipDraw cd;
+            cd.paths.reserve(gs.clips.size());
+            cd.even_odd.reserve(gs.clips.size());
+            for (const auto& e : gs.clips) {
+                cd.paths.push_back(e.first);
+                cd.even_odd.push_back(e.second);
+            }
+            out.order.push_back(PDFDrawItem{PDFDrawKind::Clip, static_cast<int>(out.clips.size())});
+            out.clips.push_back(std::move(cd));
+        };
+
         PDFContentLexer lex(content.data(), content.size());
         PDFContentToken tok;
         while (lex.next(tok)) {
@@ -278,8 +292,10 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                 if (gstack.size() > 64) gstack.erase(gstack.begin());
             } else if (op == "Q") {
                 if (!gstack.empty()) {
+                    const std::vector<std::pair<int, uint8_t>> before = gs.clips;
                     gs = gstack.back();
                     gstack.pop_back();
+                    if (gs.clips != before) emit_clip();
                 }
             } else if (op == "cm") {
                 const float a = static_cast<float>(num_at(6));
@@ -490,8 +506,13 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                     }
                     if (!filled_by_pattern || pc.stroke || pc.clip) {
                         if (filled_by_pattern) pc.fill = false;
-                        out.order.push_back(PDFDrawItem{PDFDrawKind::Path, static_cast<int>(out.paths.size())});
+                        const int path_idx = static_cast<int>(out.paths.size());
+                        out.order.push_back(PDFDrawItem{PDFDrawKind::Path, path_idx});
                         out.paths.push_back(std::move(pc));
+                        if (clip_pending) {
+                            gs.clips.emplace_back(path_idx, static_cast<uint8_t>(clip_even ? 1 : 0));
+                            emit_clip();
+                        }
                     }
                 }
                 cur_path = PDFPathCommand{};

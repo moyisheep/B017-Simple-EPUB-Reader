@@ -81,7 +81,13 @@ struct PDFShadingDraw {
   std::vector<PDFColor> ramp;
 };
 
-enum class PDFDrawKind : uint8_t { Text = 0, Path = 1, Image = 2, Shading = 3 };
+enum class PDFDrawKind : uint8_t { Text = 0, Path = 1, Image = 2, Shading = 3, Clip = 4 };
+
+// 裁剪状态快照（Clip 绘制项）：生效的裁剪路径索引（指向 paths）与奇偶规则。
+struct PDFClipDraw {
+  std::vector<int> paths;
+  std::vector<uint8_t> even_odd;
+};
 
 struct PDFDrawItem {
   PDFDrawKind kind = PDFDrawKind::Text;
@@ -96,6 +102,7 @@ struct PDFDisplayList {
   std::vector<PDFPathCommand> paths;
   std::vector<PDFImageDraw> images;
   std::vector<PDFShadingDraw> shadings;
+  std::vector<PDFClipDraw> clips;
   std::vector<PDFDrawItem> order;
 };
 

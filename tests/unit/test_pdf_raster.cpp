@@ -776,6 +776,18 @@ void test_clip_path_shape() {
     check(img.at(5, 95) > 240, "clip_path: outside bbox stays white");
 }
 
+void test_clip_restore() {
+    // q/Q 裁剪作用域：三角形裁剪只在 q..Q 内生效，Q 之后的全页填充恢复完整。
+    auto doc = open_pdf(build_doc(
+        "q 10 10 m 90 10 l 10 90 l h W n 0 0 30 30 re f Q 0 0 100 100 re f"));
+    Img img;
+    check(doc && doc->render_band(0, 100, 100, 0, 100, img.px), "clip_restore: render ok");
+    img.w = img.h = 100;
+    // 设备 (79,19) -> 页 (79.5,80.5) 在三角形外，但 Q 之后的全页填充应把它涂黑。
+    check(img.at(79, 19) < 60, "clip_restore: QR restores unclipped painting after Q");
+    check(img.at(59, 39) < 60, "clip_restore: QR whole page filled after Q");
+}
+
 void test_bad_args() {
     auto doc = open_pdf(build_doc("0 g 0 0 10 10 re f"));
     std::vector<uint8_t> v;
@@ -818,6 +830,7 @@ int main(int argc, char** argv) {
     test_dashed_stroke();
     test_shading_extra_functions();
     test_clip_path_shape();
+    test_clip_restore();
     test_bad_args();
     std::printf("pdf_raster: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
