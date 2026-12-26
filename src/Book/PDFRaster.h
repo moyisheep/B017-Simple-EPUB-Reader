@@ -30,6 +30,8 @@ class PDFRaster {
   void set_clip_box(float x0, float y0, float x1, float y1);
   // 裁剪：任意路径（W/W* n）。光栅化为覆盖率掩码并与已有裁剪取交集；最多保留 4 层。
   void set_clip_path(const std::vector<PDFSubpath>& subpaths, bool even_odd);
+  // 裁剪：路径的描边区域（图案描边用）。按平头四边形近似，段数上限 4096。
+  void set_clip_stroke(const std::vector<PDFSubpath>& subpaths, float width);
   void clear_clip() {
     has_clip_ = false;
     clip_masks_.clear();

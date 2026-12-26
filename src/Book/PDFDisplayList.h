@@ -90,6 +90,7 @@ enum class PDFDrawKind : uint8_t { Text = 0, Path = 1, Image = 2, Shading = 3, C
 struct PDFClipDraw {
   std::vector<int> paths;
   std::vector<uint8_t> even_odd;
+  std::vector<float> widths;  // 0 = 按路径形状裁剪；>0 = 按该线宽（页面单位）的描边区域裁剪
 };
 
 struct PDFDrawItem {

@@ -40,7 +40,7 @@ std::size_t display_list_bytes(const PDFDisplayList& dl) {
     for (const PDFShadingDraw& sh : dl.shadings) n += sh.ramp.size() * sizeof(PDFColor);
     n += dl.clips.size() * sizeof(PDFClipDraw);
     for (const PDFClipDraw& c : dl.clips) {
-        n += c.paths.size() * sizeof(int) + c.even_odd.size();
+        n += c.paths.size() * sizeof(int) + c.even_odd.size() + c.widths.size() * sizeof(float);
     }
     return n;
 }
@@ -376,8 +376,17 @@ bool PDFDocument::render_band(int page, int out_w, int out_h, int band_top, int 
                 }
                 const std::vector<PDFSubpath> sps = pdf_flatten_path(dev);
                 if (sps.empty()) continue;
-                raster.set_clip_box(cminx, cminy, cmaxx, cmaxy);
-                raster.set_clip_path(sps, k < cd.even_odd.size() && cd.even_odd[k] != 0);
+                const float sw = (k < cd.widths.size()) ? cd.widths[k] : 0.f;
+                if (sw > 0.f) {
+                    // 描边区域裁剪（图案描边）：线宽由页面单位换算到设备像素。
+                    const float wdev = sw * static_cast<float>((sx + sy) * 0.5);
+                    const float grow = wdev * 0.5f + 1.f;
+                    raster.set_clip_box(cminx - grow, cminy - grow, cmaxx + grow, cmaxy + grow);
+                    raster.set_clip_stroke(sps, wdev);
+                } else {
+                    raster.set_clip_box(cminx, cminy, cmaxx, cmaxy);
+                    raster.set_clip_path(sps, k < cd.even_odd.size() && cd.even_odd[k] != 0);
+                }
             }
             continue;
         }

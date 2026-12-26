@@ -29,6 +29,16 @@ PDFColor cmyk_to_rgb(float c, float m, float y, float k) {
     return col;
 }
 
+// 一条生效裁剪：out.paths 索引 + 奇偶规则 + 描边线宽（0 = 填充形状裁剪）。
+struct ClipRef {
+    int path = 0;
+    uint8_t even_odd = 0;
+    float width = 0.f;
+    bool operator==(const ClipRef& o) const {
+        return path == o.path && even_odd == o.even_odd && width == o.width;
+    }
+};
+
 struct GState {
     Mat ctm;
     float line_width = 1.f;
@@ -40,7 +50,7 @@ struct GState {
     std::string stroke_pattern;
     std::vector<float> dash;     // /D 虚线数组（用户空间单位）
     float dash_phase = 0.f;
-    std::vector<std::pair<int, uint8_t>> clips;  // 生效裁剪：out.paths 索引 + 奇偶标志（随 q/Q 恢复）
+    std::vector<ClipRef> clips;  // 生效裁剪（随 q/Q 恢复）
     uint8_t line_cap = 0;        // /J：0 平头 / 1 圆头 / 2 方头
     uint8_t line_join = 0;       // /j：0 斜接 / 1 圆角 / 2 斜切
     float miter_limit = 10.f;    // /M
@@ -269,9 +279,11 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
             PDFClipDraw cd;
             cd.paths.reserve(gs.clips.size());
             cd.even_odd.reserve(gs.clips.size());
-            for (const auto& e : gs.clips) {
-                cd.paths.push_back(e.first);
-                cd.even_odd.push_back(e.second);
+            cd.widths.reserve(gs.clips.size());
+            for (const ClipRef& e : gs.clips) {
+                cd.paths.push_back(e.path);
+                cd.even_odd.push_back(e.even_odd);
+                cd.widths.push_back(e.width);
             }
             out.order.push_back(PDFDrawItem{PDFDrawKind::Clip, static_cast<int>(out.clips.size())});
             out.clips.push_back(std::move(cd));
@@ -351,7 +363,7 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                 if (gstack.size() > 64) gstack.erase(gstack.begin());
             } else if (op == "Q") {
                 if (!gstack.empty()) {
-                    const std::vector<std::pair<int, uint8_t>> before = gs.clips;
+                    const std::vector<ClipRef> before = gs.clips;
                     gs = gstack.back();
                     gstack.pop_back();
                     if (gs.clips != before) emit_clip();
@@ -589,15 +601,36 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                         }
                         if (!filled_by_pattern) ++unsupported_ops_;
                     }
+                    std::shared_ptr<const PDFValue> stroke_pat;
+                    if (stroke && !gs.stroke_pattern.empty()) {
+                        auto sitp = pat_res.find(gs.stroke_pattern);
+                        if (sitp != pat_res.end()) {
+                            if (sitp->second.is_ref()) {
+                                stroke_pat = resolver_.get(static_cast<int>(sitp->second.i));
+                            } else {
+                                stroke_pat = resolver_.deref(&sitp->second);
+                            }
+                        }
+                        // 只支持 PatternType 1 平铺图案的描边。
+                        const PDFValue* sptv = stroke_pat ? stroke_pat->find("PatternType") : nullptr;
+                        if (!stroke_pat || !sptv || !sptv->is_number() || sptv->to_int() != 1) {
+                            stroke_pat.reset();
+                            ++unsupported_ops_;
+                        }
+                    }
                     if (!filled_by_pattern || pc.stroke || pc.clip || shading_pat) {
                         if (filled_by_pattern) pc.fill = false;
                         const int path_idx = static_cast<int>(out.paths.size());
-                        const bool emit_path_item = !shading_pat || pc.stroke || pc.clip;
+                        const bool by_stroke_pat = stroke_pat != nullptr;
+                        const float pat_stroke_w = pc.line_width;
+                        const bool emit_path_item =
+                            (!shading_pat || pc.stroke || pc.clip) && !by_stroke_pat;
                         if (emit_path_item) out.order.push_back(PDFDrawItem{PDFDrawKind::Path, path_idx});
+                        if (by_stroke_pat) pc.stroke = false;
                         out.paths.push_back(std::move(pc));
                         if (shading_pat) {
                             // 阴影图案：路径加入裁剪 -> 画渐变 -> 恢复裁剪。
-                            gs.clips.emplace_back(path_idx, 0);
+                            gs.clips.push_back(ClipRef{path_idx, 0, 0.f});
                             emit_clip();
                             if (!emit_shading(shading_pat.get(), mul(shading_pat_mat, gs.ctm),
                                               gs.fill_alpha)) {
@@ -606,8 +639,31 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                             gs.clips.pop_back();
                             emit_clip();
                         }
+                        if (by_stroke_pat) {
+                            // 图案描边：先按描边区域裁剪，再在路径 bbox 外扩后铺 tile，最后恢复裁剪。
+                            gs.clips.push_back(ClipRef{path_idx, 0, pat_stroke_w});
+                            emit_clip();
+                            const float grow = pat_stroke_w * 0.5f + 1.f;
+                            const PDFTileRunner run_tile = [&](const std::vector<uint8_t>& bytes,
+                                                              const PDFValue* res,
+                                                              const Mat& m) -> bool {
+                                GState tgs = gs;
+                                tgs.fill_pattern.clear();
+                                tgs.stroke_pattern.clear();
+                                tgs.ctm = m;
+                                return run(bytes, res ? res : resources, tgs, depth + 1);
+                            };
+                            if (!pdf_expand_tiling_pattern(stroke_pat, ux0 - grow, uy0 - grow,
+                                                           ux1 + grow, uy1 + grow, gs.ctm,
+                                                           resolver_, run_tile,
+                                                           [&] { return out.order.size() < kMaxDrawItems; }))
+                                ++unsupported_ops_;
+                            gs.clips.pop_back();
+                            emit_clip();
+                        }
                         if (clip_pending) {
-                            gs.clips.emplace_back(path_idx, static_cast<uint8_t>(clip_even ? 1 : 0));
+                            gs.clips.push_back(
+                                ClipRef{path_idx, static_cast<uint8_t>(clip_even ? 1 : 0), 0.f});
                             emit_clip();
                         }
                     }

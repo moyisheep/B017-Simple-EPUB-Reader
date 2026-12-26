@@ -230,6 +230,56 @@ void PDFRaster::set_clip_path(const std::vector<PDFSubpath>& subpaths, bool even
     clip_masks_.push_back(std::move(mask));
 }
 
+void PDFRaster::set_clip_stroke(const std::vector<PDFSubpath>& subpaths, float width) {
+    if (width <= 0.f) width = 1.f;
+    const float half = width * 0.5f;
+    const std::size_t w = static_cast<std::size_t>(w_);
+    const std::size_t h = static_cast<std::size_t>(h_);
+    std::vector<uint8_t> mask(w * h, 0);
+    std::vector<float> row(w, 0.f);
+    std::size_t segs_done = 0;
+    for (const PDFSubpath& sp : subpaths) {
+        const std::size_t n = sp.pts.size() / 2;
+        if (n < 2) continue;
+        const std::size_t segs = sp.closed ? n : n - 1;
+        for (std::size_t i = 0; i < segs && segs_done < 4096; ++i, ++segs_done) {
+            const std::size_t j = (i + 1) % n;
+            const float ax = sp.pts[i * 2], ay = sp.pts[i * 2 + 1];
+            const float bx = sp.pts[j * 2], by = sp.pts[j * 2 + 1];
+            float dx = bx - ax, dy = by - ay;
+            const float len = std::sqrt(dx * dx + dy * dy);
+            if (len < 1e-6f) continue;
+            dx /= len;
+            dy /= len;
+            const float nx = -dy * half, ny = dx * half;
+            const float qx[4] = {ax + nx, bx + nx, bx - nx, ax - nx};
+            const float qy[4] = {ay + ny, by + ny, by - ny, ay - ny};
+            std::vector<Edge> edges;
+            edges.reserve(4);
+            float miny = 1e30f, maxy = -1e30f;
+            for (int k = 0; k < 4; ++k) {
+                const int k2 = (k + 1) % 4;
+                add_edge(edges, qx[k], qy[k], qx[k2], qy[k2]);
+                miny = std::min(miny, qy[k]);
+                maxy = std::max(maxy, qy[k]);
+            }
+            const int y_lo = clamp_to_int(std::floor(static_cast<double>(miny)), 0, h_ - 1);
+            const int y_hi = clamp_to_int(std::ceil(static_cast<double>(maxy)), 0, h_ - 1);
+            for (int y = y_lo; y <= y_hi; ++y) {
+                scanline_coverage(edges, false, y, w_, row);
+                for (std::size_t x = 0; x < w; ++x) {
+                    const std::size_t idx = static_cast<std::size_t>(y) * w + x;
+                    const uint8_t v =
+                        static_cast<uint8_t>(std::clamp(row[x], 0.f, 1.f) * 255.f + 0.5f);
+                    if (v > mask[idx]) mask[idx] = v;
+                }
+            }
+        }
+    }
+    if (clip_masks_.size() >= 4) clip_masks_.erase(clip_masks_.begin());
+    clip_masks_.push_back(std::move(mask));
+}
+
 float PDFRaster::clip_cover(int x, int y) const {
     if (clip_masks_.empty()) return 1.f;
     const std::size_t i =

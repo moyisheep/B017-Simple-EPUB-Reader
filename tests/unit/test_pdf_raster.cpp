@@ -862,6 +862,30 @@ void test_pattern_extra() {
     check(img2.at(75, 50) > 240, "shading_pat: outside the path stays white");
 }
 
+void test_pattern_stroke() {
+    // 图案描边：2 宽水平线用红色 1x1 / XStep 2 的平铺图案描边，只在线宽范围内出现红块。
+    pdf_fixture::Writer w;
+    const int catalog = w.add("<< /Type /Catalog /Pages 2 0 R >>");
+    w.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>");
+    w.add("<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Pattern << /P1 4 0 R >> >> >>");
+    w.add_stream("/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1 1] "
+                 "/XStep 2 /YStep 2 /Resources << >>",
+                 "1 0 0 rg 0 0 1 1 re f");
+    w.add_stream("", "2 w /Pattern cs /P1 SCN 20 50 m 80 50 l S");
+    w.set_root(catalog);
+    auto doc = open_pdf(w.build());
+    Img img;
+    check(doc && doc->render_band(0, 100, 100, 0, 100, img.px), "stroke_pat: render ok");
+    img.w = img.h = 100;
+    const int on = (static_cast<size_t>(49) * 100 + 20) * 4;   // 页 (20.5,50.5)：tile 内且在线宽内
+    const int gap = (static_cast<size_t>(49) * 100 + 21) * 4;  // 页 (21.5,50.5)：tile 间隔
+    const int above = (static_cast<size_t>(40) * 100 + 20) * 4; // 页 (20.5,59.5)：线宽之外
+    check(img.px[on] > 200 && img.px[on + 1] < 80, "stroke_pat: tile painted inside the stroke");
+    check(img.px[gap] > 240 && img.px[gap + 1] > 240, "stroke_pat: tile gap stays white");
+    check(img.px[above] > 240 && img.px[above + 1] > 240,
+          "stroke_pat: outside the stroke region stays white");
+}
+
 void test_bad_args() {
     auto doc = open_pdf(build_doc("0 g 0 0 10 10 re f"));
     std::vector<uint8_t> v;
@@ -907,6 +931,7 @@ int main(int argc, char** argv) {
     test_clip_restore();
     test_line_caps_joins();
     test_pattern_extra();
+    test_pattern_stroke();
     test_bad_args();
     std::printf("pdf_raster: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
