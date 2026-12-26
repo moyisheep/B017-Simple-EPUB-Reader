@@ -584,6 +584,18 @@ void test_image_mask() {
     check(img.px[i_ink2] > 200 && img.px[i_ink2 + 1] < 60, "mask: bottom-right painted");
 }
 
+void test_color_operators() {
+    // cs/sc/scn/SC/SCN（设备色彩空间）：3 个数值 = RGB。
+    auto doc = open_pdf(build_doc("0 0 1 sc 0 0 100 40 re f 1 0 0 SC 8 w 10 80 m 90 80 l S"));
+    Img img;
+    check(doc && doc->render_band(0, 100, 100, 0, 100, img.px), "colop: render ok");
+    img.w = img.h = 100;
+    const size_t i_fill = (80 * 100 + 50) * 4;
+    const size_t i_stroke = (20 * 100 + 50) * 4;
+    check(img.px[i_fill + 2] > 200 && img.px[i_fill] < 60, "colop: sc sets blue fill");
+    check(img.px[i_stroke] > 200 && img.px[i_stroke + 2] < 60, "colop: SC sets red stroke");
+}
+
 void test_bad_args() {
     auto doc = open_pdf(build_doc("0 g 0 0 10 10 re f"));
     std::vector<uint8_t> v;
@@ -619,6 +631,7 @@ int main(int argc, char** argv) {
     test_interpret_budget();
     test_cache_zero_contract();
     test_image_mask();
+    test_color_operators();
     test_bad_args();
     std::printf("pdf_raster: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

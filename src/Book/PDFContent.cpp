@@ -715,10 +715,35 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                         }
                     }
                 }
+            } else if (op == "sc" || op == "scn" || op == "SC" || op == "SCN") {
+                // 设备色彩空间下的设色算子：按数值个数（1 灰 / 3 RGB / 4 CMYK）设填充或描边色；
+                // 只有图案名（无数值）时忽略。
+                std::vector<double> nums;
+                nums.reserve(4);
+                for (const PDFValue& v : ops) {
+                    if (v.is_number()) nums.push_back(v.number());
+                }
+                PDFColor col;
+                bool ok = true;
+                if (nums.size() == 1) {
+                    const float v = static_cast<float>(nums[0]);
+                    col = PDFColor{v, v, v};
+                } else if (nums.size() == 3) {
+                    col = PDFColor{static_cast<float>(nums[0]), static_cast<float>(nums[1]),
+                                   static_cast<float>(nums[2])};
+                } else if (nums.size() == 4) {
+                    col = cmyk_to_rgb(static_cast<float>(nums[0]), static_cast<float>(nums[1]),
+                                      static_cast<float>(nums[2]), static_cast<float>(nums[3]));
+                } else {
+                    ok = false;
+                }
+                if (ok) {
+                    if (op == "sc" || op == "scn") gs.fill = col; else gs.stroke = col;
+                }
             } else if (op == "ri" || op == "i" || op == "j" || op == "J" || op == "M" ||
                        op == "d" || op == "BMC" || op == "BDC" || op == "EMC" || op == "MP" || op == "DP" ||
-                       op == "BX" || op == "EX" || op == "CS" || op == "cs" || op == "SC" || op == "SCN" ||
-                       op == "sc" || op == "scn" || op == "d0" || op == "d1") {
+                       op == "BX" || op == "EX" || op == "CS" || op == "cs" ||
+                       op == "d0" || op == "d1") {
                 // 已知但不影响 M3 文本抽取的操作符：忽略
             } else {
                 ++unsupported_ops_;
