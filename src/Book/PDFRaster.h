@@ -28,7 +28,12 @@ class PDFRaster {
 
   // 裁剪：设备坐标矩形（被后续绘制逻辑裁剪到交叠区域）。
   void set_clip_box(float x0, float y0, float x1, float y1);
-  void clear_clip() { has_clip_ = false; }
+  // 裁剪：任意路径（W/W* n）。光栅化为覆盖率掩码并与已有裁剪取交集；最多保留 4 层。
+  void set_clip_path(const std::vector<PDFSubpath>& subpaths, bool even_odd);
+  void clear_clip() {
+    has_clip_ = false;
+    clip_masks_.clear();
+  }
 
   void fill_subpaths(const std::vector<PDFSubpath>& subpaths, bool even_odd, const PDFColor& color,
                      float alpha = 1.f);
@@ -44,11 +49,14 @@ class PDFRaster {
   int height() const { return h_; }
 
  private:
+  float clip_cover(int x, int y) const;
+
   void composite(int x, int y, float cov, const PDFColor& c, float alpha);
 
   int w_ = 0, h_ = 0;
   std::vector<uint8_t> rgba_;
   bool has_clip_ = false;
+  std::vector<std::vector<uint8_t>> clip_masks_;
   float clip_x0_ = 0, clip_y0_ = 0, clip_x1_ = 0, clip_y1_ = 0;
 };
 

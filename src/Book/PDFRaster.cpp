@@ -31,6 +31,60 @@ void add_edge(std::vector<Edge>& edges, float x0, float y0, float x1, float y1) 
     }
 }
 
+
+// 一个像素行的覆盖度累加（与 fill_subpaths 同一算法），结果写进 row[w]。
+void scanline_coverage(const std::vector<Edge>& edges, bool even_odd, int y, int w,
+                       std::vector<float>& row) {
+    std::fill(row.begin(), row.end(), 0.f);
+    std::vector<std::pair<float, int>> xs;
+    const float wgt = 1.f / kSubSamples;
+    for (int s = 0; s < kSubSamples; ++s) {
+        const float sy = static_cast<float>(y) + (static_cast<float>(s) + 0.5f) / kSubSamples;
+        xs.clear();
+        for (const Edge& e : edges) {
+            if (sy >= e.y0 && sy < e.y1) {
+                const float t = (sy - e.y0) / (e.y1 - e.y0);
+                xs.emplace_back(e.x0 + t * (e.x1 - e.x0), e.dir);
+            }
+        }
+        if (xs.size() < 2) continue;
+        std::sort(xs.begin(), xs.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        float span_start = 0.f;
+        int winding = 0;
+        bool inside = false;
+        for (const auto& p : xs) {
+            bool closing = false;
+            if (even_odd) {
+                if (!inside) {
+                    span_start = p.first;
+                    inside = true;
+                } else {
+                    inside = false;
+                    closing = true;
+                }
+            } else {
+                const bool was_inside = winding != 0;
+                winding += p.second;
+                const bool now_inside = winding != 0;
+                if (!was_inside && now_inside) {
+                    span_start = p.first;
+                } else if (was_inside && !now_inside) {
+                    closing = true;
+                }
+            }
+            if (closing) {
+                const int px0 = clamp_to_int(std::floor(static_cast<double>(span_start)), 0, w - 1);
+                const int px1 = clamp_to_int(std::floor(static_cast<double>(p.first)), 0, w - 1);
+                for (int px = px0; px <= px1; ++px) {
+                    const float a = std::min(p.first, static_cast<float>(px + 1)) -
+                                    std::max(span_start, static_cast<float>(px));
+                    if (a > 0.f) row[static_cast<size_t>(px)] += a * wgt;
+                }
+            }
+        }
+    }
+}
+
 }  // namespace
 
 std::vector<PDFSubpath> pdf_flatten_path(const PDFPathCommand& pc) {
@@ -129,6 +183,10 @@ void PDFRaster::composite(int x, int y, float cov, const PDFColor& c, float alph
     if (has_clip_) {
         if (x + 0.5f < clip_x0_ || x + 0.5f > clip_x1_ || y + 0.5f < clip_y0_ || y + 0.5f > clip_y1_) return;
     }
+    if (!clip_masks_.empty()) {
+        cov *= clip_cover(x, y);
+        if (cov <= 0.f) return;
+    }
     const size_t i = (static_cast<size_t>(y) * w_ + x) * 4;
     const float sr = std::clamp(c.r, 0.f, 1.f) * 255.f;
     const float sg = std::clamp(c.g, 0.f, 1.f) * 255.f;
@@ -139,12 +197,54 @@ void PDFRaster::composite(int x, int y, float cov, const PDFColor& c, float alph
     rgba_[i + 3] = 255;
 }
 
+void PDFRaster::set_clip_path(const std::vector<PDFSubpath>& subpaths, bool even_odd) {
+    std::vector<Edge> edges;
+    float miny = 1e30f, maxy = -1e30f;
+    for (const PDFSubpath& sp : subpaths) {
+        if (sp.pts.size() < 4) continue;
+        const std::size_t n = sp.pts.size() / 2;
+        for (std::size_t i = 0; i < n; ++i) {
+            const float x0 = sp.pts[i * 2], y0 = sp.pts[i * 2 + 1];
+            miny = std::min(miny, y0);
+            maxy = std::max(maxy, y0);
+            const std::size_t j = (i + 1) % n;
+            add_edge(edges, x0, y0, sp.pts[j * 2], sp.pts[j * 2 + 1]);
+        }
+    }
+    if (edges.empty()) return;
+    const std::size_t w = static_cast<std::size_t>(w_);
+    const std::size_t h = static_cast<std::size_t>(h_);
+    std::vector<uint8_t> mask(w * h, 0);
+    const int y_lo = clamp_to_int(std::floor(static_cast<double>(miny)), 0, h_ - 1);
+    const int y_hi = clamp_to_int(std::ceil(static_cast<double>(maxy)), 0, h_ - 1);
+    std::vector<float> row(w, 0.f);
+    for (int y = y_lo; y <= y_hi; ++y) {
+        scanline_coverage(edges, even_odd, y, w_, row);
+        for (std::size_t x = 0; x < w; ++x) {
+            const float v = std::clamp(row[x], 0.f, 1.f);
+            mask[static_cast<std::size_t>(y) * w + x] = static_cast<uint8_t>(v * 255.f + 0.5f);
+        }
+    }
+    // 裁剪层数上限：防止恶意文档用海量裁剪路径把内存打满。
+    if (clip_masks_.size() >= 4) clip_masks_.erase(clip_masks_.begin());
+    clip_masks_.push_back(std::move(mask));
+}
+
+float PDFRaster::clip_cover(int x, int y) const {
+    if (clip_masks_.empty()) return 1.f;
+    const std::size_t i =
+        static_cast<std::size_t>(y) * static_cast<std::size_t>(w_) + static_cast<std::size_t>(x);
+    float m = 1.f;
+    for (const std::vector<uint8_t>& mask : clip_masks_) m *= static_cast<float>(mask[i]) / 255.f;
+    return m;
+}
+
 void PDFRaster::blend_pixel(int x, int y, const uint8_t* src, float alpha) {
     if (x < 0 || y < 0 || x >= w_ || y >= h_ || alpha <= 0.f) return;
     if (has_clip_) {
         if (x + 0.5f < clip_x0_ || x + 0.5f > clip_x1_ || y + 0.5f < clip_y0_ || y + 0.5f > clip_y1_) return;
     }
-    const float a = std::clamp(alpha * (src[3] / 255.f), 0.f, 1.f);
+    const float a = std::clamp(alpha * (src[3] / 255.f), 0.f, 1.f) * clip_cover(x, y);
     if (a <= 0.f) return;
     const size_t i = (static_cast<size_t>(y) * w_ + x) * 4;
     rgba_[i + 0] = static_cast<uint8_t>(src[0] * a + rgba_[i + 0] * (1.f - a) + 0.5f);
@@ -176,58 +276,8 @@ void PDFRaster::fill_subpaths(const std::vector<PDFSubpath>& subpaths, bool even
     const int y_lo = clamp_to_int(std::floor(static_cast<double>(miny)), 0, h_ - 1);
     const int y_hi = clamp_to_int(std::ceil(static_cast<double>(maxy)), 0, h_ - 1);
     std::vector<float> row(static_cast<size_t>(w_), 0.f);
-    std::vector<std::pair<float, int>> xs;
     for (int y = y_lo; y <= y_hi; ++y) {
-        std::fill(row.begin(), row.end(), 0.f);
-        for (int s = 0; s < kSubSamples; ++s) {
-            const float sy = static_cast<float>(y) + (static_cast<float>(s) + 0.5f) / kSubSamples;
-            xs.clear();
-            for (const Edge& e : edges) {
-                if (sy >= e.y0 && sy < e.y1) {
-                    const float t = (sy - e.y0) / (e.y1 - e.y0);
-                    xs.emplace_back(e.x0 + t * (e.x1 - e.x0), e.dir);
-                }
-            }
-            if (xs.size() < 2) continue;
-            std::sort(xs.begin(), xs.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-            float span_start = 0.f;
-            int winding = 0;
-            bool inside = false;
-            for (const auto& p : xs) {
-                if (even_odd) {
-                    if (!inside) {
-                        span_start = p.first;
-                        inside = true;
-                    } else {
-                        inside = false;
-                        const float w = 1.f / kSubSamples;
-                        const int px0 = clamp_to_int(std::floor(static_cast<double>(span_start)), 0, w_ - 1);
-                        const int px1 = clamp_to_int(std::floor(static_cast<double>(p.first)), 0, w_ - 1);
-                        for (int px = px0; px <= px1; ++px) {
-                            const float a = std::min(p.first, static_cast<float>(px + 1)) -
-                                            std::max(span_start, static_cast<float>(px));
-                            if (a > 0.f) row[static_cast<size_t>(px)] += a * w;
-                        }
-                    }
-                } else {
-                    const bool was_inside = winding != 0;
-                    winding += p.second;
-                    const bool now_inside = winding != 0;
-                    if (!was_inside && now_inside) {
-                        span_start = p.first;
-                    } else if (was_inside && !now_inside) {
-                        const float w = 1.f / kSubSamples;
-                        const int px0 = clamp_to_int(std::floor(static_cast<double>(span_start)), 0, w_ - 1);
-                        const int px1 = clamp_to_int(std::floor(static_cast<double>(p.first)), 0, w_ - 1);
-                        for (int px = px0; px <= px1; ++px) {
-                            const float a = std::min(p.first, static_cast<float>(px + 1)) -
-                                            std::max(span_start, static_cast<float>(px));
-                            if (a > 0.f) row[static_cast<size_t>(px)] += a * w;
-                        }
-                    }
-                }
-            }
-        }
+        scanline_coverage(edges, even_odd, y, w_, row);
         for (int x = 0; x < w_; ++x) {
             if (row[static_cast<size_t>(x)] > 0.f) composite(x, y, row[static_cast<size_t>(x)], color, alpha);
         }

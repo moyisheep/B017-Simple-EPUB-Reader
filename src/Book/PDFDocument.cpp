@@ -557,7 +557,10 @@ bool PDFDocument::render_band(int page, int out_w, int out_h, int band_top, int 
         }
         const std::vector<PDFSubpath> subpaths = pdf_flatten_path(dev);
         if (subpaths.empty()) continue;
-        if (pc.clip) raster.set_clip_box(minx, miny, maxx, maxy);
+        if (pc.clip) {
+            raster.set_clip_box(minx, miny, maxx, maxy);
+            raster.set_clip_path(subpaths, pc.clip_even_odd);
+        }
         if (pc.fill) raster.fill_subpaths(subpaths, pc.even_odd, pc.fill_color, pc.fill_alpha);
         if (pc.stroke) {
             const float k = static_cast<float>((sx + sy) * 0.5);

@@ -760,6 +760,22 @@ void test_shading_extra_functions() {
     check(img2.px[j_right] > 150 && img2.px[j_right + 2] < 120, "shading fn0: right is red-dominant");
 }
 
+void test_clip_path_shape() {
+    // 三角形裁剪（10,10)-(90,10)-(10,90)：x+y<=100 的区域被裁剪路径覆盖，全页填充只留下三角形。
+    auto doc = open_pdf(build_doc("q 10 10 m 90 10 l 10 90 l h W n 0 0 100 100 re f Q"));
+    Img img;
+    check(doc && doc->render_band(0, 100, 100, 0, 100, img.px), "clip_path: render ok");
+    img.w = img.h = 100;
+    // 设备 (19,79) -> 页 (19.5,20.5)，x+y=40 在三角形内。
+    check(img.at(19, 79) < 60, "clip_path: inside triangle is filled");
+    // 设备 (79,19) -> 页 (79.5,80.5)，x+y=160 在斜边外。
+    check(img.at(79, 19) > 240, "clip_path: outside hypotenuse stays white");
+    // 设备 (59,39) -> 页 (59.5,60.5)，x+y=120：bbox 内但形状外。
+    check(img.at(59, 39) > 240, "clip_path: bbox corner inside-clip-box is clipped");
+    // 设备 (5,95) -> 页 (5.5,4.5)：bbox 外。
+    check(img.at(5, 95) > 240, "clip_path: outside bbox stays white");
+}
+
 void test_bad_args() {
     auto doc = open_pdf(build_doc("0 g 0 0 10 10 re f"));
     std::vector<uint8_t> v;
@@ -801,6 +817,7 @@ int main(int argc, char** argv) {
     test_tiling_pattern();
     test_dashed_stroke();
     test_shading_extra_functions();
+    test_clip_path_shape();
     test_bad_args();
     std::printf("pdf_raster: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
