@@ -35,6 +35,7 @@ list(APPEND CORE_BOOK_SOURCES
     src/Book/PDFContent.cpp
     src/Book/PDFShading.cpp
     src/Book/PDFPattern.cpp
+    src/Book/PDFAnnot.cpp
     src/Book/PDFText.cpp
     src/Book/PDFRaster.cpp
     src/Book/PDFFontFile.cpp
