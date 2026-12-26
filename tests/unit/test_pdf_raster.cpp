@@ -596,6 +596,31 @@ void test_color_operators() {
     check(img.px[i_stroke] > 200 && img.px[i_stroke + 2] < 60, "colop: SC sets red stroke");
 }
 
+void test_type3_font() {
+    // Type3 字体：/CharProcs 内容流 + /FontMatrix（0.001）。字形 'A'(65) 是 500x500 方块。
+    // 40pt 字号 → 20pt 方块位于 (10,40)（基线原点）。
+    pdf_fixture::Writer w;
+    const int catalog = w.add("<< /Type /Catalog /Pages 2 0 R >>");
+    w.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 100] >>");
+    w.add("<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>");
+    w.add("<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] "
+          "/CharProcs << /square 6 0 R >> /Encoding << /Type /Encoding /Differences [65 /square] >> "
+          "/FirstChar 65 /LastChar 65 /Widths [1000] /Resources << >> >>");
+    w.add_stream("", "BT /F1 40 Tf 10 40 Td (A) Tj ET");
+    w.add_stream("", "500 0 0 0 500 500 d1 0 0 500 500 re f");
+    w.set_root(catalog);
+    auto doc = open_pdf(w.build());
+    Img img;
+    check(doc && doc->render_band(0, 200, 100, 0, 100, img.px), "type3: render ok");
+    img.w = 200;
+    img.h = 100;
+    // 方块页坐标 (10..30, 40..60) → 设备 y = 100 - 60..100 - 40 = 40..60。
+    check(ink_count(img, 0, 0, 200, 100) > 200, "type3: glyph drew ink");
+    check(img.at(20, 50) < 60, "type3: inside glyph square is black");
+    check(img.at(60, 50) > 240, "type3: right of glyph stays white");
+    check(img.at(20, 80) > 240, "type3: above glyph stays white");
+}
+
 void test_bad_args() {
     auto doc = open_pdf(build_doc("0 g 0 0 10 10 re f"));
     std::vector<uint8_t> v;
@@ -632,6 +657,7 @@ int main(int argc, char** argv) {
     test_cache_zero_contract();
     test_image_mask();
     test_color_operators();
+    test_type3_font();
     test_bad_args();
     std::printf("pdf_raster: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

@@ -110,7 +110,7 @@ std::shared_ptr<PDFFontSlot> PDFDocument::Impl::get_font(int objnum) const {
         slot = std::make_shared<PDFFontSlot>();
         slot->font = std::make_shared<PDFFont>();
         if (slot->font->init(*resolver, objnum, dict)) {
-            slot->file = PDFFontFile::load(*resolver, *slot->font);
+            if (!slot->font->is_type3()) slot->file = PDFFontFile::load(*resolver, *slot->font);
         }
     }
     font_slots.put(objnum, slot, 1);
@@ -356,14 +356,20 @@ bool PDFDocument::render_band(int page, int out_w, int out_h, int band_top, int 
             const PDFTextRun& run = dl->runs[item.index];
             if (run.render_mode == 3 || run.render_mode == 7) continue;
             auto slot = impl_->get_font(run.font_id);
-            if (!slot || !slot->font || !slot->file || !slot->file->valid()) continue;
+            if (!slot || !slot->font) continue;
+            const bool type3 = slot->font->is_type3();
+            if (!type3 && (!slot->file || !slot->file->valid())) continue;
             const bool do_fill = run.render_mode == 0 || run.render_mode == 2 || run.render_mode == 4 ||
                                  run.render_mode == 6;
             const bool do_stroke = run.render_mode == 1 || run.render_mode == 2 || run.render_mode == 5 ||
                                    run.render_mode == 6;
             for (const PDFDisplayGlyph& gl : run.glyphs) {
                 PDFPathCommand gly;
-                if (!slot->file->outline(*slot->font, gl.code, gly)) continue;
+                if (type3) {
+                    if (!pdf_type3_outline(*impl_->resolver, *slot->font, gl.code, gly)) continue;
+                } else if (!slot->file->outline(*slot->font, gl.code, gly)) {
+                    continue;
+                }
                 for (size_t i = 0; i + 1 < gly.pts.size(); i += 2) {
                     const float ex = gly.pts[i], ey = gly.pts[i + 1];
                     const float px = gl.x + gl.size * (ex * gl.dir_x - ey * gl.dir_y);

@@ -20,6 +20,7 @@
 namespace pdfdoc {
 
 class PDFResolver;
+struct PDFPathCommand;
 
 class PDFFont {
  public:
@@ -47,6 +48,12 @@ class PDFFont {
   const PDFValue* cid_font_dict() const { return cid_font_.get(); }
   const PDFValue* font_dict() const { return dict_.get(); }
 
+  // Type3（字形由 /CharProcs 内容流描述，而非嵌入字体程序）。
+  bool is_type3() const { return type3_; }
+  const float* type3_matrix() const { return t3_matrix_; }
+  std::string type3_glyph_name(uint32_t code) const;
+  const PDFValue* type3_charproc(const std::string& glyph_name) const;
+
  private:
   void parse_w(const PDFValue& w);
 
@@ -68,7 +75,15 @@ class PDFFont {
   bool cid_ordering_ucs2_ = false;
   bool predefined_unicode_cmap_ = false;  // UniGB/UniJIS/UniCNS/UniKS 的 UCS2/UTF16 预定义 CMap
   bool predefined_utf16_ = false;         // UTF16 变体（可含代理对）
+  bool type3_ = false;
+  float t3_matrix_[6] = {0.001f, 0.f, 0.f, 0.001f, 0.f, 0.f};
+  std::map<std::string, PDFValue> type3_charprocs_;
+  std::map<int, std::string> type3_encoding_;  // 码 → 字形名（/Encoding /Differences）
 };
+
+// Type3 字形轮廓：解释该码的 /CharProcs 内容流并用 /FontMatrix 映射到文本空间 em 单位。
+bool pdf_type3_outline(PDFResolver& resolver, const PDFFont& font, uint32_t code,
+                       PDFPathCommand& out);
 
 }  // namespace pdfdoc
 
