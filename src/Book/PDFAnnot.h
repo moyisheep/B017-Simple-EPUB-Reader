@@ -7,11 +7,13 @@
 #include <memory>
 #include <vector>
 
+#include "PDFDocument.h"
 #include "PDFObject.h"
 #include "PDFPattern.h"
 
 namespace pdfdoc {
 
+class PDFPages;
 class PDFResolver;
 
 struct PDFAnnotAppearance {
@@ -24,5 +26,9 @@ struct PDFAnnotAppearance {
 // /BBox 与 /Rect 必须都存在且非退化。没有可用外观时返回空表。
 std::vector<PDFAnnotAppearance> pdf_collect_annot_appearances(const PDFValue* page_dict,
                                                               PDFResolver& resolver);
+
+// 收集一页的链接注解（/Subtype /Link）：URI 或页内目标页（/Dest、/A /GoTo、命名目标），上限 256 个。
+std::vector<PDFLink> pdf_collect_page_links(const PDFValue* page_dict, PDFPages& pages,
+                                            PDFResolver& resolver);
 
 }  // namespace pdfdoc

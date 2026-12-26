@@ -922,6 +922,34 @@ void test_form_bbox_clip() {
     check(img2.at(60, 60) < 60, "form_bbox: page content after the form is not clipped");
 }
 
+void test_page_links() {
+    // 链接注解：URI 动作、/Dest 页跳转、命名目标（Catalog /Dests）三种。
+    pdf_fixture::Writer w;
+    const int catalog = w.add("<< /Type /Catalog /Pages 2 0 R /Dests << /chap1 [3 0 R /Fit] >> >>");
+    w.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>");
+    w.add("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R 6 0 R 7 0 R 8 0 R] >>");
+    w.add_stream("", " ");
+    w.add("<< /Type /Annot /Subtype /Link /Rect [10 10 50 30] "
+          "/A << /S /URI /URI (https://example.com/x) >> >>");
+    w.add("<< /Type /Annot /Subtype /Link /Rect [10 40 50 60] /Dest [3 0 R /Fit] >>");
+    w.add("<< /Type /Annot /Subtype /Link /Rect [10 70 50 90] /Dest /chap1 >>");
+    w.add("<< /Type /Annot /Subtype /Text /Rect [60 60 80 80] >>");
+    w.set_root(catalog);
+    auto doc = open_pdf(w.build());
+    check(static_cast<bool>(doc), "links: open ok");
+    if (!doc) return;
+    const std::vector<pdfdoc::PDFLink> links = doc->page_links(0);
+    check(links.size() == 3, "links: three link annotations collected");
+    if (links.size() == 3) {
+        check(links[0].uri == "https://example.com/x", "links: URI action decoded");
+        check(links[0].x0 == 10.f && links[0].y0 == 10.f && links[0].x1 == 50.f && links[0].y1 == 30.f,
+              "links: rect copied");
+        check(links[1].uri.empty() && links[1].target_page == 0, "links: /Dest array resolves to page");
+        check(links[2].target_page == 0, "links: named destination resolves via Catalog /Dests");
+    }
+    check(doc->page_links(5).empty(), "links: out-of-range page gives empty list");
+}
+
 void test_bad_args() {
     auto doc = open_pdf(build_doc("0 g 0 0 10 10 re f"));
     std::vector<uint8_t> v;
@@ -969,6 +997,7 @@ int main(int argc, char** argv) {
     test_pattern_extra();
     test_pattern_stroke();
     test_form_bbox_clip();
+    test_page_links();
     test_bad_args();
     std::printf("pdf_raster: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

@@ -78,6 +78,13 @@ struct PDFStats {
   uint64_t text_extracts = 0;    // 实际做文本抽取的次数（缓存命中不计）
 };
 
+// 页面上的链接（/Annots 里 /Subtype /Link）：外部 URI 或页内跳转。
+struct PDFLink {
+  float x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // 页面坐标（未旋转）
+  std::string uri;                        // 外部链接；空表示页内跳转
+  int target_page = -1;                   // 0 基目标页；-1 表示未解析或外部链接
+};
+
 class PDFDocument {
  public:
   ~PDFDocument();
@@ -104,6 +111,8 @@ class PDFDocument {
   std::shared_ptr<const PDFDisplayList> display_list(int page) const;
   std::string page_text(int page) const;   // UTF-8 text, lines separated by LF
   bool page_text_lines(int page, std::vector<PDFTextLine>& out) const;
+  // 页面链接（/Annots 中 /Subtype /Link）：URI、页内 /Dest 或 /GoTo 动作；上限 256 个。
+  std::vector<PDFLink> page_links(int page) const;
 
   // 渲染：把页面（或页面上的一个横向 band）光栅化为 RGBA8（不透明，白底）。
   // out_w/out_h 为整页像素尺寸；band_top/band_h 为要输出的行区间。

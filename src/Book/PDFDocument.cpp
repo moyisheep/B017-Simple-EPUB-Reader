@@ -8,6 +8,7 @@
 #include <mutex>
 #include <unordered_map>
 
+#include "PDFAnnot.h"
 #include "PDFCache.h"
 #include "PDFContent.h"
 #include "PDFDisplayList.h"
@@ -253,6 +254,12 @@ PDFPageSize PDFDocument::page_size(int page) const {
 }
 
 std::vector<PDFOutlineItem> PDFDocument::outline() const { return impl_->outline_items; }
+
+std::vector<PDFLink> PDFDocument::page_links(int page) const {
+    if (page < 0 || page >= impl_->page_count || !impl_->resolver) return {};
+    std::shared_ptr<const PDFValue> pd = impl_->pages.page_dict(page);
+    return pdf_collect_page_links(pd.get(), impl_->pages, *impl_->resolver);
+}
 std::string PDFDocument::title() const { return impl_->meta.title; }
 std::string PDFDocument::author() const { return impl_->meta.author; }
 std::string PDFDocument::format_version() const { return impl_->version; }
