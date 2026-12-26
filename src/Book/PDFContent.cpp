@@ -9,6 +9,7 @@
 
 #include "PDFContentLexer.h"
 #include "PDFFont.h"
+#include "PDFPattern.h"
 #include "PDFShading.h"
 #include "PDFPages.h"
 #include "PDFResolver.h"
@@ -17,22 +18,7 @@ namespace pdfdoc {
 
 namespace {
 
-struct Mat {
-    float a = 1, b = 0, c = 0, d = 1, e = 0, f = 0;
-};
-
-Mat mul(const Mat& m, const Mat& n) {
-    return Mat{m.a * n.a + m.b * n.c, m.a * n.b + m.b * n.d,
-               m.c * n.a + m.d * n.c, m.c * n.b + m.d * n.d,
-               m.e * n.a + m.f * n.c + n.e, m.e * n.b + m.f * n.d + n.f};
-}
-
-Mat translate_mat(float tx, float ty) {
-    Mat m;
-    m.e = tx;
-    m.f = ty;
-    return m;
-}
+using Mat = PDFMat;
 
 PDFColor cmyk_to_rgb(float c, float m, float y, float k) {
     PDFColor col;
@@ -482,78 +468,19 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                                 pat = resolver_.deref(&pit->second);
                             }
                         }
-                        const PDFValue* ptv = pat ? pat->find("PatternType") : nullptr;
-                        const PDFValue* xsv = pat ? pat->find("XStep") : nullptr;
-                        const PDFValue* ysv = pat ? pat->find("YStep") : nullptr;
-                        const double xstep = (xsv && xsv->is_number()) ? xsv->number() : 0.0;
-                        const double ystep = (ysv && ysv->is_number()) ? ysv->number() : 0.0;
-                        // 只做 PatternType 1 平铺图案；阴影图案（2）与零步长按不支持计。
-                        if (pat && pat->is_stream() && ptv && ptv->is_number() && ptv->to_int() == 1 &&
-                            std::fabs(xstep) > 1e-6 && std::fabs(ystep) > 1e-6) {
-                            Mat pm;
-                            if (const PDFValue* mv = pat->find("Matrix")) {
-                                std::shared_ptr<const PDFValue> mm = resolver_.deref(mv);
-                                if (mm && mm->is_array() && mm->arr.size() >= 6) {
-                                    float m[6] = {0, 0, 0, 0, 0, 0};
-                                    for (int k = 0; k < 6; ++k) {
-                                        const PDFValue& el = mm->arr[static_cast<size_t>(k)];
-                                        m[k] = el.is_number() ? static_cast<float>(el.number()) : 0.f;
-                                    }
-                                    pm = Mat{m[0], m[1], m[2], m[3], m[4], m[5]};
-                                }
-                            }
-                            // pm 是图案空间 -> 用户空间，求逆把用户空间 bbox 四角映回图案空间。
-                            const float det = pm.a * pm.d - pm.b * pm.c;
-                            if (std::fabs(det) > 1e-9f) {
-                                const float ia = pm.d / det, ib = -pm.b / det;
-                                const float ic = -pm.c / det, id = pm.a / det;
-                                const float ie = -(ia * pm.e + ic * pm.f);
-                                const float if_ = -(ib * pm.e + id * pm.f);
-                                float qx0 = 1e30f, qy0 = 1e30f, qx1 = -1e30f, qy1 = -1e30f;
-                                const float cxs[4] = {ux0, ux1, ux0, ux1};
-                                const float cys[4] = {uy0, uy0, uy1, uy1};
-                                for (int k = 0; k < 4; ++k) {
-                                    const float qx = ia * cxs[k] + ic * cys[k] + ie;
-                                    const float qy = ib * cxs[k] + id * cys[k] + if_;
-                                    qx0 = std::min(qx0, qx); qx1 = std::max(qx1, qx);
-                                    qy0 = std::min(qy0, qy); qy1 = std::max(qy1, qy);
-                                }
-                                const int i0 = static_cast<int>(std::floor(qx0 / xstep));
-                                const int i1 = static_cast<int>(std::ceil(qx1 / xstep));
-                                const int j0 = static_cast<int>(std::floor(qy0 / ystep));
-                                const int j1 = static_cast<int>(std::ceil(qy1 / ystep));
-                                const long long tiles =
-                                    static_cast<long long>(i1 - i0) * static_cast<long long>(j1 - j0);
-                                std::vector<uint8_t> tbytes;
-                                std::string tstop, terr;
-                                if (tiles > 0 && tiles <= 256 &&
-                                    resolver_.decode_stream(*pat, tbytes, &tstop, &terr) && tstop.empty()) {
-                                    std::shared_ptr<const PDFValue> tres;
-                                    if (const PDFValue* rv = pat->find("Resources")) tres = resolver_.deref(rv);
-                                    const PDFValue* tresp =
-                                        (tres && tres->is_dict()) ? tres.get() : resources;
-                                    for (int j = j0; j < j1 && out.order.size() < kMaxDrawItems; ++j) {
-                                        for (int i = i0; i < i1 && out.order.size() < kMaxDrawItems; ++i) {
-                                            GState tgs = gs;
-                                            tgs.fill_pattern.clear();
-                                            tgs.stroke_pattern.clear();
-                                            tgs.ctm = mul(mul(translate_mat(static_cast<float>(i * xstep),
-                                                                            static_cast<float>(j * ystep)),
-                                                              pm),
-                                                          gs.ctm);
-                                            if (!run(tbytes, tresp, tgs, depth + 1)) break;
-                                            filled_by_pattern = true;
-                                        }
-                                    }
-                                } else {
-                                    ++unsupported_ops_;
-                                }
-                            } else {
-                                ++unsupported_ops_;
-                            }
-                        } else {
-                            ++unsupported_ops_;
-                        }
+                        const PDFTileRunner run_tile = [&](const std::vector<uint8_t>& bytes,
+                                                          const PDFValue* res,
+                                                          const Mat& m) -> bool {
+                            GState tgs = gs;
+                            tgs.fill_pattern.clear();
+                            tgs.stroke_pattern.clear();
+                            tgs.ctm = m;
+                            return run(bytes, res ? res : resources, tgs, depth + 1);
+                        };
+                        filled_by_pattern = pdf_expand_tiling_pattern(
+                            pat, ux0, uy0, ux1, uy1, gs.ctm, resolver_, run_tile,
+                            [&] { return out.order.size() < kMaxDrawItems; });
+                        if (!filled_by_pattern) ++unsupported_ops_;
                     }
                     if (!filled_by_pattern || pc.stroke || pc.clip) {
                         if (filled_by_pattern) pc.fill = false;
