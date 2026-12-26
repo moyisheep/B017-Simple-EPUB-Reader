@@ -886,6 +886,42 @@ void test_pattern_stroke() {
           "stroke_pat: outside the stroke region stays white");
 }
 
+std::string build_form_and_fill() {
+    pdf_fixture::Writer w;
+    const int catalog = w.add("<< /Type /Catalog /Pages 2 0 R >>");
+    w.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>");
+    w.add("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Fm 5 0 R >> >> >>");
+    w.add_stream("", "q /Fm Do Q 0 0 100 100 re f");
+    w.add_stream("/Type /XObject /Subtype /Form /BBox [10 10 40 40] /Resources << >>",
+                 "0 g 0 0 100 100 re f");
+    w.set_root(catalog);
+    return w.build();
+}
+
+void test_form_bbox_clip() {
+    // Form 的 /BBox 作为裁剪：外观内容画满 100x100，但 BBox [10 10 40 40] 之外必须留白。
+    pdf_fixture::Writer w;
+    const int catalog = w.add("<< /Type /Catalog /Pages 2 0 R >>");
+    w.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>");
+    w.add("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Fm 5 0 R >> >> >>");
+    w.add_stream("", "/Fm Do");
+    w.add_stream("/Type /XObject /Subtype /Form /BBox [10 10 40 40] /Resources << >>",
+                 "0 g 0 0 100 100 re f");
+    w.set_root(catalog);
+    auto doc = open_pdf(w.build());
+    Img img;
+    check(doc && doc->render_band(0, 100, 100, 0, 100, img.px), "form_bbox: render ok");
+    img.w = img.h = 100;
+    check(img.at(25, 75) < 60, "form_bbox: inside BBox is painted");
+    check(img.at(60, 60) > 240, "form_bbox: outside BBox is clipped away");
+    // BBox 裁剪只在 Form 内生效：之后的页内容不受影响。
+    auto doc2 = open_pdf(build_form_and_fill());
+    Img img2;
+    check(doc2 && doc2->render_band(0, 100, 100, 0, 100, img2.px), "form_bbox: restore render ok");
+    img2.w = img2.h = 100;
+    check(img2.at(60, 60) < 60, "form_bbox: page content after the form is not clipped");
+}
+
 void test_bad_args() {
     auto doc = open_pdf(build_doc("0 g 0 0 10 10 re f"));
     std::vector<uint8_t> v;
@@ -932,6 +968,7 @@ int main(int argc, char** argv) {
     test_line_caps_joins();
     test_pattern_extra();
     test_pattern_stroke();
+    test_form_bbox_clip();
     test_bad_args();
     std::printf("pdf_raster: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

@@ -663,8 +663,39 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                                 std::shared_ptr<const PDFValue> fres;
                                 if (const PDFValue* rv = xo->find("Resources")) fres = resolver_.deref(rv);
                                 const PDFValue* fresp = (fres && fres->is_dict()) ? fres.get() : resources;
+                                // Form 的 /BBox 是它的裁剪区域（PDF 8.10.2）：转成页面坐标矩形压入裁剪栈。
+                                bool bbox_pushed = false;
+                                if (const PDFValue* bbv = xo->find("BBox")) {
+                                    std::shared_ptr<const PDFValue> bb = resolver_.deref(bbv);
+                                    if (bb && bb->is_array() && bb->arr.size() >= 4 &&
+                                        bb->arr[0].is_number() && bb->arr[1].is_number() &&
+                                        bb->arr[2].is_number() && bb->arr[3].is_number()) {
+                                        const float bx0 = static_cast<float>(bb->arr[0].number());
+                                        const float by0 = static_cast<float>(bb->arr[1].number());
+                                        const float bx1 = static_cast<float>(bb->arr[2].number());
+                                        const float by1 = static_cast<float>(bb->arr[3].number());
+                                        PDFPathCommand bp;
+                                        bp.verbs = {0, 1, 1, 1, 3};
+                                        const float xs[4] = {bx0, bx1, bx1, bx0};
+                                        const float ys[4] = {by0, by0, by1, by1};
+                                        for (int k = 0; k < 4; ++k) {
+                                            bp.pts.push_back(fgs.ctm.a * xs[k] + fgs.ctm.c * ys[k] + fgs.ctm.e);
+                                            bp.pts.push_back(fgs.ctm.b * xs[k] + fgs.ctm.d * ys[k] + fgs.ctm.f);
+                                        }
+                                        const int bbox_idx = static_cast<int>(out.paths.size());
+                                        out.paths.push_back(std::move(bp));
+                                        gs.clips.push_back(ClipRef{bbox_idx, 0, 0.f});
+                                        emit_clip();
+                                        fgs.clips = gs.clips;
+                                        bbox_pushed = true;
+                                    }
+                                }
                                 ++form_runs;
                                 run(fc, fresp, fgs, depth + 1);
+                                if (bbox_pushed) {
+                                    gs.clips.pop_back();
+                                    emit_clip();
+                                }
                             }
                         } else {
                             ++unsupported_ops_;
