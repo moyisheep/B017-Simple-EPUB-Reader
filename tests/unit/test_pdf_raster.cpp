@@ -641,6 +641,51 @@ void test_annot_appearance() {
     check(img.at(70, 70) > 240, "annot: above Rect stays white");
 }
 
+void test_tiling_pattern() {
+    // 平铺图案：1x1 红 tile，XStep/YStep 2，填充 [0,0,20,20] 的矩形 → 2x2 网格红块 + 白间隔。
+    pdf_fixture::Writer w;
+    const int catalog = w.add("<< /Type /Catalog /Pages 2 0 R >>");
+    w.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>");
+    w.add("<< /Type /Page /Parent 2 0 R /Contents 5 0 R "
+          "/Resources << /Pattern << /P1 4 0 R >> >> >>");
+    w.add_stream("/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1 1] "
+                 "/XStep 2 /YStep 2 /Resources << >>",
+                 "1 0 0 rg 0 0 1 1 re f");
+    w.add_stream("", "/Pattern cs /P1 scn 0 0 20 20 re f");
+    w.set_root(catalog);
+    auto doc = open_pdf(w.build());
+    Img img;
+    check(doc && doc->render_band(0, 100, 100, 0, 100, img.px), "pattern: render ok");
+    img.w = img.h = 100;
+    // 设备像素中心 (x+0.5, 99.5-y) 对应页坐标；tile 覆盖 [0,1] 与 [2,3]…，间隔在 [1,2] 与 [3,4]…。
+    const int i00 = (static_cast<size_t>(99) * 100 + 0) * 4;   // 页 (0.5, 0.5)：tile (0,0) 内
+    const int i_gap = (static_cast<size_t>(99) * 100 + 1) * 4; // 页 (1.5, 0.5)：tile 间隔
+    const int i_next = (static_cast<size_t>(99) * 100 + 2) * 4; // 页 (2.5, 0.5)：tile (1,0) 内
+    const int i_upper = (static_cast<size_t>(97) * 100 + 0) * 4;  // 页 (0.5, 2.5)：tile (0,1) 内
+    check(img.px[i00] > 200 && img.px[i00 + 1] < 80, "pattern: first tile is red");
+    check(img.px[i_gap] > 240 && img.px[i_gap + 1] > 240, "pattern: gap between tiles stays white");
+    check(img.px[i_next] > 200 && img.px[i_next + 1] < 80, "pattern: tiling repeats along x");
+    check(img.px[i_upper] > 200 && img.px[i_upper + 1] < 80, "pattern: tiling repeats along y");
+    const int i_out = (static_cast<size_t>(50) * 100 + 50) * 4;   // 页 (50,50) 超出填充矩形
+    check(img.px[i_out] > 240 && img.px[i_out + 1] > 240, "pattern: outside filled rect stays white");
+    // 图案设色后切回纯色：0 g 应清掉图案名，矩形回到纯色而不是继续平铺。
+    pdf_fixture::Writer w2;
+    const int cat2 = w2.add("<< /Type /Catalog /Pages 2 0 R >>");
+    w2.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>");
+    w2.add("<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Pattern << /P1 4 0 R >> >> >>");
+    w2.add_stream("/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1 1] "
+                  "/XStep 2 /YStep 2 /Resources << >>",
+                  "1 0 0 rg 0 0 1 1 re f");
+    w2.add_stream("", "/Pattern cs /P1 scn 0 g 60 60 30 30 re f");
+    w2.set_root(cat2);
+    auto doc2 = open_pdf(w2.build());
+    Img img2;
+    check(doc2 && doc2->render_band(0, 100, 100, 0, 100, img2.px), "pattern: solid color render ok");
+    img2.w = img2.h = 100;
+    check(img2.at(61, 30) < 60 && img2.at(63, 30) < 60 && img2.at(65, 30) < 60,
+          "pattern: solid color after pattern clears tiling");
+}
+
 void test_bad_args() {
     auto doc = open_pdf(build_doc("0 g 0 0 10 10 re f"));
     std::vector<uint8_t> v;
@@ -679,6 +724,7 @@ int main(int argc, char** argv) {
     test_color_operators();
     test_type3_font();
     test_annot_appearance();
+    test_tiling_pattern();
     test_bad_args();
     std::printf("pdf_raster: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
