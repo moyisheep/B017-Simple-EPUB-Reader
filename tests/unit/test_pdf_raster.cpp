@@ -711,6 +711,55 @@ void test_dashed_stroke() {
     check(img3.at(16, 49) < 60, "dash: empty array falls back to solid stroke");
 }
 
+void test_shading_extra_functions() {
+    // FunctionType 4（PostScript 计算器）dup 0 exch 1 exch sub：t -> [t, 0, 1-t]，左蓝右红。
+    pdf_fixture::Writer w;
+    const int catalog = w.add("<< /Type /Catalog /Pages 2 0 R >>");
+    w.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>");
+    w.add("<< /Type /Page /Parent 2 0 R /Resources << /Shading << /Sh4 5 0 R >> >> /Contents 4 0 R >>");
+    w.add_stream("", "q 0 0 100 100 re W n /Sh4 sh Q");
+    w.add("<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Extend [true true] "
+          "/Function 6 0 R >>");
+    w.add_stream("/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1]",
+                 "dup 0 exch 1 exch sub");
+    w.set_root(catalog);
+    auto doc = open_pdf(w.build());
+    Img img;
+    check(doc && doc->render_band(0, 100, 100, 0, 100, img.px), "shading fn4: render ok");
+    img.w = img.h = 100;
+    const int i_left = (static_cast<size_t>(50) * 100 + 10) * 4;
+    const int i_right = (static_cast<size_t>(50) * 100 + 90) * 4;
+    check(img.px[i_left + 2] > 150 && img.px[i_left] < 120, "shading fn4: left is blue-dominant");
+    check(img.px[i_right] > 150 && img.px[i_right + 2] < 120, "shading fn4: right is red-dominant");
+
+    // FunctionType 0（采样，2 个样本 / 8 位）：t=0 蓝 → t=1 红。
+    pdf_fixture::Writer w2;
+    const int cat2 = w2.add("<< /Type /Catalog /Pages 2 0 R >>");
+    w2.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>");
+    w2.add("<< /Type /Page /Parent 2 0 R /Resources << /Shading << /Sh0 5 0 R >> >> /Contents 4 0 R >>");
+    w2.add_stream("", "q 0 0 100 100 re W n /Sh0 sh Q");
+    w2.add("<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Extend [true true] "
+           "/Function 6 0 R >>");
+    std::string samples;
+    samples.push_back(static_cast<char>(0));
+    samples.push_back(static_cast<char>(0));
+    samples.push_back(static_cast<char>(255));
+    samples.push_back(static_cast<char>(255));
+    samples.push_back(static_cast<char>(0));
+    samples.push_back(static_cast<char>(0));
+    w2.add_stream("/FunctionType 0 /Domain [0 1] /Range [0 1 0 1 0 1] /Size [2] /BitsPerSample 8",
+                  samples);
+    w2.set_root(cat2);
+    auto doc2 = open_pdf(w2.build());
+    Img img2;
+    check(doc2 && doc2->render_band(0, 100, 100, 0, 100, img2.px), "shading fn0: render ok");
+    img2.w = img2.h = 100;
+    const int j_left = (static_cast<size_t>(50) * 100 + 10) * 4;
+    const int j_right = (static_cast<size_t>(50) * 100 + 90) * 4;
+    check(img2.px[j_left + 2] > 150 && img2.px[j_left] < 120, "shading fn0: left is blue-dominant");
+    check(img2.px[j_right] > 150 && img2.px[j_right + 2] < 120, "shading fn0: right is red-dominant");
+}
+
 void test_bad_args() {
     auto doc = open_pdf(build_doc("0 g 0 0 10 10 re f"));
     std::vector<uint8_t> v;
@@ -751,6 +800,7 @@ int main(int argc, char** argv) {
     test_annot_appearance();
     test_tiling_pattern();
     test_dashed_stroke();
+    test_shading_extra_functions();
     test_bad_args();
     std::printf("pdf_raster: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
