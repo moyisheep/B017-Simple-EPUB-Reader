@@ -2,6 +2,7 @@
 #define PDF_BOOK_H
 
 #include "Book.h"
+#include "PDFDocument.h"
 #include <memory>
 #include <string>
 #include <vector>
@@ -42,6 +43,8 @@ public:
 
     // ---- PDFBook 扩展接口（Book 基类无对应方法） ----
     int get_page_count() const;                          // 页数
+    // 页面链接（/Annots 里 /Subtype /Link）：1 基页号，矩形为页面坐标（pt，未旋转）。
+    std::vector<pdfdoc::PDFLink> get_page_links(int page_1based) const;
     std::string get_page_text(int page_1based);          // 页文本（UTF-8，1 基页号）
     std::string get_plain_text(int spine) override;      // SIMP-110：全文搜索统一文本通道
     bool supports_text_search() const override;          // 实际有文本层才可搜

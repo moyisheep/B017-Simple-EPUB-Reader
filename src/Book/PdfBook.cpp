@@ -464,6 +464,12 @@ std::string PDFBook::resolve_path(std::string base_url, std::string href) {
 
 int PDFBook::get_page_count() const { return impl->page_count; }
 
+std::vector<pdfdoc::PDFLink> PDFBook::get_page_links(int page_1based) const {
+    std::lock_guard<std::recursive_mutex> lk(impl->mtx);
+    if (!impl->doc || page_1based < 1 || page_1based > impl->page_count) return {};
+    return impl->doc->page_links(page_1based - 1);
+}
+
 std::string PDFBook::get_page_text(int page_1based) {
     std::lock_guard<std::recursive_mutex> lk(impl->mtx);
     if (!impl->doc || page_1based < 1 || page_1based > impl->page_count) return {};
