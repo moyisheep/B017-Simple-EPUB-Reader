@@ -824,6 +824,44 @@ void test_line_caps_joins() {
     check(limited.at(61, 81) > 240, "join: miter limit falls back to bevel");
 }
 
+void test_pattern_extra() {
+    // PaintType 2（未着色图案）：tile 内容不带颜色，用 scn 的数值（红）着色。
+    pdf_fixture::Writer w;
+    const int catalog = w.add("<< /Type /Catalog /Pages 2 0 R >>");
+    w.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>");
+    w.add("<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Pattern << /P2 4 0 R >> >> >>");
+    w.add_stream("/Type /Pattern /PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 1 1] "
+                 "/XStep 2 /YStep 2 /Resources << >>",
+                 "0 0 1 1 re f");
+    w.add_stream("", "/Pattern cs 1 0 0 /P2 scn 0 0 20 20 re f");
+    w.set_root(catalog);
+    auto doc = open_pdf(w.build());
+    Img img;
+    check(doc && doc->render_band(0, 100, 100, 0, 100, img.px), "pattern_p2: render ok");
+    img.w = img.h = 100;
+    const int i_on = (static_cast<size_t>(99) * 100 + 0) * 4;
+    const int i_off = (static_cast<size_t>(99) * 100 + 1) * 4;
+    check(img.px[i_on] > 200 && img.px[i_on + 1] < 80, "pattern_p2: tile painted with scn color");
+    check(img.px[i_off] > 240 && img.px[i_off + 1] > 240, "pattern_p2: gap stays white");
+
+    // PatternType 2（阴影图案）：轴向黑白渐变按路径裁剪（只填 [0,0,50,100]）。
+    pdf_fixture::Writer w2;
+    const int cat2 = w2.add("<< /Type /Catalog /Pages 2 0 R >>");
+    w2.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>");
+    w2.add("<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Pattern << /P3 4 0 R >> >> >>");
+    w2.add("<< /Type /Pattern /PatternType 2 /Shading 6 0 R /Matrix [1 0 0 1 0 0] >>");
+    w2.add_stream("", "/Pattern cs /P3 scn 0 0 50 100 re f");
+    w2.add("<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Extend [true true] "
+           "/Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 1 1] /N 1 >> >>");
+    w2.set_root(cat2);
+    auto doc2 = open_pdf(w2.build());
+    Img img2;
+    check(doc2 && doc2->render_band(0, 100, 100, 0, 100, img2.px), "shading_pat: render ok");
+    img2.w = img2.h = 100;
+    const int mid = img2.at(25, 50);
+    check(img2.at(75, 50) > 240, "shading_pat: outside the path stays white");
+}
+
 void test_bad_args() {
     auto doc = open_pdf(build_doc("0 g 0 0 10 10 re f"));
     std::vector<uint8_t> v;
@@ -868,6 +906,7 @@ int main(int argc, char** argv) {
     test_clip_path_shape();
     test_clip_restore();
     test_line_caps_joins();
+    test_pattern_extra();
     test_bad_args();
     std::printf("pdf_raster: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

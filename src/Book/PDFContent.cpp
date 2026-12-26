@@ -277,6 +277,61 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
             out.clips.push_back(std::move(cd));
         };
 
+        // 渐变绘制项：按 /ShadingType 2/3 建 256 级色带（/Function 求值），不支持返回 false。
+        auto emit_shading = [&](const PDFValue* sd_in, const Mat& ctm, float alpha) -> bool {
+            std::shared_ptr<const PDFValue> sd = resolver_.deref(sd_in);
+            const PDFValue* stv = sd ? sd->find("ShadingType") : nullptr;
+            const int stype = (stv && stv->is_number()) ? static_cast<int>(stv->to_int()) : 0;
+            const PDFValue* fnv = sd ? sd->find("Function") : nullptr;
+            std::shared_ptr<const PDFValue> cv;
+            if (const PDFValue* coords = sd ? sd->find("Coords") : nullptr) cv = resolver_.deref(coords);
+            if ((stype != 2 && stype != 3) || !fnv || !cv || !cv->is_array() || cv->arr.size() < 4)
+                return false;
+            auto cnum = [&](std::size_t i) {
+                return (i < cv->arr.size() && cv->arr[i].is_number()) ? cv->arr[i].number() : 0.0;
+            };
+            PDFShadingDraw sh;
+            sh.type = stype;
+            if (stype == 3) {
+                // 径向：[x0 y0 r0 x1 y1 r1]
+                sh.x0 = static_cast<float>(cnum(0));
+                sh.y0 = static_cast<float>(cnum(1));
+                sh.r0 = static_cast<float>(cnum(2));
+                sh.x1 = static_cast<float>(cnum(3));
+                sh.y1 = static_cast<float>(cnum(4));
+                sh.r1 = static_cast<float>(cnum(5));
+            } else {
+                // 轴：[x0 y0 x1 y1]
+                sh.x0 = static_cast<float>(cnum(0));
+                sh.y0 = static_cast<float>(cnum(1));
+                sh.x1 = static_cast<float>(cnum(2));
+                sh.y1 = static_cast<float>(cnum(3));
+            }
+            if (const PDFValue* ext = sd->find("Extend")) {
+                std::shared_ptr<const PDFValue> ev = resolver_.deref(ext);
+                if (ev && ev->is_array() && ev->arr.size() >= 2) {
+                    sh.extend0 = ev->arr[0].is_bool() && ev->arr[0].b;
+                    sh.extend1 = ev->arr[1].is_bool() && ev->arr[1].b;
+                }
+            }
+            sh.ctm[0] = ctm.a;
+            sh.ctm[1] = ctm.b;
+            sh.ctm[2] = ctm.c;
+            sh.ctm[3] = ctm.d;
+            sh.ctm[4] = ctm.e;
+            sh.ctm[5] = ctm.f;
+            sh.alpha = alpha;
+            sh.ramp.reserve(256);
+            for (int k = 0; k < 256; ++k) {
+                std::vector<double> comps;
+                if (!pdf_eval_shading_func(resolver_, fnv, k / 255.0, comps, 0)) return false;
+                sh.ramp.push_back(pdf_shading_color(comps));
+            }
+            out.order.push_back(PDFDrawItem{PDFDrawKind::Shading, static_cast<int>(out.shadings.size())});
+            out.shadings.push_back(std::move(sh));
+            return true;
+        };
+
         PDFContentLexer lex(content.data(), content.size());
         PDFContentToken tok;
         while (lex.next(tok)) {
@@ -487,6 +542,8 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                     pc.line_join = gs.line_join;
                     pc.miter_limit = gs.miter_limit;
                     bool filled_by_pattern = false;
+                    std::shared_ptr<const PDFValue> shading_pat;  // PatternType 2 的阴影字典
+                    Mat shading_pat_mat;                          // 图案 /Matrix：图案空间 -> 用户空间
                     if (fill && !gs.fill_pattern.empty()) {
                         auto pit = pat_res.find(gs.fill_pattern);
                         std::shared_ptr<const PDFValue> pat;
@@ -497,25 +554,58 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                                 pat = resolver_.deref(&pit->second);
                             }
                         }
-                        const PDFTileRunner run_tile = [&](const std::vector<uint8_t>& bytes,
-                                                          const PDFValue* res,
-                                                          const Mat& m) -> bool {
-                            GState tgs = gs;
-                            tgs.fill_pattern.clear();
-                            tgs.stroke_pattern.clear();
-                            tgs.ctm = m;
-                            return run(bytes, res ? res : resources, tgs, depth + 1);
-                        };
-                        filled_by_pattern = pdf_expand_tiling_pattern(
-                            pat, ux0, uy0, ux1, uy1, gs.ctm, resolver_, run_tile,
-                            [&] { return out.order.size() < kMaxDrawItems; });
+                        const PDFValue* ptv = pat ? pat->find("PatternType") : nullptr;
+                        const int ptype = (ptv && ptv->is_number()) ? static_cast<int>(ptv->to_int()) : 0;
+                        if (pat && ptype == 2) {
+                            // 阴影图案：渐变按图案 /Matrix 放置，并裁剪到当前路径。
+                            if (const PDFValue* shv = pat->find("Shading")) {
+                                shading_pat = resolver_.deref(shv);
+                            }
+                            if (const PDFValue* mv = pat->find("Matrix")) {
+                                std::shared_ptr<const PDFValue> mm = resolver_.deref(mv);
+                                if (mm && mm->is_array() && mm->arr.size() >= 6) {
+                                    float m[6] = {1, 0, 0, 1, 0, 0};
+                                    for (int k = 0; k < 6; ++k) {
+                                        const PDFValue& el = mm->arr[static_cast<size_t>(k)];
+                                        m[k] = el.is_number() ? static_cast<float>(el.number()) : m[k];
+                                    }
+                                    shading_pat_mat = Mat{m[0], m[1], m[2], m[3], m[4], m[5]};
+                                }
+                            }
+                            filled_by_pattern = shading_pat != nullptr;
+                        } else {
+                            const PDFTileRunner run_tile = [&](const std::vector<uint8_t>& bytes,
+                                                              const PDFValue* res,
+                                                              const Mat& m) -> bool {
+                                GState tgs = gs;
+                                tgs.fill_pattern.clear();
+                                tgs.stroke_pattern.clear();
+                                tgs.ctm = m;
+                                return run(bytes, res ? res : resources, tgs, depth + 1);
+                            };
+                            filled_by_pattern = pdf_expand_tiling_pattern(
+                                pat, ux0, uy0, ux1, uy1, gs.ctm, resolver_, run_tile,
+                                [&] { return out.order.size() < kMaxDrawItems; });
+                        }
                         if (!filled_by_pattern) ++unsupported_ops_;
                     }
-                    if (!filled_by_pattern || pc.stroke || pc.clip) {
+                    if (!filled_by_pattern || pc.stroke || pc.clip || shading_pat) {
                         if (filled_by_pattern) pc.fill = false;
                         const int path_idx = static_cast<int>(out.paths.size());
-                        out.order.push_back(PDFDrawItem{PDFDrawKind::Path, path_idx});
+                        const bool emit_path_item = !shading_pat || pc.stroke || pc.clip;
+                        if (emit_path_item) out.order.push_back(PDFDrawItem{PDFDrawKind::Path, path_idx});
                         out.paths.push_back(std::move(pc));
+                        if (shading_pat) {
+                            // 阴影图案：路径加入裁剪 -> 画渐变 -> 恢复裁剪。
+                            gs.clips.emplace_back(path_idx, 0);
+                            emit_clip();
+                            if (!emit_shading(shading_pat.get(), mul(shading_pat_mat, gs.ctm),
+                                              gs.fill_alpha)) {
+                                ++unsupported_ops_;
+                            }
+                            gs.clips.pop_back();
+                            emit_clip();
+                        }
                         if (clip_pending) {
                             gs.clips.emplace_back(path_idx, static_cast<uint8_t>(clip_even ? 1 : 0));
                             emit_clip();
@@ -629,70 +719,7 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                 if (sname && sname->is_name()) {
                     auto sit = shad_res.find(sname->s);
                     if (sit != shad_res.end()) {
-                        std::shared_ptr<const PDFValue> sd = resolver_.deref(&sit->second);
-                        const PDFValue* stv = sd ? sd->find("ShadingType") : nullptr;
-                        const int stype = (stv && stv->is_number()) ? static_cast<int>(stv->to_int()) : 0;
-                        const PDFValue* fnv = sd ? sd->find("Function") : nullptr;
-                        std::shared_ptr<const PDFValue> cv;
-                        if (const PDFValue* coords = sd ? sd->find("Coords") : nullptr)
-                            cv = resolver_.deref(coords);
-                        if ((stype == 2 || stype == 3) && fnv && cv && cv->is_array() &&
-                            cv->arr.size() >= 4) {
-                            auto cnum = [&](std::size_t i) {
-                                return (i < cv->arr.size() && cv->arr[i].is_number())
-                                           ? cv->arr[i].number() : 0.0;
-                            };
-                            PDFShadingDraw sh;
-                            sh.type = stype;
-                            if (stype == 3) {
-                                // 径向：[x0 y0 r0 x1 y1 r1]
-                                sh.x0 = static_cast<float>(cnum(0));
-                                sh.y0 = static_cast<float>(cnum(1));
-                                sh.r0 = static_cast<float>(cnum(2));
-                                sh.x1 = static_cast<float>(cnum(3));
-                                sh.y1 = static_cast<float>(cnum(4));
-                                sh.r1 = static_cast<float>(cnum(5));
-                            } else {
-                                // 轴：[x0 y0 x1 y1]
-                                sh.x0 = static_cast<float>(cnum(0));
-                                sh.y0 = static_cast<float>(cnum(1));
-                                sh.x1 = static_cast<float>(cnum(2));
-                                sh.y1 = static_cast<float>(cnum(3));
-                            }
-                            if (const PDFValue* ext = sd->find("Extend")) {
-                                std::shared_ptr<const PDFValue> ev = resolver_.deref(ext);
-                                if (ev && ev->is_array() && ev->arr.size() >= 2) {
-                                    sh.extend0 = ev->arr[0].is_bool() && ev->arr[0].b;
-                                    sh.extend1 = ev->arr[1].is_bool() && ev->arr[1].b;
-                                }
-                            }
-                            sh.ctm[0] = gs.ctm.a;
-                            sh.ctm[1] = gs.ctm.b;
-                            sh.ctm[2] = gs.ctm.c;
-                            sh.ctm[3] = gs.ctm.d;
-                            sh.ctm[4] = gs.ctm.e;
-                            sh.ctm[5] = gs.ctm.f;
-                            sh.alpha = gs.fill_alpha;
-                            sh.ramp.reserve(256);
-                            bool ok = true;
-                            for (int k = 0; k < 256; ++k) {
-                                std::vector<double> comps;
-                                if (!pdf_eval_shading_func(resolver_, fnv, k / 255.0, comps, 0)) {
-                                    ok = false;
-                                    break;
-                                }
-                                sh.ramp.push_back(pdf_shading_color(comps));
-                            }
-                            if (ok && !sh.ramp.empty()) {
-                                out.order.push_back(
-                                    PDFDrawItem{PDFDrawKind::Shading, static_cast<int>(out.shadings.size())});
-                                out.shadings.push_back(std::move(sh));
-                            } else {
-                                ++unsupported_ops_;
-                            }
-                        } else {
-                            ++unsupported_ops_;
-                        }
+                        if (!emit_shading(&sit->second, gs.ctm, gs.fill_alpha)) ++unsupported_ops_;
                     }
                 }
             } else if (op == "sc" || op == "scn" || op == "SC" || op == "SCN") {
@@ -706,31 +733,33 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                     if (v.is_number()) nums.push_back(v.number());
                     else if (v.is_name() && pat_res.find(v.s) != pat_res.end()) pat_name = v.s;
                 }
+                PDFColor col;
+                bool col_ok = true;
+                if (nums.size() == 1) {
+                    const float v = static_cast<float>(nums[0]);
+                    col = PDFColor{v, v, v};
+                } else if (nums.size() == 3) {
+                    col = PDFColor{static_cast<float>(nums[0]), static_cast<float>(nums[1]),
+                                   static_cast<float>(nums[2])};
+                } else if (nums.size() == 4) {
+                    col = cmyk_to_rgb(static_cast<float>(nums[0]), static_cast<float>(nums[1]),
+                                      static_cast<float>(nums[2]), static_cast<float>(nums[3]));
+                } else {
+                    col_ok = false;
+                }
                 if (!pat_name.empty()) {
                     if (fill_op) gs.fill_pattern = pat_name; else gs.stroke_pattern = pat_name;
-                } else {
-                    PDFColor col;
-                    bool ok = true;
-                    if (nums.size() == 1) {
-                        const float v = static_cast<float>(nums[0]);
-                        col = PDFColor{v, v, v};
-                    } else if (nums.size() == 3) {
-                        col = PDFColor{static_cast<float>(nums[0]), static_cast<float>(nums[1]),
-                                       static_cast<float>(nums[2])};
-                    } else if (nums.size() == 4) {
-                        col = cmyk_to_rgb(static_cast<float>(nums[0]), static_cast<float>(nums[1]),
-                                          static_cast<float>(nums[2]), static_cast<float>(nums[3]));
-                    } else {
-                        ok = false;
+                    // 未着色图案（PaintType 2）：scn 里的数值就是 tile 的着色颜色。
+                    if (col_ok) {
+                        if (fill_op) gs.fill = col; else gs.stroke = col;
                     }
-                    if (ok) {
-                        if (fill_op) {
-                            gs.fill = col;
-                            gs.fill_pattern.clear();
-                        } else {
-                            gs.stroke = col;
-                            gs.stroke_pattern.clear();
-                        }
+                } else if (col_ok) {
+                    if (fill_op) {
+                        gs.fill = col;
+                        gs.fill_pattern.clear();
+                    } else {
+                        gs.stroke = col;
+                        gs.stroke_pattern.clear();
                     }
                 }
             } else if (op == "J" || op == "j" || op == "M") {
