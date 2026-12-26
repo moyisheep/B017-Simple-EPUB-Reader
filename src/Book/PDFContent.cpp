@@ -41,6 +41,9 @@ struct GState {
     std::vector<float> dash;     // /D 虚线数组（用户空间单位）
     float dash_phase = 0.f;
     std::vector<std::pair<int, uint8_t>> clips;  // 生效裁剪：out.paths 索引 + 奇偶标志（随 q/Q 恢复）
+    uint8_t line_cap = 0;        // /J：0 平头 / 1 圆头 / 2 方头
+    uint8_t line_join = 0;       // /j：0 斜接 / 1 圆角 / 2 斜切
+    float miter_limit = 10.f;    // /M
 };
 
 }  // namespace
@@ -480,6 +483,9 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                     pc.line_width *= ctm_scale;
                     pc.dash = gs.dash;
                     pc.dash_phase = gs.dash_phase * ctm_scale;
+                    pc.line_cap = gs.line_cap;
+                    pc.line_join = gs.line_join;
+                    pc.miter_limit = gs.miter_limit;
                     bool filled_by_pattern = false;
                     if (fill && !gs.fill_pattern.empty()) {
                         auto pit = pat_res.find(gs.fill_pattern);
@@ -727,6 +733,11 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                         }
                     }
                 }
+            } else if (op == "J" || op == "j" || op == "M") {
+                // 线帽 / 连接 / 斜接上限：随图形状态保存（q/Q 复制）。
+                if (op == "J") gs.line_cap = static_cast<uint8_t>(std::clamp<int>(num_at(1), 0, 2));
+                else if (op == "j") gs.line_join = static_cast<uint8_t>(std::clamp<int>(num_at(1), 0, 2));
+                else if (num_at(1) >= 1.0) gs.miter_limit = static_cast<float>(num_at(1));
             } else if (op == "d") {
                 // 虚线模式：`[array] phase d`，长度存用户空间，绘制时按 CTM 缩放。
                 gs.dash.clear();
@@ -741,7 +752,7 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                         }
                     }
                 }
-            } else if (op == "ri" || op == "i" || op == "j" || op == "J" || op == "M" ||
+            } else if (op == "ri" || op == "i" ||
                        op == "BMC" || op == "BDC" || op == "EMC" || op == "MP" || op == "DP" ||
                        op == "BX" || op == "EX" || op == "CS" || op == "cs" ||
                        op == "d0" || op == "d1") {

@@ -788,6 +788,42 @@ void test_clip_restore() {
     check(img.at(59, 39) < 60, "clip_restore: QR whole page filled after Q");
 }
 
+void test_line_caps_joins() {
+    // 线帽：4 宽水平线终点 (20,50)/(80,50)。平头不出端点，圆头/方头伸出。
+    auto render = [&](const std::string& content) {
+        auto d = open_pdf(build_doc(content));
+        Img im;
+        const bool ok = d && d->render_band(0, 100, 100, 0, 100, im.px);
+        im.w = im.h = 100;
+        if (!ok) im.px.assign(100 * 100 * 4, 0);
+        return im;
+    };
+    const Img butt = render("4 w 0 J 20 50 m 80 50 l S");
+    const Img round = render("4 w 1 J 20 50 m 80 50 l S");
+    const Img square = render("4 w 2 J 20 50 m 80 50 l S");
+    // 设备 (19,49) -> 页 (19.5,50.5)：刚好在端点左侧。
+    check(butt.at(19, 49) > 240, "cap: butt stops at the endpoint");
+    check(round.at(19, 49) < 60, "cap: round extends past the endpoint");
+    check(square.at(19, 49) < 60, "cap: square extends past the endpoint");
+    // 设备 (18,48) -> 页 (18.5,51.5)：圆头斜边只擦到一角（部分覆盖），方头整块盖住。
+    check(round.at(18, 48) > 120 && round.at(18, 48) < 220,
+          "cap: round partially covers the diagonal corner");
+    check(square.at(18, 48) < 60, "cap: square fills the diagonal corner");
+
+    // 连接：4 宽折线 (20,20)->(60,20)->(60,60)；外角 (62,18) 区域。
+    const Img miter = render("4 w 0 j 10 M 20 20 m 60 20 l 60 60 l S");
+    const Img bevel = render("4 w 2 j 20 20 m 60 20 l 60 60 l S");
+    const Img rjoin = render("4 w 1 j 20 20 m 60 20 l 60 60 l S");
+    // 设备 (61,81) -> 页 (61.5,18.5)：斜接尖角整块黑；斜切只到边界外（全白）；圆角擦到一角。
+    check(miter.at(61, 81) < 60, "join: miter fills the outer corner spike");
+    check(bevel.at(61, 81) > 240, "join: bevel cuts the outer corner");
+    check(rjoin.at(61, 81) > 120 && rjoin.at(61, 81) < 220,
+          "join: round corner covers the corner region partially");
+    // 斜接上限：1 M 时尖角退化为斜切。
+    const Img limited = render("4 w 0 j 1 M 20 20 m 60 20 l 60 60 l S");
+    check(limited.at(61, 81) > 240, "join: miter limit falls back to bevel");
+}
+
 void test_bad_args() {
     auto doc = open_pdf(build_doc("0 g 0 0 10 10 re f"));
     std::vector<uint8_t> v;
@@ -831,6 +867,7 @@ int main(int argc, char** argv) {
     test_shading_extra_functions();
     test_clip_path_shape();
     test_clip_restore();
+    test_line_caps_joins();
     test_bad_args();
     std::printf("pdf_raster: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

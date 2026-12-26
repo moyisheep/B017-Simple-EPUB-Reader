@@ -44,7 +44,7 @@ class PDFRaster {
                      float alpha = 1.f);
   void stroke_subpaths(const std::vector<PDFSubpath>& subpaths, float width, const PDFColor& color,
                        float alpha = 1.f, const std::vector<float>* dash = nullptr,
-                       float dash_phase = 0.f);
+                       float dash_phase = 0.f, int cap = 0, int join = 0, float miter = 10.f);
   // 图像合成：按 src 的 alpha（再乘 alpha）SrcOver 混合到 (x,y)。
   void blend_pixel(int x, int y, const uint8_t* src, float alpha);
 

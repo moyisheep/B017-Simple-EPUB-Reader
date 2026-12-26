@@ -38,6 +38,10 @@ std::size_t display_list_bytes(const PDFDisplayList& dl) {
     for (const PDFImageDraw& im : dl.images) n += im.inline_data.size();
     n += dl.shadings.size() * sizeof(PDFShadingDraw);
     for (const PDFShadingDraw& sh : dl.shadings) n += sh.ramp.size() * sizeof(PDFColor);
+    n += dl.clips.size() * sizeof(PDFClipDraw);
+    for (const PDFClipDraw& c : dl.clips) {
+        n += c.paths.size() * sizeof(int) + c.even_odd.size();
+    }
     return n;
 }
 
@@ -592,9 +596,10 @@ bool PDFDocument::render_band(int page, int out_w, int out_h, int band_top, int 
                 for (float& dv : dev.dash) dv *= k;
                 dev.dash_phase *= k;
                 raster.stroke_subpaths(subpaths, w, pc.stroke_color, pc.stroke_alpha, &dev.dash,
-                                       dev.dash_phase);
+                                       dev.dash_phase, pc.line_cap, pc.line_join, pc.miter_limit);
             } else {
-                raster.stroke_subpaths(subpaths, w, pc.stroke_color, pc.stroke_alpha);
+                raster.stroke_subpaths(subpaths, w, pc.stroke_color, pc.stroke_alpha, nullptr, 0.f,
+                                       pc.line_cap, pc.line_join, pc.miter_limit);
             }
         }
     }

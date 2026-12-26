@@ -288,9 +288,12 @@ void PDFRaster::fill_subpaths(const std::vector<PDFSubpath>& subpaths, bool even
 
 void PDFRaster::stroke_subpaths(const std::vector<PDFSubpath>& subpaths, float width,
                                 const PDFColor& color, float alpha, const std::vector<float>* dash,
-                                float dash_phase) {
+                                float dash_phase, int cap, int join, float miter) {
     if (width <= 0.f) width = 1.f;
     const float half = width * 0.5f;
+    if (cap < 0 || cap > 2) cap = 0;
+    if (join < 0 || join > 2) join = 0;
+    if (miter < 1.f) miter = 1.f;
     // 虚线模式：过滤非正长度；奇数个数按 PDF 规则复制一份补成偶数；全 0 / 空 = 实线。
     std::vector<float> pat;
     if (dash) {
@@ -301,30 +304,100 @@ void PDFRaster::stroke_subpaths(const std::vector<PDFSubpath>& subpaths, float w
     }
     float cycle = 0.f;
     for (float v : pat) cycle += v;
+    auto disc = [&](float cx, float cy) {
+        const int kSeg = 12;
+        PDFSubpath c;
+        c.closed = true;
+        for (int i = 0; i < kSeg; ++i) {
+            const float ang = 6.28318530718f * static_cast<float>(i) / static_cast<float>(kSeg);
+            c.pts.push_back(cx + std::cos(ang) * half);
+            c.pts.push_back(cy + std::sin(ang) * half);
+        }
+        fill_subpaths({c}, false, color, alpha);
+    };
+    auto quad = [&](float ax, float ay, float bx, float by, bool square_ext) {
+        float dx = bx - ax, dy = by - ay;
+        const float len = std::sqrt(dx * dx + dy * dy);
+        if (len < 1e-6f) return;
+        dx /= len;
+        dy /= len;
+        if (square_ext) {
+            ax -= dx * half;
+            ay -= dy * half;
+            bx += dx * half;
+            by += dy * half;
+        }
+        const float nx = -dy * half, ny = dx * half;
+        PDFSubpath q;
+        q.closed = true;
+        q.pts = {ax + nx, ay + ny, bx + nx, by + ny, bx - nx, by - ny, ax - nx, ay - ny};
+        fill_subpaths({q}, false, color, alpha);
+    };
+    // 顶点连接：d0 为进入顶点的单位方向，d1 为离开顶点的单位方向。
+    auto join_at = [&](float vx, float vy, float d0x, float d0y, float d1x, float d1y) {
+        const float cross = d0x * d1y - d0y * d1x;
+        if (std::fabs(cross) < 1e-6f) return;
+        if (join == 1) {
+            disc(vx, vy);
+            return;
+        }
+        const float s = (cross > 0.f) ? -1.f : 1.f;  // 取外侧法线方向
+        const float ax = vx + s * (-d0y * half), ay = vy + s * (d0x * half);
+        const float bx = vx + s * (-d1y * half), by = vy + s * (d1x * half);
+        PDFSubpath poly;
+        poly.closed = true;
+        if (join == 0) {
+            // 斜接：两条外偏移线的交点，超出 miter_limit 时退化成斜切。
+            const float det = -cross;
+            const float ex = bx - ax, ey = by - ay;
+            const float t = (ex * (-d1y) - ey * (-d1x)) / det;
+            const float tx = ax + t * d0x, ty = ay + t * d0y;
+            const float mx = tx - vx, my = ty - vy;
+            if (std::sqrt(mx * mx + my * my) <= miter * half) {
+                poly.pts = {ax, ay, tx, ty, bx, by, vx, vy};
+                fill_subpaths({poly}, false, color, alpha);
+                return;
+            }
+        }
+        poly.pts = {ax, ay, bx, by, vx, vy};
+        fill_subpaths({poly}, false, color, alpha);
+    };
     for (const PDFSubpath& sp : subpaths) {
         const std::size_t n = sp.pts.size() / 2;
         if (n < 2) continue;
         const std::size_t segs = sp.closed ? n : n - 1;
-        auto stroke_quad = [&](float ax, float ay, float bx, float by) {
-            float dx = bx - ax, dy = by - ay;
-            const float len = std::sqrt(dx * dx + dy * dy);
-            if (len < 1e-6f) return;
-            dx /= len;
-            dy /= len;
-            const float nx = -dy * half, ny = dx * half;
-            PDFSubpath quad;
-            quad.closed = true;
-            quad.pts = {ax + nx, ay + ny, bx + nx, by + ny, bx - nx, by - ny, ax - nx, ay - ny};
-            fill_subpaths({quad}, false, color, alpha);
-        };
         if (pat.empty() || cycle <= 1e-6f) {
             for (std::size_t i = 0; i < segs; ++i) {
                 const std::size_t j = (i + 1) % n;
-                stroke_quad(sp.pts[i * 2], sp.pts[i * 2 + 1], sp.pts[j * 2], sp.pts[j * 2 + 1]);
+                quad(sp.pts[i * 2], sp.pts[i * 2 + 1], sp.pts[j * 2], sp.pts[j * 2 + 1], cap == 2);
+            }
+            // 接入/接出面：开放子路径的两端加圆头；闭合子路径无端点。
+            if (cap == 1 && !sp.closed) {
+                disc(sp.pts[0], sp.pts[1]);
+                disc(sp.pts[(n - 1) * 2], sp.pts[(n - 1) * 2 + 1]);
+            }
+            {
+                const std::size_t k0 = sp.closed ? 0 : 1;
+                const std::size_t k1 = sp.closed ? n : n - 1;
+                for (std::size_t k = k0; k < k1; ++k) {
+                    const std::size_t pv = (k + n - 1) % n;
+                    const std::size_t nx = (k + 1) % n;
+                    const float vx = sp.pts[k * 2], vy = sp.pts[k * 2 + 1];
+                    float d0x = vx - sp.pts[pv * 2], d0y = vy - sp.pts[pv * 2 + 1];
+                    float d1x = sp.pts[nx * 2] - vx, d1y = sp.pts[nx * 2 + 1] - vy;
+                    const float l0 = std::sqrt(d0x * d0x + d0y * d0y);
+                    const float l1 = std::sqrt(d1x * d1x + d1y * d1y);
+                    if (l0 < 1e-6f || l1 < 1e-6f) continue;
+                    d0x /= l0;
+                    d0y /= l0;
+                    d1x /= l1;
+                    d1y /= l1;
+                    join_at(vx, vy, d0x, d0y, d1x, d1y);
+                }
             }
             continue;
         }
-        // 每条子路径从图案起点重新开始（PDF 规则），先把 phase 折算成当前 (idx, on, rem)。
+        // 虚线：每条子路径从图案起点重新开始（PDF 规则），先把 phase 折算成当前 (idx, on, rem)。
         std::size_t idx = 0;
         bool on = true;
         float rem = pat[0];
@@ -354,8 +427,13 @@ void PDFRaster::stroke_subpaths(const std::vector<PDFSubpath>& subpaths, float w
             while (pos < len - 1e-6f) {
                 const float step = std::min(rem, len - pos);
                 if (on) {
-                    stroke_quad(ax + dx * pos, ay + dy * pos, ax + dx * (pos + step),
-                                ay + dy * (pos + step));
+                    const float x0 = ax + dx * pos, y0 = ay + dy * pos;
+                    const float x1 = ax + dx * (pos + step), y1 = ay + dy * (pos + step);
+                    quad(x0, y0, x1, y1, cap == 2);
+                    if (cap == 1) {
+                        disc(x0, y0);
+                        disc(x1, y1);
+                    }
                 }
                 pos += step;
                 rem -= step;

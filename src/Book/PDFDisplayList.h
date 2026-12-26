@@ -57,6 +57,9 @@ struct PDFPathCommand {
   PDFColor stroke_color;
   std::vector<float> dash;      // 虚线数组（页面坐标长度）；空 = 实线
   float dash_phase = 0.f;
+  uint8_t line_cap = 0;         // 0 平头 / 1 圆头 / 2 方头
+  uint8_t line_join = 0;        // 0 斜接 / 1 圆角 / 2 斜切
+  float miter_limit = 10.f;     // 斜接上限（相对半线宽）
 };
 
 struct PDFImageDraw {
