@@ -760,6 +760,71 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
         if (err) *err = "content stream tokenizer failed";
         return false;
     }
+
+    // ---- 注解外观（/Annots 的 /AP /N 表单流）：按 /BBox→/Rect 映射后追加到同页 ----
+    if (pd) {
+        auto read_rect = [&](const PDFValue* v, double& x0, double& y0, double& x1, double& y1) {
+            if (!v) return false;
+            std::shared_ptr<const PDFValue> a = resolver_.deref(v);
+            if (!a || !a->is_array() || a->arr.size() < 4) return false;
+            for (int k = 0; k < 4; ++k)
+                if (!a->arr[static_cast<std::size_t>(k)].is_number()) return false;
+            x0 = a->arr[0].number();
+            y0 = a->arr[1].number();
+            x1 = a->arr[2].number();
+            y1 = a->arr[3].number();
+            if (x1 < x0) std::swap(x0, x1);
+            if (y1 < y0) std::swap(y0, y1);
+            return true;
+        };
+        std::shared_ptr<const PDFValue> annots;
+        if (const PDFValue* anv = pd->find("Annots")) annots = resolver_.deref(anv);
+        if (annots && annots->is_array()) {
+            const std::size_t kMaxAnnots = 256;
+            for (std::size_t i = 0; i < annots->arr.size() && i < kMaxAnnots; ++i) {
+                std::shared_ptr<const PDFValue> annot = resolver_.deref(&annots->arr[i]);
+                if (!annot || !annot->is_dict()) continue;
+                double rx0 = 0, ry0 = 0, rx1 = 0, ry1 = 0;
+                if (!read_rect(annot->find("Rect"), rx0, ry0, rx1, ry1)) continue;
+                if (rx1 - rx0 <= 0 || ry1 - ry0 <= 0) continue;
+                std::shared_ptr<const PDFValue> ap;
+                if (const PDFValue* apv = annot->find("AP")) ap = resolver_.deref(apv);
+                if (!ap || !ap->is_dict()) continue;
+                std::shared_ptr<const PDFValue> apn;
+                if (const PDFValue* nv = ap->find("N")) apn = resolver_.deref(nv);
+                if (!apn || !apn->is_stream()) continue;
+                double bx0 = 0, by0 = 0, bx1 = 0, by1 = 0;
+                if (!read_rect(apn->find("BBox"), bx0, by0, bx1, by1)) continue;
+                if (bx1 - bx0 <= 0 || by1 - by0 <= 0) continue;
+                std::vector<uint8_t> fc;
+                std::string fstopped, ferr;
+                if (!resolver_.decode_stream(*apn, fc, &fstopped, &ferr) || !fstopped.empty())
+                    continue;
+                // 外观的 /Matrix（可选），再接 BBox→Rect 的缩放平移。
+                Mat am;
+                if (const PDFValue* mv = apn->find("Matrix")) {
+                    std::shared_ptr<const PDFValue> mm = resolver_.deref(mv);
+                    if (mm && mm->is_array() && mm->arr.size() >= 6) {
+                        float m[6] = {1, 0, 0, 1, 0, 0};
+                        for (int k = 0; k < 6; ++k) {
+                            const PDFValue& e = mm->arr[static_cast<std::size_t>(k)];
+                            m[k] = e.is_number() ? static_cast<float>(e.number()) : m[k];
+                        }
+                        am = Mat{m[0], m[1], m[2], m[3], m[4], m[5]};
+                    }
+                }
+                const double sx = (rx1 - rx0) / (bx1 - bx0);
+                const double sy = (ry1 - ry0) / (by1 - by0);
+                const Mat fit{static_cast<float>(sx), 0.f, 0.f, static_cast<float>(sy),
+                              static_cast<float>(rx0 - bx0 * sx), static_cast<float>(ry0 - by0 * sy)};
+                GState ags;
+                ags.ctm = mul(fit, am);
+                std::shared_ptr<const PDFValue> fres;
+                if (const PDFValue* rv = apn->find("Resources")) fres = resolver_.deref(rv);
+                run(fc, (fres && fres->is_dict()) ? fres.get() : nullptr, ags, 1);
+            }
+        }
+    }
     return true;
 }
 

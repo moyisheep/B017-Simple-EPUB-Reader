@@ -621,6 +621,26 @@ void test_type3_font() {
     check(img.at(20, 80) > 240, "type3: above glyph stays white");
 }
 
+void test_annot_appearance() {
+    // 注解外观：/Annots → /AP /N 表单流，/BBox [0 0 1 1] 映射到 /Rect [60 60 80 80]。
+    pdf_fixture::Writer w;
+    const int catalog = w.add("<< /Type /Catalog /Pages 2 0 R >>");
+    w.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>");
+    w.add("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R] >>");
+    w.add_stream("", " ");
+    w.add("<< /Type /Annot /Subtype /Square /Rect [60 60 80 80] /AP << /N 6 0 R >> >>");
+    w.add_stream("/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << >>",
+                 "0 0 1 1 re f");
+    w.set_root(catalog);
+    auto doc = open_pdf(w.build());
+    Img img;
+    check(doc && doc->render_band(0, 100, 100, 0, 100, img.px), "annot: render ok");
+    img.w = img.h = 100;
+    check(img.at(70, 30) < 60, "annot: appearance painted inside Rect");
+    check(img.at(30, 30) > 240, "annot: outside Rect stays white");
+    check(img.at(70, 70) > 240, "annot: above Rect stays white");
+}
+
 void test_bad_args() {
     auto doc = open_pdf(build_doc("0 g 0 0 10 10 re f"));
     std::vector<uint8_t> v;
@@ -658,6 +678,7 @@ int main(int argc, char** argv) {
     test_image_mask();
     test_color_operators();
     test_type3_font();
+    test_annot_appearance();
     test_bad_args();
     std::printf("pdf_raster: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
