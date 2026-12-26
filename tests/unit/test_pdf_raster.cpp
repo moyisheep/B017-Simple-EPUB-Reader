@@ -559,6 +559,31 @@ void test_cache_zero_contract() {
     check(doc && doc->render_band(0, 100, 100, 0, 100, img.px), "cache: doc renders with zero object cache");
 }
 
+void test_image_mask() {
+    // 1-bit /ImageMask（2x2，Decode [0 1]：样本 0 = 涂色）：行0=01、行1=10 → 左上/右下着色。
+    // 填充色设为红色：掩膜应按当前填充色着色，背景透明（保持白底）。
+    pdf_fixture::Writer w;
+    const int catalog = w.add("<< /Type /Catalog /Pages 2 0 R >>");
+    w.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>");
+    w.add("<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>");
+    w.add_stream("", "q 100 0 0 100 0 0 cm 1 0 0 rg /Im1 Do Q");
+    w.add_stream("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ImageMask true "
+                 "/BitsPerComponent 1 /Decode [0 1]", std::string("\x40\x80", 2));
+    w.set_root(catalog);
+    auto doc = open_pdf(w.build());
+    Img img;
+    check(doc && doc->render_band(0, 100, 100, 0, 100, img.px), "mask: render ok");
+    img.w = img.h = 100;
+    const size_t i_ink = (25 * 100 + 25) * 4;    // 左上：涂色 → 红
+    const size_t i_bg = (25 * 100 + 75) * 4;     // 右上：透明 → 白
+    const size_t i_ink2 = (75 * 100 + 75) * 4;   // 右下：涂色 → 红
+    check(img.px[i_ink] > 200 && img.px[i_ink + 1] < 60 && img.px[i_ink + 2] < 60,
+          "mask: painted area uses fill color");
+    check(img.px[i_bg] > 240 && img.px[i_bg + 1] > 240 && img.px[i_bg + 2] > 240,
+          "mask: background stays transparent (white)");
+    check(img.px[i_ink2] > 200 && img.px[i_ink2 + 1] < 60, "mask: bottom-right painted");
+}
+
 void test_bad_args() {
     auto doc = open_pdf(build_doc("0 g 0 0 10 10 re f"));
     std::vector<uint8_t> v;
@@ -593,6 +618,7 @@ int main(int argc, char** argv) {
     test_extreme_coords();
     test_interpret_budget();
     test_cache_zero_contract();
+    test_image_mask();
     test_bad_args();
     std::printf("pdf_raster: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

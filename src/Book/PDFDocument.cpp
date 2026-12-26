@@ -432,8 +432,20 @@ bool PDFDocument::render_band(int page, int out_w, int out_h, int band_top, int 
                     int iy = static_cast<int>((1.0 - uy) * img->height);
                     ix = std::clamp(ix, 0, img->width - 1);
                     iy = std::clamp(iy, 0, img->height - 1);
-                    raster.blend_pixel(x, y, &img->rgba[(static_cast<size_t>(iy) * img->width + ix) * 4],
-                                       idraw.alpha);
+                    const uint8_t* sp =
+                        &img->rgba[(static_cast<size_t>(iy) * img->width + ix) * 4];
+                    if (img->is_mask) {
+                        // 1-bit 模板（ImageMask）：灰度 0 = 涂色，255 = 透明；用当前填充色着色。
+                        const float ink = 1.f - static_cast<float>(sp[0]) / 255.f;
+                        if (ink <= 0.f) continue;
+                        const uint8_t mc[4] = {
+                            static_cast<uint8_t>(std::clamp(idraw.mask_color.r, 0.f, 1.f) * 255.f + 0.5f),
+                            static_cast<uint8_t>(std::clamp(idraw.mask_color.g, 0.f, 1.f) * 255.f + 0.5f),
+                            static_cast<uint8_t>(std::clamp(idraw.mask_color.b, 0.f, 1.f) * 255.f + 0.5f), 255};
+                        raster.blend_pixel(x, y, mc, ink * idraw.alpha);
+                    } else {
+                        raster.blend_pixel(x, y, sp, idraw.alpha);
+                    }
                 }
             }
             continue;

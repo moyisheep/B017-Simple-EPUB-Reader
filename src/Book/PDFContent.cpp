@@ -566,6 +566,7 @@ bool PDFContent::interpret(int page, PDFDisplayList& out, std::string* err) {
                             img.ctm[4] = gs.ctm.e;
                             img.ctm[5] = gs.ctm.f;
                             img.alpha = gs.fill_alpha;
+                            img.mask_color = gs.fill;
                             out.order.push_back(PDFDrawItem{PDFDrawKind::Image, static_cast<int>(out.images.size())});
                             out.images.push_back(img);
                         } else if (xo && xo->is_stream() && xo->name_of("Subtype") == "Form") {
